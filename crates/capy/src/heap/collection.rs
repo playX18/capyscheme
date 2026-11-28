@@ -63,10 +63,17 @@ impl mmtk::vm::Collection<MemoryManager> for Collection {
                 GCThreadContext::Worker(worker) => {
                     let thread = Thread::new(false);
                     init_current_thread(thread.clone());
-                    worker.run(
-                        VMWorkerThread(thread.to_vm_thread()),
-                        &super::GarbageCollector::get().mmtk,
-                    );
+
+                    let run = std::panic::AssertUnwindSafe(|| {
+                        worker.run(
+                            VMWorkerThread(thread.to_vm_thread()),
+                            &super::GarbageCollector::get().mmtk,
+                        )
+                    });
+                    if std::panic::catch_unwind(run).is_err() {
+                        eprintln!("capy: a GC worker panicked; aborting");
+                        std::process::abort();
+                    }
 
                     deinit_current_thread();
                 }
