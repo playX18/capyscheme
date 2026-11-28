@@ -458,6 +458,7 @@
           ((#\.)
             (case radix
               ((#f 10) (parse-complex 0 #f 10))
+              ((16) (parse-complex 0 #f 16))
               (else #f)))
           ((#\#)
             (parse-prefix 0 #f #f))
@@ -713,7 +714,9 @@
         (call-with-values
           (lambda () (parse-uinteger i radix sign))
           (lambda (numerator i)
-            (cond ((not numerator)
+            (cond ((and (= radix 16) (< i n) (memv (string-ref s i) '(#\. #\p #\P)))
+                   (parse-hexfloat i exactness sign (or numerator 0) (not numerator)))
+                  ((not numerator)
                    (values #f i))
               ((and (< i n)
                   (char=? #\/ (string-ref s i)))
@@ -730,6 +733,44 @@
               (else
                 (values (create-number exactness sign numerator 1 0)
                   i)))))))
+
+    ;; SRFI 270 hexadecimal floats: `<hex digit>* [. <hex digit>*] p <sign> <decimal digit>+`
+    ;; in radix 16, worth mantissa * 2^exponent. At least one hex digit is required and the
+    ;; `p` exponent is mandatory. They are inexact unless #e is given.
+    ;;
+    ;; k = the value of the integer part read so far, empty? = no integer digits were read.
+
+    (define (parse-hexfloat i exactness sign k empty?)
+      (define (hex-value c)
+        (cond ((char<=? #\0 c #\9) (decimal-value c))
+              ((char<=? #\a (char-downcase c) #\f)
+               (+ 10 (- (char->integer (char-downcase c)) (char->integer #\a))))
+              (else #f)))
+      ;; Fraction digits: m is the mantissa, f the number of fraction digits.
+      (define (fraction i m f any?)
+        (let ((v (and (< i n) (hex-value (string-ref s i)))))
+          (if v
+            (fraction (+ i 1) (+ (* 16 m) v) (+ f 1) #t)
+            (if (and any? (< i n) (memv (string-ref s i) '(#\p #\P)))
+              (exponent (+ i 1) m f)
+              (values #f i)))))
+      (define (exponent i m f)
+        (let* ((esign (and (< i n) (case (string-ref s i) ((#\+) 1) ((#\-) -1) (else #f))))
+               (j (if esign (+ i 1) i)))
+          (if (and (< j n) (decimal-digit? (string-ref s j)))
+            (let loop ((j j) (x 0))
+              (if (and (< j n) (decimal-digit? (string-ref s j)))
+                (loop (+ j 1) (+ (* 10 x) (decimal-value (string-ref s j))))
+                (let* ((e2 (- (* (or esign 1) x) (* 4 f)))
+                       (q (if (negative? e2) (/ m (expt 2 (- e2))) (* m (expt 2 e2)))))
+                  (values (if (eq? exactness 'e)
+                            (* sign q)
+                            (* sign (exact->inexact q)))
+                    j))))
+            (values #f j))))
+      (if (char=? (string-ref s i) #\.)
+        (fraction (+ i 1) k 0 (not empty?))
+        (if empty? (values #f i) (exponent (+ i 1) k 0))))
 
     (define (parse-uinteger i radix sign)
       (define (loop i k)
