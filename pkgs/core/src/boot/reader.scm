@@ -303,6 +303,32 @@
                           (+ (* n 10) (- (char->integer c) (char->integer #\0))))
                         #f))]))))])))
 
+  ;; SRFI 169: a numeric token may have single underscores between digits of its radix
+  ;; (`1_000_000`, `#xdead_beef`, `3.141_592`). Returns STR without them, or #f when an
+  ;; underscore is anywhere else (then the token is not a number).
+  (define (strip-digit-underscores str)
+    (let* ([len (string-length str)]
+           [radix (let lp ([i 0] [radix 10])
+                    (if (and (< (+ i 1) len) (char=? (string-ref str i) #\#))
+                      (lp (+ i 2)
+                        (case (char-downcase (string-ref str (+ i 1)))
+                          [(#\x) 16] [(#\o) 8] [(#\b) 2] [(#\d) 10] [else radix]))
+                      radix))]
+           [digit? (lambda (i)
+                     (and (< -1 i len)
+                       (let ([c (char-downcase (string-ref str i))])
+                         (case radix
+                           [(16) (or (char<=? #\0 c #\9) (char<=? #\a c #\f))]
+                           [(8) (char<=? #\0 c #\7)]
+                           [(2) (or (char=? c #\0) (char=? c #\1))]
+                           [else (char<=? #\0 c #\9)]))))])
+      (let lp ([i 0] [acc '()])
+        (cond
+          [(= i len) (list->string (reverse acc))]
+          [(char=? (string-ref str i) #\_)
+           (and (digit? (- i 1)) (digit? (+ i 1)) (lp (+ i 1) acc))]
+          [else (lp (+ i 1) (cons (string-ref str i) acc))]))))
+
   (define (get-number p initial-chars)
     (let lp ((chars initial-chars))
       (let ((c (lookahead-char p)))
@@ -312,7 +338,10 @@
                ;; no separate number lexer.
                (let* ((str (list->string (reverse chars)))
                       (num (or (fast-decimal-integer str)
-                            (string->number str))))
+                            (string->number str)
+                            (and (memv #\_ chars)
+                              (let ([plain (strip-digit-underscores str)])
+                                (and plain (string->number plain)))))))
                  (cond (num
                         (values 'value num))
                    ((and (memq (reader-mode p) '(rnrs r7rs))
