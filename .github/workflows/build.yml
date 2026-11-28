@@ -39,7 +39,7 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
 
@@ -123,7 +123,7 @@ jobs:
           else shasum -a 256 $files > "${{ steps.meta.outputs.archive }}.sha256"; fi
           cat *.sha256
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: inputs.upload
         with:
           name: capyscheme-${{ matrix.target }}

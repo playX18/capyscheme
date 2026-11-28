@@ -20,7 +20,7 @@ permissions:
 jobs:
   check:
     name: Detect changes
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       changed: ${{ steps.diff.outputs.changed }}
       sha: ${{ steps.diff.outputs.sha }}
@@ -55,7 +55,7 @@ jobs:
     name: JIT stress (${{ matrix.name }})
     needs: check
     if: needs.check.outputs.changed == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 240
     strategy:
       fail-fast: false
@@ -79,7 +79,7 @@ jobs:
       CARGO_TERM_COLOR: always
       TARGET: x86_64-unknown-linux-gnu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.check.outputs.sha }}
 
@@ -109,11 +109,11 @@ jobs:
   publish:
     name: Publish nightly
     needs: [check, build]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.check.outputs.sha }}
           fetch-depth: 0
@@ -127,7 +127,7 @@ jobs:
         env:
           OUTPUT: RELEASE_NOTES.md
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: assets
           pattern: capyscheme-*
@@ -156,17 +156,17 @@ jobs:
   tap:
     name: Update Homebrew tap
     needs: [check, publish]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: assets
           pattern: capyscheme-*
           merge-multiple: true
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: playX18/homebrew-tap
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
