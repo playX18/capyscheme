@@ -1369,10 +1369,11 @@ pub(crate) enum Control<'gc> {
     Exit { code: ReturnCode, value: Value<'gc> },
     /// Continue at the machine address `addr` in compiled code, with `fp`,
     /// count `ac` and, for a single value, `rv`: a return to a compiled
-    /// return point.
+    /// return point, or an OSR entry.
     Jump {
         fp: Slot<'gc>,
         addr: crate::runtime::sabi::Ra,
+        cp: Value<'gc>,
         ac: u64,
         rv: Option<Value<'gc>>,
     },
@@ -2077,6 +2078,7 @@ unsafe fn return_stub_step<'gc>(
             Some(addr) => Err(Control::Jump {
                 fp,
                 addr,
+                cp: Value::undefined(),
                 ac: count,
                 rv: (count == 1).then(|| *fp.add(2)),
             }),
@@ -2505,6 +2507,7 @@ pub(crate) unsafe fn control_loop_yield<'gc>(
             return Control::Jump {
                 fp,
                 addr,
+                cp: *fp.add(1),
                 ac,
                 rv: None,
             };
@@ -2545,6 +2548,7 @@ pub(crate) unsafe fn control_loop_hot<'gc>(
             return Control::Jump {
                 fp,
                 addr,
+                cp: *fp.add(1),
                 ac,
                 rv: None,
             };
@@ -2563,6 +2567,7 @@ pub(crate) unsafe fn control_loop_hot<'gc>(
             return Control::Jump {
                 fp,
                 addr,
+                cp: *fp.add(1),
                 ac,
                 rv: None,
             };

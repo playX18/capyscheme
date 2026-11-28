@@ -58,16 +58,17 @@ pub(super) unsafe fn stage_control_with(
                 tc.ip.set(std::ptr::null());
                 stubs::exit_glue_addr()
             }
-            slow::Control::Jump { fp, addr, ac, rv } => {
+            slow::Control::Jump {
+                fp,
+                addr,
+                cp,
+                ac,
+                rv,
+            } => {
                 log::debug!(target: crate::heap::logging::JIT_LOG_TARGET, "jump: {addr:?} ac={ac}");
 
                 tc.stack.fp.set(fp);
-                // `fp[1]` is the closure only when the jump enters a procedure.
-                // A return jumps with the returning callee's frame, whose
-                // closure slot may hold anything by now (a parked `sp`, a
-                // code address), and `ThreadContext::cp` is a GC root.
-                let cp = *fp.add(1);
-                let cp = if crate::runtime::codegen::slow::is_heap_word(cp) {
+                let cp = if is_heap_word(cp) {
                     cp
                 } else {
                     Value::undefined()

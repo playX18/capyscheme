@@ -480,10 +480,11 @@ pub fn emit_bail_handler(masm: &mut Masm, bail: Extern, op: u8, _width: u8) {
 }
 
 /// One runtime stub: save state, call its control path, and jump to the
-/// address it returns.
+/// address it returns. `publish_rv` is set for a stub entered by a return.
 pub fn emit_stub(masm: &mut Masm, path: Extern, publish_rv: bool) {
     // A stub is entered by a jump that carries `AC` (the argument or value
-    // count), `RV` (a single value) and `CP` (the callee).
+    // count), `RV` (a single value) and, unless it is entered by a return, `CP`
+    // (the callee).
     let tc = regs::TC;
     let ac = masm.assembler().mem(tc, sabi::TC_AC as i32);
     let rv = masm.assembler().mem(tc, sabi::TC_RV as i32);
@@ -491,11 +492,14 @@ pub fn emit_stub(masm: &mut Masm, path: Extern, publish_rv: bool) {
     let (ac_register, rv_register, cp_register) = (regs::AC, regs::RV, regs::CP);
     let undefined = Value::undefined().bits() as i64;
     if publish_rv {
+        // Entered by a return: `CP` carries nothing, and in optimized code it is an
+        // allocatable register that may hold a dead, stale pointer by now. Publish
+        // `undefined` to `ThreadContext::cp`, a GC root.
         let done = masm.label();
         onlineasm!(*masm.assembler();
             storeq {ac}, {ac_register};
-            storeq {cp}, {cp_register};
             move {tmp::T1}, {undefined};
+            storeq {cp}, {tmp::T1};
             storeq {rv}, {tmp::T1};
             // Multi-value returns and error entries define no value in `RV`.
             bqneq {ac_register}, 1, {done};
