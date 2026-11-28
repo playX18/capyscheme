@@ -1,6 +1,5 @@
 (define-library (scheme base)
-  (import (rename (except (core) string-copy)
-           (define-record-type r6rs:define-record-type)
+  (import (rename (except (core) string-copy define-record-type)
            (expt r6rs:expt)
            (error r6rs:error)
            (string->utf8 r6rs:string->utf8)
@@ -8,6 +7,8 @@
            (bytevector-copy! r6rs:bytevector-copy!)
            (let-syntax r6rs:let-syntax)
            (letrec-syntax r6rs:letrec-syntax)))
+  ;; SRFI 136 records, a conservative extension of the R7RS form.
+  (import (only (core extensible-records) define-record-type))
   (import (only (capy) %cond-expand-features)
     (only (srfi 1) find-tail))
 
@@ -656,31 +657,4 @@
           (r6rs:letrec-syntax e1
             (let () e2 ...)))))
 
-    (define-syntax define-record-type
-      (lambda (x)
-        (define parse-spec
-          (lambda (spec)
-            (syntax-case spec ()
-              ((x y) (syntax (immutable x y)))
-              ((x y z) (syntax (mutable x y z))))))
-        (syntax-case x ()
-          ((_ type (ctor constructor-tag ...) pred spec ...)
-            (with-syntax ((((field-tag _ ...) ...)
-                            (syntax (spec ...)))
-                          ((field-spec ...)
-                            (map parse-spec (syntax (spec ...)))))
-              (let ((ctags (syntax (constructor-tag ...))))
-                (with-syntax (((constructor-arg ...)
-                                (map (lambda (ftag)
-                                      (if (find (lambda (e) (bound-identifier=? e ftag)) ctags)
-                                        ftag
-                                        (syntax (unspecified))))
-                                  (syntax (field-tag ...)))))
-                  (syntax
-                    (r6rs:define-record-type
-                      (type ctor pred)
-                      (protocol
-                        (lambda (ctor)
-                          (lambda (constructor-tag ...)
-                            (ctor constructor-arg ...))))
-                      (fields field-spec ...))))))))))))
+))
