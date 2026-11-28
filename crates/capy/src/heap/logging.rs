@@ -219,7 +219,9 @@ pub(crate) fn mmtk_builder() -> MMTKBuilder {
     let mut builder = MMTKBuilder::new();
 
     if !flags::is_set(FlagId::mmtk_gc_trigger) {
-        super::heuristics::set_default_max_heap_bytes(builder.options.gc_trigger.max_heap_size());
+        super::heuristics::set_default_max_heap_bytes(super::heuristics::auto_max_heap_bytes(
+            builder.options.gc_trigger.max_heap_size(),
+        ));
         builder.options.gc_trigger.set(GCTriggerSelector::Delegated);
     }
 

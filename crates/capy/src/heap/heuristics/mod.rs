@@ -36,8 +36,10 @@ mod sizing;
 mod sysmem;
 
 const DEFAULT_MAX_HEAP_BYTES: usize = 2 * 1024 * 1024 * 1024;
-/// Auto starting heap is `available / divisor`, never below the floor.
-const AUTO_INIT_HEAP_AVAILABLE_DIVISOR: usize = 32;
+/// The default maximum heap is `physical RAM / divisor`.
+const AUTO_MAX_HEAP_RAM_DIVISOR: usize = 4;
+/// The default starting heap is `physical RAM / divisor`, never below the floor.
+const AUTO_INIT_HEAP_RAM_DIVISOR: usize = 64;
 const AUTO_INIT_HEAP_MIN_BYTES: usize = 32 * 1024 * 1024;
 const DEFAULT_MIN_FREE_THRESHOLD_PERCENT: usize = 10;
 const DEFAULT_INIT_FREE_THRESHOLD_PERCENT: usize = 50;
@@ -1475,22 +1477,36 @@ pub(crate) fn configured_max_heap_bytes() -> usize {
     }
 }
 
+/// Maximum heap used when neither `--gc-max-heap` nor `MMTK_GC_TRIGGER` is
+/// given: a quarter of physical memory, or `fallback` when the machine figures
+/// cannot be read.
+pub(crate) fn auto_max_heap_bytes(fallback: usize) -> usize {
+    match sysmem::system_memory() {
+        Some(memory) => max_heap_from_total(memory.total),
+        None => fallback,
+    }
+}
+
+/// Pure sizing rule behind [`auto_max_heap_bytes`].
+fn max_heap_from_total(total: usize) -> usize {
+    (total / AUTO_MAX_HEAP_RAM_DIVISOR).max(AUTO_INIT_HEAP_MIN_BYTES)
+}
+
 /// Starting heap used when `--gc-init-heap` is not given.
 ///
-/// A slice of the memory the machine has free right now, bounded to a quarter
-/// of max so the heap still has room to grow.  Falls back to a quarter of max
-/// when the machine figures cannot be read.
+/// 1/64 of physical memory, at least 32M and at most `max`. Falls back to a
+/// quarter of max when the machine figures cannot be read.
 fn auto_initial_heap_bytes(max: usize) -> usize {
     match sysmem::system_memory() {
-        Some(memory) => initial_heap_from_available(memory.available, max),
+        Some(memory) => initial_heap_from_total(memory.total, max),
         None => max / 4,
     }
 }
 
 /// Pure sizing rule behind [`auto_initial_heap_bytes`].
-fn initial_heap_from_available(available: usize, max: usize) -> usize {
+fn initial_heap_from_total(total: usize, max: usize) -> usize {
     let floor = AUTO_INIT_HEAP_MIN_BYTES.min(max);
-    (available / AUTO_INIT_HEAP_AVAILABLE_DIVISOR).clamp(floor, (max / 4).max(floor))
+    (total / AUTO_INIT_HEAP_RAM_DIVISOR).clamp(floor, max.max(floor))
 }
 
 /// Computes the heap size for the next cycle from post-GC live pages.
@@ -1626,24 +1642,6 @@ mod tests {
         // Policies that do not own InitialMark, and stop-the-world plans, never skip the plan.
         assert!(delegate_to_plan(false, true, false, false, false));
         assert!(delegate_to_plan(true, false, false, false, false));
-    }
-
-    #[test]
-    fn auto_initial_heap_follows_available_memory_within_bounds() {
-        let max = 2048 * MIB;
-        // 1/32 of 3.2 GiB free lands between the floor and max/4.
-        assert_eq!(initial_heap_from_available(3200 * MIB, max), 100 * MIB);
-        // Almost nothing free still starts at the floor.
-        assert_eq!(initial_heap_from_available(MIB, max), 32 * MIB);
-        // Plenty free is capped at a quarter of max.
-        assert_eq!(initial_heap_from_available(64 * 1024 * MIB, max), 512 * MIB);
-    }
-
-    #[test]
-    fn auto_initial_heap_never_exceeds_small_max() {
-        let max = 16 * MIB;
-        assert_eq!(initial_heap_from_available(0, max), 16 * MIB);
-        assert_eq!(initial_heap_from_available(usize::MAX, max), 16 * MIB);
     }
 
     #[test]

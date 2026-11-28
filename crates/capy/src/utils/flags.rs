@@ -440,10 +440,10 @@ define_flags! {
         "Log a summary of every garbage collection and of the trigger decisions (log target `capy::gc`) to the error stream. Off by default; `--log-trace` also turns it on.";
 
     gc_max_heap: Size, "CAPY_GC_MAX_HEAP", Some("--gc-max-heap"), "2G", "gc",
-        "Maximum heap size with optional K/M/G suffix (e.g. 2G). The value shown as the default is applied only when the variable is actually set; when it is unset the heap grows to fit MMTk's default cap (0.5 * physical RAM), not 2G.";
+        "Maximum heap size with optional K/M/G suffix (e.g. 2G). The value shown as the default is applied only when the variable is actually set; when it is unset the cap is a quarter of physical RAM, not 2G.";
 
     gc_init_heap: Size, "CAPY_GC_INIT_HEAP", Some("--gc-init-heap"), "0", "gc",
-        "Initial heap size with optional K/M/G suffix; the heap grows up to --gc-max-heap. When unset, the start is sized from currently available memory (1/32 of it, between 32M and a quarter of max). 0 = fixed at max.";
+        "Initial heap size with optional K/M/G suffix; the heap grows up to --gc-max-heap. When unset, the start is 1/64 of physical RAM (at least 32M, at most the max heap). 0 = fixed at max.";
 
     gc_heap_growth_free_percent: Usize(0, Some(99)), "CAPY_GC_HEAP_GROWTH_FREE_PERCENT", Some("--gc-heap-growth-free-percent"), "75", "gc",
         "Target free share of the heap after a GC when resizing (clamped to 0-99).";
