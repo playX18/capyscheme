@@ -509,6 +509,8 @@ impl Thread {
         drop(guard);
 
         thread.status_word.update::<AtYieldpoint>(false);
+
+        crate::heap::mutator::run_pending_stress_collection();
     }
 
     fn enter_native_blocked(&self) {

@@ -276,8 +276,10 @@ pub fn arm_gc_stress() {
     STRESS_ARMED.store(true, std::sync::atomic::Ordering::Release);
 }
 
-/// In stress mode, collect on every Nth allocation that reaches the runtime. The caller is
-/// mutating and may hold values the collector cannot see: that is what the mode looks for.
+/// Set by an allocation when a stress collection is due, cleared by the yieldpoint that runs it.
+static STRESS_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// In stress mode, request a collection on every Nth allocation that reaches the runtime.
 #[inline(never)]
 fn stress_collect_if_due() {
     let interval = gc_stress_interval();
@@ -292,6 +294,16 @@ fn stress_collect_if_due() {
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         .is_multiple_of(interval)
     {
+        return;
+    }
+    STRESS_PENDING.store(true, std::sync::atomic::Ordering::Release);
+    current_thread().request_yieldpoint(crate::heap::sync::thread::YieldpointKind::Full);
+}
+
+/// Run the stress collection an allocation requested, if any. The caller is at a yieldpoint,
+/// in the mutating state.
+pub(crate) fn run_pending_stress_collection() {
+    if !STRESS_PENDING.swap(false, std::sync::atomic::Ordering::AcqRel) {
         return;
     }
     // `user_collect_garbage` runs in native code.
