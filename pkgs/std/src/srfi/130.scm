@@ -785,7 +785,7 @@
   (let-string-start+end (start end) string-index-right str maybe-start+end
     (cond ((char? criterion)
 	   (let lp ((i (- end 1)))
-	     (if (>= i start) start
+	     (if (< i start) start
 		  (if (char=? criterion (string-ref str i)) (+ i 1)
 		      (lp (- i 1))))))
 	  ((procedure? criterion)
@@ -819,7 +819,7 @@
   (let-string-start+end (start end) string-skip-right str maybe-start+end
     (cond ((char? criterion)
 	   (let lp ((i (- end 1)))
-	     (if (>= i start) start
+	     (if (< i start) start
 		  (if (char=? criterion (string-ref str i))
 		      (lp (- i 1))
 		      (+ i 1)))))
