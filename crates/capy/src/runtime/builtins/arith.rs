@@ -3441,7 +3441,7 @@ mod arith_operations {
 
     #[scheme(name = "flround")]
     pub fn fl_round(x: f64) -> f64 {
-        x.round()
+        x.round_ties_even()
     }
 
     #[scheme(name = "fltruncate")]

@@ -1298,7 +1298,7 @@ impl<'gc> Number<'gc> {
                 }
 
                 if let Number::Flonum(lhs) = lhs {
-                    return Number::Flonum(lhs.powi(rhs));
+                    return Number::Flonum(lhs.powf(rhs as f64));
                 }
 
                 return Self::expt_impl(ctx, lhs, Number::Fixnum(rhs));

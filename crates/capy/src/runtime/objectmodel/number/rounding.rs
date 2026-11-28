@@ -56,46 +56,24 @@ impl<'gc> Number<'gc> {
         }
     }
 
+    /// The nearest integer, choosing the even one at a tie, as R6RS and R7RS require.
     pub fn round(self, ctx: MutationContext<'gc>) -> Self {
         match self {
             Self::Fixnum(_) | Self::BigInt(_) => self,
-            Self::Flonum(fl) => {
-                /*let ans = (fl + 0.5).floor();
-                if ans != fl + 0.5 {
-                    return Self::Flonum(fl);
-                }
-
-                if ans * 0.5 == (ans * 0.5).floor() {
-                    return Self::Flonum(ans - 1.0);
-                } else {
-                    return Self::Flonum(ans);
-                }*/
-                Self::Flonum(fl.round())
-            }
-
-            Self::Rational(rn) => {
-                let negative = rn.numerator.is_negative();
-                let half = Self::Rational(Rational::new(
-                    ctx,
-                    Number::Fixnum(if negative { -1 } else { 1 }),
-                    Number::Fixnum(2),
-                ));
-                let n_and_half = Self::add(ctx, self, half);
-                if let Number::Rational(rn) = n_and_half {
-                    Self::quotient(ctx, rn.numerator, rn.denominator)
-                } else {
-                    if n_and_half.is_even() {
-                        return n_and_half;
-                    }
-
-                    Self::add(
-                        ctx,
-                        n_and_half,
-                        Number::Fixnum(if negative { -1 } else { 1 }),
-                    )
+            Self::Flonum(fl) => Self::Flonum(fl.round_ties_even()),
+            Self::Rational(_) => {
+                // A non-integer rational: compare its fractional part with 1/2.
+                let floor = self.floor(ctx);
+                let frac = Self::sub(ctx, self, floor);
+                let half = Self::Rational(Rational::new(ctx, Number::Fixnum(1), Number::Fixnum(2)));
+                let up = Self::add(ctx, floor, Number::Fixnum(1));
+                match Self::compare(ctx, frac, half) {
+                    Some(std::cmp::Ordering::Less) => floor,
+                    Some(std::cmp::Ordering::Greater) => up,
+                    _ if floor.is_even() => floor,
+                    _ => up,
                 }
             }
-
             _ => unreachable!(),
         }
     }
