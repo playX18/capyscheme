@@ -469,17 +469,22 @@ impl Thread {
         self.status_word.update::<IsBlocking>(false);
     }
 
-    /// Acknowledge a pending GC block request on the current thread.
+    /// Acknowledge a pending GC block request, and run the queued handshake
+    /// operations, on the current thread.
     ///
     /// The scheduler's idle loop cannot rely on the yieldpoint flag: a worker
     /// parked between tasks carries that flag on the last virtual thread it
-    /// ran, while the collector sets the request on the `Thread` itself. Check
-    /// the Thread-level request and enter `check_block` directly, so a worker
-    /// that is idle when a collection starts still stops for it.
+    /// ran, while the collector and [`Self::deliver_handshake`] record their
+    /// requests on the `Thread` itself. Check those and enter `check_block`
+    /// directly, so a worker that is idle when a collection starts still stops
+    /// for it, and a handshake (a watchpoint's grace period) does not wait on it
+    /// forever.
     pub fn block_if_gc_requested() {
         let nd = current_native_data();
         let thread = nd.thread();
-        if GC_BLOCK_ADAPTER.has_block_request(thread) {
+        if GC_BLOCK_ADAPTER.has_block_request(thread)
+            || thread.status_word.read::<SoftHandshakeRequested>()
+        {
             let mut guard = thread.monitor.lock();
             thread.check_block(&mut guard);
         }
