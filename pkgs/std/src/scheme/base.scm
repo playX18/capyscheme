@@ -439,9 +439,18 @@
         (let-optionals options ((port (current-input-port)))
           (not (eof-object? (lookahead-char port))))))
 
+    ;; R7RS wants a string message. `(error 'who "message" irritant ...)`, common in code
+    ;; written for other Schemes, is read as an R6RS who; any other message is displayed.
     (define error
       (lambda (message . irritants)
-        (apply r6rs:error #f message irritants)))
+        (cond
+          [(string? message) (apply r6rs:error #f message irritants)]
+          [(and (symbol? message) (pair? irritants) (string? (car irritants)))
+           (apply r6rs:error message (car irritants) (cdr irritants))]
+          [else
+           (apply r6rs:error #f
+             (call-with-string-output-port (lambda (p) (display message p)))
+             irritants)])))
 
     (define error-object?
       (lambda (obj)
