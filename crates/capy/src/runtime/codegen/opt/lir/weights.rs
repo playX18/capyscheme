@@ -1,8 +1,8 @@
 //! Static block weights, shared by block layout and register allocation.
 //!
 //! Tier 2 has no runtime profile, so the weights are purely structural: a
-//! natural-loop body counts more than straight-line code, and multiplying the
-//! nestings makes an inner loop body outrank an outer one.
+//! natural-loop body counts more than straight-line code, and each enclosing
+//! loop adds to it, so an inner loop body outranks an outer one.
 
 use cranelift_entity::SecondaryMap;
 
@@ -48,13 +48,11 @@ pub(crate) fn successors(func: &LirFunc, block: LBlock) -> Vec<LBlock> {
 pub(crate) fn block_weights(func: &LirFunc) -> SecondaryMap<LBlock, u64> {
     let mut loops: SecondaryMap<LBlock, u64> = SecondaryMap::with_default(0);
     let mut state: SecondaryMap<LBlock, u8> = SecondaryMap::with_default(0);
-    let mut path: Vec<LBlock> = Vec::new();
-    // Iterative DFS, recording which blocks sit on the current path so a
-    // back edge's natural loop can be marked.
+    let mut back_edges: Vec<(LBlock, LBlock)> = Vec::new();
+    // Iterative DFS: an edge to a block still on the stack is a back edge.
     let mut stack: Vec<(LBlock, usize, Vec<LBlock>)> =
         vec![(func.entry, 0, successors(func, func.entry))];
     state[func.entry] = 1;
-    path.push(func.entry);
     while !stack.is_empty() {
         let top = stack.len() - 1;
         let (block, index, len) = {
@@ -63,7 +61,6 @@ pub(crate) fn block_weights(func: &LirFunc) -> SecondaryMap<LBlock, u64> {
         };
         if index == len {
             state[block] = 2;
-            path.pop();
             stack.pop();
             continue;
         }
@@ -75,19 +72,52 @@ pub(crate) fn block_weights(func: &LirFunc) -> SecondaryMap<LBlock, u64> {
         match state[successor] {
             0 => {
                 state[successor] = 1;
-                path.push(successor);
                 stack.push((successor, 0, successors(func, successor)));
             }
-            1 => {
-                // A back edge: every block from `successor` to the current
-                // block is part of its natural loop.
-                if let Some(at) = path.iter().position(|&b| b == successor) {
-                    for &member in &path[at..] {
-                        loops[member] += 1;
-                    }
+            1 => back_edges.push((block, successor)),
+            _ => {}
+        }
+    }
+    if !back_edges.is_empty() {
+        let mut preds: SecondaryMap<LBlock, Vec<LBlock>> = SecondaryMap::new();
+        for block in func.blocks.keys() {
+            if state[block] == 0 {
+                continue;
+            }
+            for succ in successors(func, block) {
+                preds[succ].push(block);
+            }
+        }
+        // A block counts once for each loop it is in, inner loops included:
+        // the natural loop of a header is every block that reaches one of
+        // its back edges without passing the header. The DFS path alone
+        // misses the blocks of an inner loop body when the outer back edge
+        // is found, so nested bodies would weigh no more than their outer
+        // loop. The walk never passes the entry, which an OSR entry reaches
+        // loop headers from.
+        let mut headers: Vec<LBlock> = back_edges.iter().map(|&(_, h)| h).collect();
+        headers.sort_unstable();
+        headers.dedup();
+        for header in headers {
+            let mut member: SecondaryMap<LBlock, bool> = SecondaryMap::with_default(false);
+            member[header] = true;
+            let mut work: Vec<LBlock> = back_edges
+                .iter()
+                .filter(|&&(_, h)| h == header)
+                .map(|&(latch, _)| latch)
+                .collect();
+            while let Some(block) = work.pop() {
+                if member[block] || block == func.entry {
+                    continue;
+                }
+                member[block] = true;
+                work.extend(preds[block].iter().copied());
+            }
+            for block in func.blocks.keys() {
+                if member[block] {
+                    loops[block] += 1;
                 }
             }
-            _ => {}
         }
     }
     let mut weights: SecondaryMap<LBlock, u64> = SecondaryMap::with_default(1);
@@ -96,4 +126,62 @@ pub(crate) fn block_weights(func: &LirFunc) -> SecondaryMap<LBlock, u64> {
         weights[block] = 1 + 8 * loops[block] + entry;
     }
     weights
+}
+
+#[cfg(test)]
+mod tests {
+    use cranelift_entity::EntityRef;
+
+    use super::*;
+    use crate::runtime::codegen::opt::ir::func::Block;
+
+    fn jump(func: &mut LirFunc, from: LBlock, to: LBlock) {
+        func.blocks[from].term = Some(LirTerm::Jump(LEdge {
+            block: to,
+            args: Vec::new(),
+        }));
+    }
+
+    fn branch(func: &mut LirFunc, from: LBlock, cond: VReg, then: LBlock, otherwise: LBlock) {
+        func.blocks[from].term = Some(LirTerm::Branch {
+            cond,
+            then: LEdge {
+                block: then,
+                args: Vec::new(),
+            },
+            otherwise: LEdge {
+                block: otherwise,
+                args: Vec::new(),
+            },
+        });
+    }
+
+    /// An inner loop's body weighs more than the outer loop around it, also
+    /// when the inner header's exit test is the only inner block on the way
+    /// to the outer back edge.
+    #[test]
+    fn inner_loop_body_outweighs_its_outer_loop() {
+        let source = Block::new(0);
+        let mut func = LirFunc::new(source);
+        let cond = func.new_vreg(VRepr::RawInt, None);
+        let entry = func.entry;
+        let outer = func.new_block(source);
+        let inner = func.new_block(source);
+        let body = func.new_block(source);
+        let latch = func.new_block(source);
+        let exit = func.new_block(source);
+        jump(&mut func, entry, outer);
+        branch(&mut func, outer, cond, inner, exit);
+        branch(&mut func, inner, cond, body, latch);
+        jump(&mut func, body, inner);
+        jump(&mut func, latch, outer);
+        func.blocks[exit].term = Some(LirTerm::Unreachable);
+
+        let weights = block_weights(&func);
+        assert_eq!(weights[exit], 1);
+        assert_eq!(weights[outer], weights[latch]);
+        assert_eq!(weights[inner], weights[body]);
+        assert!(weights[body] > weights[latch], "{weights:?}");
+        assert!(weights[latch] > weights[exit]);
+    }
 }

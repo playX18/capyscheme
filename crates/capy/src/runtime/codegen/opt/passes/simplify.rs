@@ -637,6 +637,40 @@ pub(super) fn edges_mut(term: &mut Terminator) -> Vec<&mut Edge> {
     }
 }
 
+/// The object every incoming value of parameter `index` is, through the
+/// class and code checks that return it, when it has the parameter's type.
+fn checked_join(
+    func: &Func,
+    subst: &Subst,
+    incoming: &[Vec<Value>],
+    index: usize,
+    param: Value,
+) -> Option<Value> {
+    let strip = |mut value: Value| {
+        while let ValueDef::Inst(inst) = func.value_def(value) {
+            match func.insts[inst].op {
+                Op::CheckClass(_) | Op::CheckCode(_) => value = subst.resolve(func.args(inst)[0]),
+                _ => break,
+            }
+        }
+        value
+    };
+    let mut root = None;
+    for args in incoming {
+        let value = subst.resolve(args[index]);
+        if value == param {
+            continue;
+        }
+        let object = strip(value);
+        match root {
+            None => root = Some(object),
+            Some(prev) if prev == object => {}
+            Some(_) => return None,
+        }
+    }
+    root.filter(|&object| object != param && func.value_type(object) == func.value_type(param))
+}
+
 /// Removes a block parameter that receives one value on every reachable
 /// incoming edge, apart from the block's own back edges. Its uses take that
 /// value. The entry's parameters stay, since they are bound to registers.
@@ -679,6 +713,14 @@ fn remove_trivial_params(func: &mut Func, subst: &mut Subst) -> bool {
                         break;
                     }
                 }
+            }
+            // A join of one object, checked on some edges and not on the
+            // others (`check_bytevector`'s two classes), is the object: the
+            // checks stay on their edges, and every use past the join saw
+            // only the parameter's own type.
+            if !trivial {
+                same = checked_join(func, subst, &incoming[block], index, param);
+                trivial = same.is_some();
             }
             if let (true, Some(value)) = (trivial, same) {
                 subst.add(param, value);

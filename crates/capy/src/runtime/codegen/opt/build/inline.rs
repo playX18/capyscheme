@@ -10,6 +10,7 @@ use super::*;
 use crate::bytecode::def::Instruction;
 use crate::runtime::codegen::opt::ir::frame_state::VirtualObject;
 use crate::runtime::codegen::opt::ir::inst::InstData;
+use crate::runtime::objectmodel::proc::Closure;
 
 /// The deepest inlining nest. The root is depth 0.
 pub(super) const MAX_DEPTH: u32 = 5;
@@ -138,25 +139,92 @@ fn code_facts(code: &[u8]) -> CodeFacts {
     facts
 }
 
+/// The largest callee, in bytecode instructions, whose size is decided by
+/// its hot path (see [`hot_facts`]). Past this the callee is not built at all.
+pub(super) const MAX_HOT_PATH_CALLEE_INSTRUCTIONS: usize = 2 * MAX_CALLEE_INSTRUCTIONS;
+
+/// The size limit for a callee with `facts`. A loop-free, allocation-free
+/// callee is cheap to splice and easy to deopt, so it earns headroom past the
+/// default limit. Anything with a loop, a call, or an allocation keeps the
+/// default.
+fn size_limit(facts: &CodeFacts) -> usize {
+    if facts.loops == 0 && facts.calls == 0 && facts.allocs == 0 {
+        MAX_CALLEE_INSTRUCTIONS + 32
+    } else {
+        MAX_CALLEE_INSTRUCTIONS
+    }
+}
+
+/// The facts of a built callee `body` as its hot path sees them.
+///
+/// The cold region is every block that one of the builder's cold blocks
+/// dominates (an error or slow-path call and what only it reaches), and the
+/// blocks no edge reaches any more (record tests whose misses now deopt).
+/// The size is the bytecode size scaled by the share of the body's
+/// instructions that are hot, so it stays comparable with the limits.
+/// Calls and allocations are the instructions left in the hot blocks: the
+/// primitives the builder lowered inline are no calls.
+fn hot_facts(body: &Func<'_>, bytecode: &CodeFacts) -> CodeFacts {
+    let cold = super::scheme_records::cold_region(body, &body.cold_blocks);
+    let dom = body.dom_tree();
+    let counted = |op: Op| !matches!(op, Op::Const(_));
+    let mut all = 0usize;
+    let mut hot = 0usize;
+    let mut calls = 0u32;
+    let mut allocs = 0u32;
+    for block in body.blocks.keys() {
+        let insts = &body.blocks[block].insts;
+        let size = insts
+            .iter()
+            .filter(|&&inst| counted(body.insts[inst].op))
+            .count();
+        all += size;
+        if !dom.is_reachable(block) || cold.contains(&block) {
+            continue;
+        }
+        hot += size;
+        for &inst in insts {
+            match body.insts[inst].op {
+                Op::Safepoint => {}
+                op if op.is_call() => calls += 1,
+                Op::AllocPair
+                | Op::AllocClosure(_)
+                | Op::AllocEnv
+                | Op::AllocVector
+                | Op::AllocVectorFill
+                | Op::AllocTuple
+                | Op::AllocInstance { .. } => allocs += 1,
+                _ => {}
+            }
+        }
+    }
+    let size = if all == 0 {
+        bytecode.size
+    } else {
+        (bytecode.size * hot).div_ceil(all)
+    };
+    CodeFacts {
+        size,
+        loops: bytecode.loops,
+        calls,
+        allocs,
+        vector_accesses: bytecode.vector_accesses,
+    }
+}
+
 /// The hard reasons a callee cannot be spliced at all. `Err` names one.
+/// `limit` is the largest size it may have.
 fn structural_refusal(
     cx: &InlineCx<'_>,
     callee: crate::runtime::objectmodel::Value<'_>,
     facts: &CodeFacts,
     callee_code: &[u8],
     argc: u32,
+    limit: usize,
 ) -> Result<(), String> {
     if cx.depth >= MAX_DEPTH {
         return Err(format!("inlining depth {} is the limit", cx.depth));
     }
-    // A loop-free, allocation-free callee is cheap to splice and easy to
-    // deopt, so it earns headroom past the default limit. Anything with a
-    // loop, a call, or an allocation keeps the default.
-    let limit = if facts.loops == 0 && facts.calls == 0 && facts.allocs == 0 {
-        MAX_CALLEE_INSTRUCTIONS + 32
-    } else {
-        MAX_CALLEE_INSTRUCTIONS
-    };
     if facts.size > limit {
         return Err(format!(
             "{facts_size} instructions is over {limit}",
@@ -466,12 +534,36 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
             let facts = code_facts(buffer.code());
             let min_hits = if poly { MIN_TARGET_HITS } else { MIN_SITE_HITS };
-            let decision =
-                structural_refusal(&self.inline, callee_value, &facts, buffer.code(), argc)
-                    .and_then(|()| {
-                        inline_score(target.hits, min_hits, &facts, &caller, self.inline.depth)
-                    });
-            if let Err(why) = decision {
+            let limit = size_limit(&facts);
+            let decision = structural_refusal(
+                &self.inline,
+                callee_value,
+                &facts,
+                buffer.code(),
+                argc,
+                limit,
+            )
+            .and_then(|()| inline_score(target.hits, min_hits, &facts, &caller, self.inline.depth));
+            // A callee refused for its size or score may owe both to code
+            // off its hot path: error checks and record slow paths. A
+            // loop-free one of moderate size is built and judged by its hot
+            // path instead (see `hot_facts`).
+            let by_hot_path = decision.is_err()
+                && facts.loops == 0
+                && target.hits >= min_hits
+                && structural_refusal(
+                    &self.inline,
+                    callee_value,
+                    &facts,
+                    buffer.code(),
+                    argc,
+                    MAX_HOT_PATH_CALLEE_INSTRUCTIONS,
+                )
+                .is_ok();
+            if let Err(why) = decision.as_ref()
+                && !by_hot_path
+            {
+                let why = why.clone();
                 if poly {
                     self.skip_target(pc, &target_label, &why);
                     continue;
@@ -479,7 +571,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 self.refuse(pc, Some(&target_label), &why);
                 return Ok(None);
             }
-            if total + facts.size > self.inline.remaining.get() as usize {
+            if !by_hot_path && total + facts.size > self.inline.remaining.get() as usize {
                 if poly {
                     self.skip_target(pc, &target_label, "the targets are over the budget");
                     continue;
@@ -496,6 +588,22 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             cx.chain.push(callee_value);
             let blocked = |at: usize| target.callee.speculation_blocked(at as u32);
             let callee_label = crate::runtime::objectmodel::proc::procedure_label(target.callee);
+            // The callee is the one constant closure the site calls: its free
+            // variables are constants in the body.
+            let known_free: Vec<SchemeValue<'gc>> = match self
+                .constant_closure(self.reg(callee_reg)?)
+            {
+                Some(closure)
+                    if SchemeValue::from(Closure::code_block(closure.downcast::<Closure>()))
+                        == callee_value =>
+                {
+                    let closure = closure.downcast::<Closure>();
+                    (0..closure.nfree)
+                        .map(|index| Closure::free_get(closure, index))
+                        .collect()
+                }
+                _ => Vec::new(),
+            };
             let built = Builder::new(
                 self.ctx,
                 target.callee.frame_size,
@@ -512,7 +620,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 &[],
                 &callee_label,
             )
-            .and_then(Builder::run);
+            .and_then(|mut builder| {
+                builder.known_free = known_free;
+                builder.run()
+            });
             let body = match built {
                 Ok(func) => func,
                 Err(why) => {
@@ -526,6 +637,41 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                     return Ok(None);
                 }
             };
+            let mut size = facts.size;
+            if by_hot_path {
+                let hot = hot_facts(&body, &facts);
+                let refusal = if hot.size > size_limit(&hot) {
+                    Err(format!(
+                        "its hot path of {} instructions is over {}",
+                        hot.size,
+                        size_limit(&hot)
+                    ))
+                } else if total + hot.size > self.inline.remaining.get() as usize {
+                    Err("the targets are over the budget".to_string())
+                } else {
+                    inline_score(target.hits, min_hits, &hot, &caller, self.inline.depth)
+                        .map(|_| ())
+                };
+                if let Err(why) = refusal {
+                    self.inline.remaining.set(saved);
+                    let why = format!("{why} ({} instructions in all)", facts.size);
+                    if poly {
+                        self.skip_target(pc, &target_label, &why);
+                        continue;
+                    }
+                    self.refuse(pc, Some(&target_label), &why);
+                    return Ok(None);
+                }
+                log::info!(
+                    target: crate::heap::logging::JIT_LOG_TARGET,
+                    "  opt: sized {} by its hot path: {} of {} instructions, {} calls",
+                    target_label,
+                    hot.size,
+                    facts.size,
+                    hot.calls
+                );
+                size = hot.size;
+            }
             if let Err(why) = spliceable(&body, expect) {
                 self.inline.remaining.set(saved);
                 if poly {
@@ -603,11 +749,11 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 buffer,
                 body,
                 entry,
-                size: facts.size,
+                size,
                 hits: target.hits,
                 label: callee_label,
             });
-            total += facts.size;
+            total += size;
         }
 
         if bodies.is_empty() && natives.is_empty() {
@@ -641,7 +787,13 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             None
         };
         let guard_frame = self.frame(pc, pc)?;
-        let closure = self.check_class(raw_callee, ClassRef::CLOSURE, guard_frame);
+        // A constant callee is typed with its code block already; checking
+        // it again would leave guards on a constant in the caller's loops.
+        let closure = if matches!(self.func.value_type(raw_callee), Type::Closure(Some(_))) {
+            raw_callee
+        } else {
+            self.check_class(raw_callee, ClassRef::CLOSURE, guard_frame)
+        };
 
         let caller_code = self.func.frames[guard_frame].code;
         let site = if tail {
@@ -762,12 +914,16 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         } else {
             let candidate = &bodies[0];
             let code = self.code_for_heap(candidate.value);
-            let checked = self.value_op(
-                Op::CheckCode(code),
-                &[closure],
-                Type::Closure(Some(code)),
-                Some(guard_frame),
-            );
+            let checked = if self.func.value_type(closure) == Type::Closure(Some(code)) {
+                closure
+            } else {
+                self.value_op(
+                    Op::CheckCode(code),
+                    &[closure],
+                    Type::Closure(Some(code)),
+                    Some(guard_frame),
+                )
+            };
             self.splice_candidate(
                 pc,
                 self.cur,
@@ -832,6 +988,15 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             frames: vec![None; candidate.body.frames.len()],
         };
         splice.run(at, &entry_values)?;
+        // The callee's cold blocks stay cold in the caller.
+        let cold: Vec<Block> = candidate
+            .body
+            .cold_blocks
+            .iter()
+            .filter(|&&block| block != candidate.body.entry)
+            .filter_map(|&block| splice.blocks[block])
+            .collect();
+        self.cold_blocks.extend(cold);
 
         for dep in &candidate.body.deps {
             if !self
@@ -1496,4 +1661,112 @@ pub(super) fn value_label(value: SchemeValue<'_>) -> String {
         text.push_str("...");
     }
     text
+}
+
+#[cfg(test)]
+mod hot_path_tests {
+    use super::*;
+    use crate::runtime::codegen::opt::passes::testutil::{branch, const_any, push, ret};
+
+    /// A callee whose error path is most of its body: entry tests and
+    /// returns on the hot path; the cold arm allocates, calls and does more
+    /// work.
+    fn callee() -> Func<'static> {
+        let mut func: Func<'static> = Func::new();
+        let entry = func.entry;
+        let x = func.append_param(entry, Type::Any);
+        let (hot, cold, deeper) = (func.new_block(), func.new_block(), func.new_block());
+        let test = push(
+            &mut func,
+            entry,
+            Op::TestClass(ClassRef::TUPLE),
+            &[x],
+            Type::Bool,
+        );
+        branch(&mut func, entry, test, hot, &[], cold, &[]);
+        let tuple = push(
+            &mut func,
+            hot,
+            Op::CheckClass(ClassRef::TUPLE),
+            &[x],
+            Type::Heap(ClassRef::TUPLE),
+        );
+        ret(&mut func, hot, tuple);
+        // Constants are free on either side.
+        let k = const_any(&mut func, cold, 0x10);
+        let pair = push(
+            &mut func,
+            cold,
+            Op::AllocPair,
+            &[x, k],
+            Type::Heap(ClassRef::PAIR),
+        );
+        let raised = push(
+            &mut func,
+            cold,
+            Op::CallGeneric(ReturnValues::Error),
+            &[pair, x],
+            Type::Any,
+        );
+        for _ in 0..4 {
+            push(
+                &mut func,
+                cold,
+                Op::TestClass(ClassRef::PAIR),
+                &[raised],
+                Type::Bool,
+            );
+        }
+        let jump = func.edge(deeper, &[]);
+        func.set_terminator(cold, Terminator::Jump(jump));
+        let again = push(
+            &mut func,
+            deeper,
+            Op::CallGeneric(ReturnValues::Error),
+            &[raised],
+            Type::Any,
+        );
+        ret(&mut func, deeper, again);
+        func.cold_blocks.insert(cold);
+        func
+    }
+
+    /// The hot path counts only the blocks no cold block dominates: one of
+    /// the nine non-constant instructions is hot, the cold calls and the
+    /// allocation are not counted.
+    #[test]
+    fn hot_facts_scale_by_the_hot_share() {
+        let func = callee();
+        let bytecode = CodeFacts {
+            size: 180,
+            loops: 0,
+            calls: 2,
+            allocs: 1,
+            vector_accesses: 0,
+        };
+        let hot = hot_facts(&func, &bytecode);
+        // 2 hot (test, check.class) of 9 counted.
+        assert_eq!(hot.size, (180usize * 2).div_ceil(9));
+        assert_eq!((hot.calls, hot.allocs, hot.loops), (0, 0, 0));
+        assert!(bytecode.size > size_limit(&bytecode));
+        assert!(hot.size <= size_limit(&hot));
+    }
+
+    /// Without cold blocks the hot facts are the bytecode size and every
+    /// call.
+    #[test]
+    fn hot_facts_without_cold_blocks_count_everything() {
+        let mut func = callee();
+        func.cold_blocks.clear();
+        let bytecode = CodeFacts {
+            size: 180,
+            loops: 0,
+            calls: 2,
+            allocs: 1,
+            vector_accesses: 0,
+        };
+        let hot = hot_facts(&func, &bytecode);
+        assert_eq!(hot.size, 180);
+        assert_eq!((hot.calls, hot.allocs), (2, 1));
+    }
 }

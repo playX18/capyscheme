@@ -31,6 +31,8 @@ pub struct Liveness {
     live_before: Vec<u64>,
     live_in: Vec<u64>,
     live_out: Vec<u64>,
+    /// The registers each block's instructions write.
+    block_defs: Vec<u64>,
 }
 
 /// A borrowed set of registers.
@@ -198,6 +200,15 @@ impl Liveness {
             }
         }
 
+        let mut block_defs = vec![0u64; nblocks * words];
+        for (block, data) in blocks.iter().enumerate() {
+            for index in data.insts.clone() {
+                for &def in &insts[index].defs {
+                    block_defs[block * words + def as usize / 64] |= 1 << (def % 64);
+                }
+            }
+        }
+
         Ok(Liveness {
             frame_size,
             words,
@@ -206,6 +217,7 @@ impl Liveness {
             live_before,
             live_in,
             live_out,
+            block_defs,
         })
     }
 
@@ -229,6 +241,13 @@ impl Liveness {
         let after = self.blocks.partition_point(|block| block.start <= pc);
         let block = after.checked_sub(1)?;
         (pc < self.blocks[block].end).then_some(block)
+    }
+
+    /// Registers an instruction of `block` writes.
+    pub fn defs(&self, block: usize) -> RegSet<'_> {
+        RegSet {
+            bits: &self.block_defs[block * self.words..(block + 1) * self.words],
+        }
     }
 
     /// Registers live on entry to `block`.

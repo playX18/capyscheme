@@ -228,18 +228,50 @@ fn loop_size(func: &Func, lp: &Loop) -> usize {
         .sum()
 }
 
+/// The instructions of `lp` that cost code on its hot path: constants are
+/// rebuilt where they are used and take no space of their own, and the
+/// builder's cold blocks (error and slow-path calls) are copied but never
+/// run.
+fn peel_size(func: &Func, lp: &Loop) -> usize {
+    lp.blocks
+        .iter()
+        .filter(|&block| !func.cold_blocks.contains(block))
+        .flat_map(|&block| &func.blocks[block].insts)
+        .filter(|&&inst| !matches!(func.insts[inst].op, Op::Const(_)))
+        .count()
+}
+
 fn run_peel(func: &mut Func) -> PassOutcome {
     let dom = func.dom_tree();
     let mut loops = find_loops(func, &dom);
     loops.sort_by_key(|lp| lp.blocks.len());
     let mut work = func.blocks.len();
+    let no_virtuals = func.frames.values().all(|frame| frame.virtuals.is_empty())
+        && func.insts.values().all(|data| {
+            !matches!(
+                data.op,
+                crate::runtime::codegen::opt::ir::inst::Op::Remat(_)
+            )
+        });
     for lp in &loops {
         work += lp.blocks.len();
         if func.peeled.contains(&lp.header) {
             continue;
         }
-        // A loop is judged once, whether or not it is peeled.
-        if loop_size(func, lp) > MAX_PEEL_INSTS || !profitable(func, lp) {
+        // A loop over the size limit is judged again in a later round: the
+        // first rounds still hold code that `dce` and `gvn` remove, such
+        // as the branches of an inlined record test that became guards.
+        // Once escape analysis has put virtual objects in the frames the
+        // loop is not cloned any more, so the first judgement then stands.
+        if peel_size(func, lp) > MAX_PEEL_INSTS {
+            if no_virtuals {
+                continue;
+            }
+            func.peeled.insert(lp.header);
+            continue;
+        }
+        // Otherwise a loop is judged once, whether or not it is peeled.
+        if !profitable(func, lp) {
             func.peeled.insert(lp.header);
             continue;
         }

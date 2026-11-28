@@ -220,6 +220,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     /// Lowers the tail call at `pc`, which passes `argc` arguments in
     /// registers `2..`. The callee is in register 1.
     pub(super) fn lower_tail_call(&mut self, pc: usize, argc: u32) -> Result<(), String> {
+        self.note_cold_call(pc, 1);
         let callee = self.reg(1)?;
         let args = self.regs(2..2 + argc)?;
         let frame = self.frame(pc, pc)?;

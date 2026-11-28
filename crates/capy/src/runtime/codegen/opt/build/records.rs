@@ -21,7 +21,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     /// a constant: either a constant-table reference or a root-buffer pool
     /// constant.
     pub(super) fn constant_closure(&self, value: IrValue) -> Option<SchemeValue<'gc>> {
-        let ValueDef::Inst(inst) = self.func.value_def(value) else {
+        let ValueDef::Inst(inst) = self.func.value_def(self.resolved(value)) else {
             return None;
         };
         let value = match self.func.insts[inst].op {
@@ -113,25 +113,21 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         if argc != arity {
             return Ok(None);
         }
-        let is_constant = self.constant_closure(callee).is_some();
         let frame = self.frame(pc, pc)?;
         // Code identity: Scheme can replace a closure's `meta`, but not the
         // code block's metadata. A different closure that shares this code
         // block is still the same procedure, and a profile that named another
         // code block deopts here.
         let code = self.code_ref_value(SchemeValue::from(block));
-        let checked = self.value_op(
+        self.value_op(
             Op::CheckCode(code),
             &[callee],
             Type::Closure(Some(code)),
             Some(frame),
         );
+
+        let rtd = self.value_const(op.rtd);
         if op.kind == RECORD_KIND_CONSTRUCTOR {
-            let rtd = if is_constant {
-                self.value_const(op.rtd)
-            } else {
-                self.value_op(Op::LoadFree { index: 1 }, &[checked], Type::Any, None)
-            };
             let mut elements = Vec::with_capacity(op.offset as usize + 1);
             elements.push(rtd);
             for index in 0..op.offset as u32 {
@@ -144,19 +140,11 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 None,
             )));
         }
-        // A constant closure's descriptor is static: use the static field
-        // offset and the RTD constant. Otherwise the profile names a code
-        // block but not the closure instance, so read the captured RTD and
-        // offset through `load.free` and guard them like any other value.
-        let (rtd, offset) = if is_constant {
-            (self.value_const(op.rtd), None)
-        } else {
-            let rtd = self.value_op(Op::LoadFree { index: 1 }, &[checked], Type::Any, None);
-            let offset = self.value_op(Op::LoadFree { index: 2 }, &[checked], Type::Any, None);
-            (rtd, Some(offset))
-        };
-        let exact_only = is_constant && op.depth < 0;
-        let depth = if exact_only {
+        let descriptor = op.rtd.is::<Rtd>().then(|| op.rtd.downcast::<Rtd>());
+        // No type extends a sealed one, so its instances are exactly the
+        // tuples whose type slot is `rtd`: the predicate is one compare, with
+        // no ancestry lookup.
+        let depth = if descriptor.is_some_and(|rtd| rtd.is_sealed()) {
             u32::MAX
         } else {
             op.depth as u32
@@ -166,12 +154,14 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             .ok()
             .and_then(|offset| offset.checked_add(1))
             .ok_or_else(|| self.error("record field index overflows".to_string()))?;
+        let immutable = op.kind == RECORD_KIND_ACCESSOR
+            && descriptor.is_some_and(|rtd| field_is_immutable(&rtd, op.offset));
         let obj = self.reg(first_arg)?;
         let value = match op.kind {
-            RECORD_KIND_ACCESSOR => self.record_access(obj, rtd, field, offset, frame)?,
+            RECORD_KIND_ACCESSOR => self.record_access(obj, rtd, field, immutable, frame),
             RECORD_KIND_MUTATOR => {
                 let value = self.reg(first_arg + 1)?;
-                self.record_store(obj, value, rtd, field, offset, frame)?;
+                self.record_store(obj, value, rtd, field, frame);
                 self.undef()
             }
             RECORD_KIND_PREDICATE => self.record_test(obj, rtd, depth, frame)?,
@@ -180,74 +170,66 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(Some(value))
     }
 
-    /// The field `offset` of the record `obj`, guarded by the tuple class and
-    /// the captured RTD. `field` is the static payload word for a constant
-    /// closure; `dynamic_offset` reads the captured flat index at run time.
     fn record_access(
         &mut self,
         obj: IrValue,
         rtd: IrValue,
         field: u32,
-        dynamic_offset: Option<IrValue>,
+        immutable: bool,
         frame: FrameState,
-    ) -> Result<IrValue, String> {
+    ) -> IrValue {
         let tuple = self.check_class(obj, ClassRef::TUPLE, frame);
         self.guard_rtd_exact(tuple, rtd, frame);
-        let value = match dynamic_offset {
-            Some(offset) => {
-                // The flat index is a fixnum; `check.index` bounds-checks it
-                // against the tuple's length word (at word 0, as for vectors)
-                // and `load.element` reads `data[index]`.
-                let index =
-                    self.value_op(Op::CheckIndex, &[tuple, offset], Type::Int32, Some(frame));
-                self.value_op(Op::LoadElement, &[tuple, index], Type::Any, None)
-            }
-            None => self.value_op(
-                Op::Load {
-                    field,
-                    region: MemoryRegion::Heap,
-                },
-                &[tuple],
-                Type::Any,
-                None,
-            ),
+        let region = if immutable {
+            self.fixed_region(tuple)
+        } else {
+            MemoryRegion::Heap
         };
-        Ok(value)
+        self.value_op(Op::Load { field, region }, &[tuple], Type::Any, None)
     }
 
-    /// Stores `value` in field `offset` of the record `obj`, with the same
-    /// guards as [`Self::record_access`].
+    /// Stores `value` in word `field` of the record `obj`, with the same
+    /// guards as [`Self::record_access`]. Only a mutable field has a mutator,
+    /// so the store is in the heap region.
     fn record_store(
         &mut self,
         obj: IrValue,
         value: IrValue,
         rtd: IrValue,
         field: u32,
-        dynamic_offset: Option<IrValue>,
         frame: FrameState,
-    ) -> Result<(), String> {
+    ) {
         let tuple = self.check_class(obj, ClassRef::TUPLE, frame);
         self.guard_rtd_exact(tuple, rtd, frame);
         // Before the store: the SATB barrier must see the old field value.
         self.write_barrier(tuple, value);
-        match dynamic_offset {
-            Some(offset) => {
-                let index =
-                    self.value_op(Op::CheckIndex, &[tuple, offset], Type::Int32, Some(frame));
-                self.effect_op(Op::StoreElement, &[tuple, index, value], None);
-            }
-            None => {
-                self.effect_op(
-                    Op::Store {
-                        field,
-                        region: MemoryRegion::Heap,
-                    },
-                    &[tuple, value],
-                    None,
-                );
+        self.effect_op(
+            Op::Store {
+                field,
+                region: MemoryRegion::Heap,
+            },
+            &[tuple, value],
+            None,
+        );
+    }
+
+    pub(super) fn fixed_region(&self, obj: IrValue) -> MemoryRegion {
+        let mut value = obj;
+        loop {
+            let ValueDef::Inst(inst) = self.func.value_def(value) else {
+                return MemoryRegion::Fixed;
+            };
+            match self.func.insts[inst].op {
+                Op::AllocTuple => return MemoryRegion::Heap,
+                Op::CheckClass(_) => value = self.func.args(inst)[0],
+                _ => return MemoryRegion::Fixed,
             }
         }
-        Ok(())
+    }
+
+    fn load_fixed(&mut self, obj: IrValue, field: u32) -> IrValue {
+        let region = self.fixed_region(obj);
+        self.value_op(Op::Load { field, region }, &[obj], Type::Any, None)
     }
 
     /// `#t`/`#f` for `obj` being a record of `rtd` or one of its subtypes.
@@ -278,17 +260,11 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.cur = miss;
         let edge = self.func.edge(join, &[no]);
         self.terminate(Terminator::Jump(edge));
-        // A tuple: compare its RTD.
+        // A tuple: compare its RTD. For a sealed type this compare is the
+        // whole test. The type slot is fixed, so `gvn` reuses a dominating
+        // read of it, such as an earlier accessor's guard on the same object.
         self.cur = check;
-        let actual = self.value_op(
-            Op::Load {
-                field: 1,
-                region: MemoryRegion::Heap,
-            },
-            &[obj],
-            Type::Any,
-            None,
-        );
+        let actual = self.load_fixed(obj, 1);
         let same = self.value_op(Op::EqBits, &[actual, rtd], Type::Bool, None);
         if depth == u32::MAX {
             let then = self.func.edge(hit, &[]);
@@ -321,15 +297,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 otherwise,
             });
             self.cur = indexed;
-            let ancestors = self.value_op(
-                Op::Load {
-                    field: 0,
-                    region: MemoryRegion::Heap,
-                },
-                &[actual],
-                Type::Any,
-                None,
-            );
+            let ancestors = self.load_fixed(actual, 0);
             let len = self.value_op(Op::VectorLength, &[ancestors], Type::Int32, Some(frame));
             let depth_value = self.value_op(
                 Op::Const(Constant::Int32(depth as i32)),
@@ -351,15 +319,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             // overwrite that block's terminator and read past a shallower
             // ancestry (a parented predicate applied to a root instance).
             self.cur = in_bounds;
-            let value = self.value_op(
-                Op::Load {
-                    field: depth + 1,
-                    region: MemoryRegion::Heap,
-                },
-                &[ancestors],
-                Type::Any,
-                None,
-            );
+            let value = self.load_fixed(ancestors, depth + 1);
             let matches = self.value_op(Op::EqBits, &[value, rtd], Type::Bool, None);
             let then = self.func.edge(hit, &[]);
             let otherwise = self.func.edge(miss, &[]);
@@ -392,15 +352,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let has_slot = self.value_op(Op::CmpI32(Cmp::Gt), &[len, zero], Type::Bool, None);
         self.branch_to(has_slot, check, miss);
         self.cur = check;
-        let first = self.value_op(
-            Op::Load {
-                field: 1,
-                region: MemoryRegion::Heap,
-            },
-            &[obj],
-            Type::Any,
-            None,
-        );
+        let first = self.load_fixed(obj, 1);
         let is_rtd = self.value_op(Op::TestClass(ClassRef::RTD), &[first], Type::Bool, None);
         self.branch_to(is_rtd, hit, miss);
         self.cur = hit;
@@ -421,15 +373,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let zero = self.const_i32(0);
         let has_slot = self.value_op(Op::CmpI32(Cmp::Gt), &[len, zero], Type::Bool, None);
         self.guard_true(has_slot, frame);
-        let first = self.value_op(
-            Op::Load {
-                field: 1,
-                region: MemoryRegion::Heap,
-            },
-            &[tuple],
-            Type::Any,
-            None,
-        );
+        let first = self.load_fixed(tuple, 1);
         let is_rtd = self.value_op(Op::TestClass(ClassRef::RTD), &[first], Type::Bool, None);
         self.guard_true(is_rtd, frame);
         first
@@ -456,15 +400,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let depth = match known_depth {
             Some(depth) => self.const_i32(depth as i32),
             None => {
-                let ancestry = self.value_op(
-                    Op::Load {
-                        field: 0,
-                        region: MemoryRegion::Heap,
-                    },
-                    &[parent],
-                    Type::Any,
-                    None,
-                );
+                let ancestry = self.load_fixed(parent, 0);
                 let len = self.value_op(Op::VectorLength, &[ancestry], Type::Int32, Some(frame));
                 let one = self.const_i32(1);
                 self.value_op(Op::SubI32, &[len, one], Type::Int32, None)
@@ -479,30 +415,14 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let is_rtd = self.value_op(Op::TestClass(ClassRef::RTD), &[rtd], Type::Bool, None);
         self.branch_to(is_rtd, ancestors, miss);
         self.cur = ancestors;
-        let ancestry = self.value_op(
-            Op::Load {
-                field: 0,
-                region: MemoryRegion::Heap,
-            },
-            &[rtd],
-            Type::Any,
-            None,
-        );
+        let ancestry = self.load_fixed(rtd, 0);
         let len = self.value_op(Op::VectorLength, &[ancestry], Type::Int32, Some(frame));
         let within = self.value_op(Op::CmpI32(Cmp::Gt), &[len, depth], Type::Bool, None);
         self.branch_to(within, in_range, miss);
         // `depth < len` here, so the indexed load is in bounds.
         self.cur = in_range;
         let slot = match known_depth {
-            Some(depth) => self.value_op(
-                Op::Load {
-                    field: depth + 1,
-                    region: MemoryRegion::Heap,
-                },
-                &[ancestry],
-                Type::Any,
-                None,
-            ),
+            Some(depth) => self.load_fixed(ancestry, depth + 1),
             None => self.value_op(Op::LoadElement, &[ancestry, depth], Type::Any, None),
         };
         let same = self.value_op(Op::EqBits, &[slot, parent], Type::Bool, None);
@@ -519,15 +439,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
 
     /// Deopts before the call unless `obj.data[0]` is exactly `rtd`.
     fn guard_rtd_exact(&mut self, obj: IrValue, rtd: IrValue, frame: FrameState) {
-        let actual = self.value_op(
-            Op::Load {
-                field: 1,
-                region: MemoryRegion::Heap,
-            },
-            &[obj],
-            Type::Any,
-            None,
-        );
+        let actual = self.load_fixed(obj, 1);
         let same = self.value_op(Op::EqBits, &[actual, rtd], Type::Bool, None);
         self.guard_true(same, frame);
     }
@@ -547,4 +459,30 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.terminate(Terminator::Deopt { frame });
         self.cur = cont;
     }
+}
+
+fn field_is_immutable(rtd: &Rtd<'_>, offset: i32) -> bool {
+    let mut own = 0u32;
+    let mut fields = rtd.fields;
+    while fields.is_pair() {
+        own += 1;
+        fields = fields.cdr();
+    }
+    let inherited = rtd.field_count.saturating_sub(own);
+
+    let Some(index) = u32::try_from(offset)
+        .ok()
+        .and_then(|offset| offset.checked_sub(1 + inherited))
+    else {
+        return false;
+    };
+    let mut fields = rtd.fields;
+    for _ in 0..index {
+        if !fields.is_pair() {
+            return false;
+        }
+        fields = fields.cdr();
+    }
+    // Each entry is `(mutable? . name)`.
+    fields.is_pair() && fields.car().is_pair() && fields.car().car() == SchemeValue::new(false)
 }

@@ -175,6 +175,10 @@ pub struct Func<'gc> {
     /// is still in the graph (`passes::osralias`). Passes never add to it; an
     /// instruction a pass copies is a new instruction and is not in it.
     pub osr_unaliased: HashSet<Inst>,
+    /// The builder's cold blocks: those that call an error or slow-path
+    /// procedure. Read by the inliner to size a callee by its hot path; not
+    /// kept up to date by the passes.
+    pub cold_blocks: HashSet<Block>,
     dom_cache: RefCell<Option<DomCache>>,
     dom_scratch: Cell<Vec<u32>>,
 }
@@ -306,6 +310,7 @@ impl<'gc> Func<'gc> {
             unrolled: HashSet::new(),
             spec_blocked: HashSet::new(),
             osr_unaliased: HashSet::new(),
+            cold_blocks: HashSet::new(),
             dom_cache: RefCell::new(None),
             dom_scratch: Cell::new(Vec::new()),
         }

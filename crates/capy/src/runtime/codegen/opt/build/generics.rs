@@ -236,7 +236,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
 
     /// The Scheme value of an operand that is a constant, if it is one.
     pub(super) fn constant_value(&self, value: IrValue) -> Option<SchemeValue<'gc>> {
-        let ValueDef::Inst(inst) = self.func.value_def(value) else {
+        let ValueDef::Inst(inst) = self.func.value_def(self.resolved(value)) else {
             return None;
         };
         match self.func.insts[inst].op {

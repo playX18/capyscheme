@@ -231,6 +231,12 @@ pub(super) fn for_each_block_use(func: &Func, block: Block, f: &mut dyn FnMut(Va
         for &(_, value) in &data.registers {
             f(value);
         }
+        // A virtual object's fields are read at a deopt like registers.
+        for object in &data.virtuals {
+            for &field in &object.fields {
+                f(field);
+            }
+        }
         if let Some(parent) = data.parent {
             frame(func, parent, f);
         }
@@ -288,7 +294,13 @@ pub(super) fn outside_uses_loop_values(func: &Func, lp: &Loop) -> bool {
 /// parent chain of an inlined body.
 pub(super) fn frame_uses(func: &Func, frame: FrameState, check: &dyn Fn(Value) -> bool) -> bool {
     let data = &func.frames[frame];
-    if check(data.closure) || data.registers.iter().any(|&(_, value)| check(value)) {
+    if check(data.closure)
+        || data.registers.iter().any(|&(_, value)| check(value))
+        || data
+            .virtuals
+            .iter()
+            .any(|object| object.fields.iter().any(|&field| check(field)))
+    {
         return true;
     }
     data.parent

@@ -10,6 +10,7 @@ pub mod liveness;
 mod object;
 pub mod profile;
 mod records;
+mod scheme_records;
 mod text;
 
 use crate::runtime::interp::profile::ValueShape;
@@ -599,6 +600,28 @@ struct Builder<'s, 'gc> {
     entry_closure: Option<Value>,
     /// `name at file:line:col` of this build's procedure, for log lines.
     label: &'s str,
+    /// The predecessors of each liveness block, for forwarding a join
+    /// parameter that every incoming edge passes the same value.
+    preds: Vec<Vec<usize>>,
+    /// The free variables of the one closure a callee build runs with, when
+    /// the call site's callee is that closure as a constant. A `free-ref`
+    /// through the entry closure is then the constant itself (see
+    /// [`Self::known_free_ref`]). Empty otherwise.
+    known_free: Vec<SchemeValue<'gc>>,
+    /// The frame to deopt with in place of a branch on each recorded
+    /// condition, or in place of an `eq?` compare: the state at the jump or
+    /// compare that computed it. Only conditions that may be part of an
+    /// inline record test are recorded (see `scheme_records.rs`).
+    cond_frames: HashMap<Value, FrameState>,
+    /// Blocks that call an error or slow-path procedure, or call something
+    /// whose single result is dead. Paths into them are cold.
+    cold_blocks: HashSet<Block>,
+    /// Loop header parameters and the value each always equals, when an OSR
+    /// entry keeps the parameter in the IR (see [`Self::resolved`]).
+    aliases: HashMap<Value, Value>,
+    /// The return point of a call to a procedure that never returns (see
+    /// [`Builder::note_cold_call`]), lowered next.
+    noreturn_at: Option<usize>,
 }
 
 /// The most extra arguments a scalar-mode variadic procedure takes by value.
@@ -932,6 +955,12 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             label,
             var_names: None,
             folded_from: HashMap::new(),
+            preds,
+            known_free: Vec::new(),
+            cond_frames: HashMap::new(),
+            cold_blocks: HashSet::new(),
+            aliases: HashMap::new(),
+            noreturn_at: None,
         })
     }
 
@@ -954,12 +983,123 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
             self.lower_block(block)?;
         }
+        self.speculate_records();
+        self.func.cold_blocks = std::mem::take(&mut self.cold_blocks);
         // A multi-entry block's entry already dispatches on the clause
         // selector; per-clause OSR is not implemented yet.
         if self.osr && !self.is_case {
             self.add_osr_entries()?;
         }
         Ok(self.func)
+    }
+
+    /// Reads a join parameter as the value every incoming edge passes it,
+    /// when all of them pass the same one. The parameter stays in the IR
+    /// (simplify removes it); the abstract state just names the incoming
+    /// value, so the lowering of the block sees a constant cell, a folded
+    /// descriptor or the one object the join merges as itself.
+    ///
+    /// A loop header's back edges are not built yet; a register no block of
+    /// the loop writes is passed unchanged by them, so it is forwarded too.
+    /// A register the loop writes keeps the parameter.
+    fn forward_join_params(&mut self, block: usize, ir: Block) {
+        let Some(regs) = self.param_regs[block].clone() else {
+            return;
+        };
+        if self.preds[block].len() < 2 {
+            return;
+        }
+        // A predecessor not lowered yet is a back edge. It passes what the
+        // loop leaves in the register, which is the value on entry when no
+        // block of the loop writes the register.
+        let loop_header = self.preds[block]
+            .iter()
+            .any(|&pred| self.out_states[pred].is_none());
+        // The natural loop: the header and every block that reaches a back
+        // edge without passing it.
+        let mut body: Vec<usize> = Vec::new();
+        if loop_header {
+            let mut seen = vec![false; self.live.blocks().len()];
+            seen[block] = true;
+            body.push(block);
+            let mut work: Vec<usize> = self.preds[block]
+                .iter()
+                .copied()
+                .filter(|&pred| self.out_states[pred].is_none())
+                .collect();
+            while let Some(at) = work.pop() {
+                if std::mem::replace(&mut seen[at], true) {
+                    continue;
+                }
+                body.push(at);
+                work.extend(self.preds[at].iter().copied());
+            }
+        }
+        let written_later = |this: &Self, reg: u32| {
+            body.iter()
+                .any(|&other| this.live.defs(other).contains(reg as usize))
+        };
+        let params = self.func.params(ir).to_vec();
+        let mut incoming: Vec<Option<Value>> = vec![None; params.len()];
+        let mut agree = vec![true; params.len()];
+        let mut edges = 0usize;
+        for data in self.func.blocks.values() {
+            let Some(term) = &data.term else {
+                continue;
+            };
+            for edge in term.edges() {
+                if edge.block != ir {
+                    continue;
+                }
+                edges += 1;
+                for (index, &arg) in self.func.edge_args(&edge).iter().enumerate() {
+                    if index >= params.len() {
+                        break;
+                    }
+                    match incoming[index] {
+                        None => incoming[index] = Some(arg),
+                        Some(seen) if seen == arg => {}
+                        Some(_) => agree[index] = false,
+                    }
+                }
+            }
+        }
+        if edges < if loop_header { 1 } else { 2 } {
+            return;
+        }
+        for (index, &reg) in regs.iter().enumerate() {
+            if loop_header && ((reg as usize) >= self.live.frame_size() || written_later(self, reg))
+            {
+                continue;
+            }
+            let Some(value) = incoming[index].filter(|_| agree[index]) else {
+                continue;
+            };
+            if value == params[index] {
+                continue;
+            }
+            // An OSR entry enters a loop header with the frame's registers,
+            // where the forward value is not defined, so the loop keeps the
+            // parameter and only the builder's analyses look through it.
+            if loop_header && self.osr && !self.is_case {
+                self.aliases.insert(params[index], value);
+            } else if let Some(slot) = self.state.get_mut(reg as usize) {
+                *slot = Some(value);
+            }
+        }
+    }
+
+    /// `value`, or the value a loop header parameter always equals (see
+    /// [`Self::forward_join_params`]). Only for analysis: the IR must keep
+    /// using `value` itself.
+    fn resolved(&self, mut value: Value) -> Value {
+        for _ in 0..8 {
+            match self.aliases.get(&value) {
+                Some(&next) => value = next,
+                None => break,
+            }
+        }
+        value
     }
 
     /// Whether liveness block `block` starts with a loop hint.
@@ -1107,7 +1247,11 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
         };
         let start = self.live.blocks()[block].start;
-        if block == 0 || self.case_ranges.iter().any(|(s, _, _)| *s == start) {
+        let entry_like = block == 0 || self.case_ranges.iter().any(|(s, _, _)| *s == start);
+        if !entry_like {
+            self.forward_join_params(block, ir);
+        }
+        if entry_like {
             // The closure every entry of this unit runs with (register 1).
             // Only a `load.free` through this value can fold a global.
             self.entry_closure = self.state.get(1).copied().flatten();
@@ -1155,6 +1299,25 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     /// after a Scheme call, a loop-hint yield, a `variable-set!` or a write
     /// to a dependency (see [`Self::may_fire_watchpoint`]).
     fn lower(&mut self, ins: &Instruction, pc: usize, len: usize) -> Result<Flow, String> {
+        let flow = self.lower_inner(ins, pc, len)?;
+        if flow == Flow::Next
+            && matches!(ins, Instruction::OpReturnPoint(_))
+            && self.noreturn_at == Some(pc)
+            && pc + len < self.code.len()
+        {
+            self.noreturn_at = None;
+            // The callee raises and never returns here. Should it return,
+            // baseline continues: the path ends in a deopt, so the code
+            // after it is reached only from the paths that skip the call.
+            let frame = self.frame(pc + len, pc + len)?;
+            self.terminate(Terminator::Deopt { frame });
+            self.cur = self.func.new_block();
+            self.func.set_terminator(self.cur, Terminator::Unreachable);
+        }
+        Ok(flow)
+    }
+
+    fn lower_inner(&mut self, ins: &Instruction, pc: usize, len: usize) -> Result<Flow, String> {
         let flow = self.lower_one(ins, pc, len)?;
         let owed = std::mem::replace(&mut self.check_owed, Fire::No);
         if flow == Flow::Next && self.rest_list.is_some() {
@@ -1420,6 +1583,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
             Instruction::OpFreeRef(op) => {
                 let closure = self.reg(1)?;
+                if let Some(value) = self.known_free_ref(closure, op.index.0) {
+                    self.set(op.dst.0, value)?;
+                    return Ok(Flow::Next);
+                }
                 let value = self.value_op(
                     Op::LoadFree { index: op.index.0 },
                     &[closure],
@@ -1431,6 +1598,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
             Instruction::OpClosureRef(op) => {
                 let closure = self.reg(op.closure.0)?;
+                if let Some(value) = self.known_free_ref(closure, op.index.0) {
+                    self.set(op.dst.0, value)?;
+                    return Ok(Flow::Next);
+                }
                 let value = self.value_op(
                     Op::LoadFree { index: op.index.0 },
                     &[closure],
@@ -1593,6 +1764,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             Instruction::OpEq(op) => {
                 let (lhs, rhs) = (self.reg(op.lhs.0)?, self.reg(op.rhs.0)?);
                 let flag = self.value_op(Op::EqBits, &[lhs, rhs], Type::Bool, None);
+                self.note_record_cond(flag, pc)?;
                 let value = self.bool_value(flag);
                 self.set(op.dst.0, value)?;
                 Ok(Flow::Next)
@@ -2370,6 +2542,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         if self.param_regs[point_block].is_some() {
             return Err(self.unsupported(ins, "return point has several predecessors"));
         }
+        self.note_cold_call(pc, callee_reg);
 
         if !self_call && !self.apply_opaque() {
             // Record accessors, mutators and predicates are native closures
@@ -2524,6 +2697,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         argc: u32,
         self_call: bool,
     ) -> Result<Flow, String> {
+        self.note_cold_call(pc, callee_reg);
         let next = pc + len;
         let mv_pc = next + forward_len;
         // The return's values went through this entry too often: the call
@@ -3270,6 +3444,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
             (P::IsEq, &[x, y]) => {
                 let test = self.value_op(Op::EqBits, &[x, y], Type::Bool, None);
+                self.note_record_cond_at(test, frame);
                 flag(self, test)
             }
             (P::Not, &[x]) => {
@@ -3954,6 +4129,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         } else {
             (fallthrough, target)
         };
+        self.note_record_cond(cond, pc)?;
         let then = self.edge_to(then_pc)?;
         let otherwise = self.edge_to(otherwise_pc)?;
         self.terminate(Terminator::Branch {
@@ -4023,13 +4199,47 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             .unwrap_or_else(|| format!("{variable}"))
     }
 
+    /// Free variable `index` of `closure` as a constant, when `closure` is
+    /// the entry closure of a callee build whose call site passes one known
+    /// closure (see [`Builder::known_free`]). A closure's free variables are
+    /// written only while it is being built, so the one a global holds keeps
+    /// them.
+    fn known_free_ref(&mut self, closure: Value, index: u32) -> Option<Value> {
+        if self.known_free.is_empty() || Some(closure) != self.entry_closure {
+            return None;
+        }
+        let value = *self.known_free.get(index as usize)?;
+        Some(self.value_const(value))
+    }
+
+    /// The variable cell `var` is as a constant: a pool constant of the root,
+    /// or a table constant (a known closure's free variable).
+    fn variable_constant(&self, var: Value) -> Option<SchemeValue<'gc>> {
+        let var = self.resolved(var);
+        if let Some(value) = self.pool_constant(var) {
+            return Some(value);
+        }
+        let ValueDef::Inst(inst) = self.func.value_def(var) else {
+            return None;
+        };
+        match self.func.insts[inst].op {
+            Op::Const(Constant::Table(slot)) => self
+                .func
+                .heap_constants
+                .get(slot as usize - 1)
+                .copied()
+                .filter(|value| value.is::<crate::runtime::variable::Variable>()),
+            _ => None,
+        }
+    }
+
     /// The constant that reading the variable `var` yields, when `var` is a
     /// bound variable constant.
     fn fold_variable(&mut self, var: Value) -> Option<Value> {
         if !self.fold {
             return None;
         }
-        let variable = self.pool_constant(var)?;
+        let variable = self.variable_constant(var)?;
         let current = self.foldable_value(variable)?;
         self.folded_value(variable, current)
     }
@@ -4115,7 +4325,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             return Ok(None);
         }
         // The cell must come from a `load.free` through the entry closure.
-        let ValueDef::Inst(inst) = self.func.value_def(var) else {
+        let ValueDef::Inst(inst) = self.func.value_def(self.resolved(var)) else {
             return Ok(None);
         };
         let (index, closure) = match self.func.insts[inst].op {
@@ -4134,6 +4344,26 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let Some(current) = self.foldable_value(cell) else {
             return Ok(None);
         };
+        // A record type descriptor is an identity the inline record tests
+        // compare with, and a procedure is one the inliner can take the free
+        // variables of; both help only as plain constants. Another closure
+        // of this code reading another cell is rare (a second instance of
+        // the library), so the cell check deopts instead of joining with a
+        // load. A pc where that deopt fired too often keeps the join below.
+        let identity = current.is::<crate::runtime::record::Rtd>()
+            || current.is::<crate::runtime::objectmodel::Closure>();
+        if identity && !(self.blocked)(pc) {
+            let frame = self.frame(pc, pc)?;
+            let expected = self.bits(cell.bits());
+            let same = self.value_op(Op::EqBits, &[var, expected], Type::Bool, None);
+            self.guard_true(same, frame);
+            if let Some(value) = self.folded_value(cell, current) {
+                return Ok(Some(value));
+            }
+            let cell_value = self.check_class(var, ClassRef::VARIABLE, frame);
+            let loaded = self.value_op(Op::LoadCell, &[cell_value], Type::Any, None);
+            return Ok(Some(loaded));
+        }
         // Guard the cell identity. A mismatch is not a deopt: another
         // closure of this code (a second library instance, say) reads its
         // own cell, so the fallback path loads it, exactly as the
