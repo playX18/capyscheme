@@ -13,11 +13,16 @@
 //! numbered too: lowering rebuilds each one in the block that uses it, so
 //! sharing one does not lengthen a live range.
 //!
+//! Constant operands are compared by their constant, not by the instruction
+//! that made them, so `eq.bits x rtd` matches another `eq.bits x rtd` whose
+//! `rtd` is a second copy of the same table constant.
+//!
 //! ## Known branches
 //!
 //! A block whose only incoming edge is an arm of a branch
 //! knows the branch condition. A branch on the same condition in a block
-//! that block dominates takes the known arm.
+//! that block dominates takes the known arm. A `check.class` that passed
+//! decides a later `test.class` of the same object and class the same way.
 //!
 //! ## Loads
 //!
@@ -38,8 +43,9 @@ use std::collections::{HashMap, HashSet};
 use cranelift_entity::SecondaryMap;
 
 use super::{PassOutcome, Subst, is_load, replace_uses, writes_existing};
-use crate::runtime::codegen::opt::ir::func::{Block, Func, Value};
+use crate::runtime::codegen::opt::ir::func::{Block, Func, Value, ValueDef};
 use crate::runtime::codegen::opt::ir::inst::{Constant, Inst, MemoryRanges, Op, Repr, Terminator};
+use crate::runtime::codegen::opt::ir::types::{ClassRef, Type};
 
 /// A pure operation and its operands, after replacements.
 type PureKey = (Op, Vec<Value>);
@@ -189,9 +195,37 @@ fn fold_known_branches(func: &mut Func) -> bool {
     let mut rewrites: Vec<(Block, Terminator)> = Vec::new();
     let mut stack = vec![Visit::Enter(func.entry)];
     let mut pushed: SecondaryMap<Block, Option<Value>> = SecondaryMap::new();
+    // The (class, object) pairs a dominating `check.class` proved, with the
+    // log that takes them back when the walk leaves a block.
+    let same = Subst::default();
+    let mut checked: HashSet<(ClassRef, Value)> = HashSet::new();
+    let mut checked_log: Vec<(ClassRef, Value)> = Vec::new();
+    let mut checked_marks: SecondaryMap<Block, usize> = SecondaryMap::new();
+    // Whether `cond` is a class test that a dominating check decided.
+    let proven = |checked: &HashSet<(ClassRef, Value)>, cond: Value| -> bool {
+        let ValueDef::Inst(def) = func.value_def(cond) else {
+            return false;
+        };
+        let class = match func.insts[def].op {
+            Op::TestClass(class) => class,
+            Op::TestPair => ClassRef::PAIR,
+            _ => return false,
+        };
+        checked.contains(&(class, checked_object(func, &same, func.args(def)[0])))
+    };
     while let Some(visit) = stack.pop() {
         match visit {
             Visit::Enter(block) => {
+                checked_marks[block] = checked_log.len();
+                // The branch runs after every check of its block.
+                for &inst in &func.blocks[block].insts {
+                    if let Op::CheckClass(class) = func.insts[inst].op {
+                        let fact = (class, checked_object(func, &same, func.args(inst)[0]));
+                        if checked.insert(fact) {
+                            checked_log.push(fact);
+                        }
+                    }
+                }
                 if let Some((cond, value)) = learned(func, block) {
                     // A dominator's fact wins. A contradicting edge comes from an arm that is
                     // already decided the other way, so this block is dead. Overwriting would
@@ -206,7 +240,10 @@ fn fold_known_branches(func: &mut Func) -> bool {
                     then,
                     otherwise,
                 }) = &func.blocks[block].term
-                    && let Some(&taken) = known.get(cond)
+                    && let Some(taken) = known
+                        .get(cond)
+                        .copied()
+                        .or_else(|| proven(&checked, *cond).then_some(true))
                 {
                     let edge = if taken { *then } else { *otherwise };
                     rewrites.push((block, Terminator::Jump(edge)));
@@ -220,6 +257,9 @@ fn fold_known_branches(func: &mut Func) -> bool {
                 if let Some(cond) = pushed[block].take() {
                     known.remove(&cond);
                 }
+                for fact in checked_log.drain(checked_marks[block]..) {
+                    checked.remove(&fact);
+                }
             }
         }
     }
@@ -230,9 +270,52 @@ fn fold_known_branches(func: &mut Func) -> bool {
     any
 }
 
-/// Dominator-scoped numbering of [`numbered`] instructions.
+/// The object `value` names, looking through the checks that return their
+/// operand.
+fn checked_object(func: &Func, subst: &Subst, value: Value) -> Value {
+    let mut value = subst.resolve(value);
+    while let ValueDef::Inst(def) = func.value_def(value) {
+        match func.insts[def].op {
+            Op::CheckClass(_) | Op::CheckCode(_) => value = subst.resolve(func.args(def)[0]),
+            _ => break,
+        }
+    }
+    value
+}
+
+/// What `inst` may write in an existing object. A store into an object that
+/// cannot be a tuple writes no fixed word.
+pub(super) fn existing_writes(func: &Func, inst: Inst) -> MemoryRanges {
+    let op = func.insts[inst].op;
+    let writes = writes_existing(op);
+    if !writes.overlaps(MemoryRanges::FIXED) {
+        return writes;
+    }
+    let object = func
+        .args(inst)
+        .first()
+        .map_or(Type::Any, |&v| func.value_type(v));
+    if op.store_writes_fixed(object) {
+        writes
+    } else {
+        writes.without(MemoryRanges::FIXED)
+    }
+}
+
+/// Whether some instruction of `func` may write a fixed word.
+fn writes_fixed_words(func: &Func) -> bool {
+    func.blocks.iter().any(|(_, data)| {
+        data.insts
+            .iter()
+            .any(|&inst| existing_writes(func, inst).overlaps(MemoryRanges::FIXED))
+    })
+}
+
+/// Dominator-scoped numbering of [`numbered`] instructions, and of fixed loads
+/// when nothing in `func` writes a fixed word.
 fn number_pure(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> usize {
     let dom = func.dom_tree();
+    let fixed = !writes_fixed_words(func);
     let mut children: SecondaryMap<Block, Vec<Block>> = SecondaryMap::new();
     for &block in dom.rpo() {
         if let Some(parent) = dom.idom(block) {
@@ -242,6 +325,9 @@ fn number_pure(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> usiz
 
     let mut avail: HashMap<PureKey, Value> = HashMap::new();
     let mut added: SecondaryMap<Block, Vec<PureKey>> = SecondaryMap::new();
+    // The first value seen for each constant. It only names the constant in
+    // keys, so it need not dominate the instructions that use it.
+    let mut constants: HashMap<Constant, Value> = HashMap::new();
     let mut work = 0;
     let mut stack = vec![Visit::Enter(func.entry)];
     while let Some(visit) = stack.pop() {
@@ -250,11 +336,30 @@ fn number_pure(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> usiz
                 for &inst in &func.blocks[block].insts {
                     work += 1;
                     let data = &func.insts[inst];
-                    let (Some(result), true) = (data.result, numbered(data.op)) else {
+                    let fixed_load = fixed && data.op.is_fixed_load();
+                    let (Some(result), true) = (data.result, numbered(data.op) || fixed_load)
+                    else {
                         continue;
                     };
-                    let args: Vec<Value> =
-                        func.args(inst).iter().map(|&v| subst.resolve(v)).collect();
+                    let args: Vec<Value> = if fixed_load {
+                        vec![checked_object(func, subst, func.args(inst)[0])]
+                    } else {
+                        func.args(inst)
+                            .iter()
+                            .map(|&v| {
+                                let v = subst.resolve(v);
+                                match func.value_def(v) {
+                                    ValueDef::Inst(def) => match func.insts[def].op {
+                                        Op::Const(constant) => {
+                                            *constants.entry(constant).or_insert(v)
+                                        }
+                                        _ => v,
+                                    },
+                                    ValueDef::Param { .. } => v,
+                                }
+                            })
+                            .collect()
+                    };
                     let key = (data.op, args);
                     match avail.get(&key) {
                         Some(&prev) => {
@@ -279,7 +384,8 @@ fn number_pure(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> usiz
             }
         }
     }
-    work + func.blocks.len()
+    // The scan for fixed stores visits every instruction once more.
+    work + func.blocks.len() + func.insts.len()
 }
 
 /// A change to the load table, undone when its block is left.
@@ -329,6 +435,9 @@ fn number_loads(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> usi
                 marks[block] = undo.len();
                 for &inst in &func.blocks[block].insts {
                     work += 1;
+                    if dead.contains(&inst) {
+                        continue;
+                    }
                     let data = &func.insts[inst];
                     let op = data.op;
                     if is_load(op) {
@@ -350,7 +459,7 @@ fn number_loads(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> usi
                     }
                     // Allocations write only fresh objects, so they do not
                     // invalidate loads of objects that already exist.
-                    let writes = writes_existing(op);
+                    let writes = existing_writes(func, inst);
                     if writes.is_empty() {
                         continue;
                     }

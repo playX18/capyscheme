@@ -7,7 +7,7 @@ use crate::runtime::prims::def::Primitive;
 
 use super::frame_state::FrameState;
 use super::func::{Block, Value};
-use super::types::{ClassRef, CodeRef};
+use super::types::{ClassRef, CodeRef, Type};
 
 /// An instruction.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -332,6 +332,7 @@ pub enum MemoryRegion {
     Continuations = 3,
     Runtime = 4,
     Unknown = 5,
+    Fixed = 6,
 }
 
 /// The operation an instruction performs, without its operands.
@@ -948,6 +949,30 @@ impl Op {
         )
     }
 
+    /// Whether the instruction is a load of a [`MemoryRegion::Fixed`] word.
+    pub fn is_fixed_load(self) -> bool {
+        matches!(
+            self,
+            Op::Load {
+                region: MemoryRegion::Fixed,
+                ..
+            }
+        )
+    }
+
+    /// Whether a store whose object has type `object` may write a
+    /// [`MemoryRegion::Fixed`] word.
+    pub fn store_writes_fixed(self, object: Type) -> bool {
+        if !self.effects().writes.overlaps(MemoryRanges::FIXED) {
+            return false;
+        }
+        match (self, object) {
+            (Op::StoreElement, Type::Vector) => false,
+            (Op::StoreElement, Type::Heap(class)) => class == ClassRef::TUPLE,
+            _ => true,
+        }
+    }
+
     pub fn effects(self) -> Effects {
         // A failed check deopts, so it is observable and cannot be dropped.
         let guard = Effects::pure().checked();
@@ -1065,7 +1090,11 @@ impl Op {
                 Effects::read(MemoryRegion::Heap, SemanticEffects::NONE).checked()
             }
             Op::LoadElement => Effects::read(MemoryRegion::Heap, SemanticEffects::VECTOR),
-            Op::StoreElement => Effects::write(MemoryRegion::Heap, SemanticEffects::VECTOR),
+            Op::StoreElement => {
+                let mut effects = Effects::write(MemoryRegion::Heap, SemanticEffects::VECTOR);
+                effects.writes = effects.writes.union(MemoryRanges::FIXED);
+                effects
+            }
             // Bytevector storage is separate from every other effect kind, so
             // these load and store no aliasing semantic state.
             Op::LoadBytevectorU8 | Op::LoadBytevector(_) | Op::LoadBytevectorFloat { .. } => {
@@ -1079,6 +1108,16 @@ impl Op {
             Op::CheckNotInvalid => {
                 Effects::read(MemoryRegion::Runtime, SemanticEffects::NONE).checked()
             }
+            // A fixed word reads the same on every execution, so the load
+            // does not depend on mutable state. It is still control
+            // dependent: its object must be the right kind.
+            Op::Load {
+                region: MemoryRegion::Fixed,
+                ..
+            } => Effects {
+                flags: EffectFlags::CONTROL_DEPENDENT,
+                ..Effects::read(MemoryRegion::Fixed, SemanticEffects::NONE)
+            },
             Op::Load { region, .. } => Effects::read(region, SemanticEffects::NONE),
             Op::Store { region, .. } => Effects::write(region, SemanticEffects::NONE),
             Op::LoadFree { .. } => Effects::read(MemoryRegion::Heap, SemanticEffects::NONE),
@@ -1308,7 +1347,11 @@ pub struct MemoryRanges(u16);
 
 impl MemoryRanges {
     pub const NONE: Self = Self(0);
+    /// Every region an arbitrary call may write. [`MemoryRegion::Fixed`] is
+    /// not in it.
     pub const TOP: Self = Self((1 << (MemoryRegion::Unknown as u8 + 1)) - 1);
+    /// The words of [`MemoryRegion::Fixed`].
+    pub const FIXED: Self = Self::region(MemoryRegion::Fixed);
 
     pub const fn region(region: MemoryRegion) -> Self {
         Self(1 << region as u8)
