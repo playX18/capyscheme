@@ -56,6 +56,65 @@
     (record-type-rtd <variable-transformer>)
     '0))
 
+(define <auxiliary-transformer>
+  (let ((rtd (make-record-type-descriptor
+               '<auxiliary-transformer>
+               '#f
+               '#f
+               '#f
+               '#f
+               '#((immutable name)))))
+    (let ((rcd (make-record-constructor-descriptor rtd '#f '#f)))
+      (make-record-type
+        '<auxiliary-transformer>
+        rtd
+        rcd))))
+
+(define make-auxiliary-transformer
+  (record-constructor
+    (record-type-rcd <auxiliary-transformer>)))
+
+(define auxiliary-transformer?
+  (record-predicate
+    (record-type-rtd <auxiliary-transformer>)))
+
+(define auxiliary-transformer-name
+  (record-accessor
+    (record-type-rtd <auxiliary-transformer>)
+    '0))
+
+(define auxiliary-labels (make-core-hash-eq))
+
+(define note-auxiliary-label!
+  (lambda (label transformer)
+    (cond ((auxiliary-transformer? transformer)
+           (core-hash-put!
+             auxiliary-labels
+             label
+             (auxiliary-transformer-name transformer)))
+          (#f #f))))
+
+(define srfi-206-all-key '(srfi 206 all))
+
+(define srfi-206-all-variables
+  (make-core-hash-eq))
+
+(define srfi-206-all-variable
+  (lambda (sym)
+    (let ((tmp (core-hash-ref srfi-206-all-variables sym)))
+      (or tmp
+          (let ((var (make-variable
+                       (make-syntax-transformer
+                         sym
+                         'syntax-parameter
+                         (cons (make-auxiliary-transformer sym) '#f)))))
+            (begin
+              (core-hash-put! srfi-206-all-variables sym var)
+              var))))))
+
+(define predefined-auxiliary-names
+  '(else => unquote unquote-splicing _ ...))
+
 (define syntax-error '#f)
 
 (define call-with-include-port
@@ -1903,6 +1962,30 @@
      (with-transformer-environment
        (lambda (k)
          ((fluid-ref transformer-environment) k)))
+     (global-auxiliary-name
+       (lambda (var)
+         (if var
+             (if (variable-bound? var)
+                 (let ((v (variable-ref var)))
+                   (if (macro? v)
+                       (let ((b (macro-binding v)))
+                         (if (if (pair? b)
+                                 (auxiliary-transformer? (car b))
+                                 '#f)
+                             (auxiliary-transformer-name (car b))
+                             (let ((capy (resolve-env '(capy) '#t '#t)))
+                               (letrec ((lp (lambda (names)
+                                              (cond ((null? names) '#f)
+                                                    ((eq? var
+                                                          (env-variable
+                                                            capy
+                                                            (car names)))
+                                                     (car names))
+                                                    (else (lp (cdr names)))))))
+                                 (lp predefined-auxiliary-names)))))
+                       '#f))
+                 '#f)
+             '#f)))
      (free-id=?
        (lambda (i j)
          (let ((mi (if (syntax? i) (syntax-module i) '#f)))
@@ -1916,18 +1999,43 @@
                           (if mod
                               (resolve-env (cdr mod) '#t '#t)
                               (expansion-env))
-                          (id-sym-name id)))))
+                          (id-sym-name id))))
+                    (auxiliary-name
+                      (lambda (id n mod)
+                        (if (symbol? n)
+                            (global-auxiliary-name
+                              (id-module-binding id mod))
+                            (core-hash-ref auxiliary-labels n)))))
                    (cond ((syntax? ni) (free-id=? ni j))
                          ((syntax? nj) (free-id=? i nj))
-                         ((symbol? ni)
-                          (if (eq? nj (id-sym-name j))
-                              (let ((bi (id-module-binding i mi))
-                                    (bj (id-module-binding j mj)))
-                                (if (eq? bi bj)
-                                    (let ((tmp bi)) (or tmp (eq? ni nj)))
-                                    '#f))
-                              '#f))
-                         (else (equal? ni nj))))))))))
+                         (else
+                          (let ((ai (auxiliary-name i ni mi))
+                                (aj (auxiliary-name j nj mj)))
+                            (cond ((let ((tmp ai)) (or tmp aj))
+                                   (if ai (if aj (eq? ai aj) '#f) '#f))
+                                  ((symbol? ni)
+                                   (if (eq? nj (id-sym-name j))
+                                       (let ((bi (id-module-binding i mi))
+                                             (bj (id-module-binding j mj)))
+                                         (if (eq? bi bj)
+                                             (let ((tmp bi))
+                                               (or tmp (eq? ni nj)))
+                                             '#f))
+                                       '#f))
+                                  (else (equal? ni nj)))))))))))))
+     (identifier-auxiliary-name
+       (lambda (id)
+         (let ((mod (if (syntax? id) (syntax-module id) '#f)))
+           (let ((n (id-var-name id empty-wrap mod)))
+             (cond ((syntax? n) (identifier-auxiliary-name n))
+                   ((symbol? n)
+                    (global-auxiliary-name
+                      (env-variable
+                        (if mod
+                            (resolve-env (cdr mod) '#t '#t)
+                            (expansion-env))
+                        (id-sym-name id))))
+                   (else (core-hash-ref auxiliary-labels n)))))))
      (bound-id=?
        (lambda (i j)
          (if (if (syntax? i) (syntax? j) '#f)
@@ -2376,35 +2484,49 @@
                                                         (lambda (id)
                                                           (let ((sym (syntax->datum
                                                                        id)))
-                                                            (let ((var (env-variable
-                                                                         mod
-                                                                         sym)))
-                                                              (if var
-                                                                  (begin
-                                                                    (env-add!
-                                                                      iface
+                                                            (let ((all? (if (not (env-variable
+                                                                                   mod
+                                                                                   sym))
+                                                                            (equal?
+                                                                              (env-key
+                                                                                mod)
+                                                                              srfi-206-all-key)
+                                                                            '#f)))
+                                                              (let ((var (if all?
+                                                                             (srfi-206-all-variable
+                                                                               sym)
+                                                                             (env-variable
+                                                                               mod
+                                                                               sym))))
+                                                                (if var
+                                                                    (begin
+                                                                      (env-add!
+                                                                        iface
+                                                                        sym
+                                                                        var
+                                                                        (if all?
+                                                                            (cons srfi-206-all-key
+                                                                                  sym)
+                                                                            (env-origin
+                                                                              mod
+                                                                              sym)))
+                                                                      (cond ((core-hash-ref
+                                                                               (env-replacements
+                                                                                 mod)
+                                                                               sym)
+                                                                             (core-hash-put!
+                                                                               (env-replacements
+                                                                                 iface)
+                                                                               sym
+                                                                               '#t))
+                                                                            (#f
+                                                                             #f)))
+                                                                    (no-binding-problem!
+                                                                      'import
+                                                                      '#f
+                                                                      mod
                                                                       sym
-                                                                      var
-                                                                      (env-origin
-                                                                        mod
-                                                                        sym))
-                                                                    (cond ((core-hash-ref
-                                                                             (env-replacements
-                                                                               mod)
-                                                                             sym)
-                                                                           (core-hash-put!
-                                                                             (env-replacements
-                                                                               iface)
-                                                                             sym
-                                                                             '#t))
-                                                                          (#f
-                                                                           #f)))
-                                                                  (no-binding-problem!
-                                                                    'import
-                                                                    '#f
-                                                                    mod
-                                                                    sym
-                                                                    id)))))
+                                                                      id))))))
                                                         (syntax->list*
                                                           identifier))
                                                       iface)))))
@@ -5006,21 +5128,29 @@
                                      (let ((p.1 (property-assoc
                                                   key-label
                                                   (label/pl->pl id-label/pl))))
-                                       (if p.1
-                                           (cdr p.1)
-                                           (let ((id-label
-                                                   (label/pl->label
-                                                     id-label/pl)))
-                                             (if (if (global-property-visible-label?
-                                                       id-label)
-                                                     (global-property-visible-label?
-                                                       key-label)
-                                                     '#f)
-                                                 (lookup-top-level-property
-                                                   id
-                                                   key-id
-                                                   mod)
-                                                 '#f)))))))))))
+                                       (let ((value (if p.1
+                                                        (cdr p.1)
+                                                        (let ((id-label
+                                                                (label/pl->label
+                                                                  id-label/pl)))
+                                                          (if (if (global-property-visible-label?
+                                                                    id-label)
+                                                                  (global-property-visible-label?
+                                                                    key-label)
+                                                                  '#f)
+                                                              (lookup-top-level-property
+                                                                id
+                                                                key-id
+                                                                mod)
+                                                              '#f)))))
+                                         (let ((tmp value))
+                                           (or tmp
+                                               (if (eq? (identifier-auxiliary-name
+                                                          key-id)
+                                                        'auxiliary-syntax-name)
+                                                   (identifier-auxiliary-name
+                                                     id)
+                                                   '#f))))))))))))
                         (else
                          (psyntax-violation
                            'macro-api/property-lookup
@@ -5054,6 +5184,12 @@
                         (apply-transformer
                           (variable-transformer-procedure transformer)
                           (source-wrap e (anti-mark w) s mod)))
+                       ((auxiliary-transformer? transformer)
+                        (psyntax-violation
+                          'syntax/auxiliary-syntax
+                          (auxiliary-transformer-name transformer)
+                          '"invalid use of auxiliary syntax"
+                          (source-wrap e w s mod)))
                        (else
                         (psyntax-violation
                           'macro/invalid-transformer
@@ -5087,7 +5223,10 @@
                 (let ((p (local-eval expanded mod)))
                   (begin
                     (cond ((not (let ((tmp (procedure? p)))
-                                  (or tmp (variable-transformer? p))))
+                                  (or tmp
+                                      (let ((tmp.1 (variable-transformer? p)))
+                                        (or tmp.1
+                                            (auxiliary-transformer? p))))))
                            (psyntax-violation
                              'macro/nonprocedure-transformer
                              '#f
@@ -6139,34 +6278,40 @@
                                                                   mod.1))
                                                         (label (gen-label))
                                                         (trans-r
-                                                          (macros-only-env
-                                                            er)))
+                                                          (macros-only-env er))
+                                                        (transformer
+                                                          (eval-local-transformer/expand
+                                                            e.1
+                                                            trans-r
+                                                            w.2
+                                                            mod.1)))
                                                        (begin
-                                                         (extend-ribcage!
-                                                           ribcage
-                                                           id
-                                                           label)
+                                                         (note-auxiliary-label!
+                                                           label
+                                                           transformer)
                                                          (begin
-                                                           (set-cdr!
-                                                             r.1
-                                                             (extend-env
-                                                               (list label)
-                                                               (list (cons 'macro
-                                                                           (cons (eval-local-transformer/expand
-                                                                                   e.1
-                                                                                   trans-r
-                                                                                   w.2
-                                                                                   mod.1)
-                                                                                 id)))
-                                                               (cdr r.1)))
-                                                           (parse body.2
-                                                                  (cons id ids)
-                                                                  labels
-                                                                  var-ids
-                                                                  vars
-                                                                  vals
-                                                                  bindings
-                                                                  '#f)))))
+                                                           (extend-ribcage!
+                                                             ribcage
+                                                             id
+                                                             label)
+                                                           (begin
+                                                             (set-cdr!
+                                                               r.1
+                                                               (extend-env
+                                                                 (list label)
+                                                                 (list (cons 'macro
+                                                                             (cons transformer
+                                                                                   id)))
+                                                                 (cdr r.1)))
+                                                             (parse body.2
+                                                                    (cons id
+                                                                          ids)
+                                                                    labels
+                                                                    var-ids
+                                                                    vars
+                                                                    vals
+                                                                    bindings
+                                                                    '#f))))))
                                                     ((eq? type
                                                           'define-syntax-parameter-form)
                                                      (letrec*
@@ -6175,33 +6320,40 @@
                                                                   mod.1))
                                                         (label (gen-label))
                                                         (trans-r
-                                                          (macros-only-env
-                                                            er)))
+                                                          (macros-only-env er))
+                                                        (transformer
+                                                          (eval-local-transformer/expand
+                                                            e.1
+                                                            trans-r
+                                                            w.2
+                                                            mod.1)))
                                                        (begin
-                                                         (extend-ribcage!
-                                                           ribcage
-                                                           id
-                                                           label)
+                                                         (note-auxiliary-label!
+                                                           label
+                                                           transformer)
                                                          (begin
-                                                           (set-cdr!
-                                                             r.1
-                                                             (extend-env
-                                                               (list label)
-                                                               (list (cons 'syntax-parameter
-                                                                           (eval-local-transformer/expand
-                                                                             e.1
-                                                                             trans-r
-                                                                             w.2
-                                                                             mod.1)))
-                                                               (cdr r.1)))
-                                                           (parse body.2
-                                                                  (cons id ids)
-                                                                  labels
-                                                                  var-ids
-                                                                  vars
-                                                                  vals
-                                                                  bindings
-                                                                  '#f)))))
+                                                           (extend-ribcage!
+                                                             ribcage
+                                                             id
+                                                             label)
+                                                           (begin
+                                                             (set-cdr!
+                                                               r.1
+                                                               (extend-env
+                                                                 (list label)
+                                                                 (list (cons 'syntax-parameter
+                                                                             (cons transformer
+                                                                                   id)))
+                                                                 (cdr r.1)))
+                                                             (parse body.2
+                                                                    (cons id
+                                                                          ids)
+                                                                    labels
+                                                                    var-ids
+                                                                    vars
+                                                                    vals
+                                                                    bindings
+                                                                    '#f))))))
                                                     ((eq? type
                                                           'define-property-form)
                                                      (call-with-values

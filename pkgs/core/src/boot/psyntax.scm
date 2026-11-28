@@ -97,6 +97,41 @@
 (define variable-transformer? (record-predicate (record-type-rtd <variable-transformer>)))
 (define variable-transformer-procedure (record-accessor (record-type-rtd <variable-transformer>) 0))
 
+;; SRFI 206: the transformer of an auxiliary syntax keyword. It carries the symbol that names the
+;; keyword, and any use of it as an expression is a syntax error. `free-id=?` compares two
+;; auxiliary keywords by that name, whatever library they are bound in.
+(define <auxiliary-transformer>
+  (let* ((rtd (make-record-type-descriptor '<auxiliary-transformer> #f #f #f #f '#((immutable name))))
+         (rcd (make-record-constructor-descriptor rtd #f #f)))
+    (make-record-type '<auxiliary-transformer> rtd rcd)))
+
+(define make-auxiliary-transformer (record-constructor (record-type-rcd <auxiliary-transformer>)))
+(define auxiliary-transformer? (record-predicate (record-type-rtd <auxiliary-transformer>)))
+(define auxiliary-transformer-name (record-accessor (record-type-rtd <auxiliary-transformer>) 0))
+
+;; The labels of local auxiliary syntax keywords, mapped to their names. A label is a unique
+;; vector, so a keyword is told apart by its label after the environment is gone.
+(define auxiliary-labels (make-core-hash-eq))
+(define (note-auxiliary-label! label transformer)
+  (if (auxiliary-transformer? transformer)
+    (core-hash-put! auxiliary-labels label (auxiliary-transformer-name transformer))))
+
+;; The magic library `(srfi 206 all)`: `(only (srfi 206 all) id ...)` binds each ID as an auxiliary
+;; syntax keyword named ID, as `(define-auxiliary-syntax id id)` does. The library itself exports
+;; nothing; these are the variables that its `only` import sets bind.
+(define srfi-206-all-key '(srfi 206 all))
+(define srfi-206-all-variables (make-core-hash-eq))
+(define (srfi-206-all-variable sym)
+  (or (core-hash-ref srfi-206-all-variables sym)
+    (let ((var (make-variable
+                (make-syntax-transformer sym 'syntax-parameter
+                  (cons (make-auxiliary-transformer sym) #f)))))
+      (core-hash-put! srfi-206-all-variables sym var)
+      var)))
+
+;; The keywords `(capy)` defines that behave as if `define-auxiliary-syntax` defined them.
+(define predefined-auxiliary-names '(else => unquote unquote-splicing _ ...))
+
 (define syntax-error #f)
 
 ;;; Used by `include` and `define-library`, which read files while expanding.
@@ -1351,6 +1386,24 @@
   (define (with-transformer-environment k)
     ((fluid-ref transformer-environment) k))
 
+  ;; The name of the auxiliary syntax keyword that the global variable VAR is bound to, or #f. A
+  ;; keyword is auxiliary when `define-auxiliary-syntax` bound it, or when it is one of the
+  ;; keywords that `(capy)` defines and that behave as if it had.
+  (define (global-auxiliary-name var)
+    (and var
+      (variable-bound? var)
+      (let ((v (variable-ref var)))
+        (and (macro? v)
+          (let ((b (macro-binding v)))
+            (if (and (pair? b) (auxiliary-transformer? (car b)))
+              (auxiliary-transformer-name (car b))
+              (let ((capy (resolve-env '(capy) #t #t)))
+                (let lp ((names predefined-auxiliary-names))
+                  (cond
+                    ((null? names) #f)
+                    ((eq? var (env-variable capy (car names))) (car names))
+                    (else (lp (cdr names))))))))))))
+
   (define (free-id=? i j)
     (let* ((mi (and (syntax? i) (syntax-module i)))
            (mj (and (syntax? j) (syntax-module j)))
@@ -1360,19 +1413,42 @@
         (env-variable
           (if mod (resolve-env (cdr mod) #t #t) (expansion-env))
           (id-sym-name id)))
+      ;; The name of the auxiliary syntax keyword that ID is bound to, N being the name it resolved to.
+      (define (auxiliary-name id n mod)
+        (if (symbol? n)
+          (global-auxiliary-name (id-module-binding id mod))
+          (core-hash-ref auxiliary-labels n)))
 
       (cond
         ((syntax? ni) (free-id=? ni j))
         ((syntax? nj) (free-id=? i nj))
-        ((symbol? ni)
-          (and (eq? nj (id-sym-name j))
-            (let ((bi (id-module-binding i mi))
-                  (bj (id-module-binding j mj)))
-              (and (eq? bi bj)
-                (or bi (eq? ni nj))))))
         (else
+          (let ((ai (auxiliary-name i ni mi))
+                (aj (auxiliary-name j nj mj)))
+            (cond
+              ;; SRFI 206: auxiliary syntax keywords are free-identifier=? iff they have the same name
+              ((or ai aj) (and ai aj (eq? ai aj)))
+              ((symbol? ni)
+                (and (eq? nj (id-sym-name j))
+                  (let ((bi (id-module-binding i mi))
+                        (bj (id-module-binding j mj)))
+                    (and (eq? bi bj)
+                      (or bi (eq? ni nj))))))
+              (else
+                (equal? ni nj))))))))
 
-          (equal? ni nj)))))
+  ;; The name of the auxiliary syntax keyword that the identifier ID is bound to, or #f.
+  (define (identifier-auxiliary-name id)
+    (let* ((mod (and (syntax? id) (syntax-module id)))
+           (n (id-var-name id empty-wrap mod)))
+      (cond
+        ((syntax? n) (identifier-auxiliary-name n))
+        ((symbol? n)
+          (global-auxiliary-name
+            (env-variable
+              (if mod (resolve-env (cdr mod) #t #t) (expansion-env))
+              (id-sym-name id))))
+        (else (core-hash-ref auxiliary-labels n)))))
 
   (define (bound-id=? i j)
     (if (and (syntax? i) (syntax? j))
@@ -1660,10 +1736,12 @@
             (let ((iface (make-custom-interface mod)))
               (for-each (lambda (id)
                          (let* ((sym (syntax->datum id))
-                                (var (env-variable mod sym)))
+                                (all? (and (not (env-variable mod sym))
+                                        (equal? (env-key mod) srfi-206-all-key)))
+                                (var (if all? (srfi-206-all-variable sym) (env-variable mod sym))))
                            (if var
                              (begin
-                               (env-add! iface sym var (env-origin mod sym))
+                               (env-add! iface sym var (if all? (cons srfi-206-all-key sym) (env-origin mod sym)))
                                (if (core-hash-ref (env-replacements mod) sym)
                                  (core-hash-put! (env-replacements iface) sym #t)))
                              (no-binding-problem! 'import #f mod sym id))))
@@ -2527,18 +2605,24 @@
                   (psyntax-violation 'property/no-id #f "no visible binding for property id" id))
                 (unless key-label
                   (psyntax-violation 'property/no-key #f "no visible binding for property key" key-id))
-                (let ((p (property-assoc key-label (label/pl->pl id-label/pl))))
-                  (if p
-                    (cdr p)
-                    (let ((id-label (label/pl->label id-label/pl)))
-                      ;; Only global/top-level identifiers fall through to
-                      ;; the top-level store.  A lexical id or key with no
-                      ;; local property must not inherit a property from a
-                      ;; shadowed global with the same symbol.
-                      (if (and (global-property-visible-label? id-label)
-                            (global-property-visible-label? key-label))
-                        (lookup-top-level-property id key-id mod)
-                        #f)))))))
+                (let* ((p (property-assoc key-label (label/pl->pl id-label/pl)))
+                       (value
+                         (if p
+                           (cdr p)
+                           (let ((id-label (label/pl->label id-label/pl)))
+                             ;; Only global/top-level identifiers fall through to
+                             ;; the top-level store.  A lexical id or key with no
+                             ;; local property must not inherit a property from a
+                             ;; shadowed global with the same symbol.
+                             (if (and (global-property-visible-label? id-label)
+                                   (global-property-visible-label? key-label))
+                               (lookup-top-level-property id key-id mod)
+                               #f)))))
+                  ;; SRFI 206: an auxiliary syntax keyword has the property `auxiliary-syntax-name`,
+                  ;; whose value is its name. The key is itself an auxiliary syntax keyword.
+                  (or value
+                    (and (eq? (identifier-auxiliary-name key-id) 'auxiliary-syntax-name)
+                      (identifier-auxiliary-name id)))))))
           (else
             (psyntax-violation 'macro-api/property-lookup #f "lookup procedure expects one or two arguments" args)))))
     (define (apply-transformer transform e)
@@ -2558,6 +2642,9 @@
             ((eq? transformer error-transformer) (error-transformer e))
             ((procedure? transformer) (apply-transformer transformer (source-wrap e (anti-mark w) s mod)))
             ((variable-transformer? transformer) (apply-transformer (variable-transformer-procedure transformer) (source-wrap e (anti-mark w) s mod)))
+            ((auxiliary-transformer? transformer)
+              (psyntax-violation 'syntax/auxiliary-syntax (auxiliary-transformer-name transformer)
+                "invalid use of auxiliary syntax" (source-wrap e w s mod)))
             (else (psyntax-violation 'macro/invalid-transformer #f "invalid transformer" p #f))))
         ;(lambda () (rebuild-macro-output (p (source-wrap e (anti-mark w) s mod)) (new-mark)))
         (lambda () (fluid-set! transformer-environment old)))))
@@ -2583,7 +2670,7 @@
   (define (eval-local-transformer expanded mod)
     (define (eval-it)
       (let ((p (local-eval expanded mod)))
-        (if (not (or (procedure? p) (variable-transformer? p)))
+        (if (not (or (procedure? p) (variable-transformer? p) (auxiliary-transformer? p)))
           (psyntax-violation 'macro/nonprocedure-transformer #f "nonprocedure transformer" p #f))
         p))
     (cond
@@ -3082,26 +3169,28 @@
                       (define id (wrap value w mod))
                       (define label (gen-label))
                       (define trans-r (macros-only-env er))
+                      (define transformer (eval-local-transformer/expand e trans-r w mod))
+                      (note-auxiliary-label! label transformer)
                       (extend-ribcage! ribcage id label)
                       (set-cdr!
                         r
                         (extend-env
                           (list label)
-                          (list (cons 'macro (cons (eval-local-transformer/expand e trans-r w mod) id)))
+                          (list (cons 'macro (cons transformer id)))
                           (cdr r)))
                       (parse body (cons id ids) labels var-ids vars vals bindings #f))
                     ((eq? type 'define-syntax-parameter-form)
                       (define id (wrap value w mod))
                       (define label (gen-label))
                       (define trans-r (macros-only-env er))
-
+                      (define transformer (eval-local-transformer/expand e trans-r w mod))
+                      (note-auxiliary-label! label transformer)
                       (extend-ribcage! ribcage id label)
                       (set-cdr!
                         r
                         (extend-env
                           (list label)
-                          (list (cons 'syntax-parameter
-                                 (eval-local-transformer/expand e trans-r w mod)))
+                          (list (cons 'syntax-parameter (cons transformer id)))
                           (cdr r)))
                       (parse body (cons id ids) labels var-ids vars vals bindings #f))
                     ((eq? type 'define-property-form)
