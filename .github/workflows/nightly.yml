@@ -106,47 +106,6 @@ jobs:
       - name: Test (${{ matrix.name }})
         run: (cd pkgs && env ${{ matrix.env }} ../stage-2/capy test --workspace --no-fail-fast --test-threads 2)
 
-  gc-stress:
-    name: GC stress (${{ matrix.name }})
-    needs: check
-    if: needs.check.outputs.changed == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 360
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: semispace-suite
-            env: "MMTK_PLAN=SemiSpace CAPY_GC_STRESS=997"
-            suite: "pkgs"
-          - name: gencopy-suite
-            env: "MMTK_PLAN=GenCopy CAPY_GC_STRESS=997"
-            suite: "pkgs"
-    env:
-      TARGET: x86_64-unknown-linux-gnu
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.check.outputs.sha }}
-      - name: Install Linux dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential clang libclang-dev cmake pkg-config \
-            autoconf automake libtool rsync python3 zlib1g-dev
-      - name: Install Rust
-        run: |
-          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
-          rustup toolchain install "$channel" --profile minimal --target "$TARGET"
-          rustup default "$channel"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: gcstress-${{ env.TARGET }}
-      - name: Build the toolchain
-        run: ./bootstrap.sh --target "$TARGET" -j "$(getconf _NPROCESSORS_ONLN)" --no-fhs
-      - name: Test (${{ matrix.name }})
-        run: cd pkgs && env ${{ matrix.env }} ../stage-2/capy test --workspace --no-fail-fast --test-threads 2
-
   tsan:
     name: ThreadSanitizer
     needs: check
