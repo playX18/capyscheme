@@ -63,12 +63,13 @@ use std::collections::{HashMap, HashSet};
 
 use cranelift_entity::{EntityList, SecondaryMap};
 
+use super::gvn::existing_writes;
 use super::loops::{Loop, ensure_preheader, find_loops, header_param_invariant, inst_blocks};
-use super::{PassOutcome, clobbers, is_load, writes_existing};
+use super::{PassOutcome, clobbers, is_load};
 use crate::runtime::codegen::jit::config::opt;
 use crate::runtime::codegen::opt::ir::frame_state::{FrameState, FrameStateData, VirtualObject};
 use crate::runtime::codegen::opt::ir::func::{Block, DomTree, Func, Value, ValueDef};
-use crate::runtime::codegen::opt::ir::inst::{Inst, MemoryRanges, Op, Repr};
+use crate::runtime::codegen::opt::ir::inst::{Edge, Inst, MemoryRanges, Op, Repr, Terminator};
 use crate::runtime::codegen::opt::ir::types::{CodeRef, Type};
 use cranelift_entity::EntityRef as _;
 
@@ -337,7 +338,7 @@ fn plan(
     let mut clobber = MemoryRanges::NONE;
     for &block in &lp.blocks {
         for &inst in &func.blocks[block].insts {
-            clobber = clobber.union(writes_existing(func.insts[inst].op));
+            clobber = clobber.union(existing_writes(func, inst));
         }
     }
 
@@ -382,7 +383,7 @@ fn plan(
                             .is_some_and(|frame| scan.frame_ok(&hoisted, header_params, frame))));
             if movable {
                 hoisted.insert(inst);
-                order.push(inst);
+                order.push(Step::Inst(inst));
                 continue;
             }
 
@@ -394,7 +395,7 @@ fn plan(
                 && data.frame.is_some()
             {
                 hoisted.insert(inst);
-                order.push(inst);
+                order.push(Step::Inst(inst));
                 spec.insert(inst);
                 continue;
             }
@@ -405,14 +406,83 @@ fn plan(
                 local_clean = false;
             }
         }
+
+        let guard_here = if is_header {
+            prefix_clean
+        } else {
+            path_clean && local_clean
+        };
+        if guard_here
+            && let Some(guard) = deopt_branch(func, lp, block)
+            && scan.invariant(&hoisted, guard.cond)
+            && scan.frame_ok(&hoisted, header_params, guard.frame)
+        {
+            order.push(Step::Guard(guard));
+        }
     }
     Plan { order, spec, entry }
 }
 
+/// A branch to an empty deopt block that `licm` may move.
+#[derive(Clone, Copy)]
+struct DeoptBranch {
+    /// The loop block the branch ends.
+    block: Block,
+    cond: Value,
+    /// Whether the loop continues when `cond` is true.
+    stays_on_true: bool,
+    /// The deopt block's frame.
+    frame: FrameState,
+}
+
+fn deopt_branch(func: &Func, lp: &Loop, block: Block) -> Option<DeoptBranch> {
+    let Some(Terminator::Branch {
+        cond,
+        then,
+        otherwise,
+    }) = &func.blocks[block].term
+    else {
+        return None;
+    };
+    let deopt_frame = |edge: &Edge| -> Option<FrameState> {
+        let target = &func.blocks[edge.block];
+        if lp.member[edge.block]
+            || !func.edge_args(edge).is_empty()
+            || !func.params(edge.block).is_empty()
+            || !target.insts.is_empty()
+        {
+            return None;
+        }
+        match target.term {
+            Some(Terminator::Deopt { frame }) => Some(frame),
+            _ => None,
+        }
+    };
+    let (stays_on_true, frame) = match (deopt_frame(then), deopt_frame(otherwise)) {
+        (None, Some(frame)) if lp.member[then.block] => (true, frame),
+        (Some(frame), None) if lp.member[otherwise.block] => (false, frame),
+        _ => return None,
+    };
+    Some(DeoptBranch {
+        block,
+        cond: *cond,
+        stays_on_true,
+        frame,
+    })
+}
+
+/// One move of a [`Plan`].
+#[derive(Clone, Copy)]
+enum Step {
+    Inst(Inst),
+    Guard(DeoptBranch),
+}
+
 /// What one step moves.
 struct Plan {
-    /// The instructions to move, definitions before uses.
-    order: Vec<Inst>,
+    /// The instructions and deopt branches to move, definitions before uses
+    /// and in program order.
+    order: Vec<Step>,
     /// The guards of `order` that move speculatively: they get `entry` as
     /// their frame.
     spec: HashSet<Inst>,
@@ -438,13 +508,28 @@ fn apply(func: &mut Func, lp: &Loop, plan: &Plan) {
             .iter()
             .flat_map(|&b| func.blocks[b].insts.iter().copied())
             .collect(),
-        moving: order.iter().copied().collect(),
+        moving: order
+            .iter()
+            .filter_map(|step| match step {
+                Step::Inst(inst) => Some(*inst),
+                Step::Guard(_) => None,
+            })
+            .collect(),
         copies: HashMap::new(),
     };
     // Each moved instruction is appended to the preheader after the copies its
     // operands and frame needed, which are made while it is mapped, so every
-    // copy follows the moved instructions it reads and precedes its user.
-    for &inst in order {
+    // copy follows the moved instructions it reads and precedes its user. A
+    // moved deopt branch ends the current preheader block; what follows goes
+    // into the block it continues to, which then jumps to the header.
+    for step in order {
+        let inst = match *step {
+            Step::Inst(inst) => inst,
+            Step::Guard(guard) => {
+                hoist.pre = split_on_guard(func, &mut hoist, guard);
+                continue;
+            }
+        };
         let args: Vec<Value> = func.args(inst).to_vec();
         let mapped: Vec<Value> = args.iter().map(|&v| hoist.value(func, v)).collect();
         if mapped != args {
@@ -459,13 +544,52 @@ fn apply(func: &mut Func, lp: &Loop, plan: &Plan) {
             let mapped = hoist.frame(func, frame);
             func.insts[inst].frame = Some(mapped);
         }
-        func.blocks[pre].insts.push(inst);
+        func.blocks[hoist.pre].insts.push(inst);
     }
     for &block in &lp.blocks {
         func.blocks[block]
             .insts
             .retain(|inst| !hoist.moving.contains(inst));
     }
+}
+
+/// Moves `guard` to the end of the preheader block `hoist.pre`
+fn split_on_guard(func: &mut Func, hoist: &mut Hoist, guard: DeoptBranch) -> Block {
+    let cur = hoist.pre;
+    let cond = hoist.value(func, guard.cond);
+    let frame = hoist.frame(func, guard.frame);
+    let deopt = func.new_block();
+    func.set_terminator(deopt, Terminator::Deopt { frame });
+    let next = func.new_block();
+    let old = func.blocks[cur]
+        .term
+        .take()
+        .expect("a preheader ends with its jump to the header");
+    func.set_terminator(next, old);
+    let pass = func.edge(next, &[]);
+    let fail = func.edge(deopt, &[]);
+    let (then, otherwise) = if guard.stays_on_true {
+        (pass, fail)
+    } else {
+        (fail, pass)
+    };
+    func.set_terminator(
+        cur,
+        Terminator::Branch {
+            cond,
+            then,
+            otherwise,
+        },
+    );
+    let Some(Terminator::Branch {
+        then, otherwise, ..
+    }) = func.blocks[guard.block].term
+    else {
+        unreachable!("the plan saw a branch here")
+    };
+    let stay = if guard.stays_on_true { then } else { otherwise };
+    func.set_terminator(guard.block, Terminator::Jump(stay));
+    next
 }
 
 /// The frame a test in the preheader of `lp` deopts with, if the loop has one
