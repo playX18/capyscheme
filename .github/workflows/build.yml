@@ -73,11 +73,10 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "archive=capyscheme-${{ inputs.label }}-$TARGET.tar.gz" >> "$GITHUB_OUTPUT"
-          # deb/rpm versions: pre-releases must sort below the final release (`~`).
           case "${{ inputs.label }}" in
             nightly) pkg="$version~nightly.$(date -u +%Y%m%d)" ;;
             ci)      pkg="$version" ;;
-            *)       pkg="${{ inputs.label }}"; pkg="${pkg//-/~}" ;;
+            *)       tilde='~'; pkg="${{ inputs.label }}"; pkg="${pkg//-/$tilde}" ;;
           esac
           echo "pkgversion=$pkg" >> "$GITHUB_OUTPUT"
 
