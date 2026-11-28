@@ -1,0 +1,65 @@
+;;; Tests for SRFI 123 (generic accessors), adapted from the SRFI 123 test suite.
+(import (rnrs) (srfi 64) (srfi 123))
+
+(test-begin "srfi 123")
+
+(define-record-type (pare make-pare pare?)
+  (fields (immutable a pare-a) (mutable b pare-b set-pare-b!)))
+(define-record-type (cpare make-cpare cpare?)
+  (parent pare)
+  (fields (immutable c cpare-c)))
+
+(test-group "reading"
+  (test-equal 2 (ref #(1 2 3) 1))
+  (test-equal 3 (ref* '(0 1 (2 3)) 2 1))
+  (test-equal 1 (ref '(1 . 2) 'car))
+  (test-equal 2 (ref '(1 . 2) 'cdr))
+  (test-equal 1 (ref '(1 2 3) 0))
+  (test-equal #\e (ref "hey" 1))
+  (test-equal 1 (ref #u8(1 2 3) 0))
+  (test-equal 9 (ref (box 9) '*))
+  (test-equal 4 (ref (make-pare 4 5) 'a))
+  (test-equal 5 (~ (make-pare 4 5) 'b))
+  (test-equal 3 (ref (make-cpare 1 2 3) 'c))
+  (test-equal 1 (ref (make-cpare 1 2 3) 'a))
+  (test-equal 3 (~ #(1 #(2 3)) 1 1)) )
+
+(test-group "sparse access"
+  (let ([ht (make-eqv-hashtable)])
+    (hashtable-set! ht 'k 1)
+    (test-equal 1 (ref ht 'k 'nf))
+    (test-equal 'nf (ref ht 'miss 'nf))
+    (test-equal 1 (ref* (list 0 ht) 1 'k))))
+
+(test-group "setters"
+  (let ([v (vector 0 1 2)])
+    ((setter ref) v 0 3)
+    (test-equal 3 (vector-ref v 0)))
+  (let ([struct (vector 'a (list 'x 'y #u8(1 2 3)) 'c)])
+    ((setter ref*) struct 1 2 0 4)
+    (test-equal 4 (ref* struct 1 2 0)))
+  (let ([b (box 1)])
+    ((setter ~) b '* 2)
+    (test-equal 2 (ref b '*)))
+  (let ([p (make-pare 1 2)])
+    ((setter ref) p 'b 7)
+    (test-equal 7 (pare-b p)))
+  (let ([t (list 0 1 2)])
+    ((setter ref) t 1 9)
+    (test-equal 9 (list-ref t 1)))
+  (let ([s (make-string 2 #\a)])
+    ((setter ref) s 0 #\z)
+    (test-equal #\z (string-ref s 0)))
+  (test-assert (procedure? (setter ref*)))
+  (test-error ((setter ref) (make-pare 1 2) 'a 0)))
+
+(test-group "registration"
+  (define-record-type (cell make-cell cell?) (fields (immutable v cell-v)))
+  (test-equal 1 (ref (make-cell 1) 'v))
+  (test-error (ref (make-cell 1) 'nope))
+  (test-error (setter (lambda (x) x)))
+  (let ([get (getter-with-setter (lambda (o f) (list o f)) (lambda (o f v) v))])
+    (test-equal '(1 2) (get 1 2))
+    (test-equal 5 ((setter get) 1 2 5))))
+
+(test-end "srfi 123")

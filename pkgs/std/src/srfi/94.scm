@@ -1,0 +1,161 @@
+;;; SRFI 94: Type-Restricted Numerical Functions.
+;;;
+;;; The real-valued procedures check their arguments and raise an error where the result would
+;;; not be real, or the integer procedures where the result would not be an exact integer. The
+;;; rest delegate to the host procedures of (scheme base), (scheme inexact) and (scheme complex).
+;;;
+;;; Deviations from the specification:
+;;; - Errors are raised as (cons (quote srfi-94-error) irritants), not as SRFI 34 conditions.
+
+(define-library (srfi 94)
+  (export real-exp real-ln real-log real-sin real-cos real-tan
+          real-asin real-acos real-atan atan real-sqrt integer-sqrt
+          integer-log integer-expt real-expt quo rem mod ln log
+          make-rectangular make-polar abs quotient remainder modulo)
+  (import (rename (scheme base)
+                  (quotient base:quotient)
+                  (remainder base:remainder)
+                  (modulo base:modulo)
+                  (abs base:abs))
+          (except (scheme inexact) atan log)
+          (rename (only (scheme inexact) atan log)
+                  (atan base:atan) (log base:log))
+          (rename (scheme complex)
+                  (make-rectangular base:make-rectangular)
+                  (make-polar base:make-polar)))
+  (begin
+    (define (%fail who . args) (raise (cons 'srfi-94-error (cons who args))))
+
+    (define (%real who x)
+      (if (real? x) x (%fail who "not a real number" x)))
+
+    (define (%real-result who v)
+      (if (real? v) v (%fail who "result is not real" v)))
+
+    (define (real-exp x) (exp (%real 'real-exp x)))
+    (define (real-ln x)
+      (%real 'real-ln x)
+      (if (negative? x)
+          (%fail 'real-ln "result would not be real" x)
+          (base:log x)))
+    (define (real-log y x) (/ (real-ln x) (real-ln y)))
+    (define (real-sin x) (sin (%real 'real-sin x)))
+    (define (real-cos x) (cos (%real 'real-cos x)))
+    (define (real-tan x) (%real-result 'real-tan (tan (%real 'real-tan x))))
+    (define (real-asin x)
+      (%real 'real-asin x)
+      (if (or (< x -1) (> x 1))
+          (%fail 'real-asin "result would not be real" x)
+          (asin x)))
+    (define (real-acos x)
+      (%real 'real-acos x)
+      (if (or (< x -1) (> x 1))
+          (%fail 'real-acos "result would not be real" x)
+          (acos x)))
+    (define (real-atan x) (%real-result 'real-atan (atan* x 1)))
+    (define (atan y . rest)
+      (if (null? rest)
+          (atan* (%real 'atan y) 1)
+          (begin
+            (if (not (null? (cdr rest)))
+                (%fail 'atan "too many arguments" (cons y rest)))
+            (atan* (%real 'atan y) (%real 'atan (car rest))))))
+
+    (define %pi (acos -1))
+    ;; Two-argument arctangent: angle of the point (x, y).
+    (define (atan* y x)
+      (cond ((positive? x) (base:atan (/ y x)))
+            ((negative? x)
+             (if (negative? y)
+                 (- (base:atan (/ y x)) %pi)
+                 (+ (base:atan (/ y x)) %pi)))
+            ((positive? y) (/ %pi 2))
+            ((negative? y) (/ %pi -2))
+            (else (if (or (inexact? y) (inexact? x)) 0.0 0))))
+
+    (define (real-sqrt x)
+      (%real 'real-sqrt x)
+      (if (negative? x)
+          (%fail 'real-sqrt "result would not be real" x)
+          (sqrt x)))
+
+    (define (integer-sqrt n)
+      (if (or (not (integer? n)) (negative? n) (inexact? n))
+          (%fail 'integer-sqrt "not a non-negative exact integer" n)
+          (let loop ((lo 0) (hi (+ n 1)))
+            (if (= (+ lo 1) hi)
+                lo
+                (let ((mid (quotient (+ lo hi) 2)))
+                  (if (> (* mid mid) n)
+                      (loop lo mid)
+                      (loop mid hi)))))))
+
+    (define (integer-log k1 k2)
+      (if (or (not (integer? k1)) (not (integer? k2))
+              (inexact? k1) (inexact? k2)
+              (< k1 1) (< k2 1))
+          (%fail 'integer-log "not positive exact integers" k1 k2)
+          (if (= k1 1)
+              (%fail 'integer-log "base 1 is undefined" k1 k2)
+              (let loop ((p 1) (e 0))
+                (if (> p k2) (- e 1) (loop (* p k1) (+ e 1)))))))
+
+    (define (integer-expt n1 n2)
+      (if (or (not (integer? n1)) (not (integer? n2))
+              (inexact? n1) (inexact? n2))
+          (%fail 'integer-expt "not exact integers" n1 n2)
+          (let ((v (expt n1 n2)))
+            (if (and (integer? v) (exact? v))
+                v
+                (%fail 'integer-expt "result is not an exact integer"
+                       n1 n2)))))
+
+    (define (real-expt x1 x2)
+      (%real 'real-expt x1)
+      (%real 'real-expt x2)
+      (if (and (zero? x1) (negative? x2))
+          (%fail 'real-expt "result would not be real" x1 x2)
+          (let ((v (expt x1 x2)))
+            (if (real? v)
+                v
+                (%fail 'real-expt "result would not be real" x1 x2)))))
+
+    (define (quo x1 x2)
+      (if (zero? x2)
+          (%fail 'quo "division by zero" x1 x2)
+          (truncate (/ x1 x2))))
+    (define (rem x1 x2)
+      (if (zero? x2)
+          (%fail 'rem "division by zero" x1 x2)
+          (- x1 (* x2 (quo x1 x2)))))
+    (define (mod x1 x2)
+      (if (zero? x2)
+          (%fail 'mod "division by zero" x1 x2)
+          (let ((q (floor (/ x1 x2))))
+            (if (negative? x2)
+                (- x1 (* x2 (ceiling (/ x1 x2))))
+                (- x1 (* x2 q))))))
+
+    (define (ln z) (base:log z))
+    (define (log z1 . rest)
+      (if (null? rest)
+          (base:log z1)
+          (begin
+            (if (not (null? (cdr rest)))
+                (%fail 'log "too many arguments" (cons z1 rest)))
+            (/ (base:log (car rest)) (base:log z1)))))
+    (define (make-rectangular x1 x2)
+      (if (and (real? x1) (real? x2))
+          (base:make-rectangular x1 x2)
+          (%fail 'make-rectangular "arguments are not real" x1 x2)))
+    (define (make-polar x3 x4)
+      (if (and (real? x3) (real? x4))
+          (base:make-polar x3 x4)
+          (%fail 'make-polar "arguments are not real" x3 x4)))
+    (define (abs x)
+      (if (real? x)
+          (base:abs x)
+          (%fail 'abs "not a real number" x)))
+    (define (quotient n1 n2) (base:quotient n1 n2))
+    (define (remainder n1 n2) (base:remainder n1 n2))
+    (define (modulo n1 n2) (base:modulo n1 n2))))

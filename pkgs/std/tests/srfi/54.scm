@@ -1,0 +1,45 @@
+;;; Ported from the old SRFI 54 smoke test, with the SRFI examples.
+(import (rnrs) (srfi 64) (srfi 54) (only (scheme base) open-output-string))
+
+(test-begin "srfi 54")
+
+(test-group "examples and formats"
+  (test-equal "w10-2a" "    130.00" (cat 129.995 10 2.))
+  (test-equal "w10-2b" "    129.98" (cat 129.985 10 2.))
+  (test-equal "w10-2c" "    129.99" (cat 129.985001 10 2.))
+  (test-equal "exact" "#e130.00" (cat 129.995 2. 'exact))
+  (test-equal "neg-prec-exact" "129.00" (cat 129 -2.))
+  (test-equal "pos-prec-exact" "#e129.00" (cat 129 2.))
+  (test-equal "pad0" "#e+0129.00" (cat 129 10 2. #\0 'sign))
+  (test-equal "padleft" "*#e+129.00" (cat 129 10 2. #\* 'sign))
+  (test-equal "ratio" "1/3" (cat 1/3))
+  (test-equal "ratio-prec" "    #e0.33" (cat 1/3 10 2.))
+  (test-equal "ratio-negprec" "      0.33" (cat 1/3 10 -2.))
+  (test-equal "sep" " 1,29.99,5" (cat 129.995 10 '(#\, 2)))
+  (test-equal "sep-int" "  +129,995" (cat 129995 10 '(#\,) 'sign))
+  (test-equal "oct-inexact" "#i#o+307/2" (cat 99.5 10 'sign 'octal))
+  (test-equal "oct-exact-arg" "  #o+307/2" (cat 99.5 10 'sign 'octal 'exact))
+  (test-equal "oct-sign" "#o+443" (cat #x123 'octal 'sign))
+  (test-equal "oct-negwidth" "#e+291.00*" (cat #x123 -10 2. 'sign #\*))
+  (test-equal "complex" "-1.234e15+1.236e-15i" (cat -1.2345e+15+1.2355e-15i 3.))
+  (test-equal "scientific" " +1.234e15" (cat 1.2345e+15 10 3. 'sign))
+  (test-equal "str-negwidth" "string    " (cat "string" -10))
+  (test-equal "str-pipe" "    STRING" (cat "string" 10 (list string-upcase)))
+  (test-equal "take23" "     Sting"
+    (cat "string" 10 (list string-titlecase) '(2 3)))
+  (test-equal "char" "         a" (cat #\a 10))
+  (test-equal "symbol" "    symbol" (cat 'symbol 10))
+  (test-equal "write-vec" "#(#\\a \"str\" s)" (cat '#(#\a "str" s)))
+  (test-equal "write-list" "(#\\a \"str\" s)" (cat '(#\a "str" s)))
+  (test-equal "nested" "3s \"str\"" (cat 3 (cat 's) " " (cat "str" write)))
+  (test-equal "width0" "130" (cat 129.995 0.))
+  (test-equal "take-neg" "      RING" (cat "STRING" 10 '(-2)))
+  (test-equal "bin" "#b101" (cat 5 'binary))
+  (test-equal "hex" "#xff" (cat 255 'hexadecimal))
+  (test-equal "converter" "[42]"
+    (cat 42 (cons number? (lambda (n) (string-append "[" (number->string n) "]")))))
+  (test-equal "port-t" "hi"
+    (let ((out (open-output-string)))
+      (cat "hi" out))))
+
+(test-end "srfi 54")

@@ -1,0 +1,60 @@
+;;; Tests for SRFI 131 (ERR5RS record syntax), adapted from the SRFI 131 test suite.
+(import (except (rnrs) define-record-type) (srfi 64) (srfi 131) (rnrs records inspection))
+
+(test-begin "srfi 131")
+
+(test-group "simple records"
+  (define-record-type point (make-point x y) point? (x px) (y py set-y!))
+  (define p (make-point 1 2))
+  (test-assert (point? p))
+  (test-equal 1 (px p))
+  (test-equal 2 (py p))
+  (set-y! p 5)
+  (test-equal 5 (py p))
+  (test-assert (not (point? 3)))
+  (test-assert (record-type-descriptor? point))
+  (test-equal 'point (record-type-name point))
+  (test-assert (eq? (record-rtd p) point)))
+
+(test-group "subtypes"
+  (define-record-type point (make-point x y) point? (x px) (y py))
+  (define-record-type (cpoint point) (make-cpoint x y color) cpoint? (color pc))
+  (define cp (make-cpoint 1 2 'red))
+  (test-assert (cpoint? cp))
+  (test-assert (point? cp))
+  (test-equal 1 (px cp))
+  (test-equal 2 (py cp))
+  (test-equal 'red (pc cp))
+  (test-assert (not (cpoint? (make-point 1 2))))
+  (test-assert (eq? (record-type-parent cpoint) point))
+  (test-equal 'cpoint (record-type-name cpoint))
+  (define-record-type (cpoint2 cpoint) (make-cp2 x y color extra) cp2? (extra px-extra))
+  (define c2 (make-cp2 1 2 'blue 'z))
+  (test-assert (cp2? c2))
+  (test-assert (cpoint? c2))
+  (test-equal 'z (px-extra c2))
+  (test-equal 'blue (pc c2)))
+
+(test-group "constructor forms"
+  (define-record-type bare (make-bare a b) bare? (a ba) (b bb))
+  (test-equal '(1 2) (list (ba (make-bare 1 2)) (bb (make-bare 1 2))))
+  (define-record-type partial (make-partial a) partial? (a pa) (b pb set-pb!))
+  (define pt (make-partial 9))
+  (test-equal 9 (pa pt))
+  (test-equal #f (pb pt))
+  (set-pb! pt 4)
+  (test-equal 4 (pb pt))
+  (define-record-type partial2 (make-partial2 b) partial2? (a pa2) (b pb2))
+  (test-equal 7 (pb2 (make-partial2 7)))
+  (test-error (make-bare 1))
+  (test-error (make-partial 1 2)))
+
+(test-group "no predicate, no constructor"
+  (define-record-type shape #f shape?)
+  (define-record-type (sub shape) make-sub sub? (s ss))
+  (test-assert (shape? (make-sub 1)))
+  (test-equal 9 (ss (make-sub 9)))
+  (define-record-type opaque-free #f #f (f ff))
+  (test-assert (record-type-descriptor? opaque-free)))
+
+(test-end "srfi 131")

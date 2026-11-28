@@ -1,0 +1,113 @@
+;;; Cases from the SRFI 196 text, in SRFI 64 form.
+(import (rnrs) (srfi 64) (srfi 158) (srfi 196) (srfi 1))
+
+(test-begin "srfi 196")
+
+(define (square x) (* x x))
+
+(test-group "constructors"
+  (test-equal "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    (range->string (range 26 (lambda (n) (integer->char (+ 65 n))))))
+  (test-equal (list 1 1/2 1/4 1/8 1/16 1/32 1/64 1/128 1/256 1/512)
+    (range->list (range 10 (lambda (n) (expt 1/2 n)))))
+  (test-equal '(0 1/10 1/5 3/10 2/5 1/2 3/5 7/10 4/5 9/10)
+    (range->list (numeric-range 0 1 1/10)))
+  (test-equal '(5 2 -1 -4) (range->list (numeric-range 5 -5 -3)))
+  (test-equal '(1 3 5 7 9) (range->list (vector-range #(1 3 5 7 9))))
+  (test-equal '(#\a #\b #\c #\d #\e) (range->list (string-range "abcde")))
+  (test-equal '(0 1 2 3 4 5)
+    (range->list (range-append (numeric-range 0 3) (numeric-range 3 6))))
+  (test-equal '(3 2 1) (range->list (range-reverse (numeric-range 1 4))))
+  (test-equal '(0 1 2 3) (range->list (iota-range 4)))
+  (test-equal '(10 20 30) (range->list (iota-range 3 10 10)))
+  (test-equal '(1 3 5 7 9) (range->list (vector->range #(1 3 5 7 9)))))
+
+(test-group "predicates"
+  (test-assert (range? (numeric-range 0 3)))
+  (test-assert (not (range? '(0 1 2))))
+  (test-assert (range=? = (numeric-range 10 30) (numeric-range 10 30)))
+  (test-assert (not (range=? = (numeric-range 5 10) (numeric-range 6 11))))
+  (test-assert (range=? eqv? (numeric-range 0 0) (range 0 (lambda (i) i)))))
+
+(test-group "accessors"
+  (test-equal 20 (range-length (numeric-range 10 30)))
+  (test-equal 15 (range-ref (numeric-range 10 30) 5))
+  (test-equal 10 (range-first (numeric-range 10 30)))
+  (test-equal 29 (range-last (numeric-range 10 30)))
+  (test-error (range-ref (numeric-range 10 30) 20)))
+
+(test-group "splitting"
+  (call-with-values (lambda () (range-split-at (numeric-range 10 20) 5))
+    (lambda (a b)
+      (test-equal '(10 11 12 13 14) (range->list a))
+      (test-equal '(15 16 17 18 19) (range->list b))))
+  (test-equal '(10 11 12) (range->list (subrange (numeric-range 5 15) 5 8)))
+  (test-equal '(#\c #\d #\e #\f #\g #\h)
+    (range->list (subrange (string-range "abcdefghij") 2 8)))
+  (test-equal '((0 1 2 3) (4 5 6 7) (8 9 10 11))
+    (map range->list (range-segment (numeric-range 0 12) 4)))
+  (test-equal '((0 1/3 2/3 1) (4/3 5/3))
+    (map range->list (range-segment (numeric-range 0 2 1/3) 4)))
+  (test-equal '(0 1 2 3 4) (range->list (range-take (numeric-range 0 10) 5)))
+  (test-equal '(5 6 7 8 9) (range->list (range-take-right (numeric-range 0 10) 5)))
+  (test-equal '(5 6 7 8 9) (range->list (range-drop (numeric-range 0 10) 5)))
+  (test-equal '(0 1 2 3 4) (range->list (range-drop-right (numeric-range 0 10) 5))))
+
+(test-group "searching"
+  (test-equal 5 (range-count even? (numeric-range 0 10)))
+  (test-equal 5 (range-count < (numeric-range 0 10 2) (numeric-range 5 15)))
+  (test-equal #t (range-any odd? (numeric-range 0 10)))
+  (test-equal #f (range-any odd? (numeric-range 0 10 2)))
+  (test-equal #t (range-any < (numeric-range 0 10 2) (numeric-range 5 15)))
+  (test-equal #t (range-every integer? (numeric-range 0 10)))
+  (test-equal #f (range-every odd? (numeric-range 0 10)))
+  (test-equal #t (range-every < (numeric-range 0 10 2) (numeric-range 5 15)))
+  (test-equal 6 (range-index (lambda (x) (> x 10)) (numeric-range 5 15)))
+  (test-equal #f (range-index odd? (numeric-range 0 10 2)))
+  (test-equal 5 (range-index = (numeric-range 0 12 2) (numeric-range 5 15)))
+  (test-equal 3 (range-index-right odd? (numeric-range 0 5))))
+
+(test-group "mapping and folding"
+  (test-equal '(25 36 49 64 81) (range->list (range-map square (numeric-range 5 10))))
+  (test-equal '(5 7 9 11 13)
+    (range->list (range-map + (numeric-range 0 5) (numeric-range 5 10))))
+  (test-equal '(25 36 49 64 81) (range-map->list square (numeric-range 5 10)))
+  (test-equal #(25 36 49 64 81) (range-map->vector square (numeric-range 5 10)))
+  (test-equal '(0 4 16 36 64)
+    (range->list (range-filter-map (lambda (x) (and (even? x) (* x x))) (numeric-range 0 10))))
+  (test-equal '(0 12 28 48 72)
+    (range-filter-map->list (lambda (x y) (and (< x y) (* x y)))
+                            (numeric-range 0 10 2) (numeric-range 5 15)))
+  (test-equal '(0 2 4 6 8) (range->list (range-filter even? (numeric-range 0 10))))
+  (test-equal '(1 3 5 7 9) (range-filter->list odd? (numeric-range 0 10)))
+  (test-equal '(1 3 5 7 9) (range->list (range-remove even? (numeric-range 0 10))))
+  (test-equal '(0 2 4 6 8) (range-remove->list odd? (numeric-range 0 10)))
+  (test-equal 30 (range-fold (lambda (n _) (+ 1 n)) 0 (numeric-range 0 30)))
+  (test-equal 1380 (range-fold + 0 (numeric-range 0 100) (numeric-range 50 70)))
+  (test-equal '(0 1 2 3 4 5 6 7 8 9)
+    (range-fold-right xcons '() (numeric-range 0 10)))
+  (test-equal '(8 10 12)
+    (range-fold-right (lambda (lis x y) (cons (+ x y) lis)) '()
+                      (numeric-range 3 6) (numeric-range 5 12)))
+  (let ([v (make-vector 5 #f)])
+    (range-for-each (lambda (x) (vector-set! v x (* x x))) (numeric-range 0 5))
+    (test-equal #(0 1 4 9 16) v)))
+
+(test-group "prefix and suffix scans"
+  (test-equal '(5 6 7 8 9)
+    (range->list (range-take-while (lambda (x) (< x 10)) (numeric-range 5 15))))
+  (test-equal '(11 12 13 14)
+    (range->list (range-take-while-right (lambda (x) (> x 10)) (numeric-range 5 15))))
+  (test-equal '(10 11 12 13 14)
+    (range->list (range-drop-while (lambda (x) (< x 10)) (numeric-range 5 15))))
+  (test-equal '(5 6 7 8 9 10)
+    (range->list (range-drop-while-right (lambda (x) (> x 10)) (numeric-range 5 15)))))
+
+(test-group "conversion"
+  (test-equal '() (range->list (numeric-range 0 0)))
+  (test-equal #(#f #t) (range->vector (range 2 (lambda (i) (not (zero? i))))))
+  (test-equal "ABCDE" (range->string (range 5 (lambda (i) (integer->char (+ 65 i))))))
+  (test-equal '(0 1 2 3 4 5 6 7 8 9)
+    (generator->list (range->generator (numeric-range 0 10)))))
+
+(test-end "srfi 196")

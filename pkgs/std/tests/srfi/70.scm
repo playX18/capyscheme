@@ -1,0 +1,47 @@
+;;; Ported from the SRFI 70 smoke test.
+(import (scheme base) (scheme complex) (scheme inexact) (srfi 64) (srfi 70))
+
+(test-begin "srfi 70")
+
+(test-group "exactness and the tower"
+  (test-equal "exact-of-inexact" #t (exact? (exact 3.7)))
+  (test-equal "exact-exact" #t (exact? (exact 3.2)))
+  (test-equal "exact-3" 3 (exact 3.0))
+  (test-equal "inexact-of-exact" 3.0 (inexact 3))
+  (test-equal "inexact-pred" #t (inexact? (inexact 1/3)))
+  (test-equal "exact-integer" #t (exact? 7/2))
+  (test-equal "pos-inf" #t (infinite? +inf.0))
+  (test-equal "neg-inf" #t (infinite? -inf.0))
+  (test-equal "nan" #t (nan? +nan.0))
+  (test-equal "finite" #t (finite? 1.5))
+  (test-equal "finite-f" #f (finite? +inf.0))
+  (test-equal "inf-arith" +inf.0 (+ 1e308 1e308))
+  (test-equal "complex-add" 4+6i (+ 1+2i 3+4i))
+  (test-equal "magnitude" #t (< (abs (- (magnitude 3.0+4.0i) 5.0)) 1e-12))
+  (test-equal "angle" #t (= 0 (angle 1)))
+  (test-equal "polar" #t (= 1 (make-polar 1 0)))
+  (test-equal "rect" 3+4i (make-rectangular 3 4))
+  (test-equal "sqrt-neg" 0+2i (sqrt -4))
+  (test-equal "expt" 8 (expt 2 3))
+  (test-equal "trig" #t (= 0 (sin 0)))
+  (test-equal "log-e" #t (< (abs (- (log (exp 1)) 1)) 1e-12))
+  (test-equal "quotient" 3 (quotient 7 2))
+  )
+
+(test-group "exact rounding"
+  (test-equal 3 (exact-floor 7/2))
+  (test-assert (exact? (exact-floor 7/2)))
+  (test-equal -4 (exact-floor -7/2))
+  (test-equal 4 (exact-ceiling 7/2))
+  (test-equal -3 (exact-truncate -7/2))
+  (test-equal 4 (exact-round 7/2))
+  (test-equal 4 (exact-round 3.7))
+  (test-equal 4 (exact-round 3.5))
+  ;; Halves round to even.
+  (test-equal 2 (exact-round 2.5))
+  (test-equal 2 (exact-round 5/2))
+  (test-equal 3 (exact-floor 3.0))
+  (test-equal +inf.0 (exact-floor +inf.0))
+  (test-equal -inf.0 (exact-truncate -inf.0)))
+
+(test-end "srfi 70")
