@@ -51,8 +51,9 @@ use cranelift_entity::SecondaryMap;
 
 use super::PassOutcome;
 use super::forward::def_inst;
+use super::loops::inst_blocks;
 use super::simplify::insert_before;
-use crate::runtime::codegen::opt::ir::func::{Block, Func, Value, ValueDef};
+use crate::runtime::codegen::opt::ir::func::{Block, DomTree, Func, Value, ValueDef};
 use crate::runtime::codegen::opt::ir::inst::{
     BitOp, Cmp, Constant, Edge, Inst, Op, Repr, ShiftKind, Terminator,
 };
@@ -192,24 +193,63 @@ pub(super) struct Analysis<'a> {
     incoming: SecondaryMap<Block, Vec<(Block, usize)>>,
     /// Reachable blocks in reverse postorder.
     rpo: Vec<Block>,
+    visited: SecondaryMap<Block, bool>,
+    dom: std::rc::Rc<DomTree>,
+    widen_at: SecondaryMap<Block, bool>,
+    inst_block: SecondaryMap<Inst, Option<Block>>,
 }
 
 /// Computes the interval fixed point for `func`.
 pub(super) fn analyze<'a>(func: &'a Func<'a>) -> Analysis<'a> {
+    analyze_from(func, false)
+}
+
+/// The fixed point as if no OSR entry existed: the edges out of OSR blocks
+/// carry nothing. The facts it gives are not proofs. They say what the
+/// normal entry establishes, so a pass can guard an OSR-entered value to
+/// match them and deopt otherwise.
+pub(super) fn analyze_without_osr<'a>(func: &'a Func<'a>) -> Analysis<'a> {
+    analyze_from(func, true)
+}
+
+fn analyze_from<'a>(func: &'a Func<'a>, skip_osr: bool) -> Analysis<'a> {
     let rpo = func.reverse_postorder();
     let mut reachable: SecondaryMap<Block, bool> = SecondaryMap::new();
     for &block in &rpo {
         reachable[block] = true;
     }
 
+    let osr_blocks: HashSet<Block> = if skip_osr {
+        func.osr.iter().map(|entry| entry.block).collect()
+    } else {
+        HashSet::new()
+    };
     let mut incoming: SecondaryMap<Block, Vec<(Block, usize)>> = SecondaryMap::new();
     for &pred in &rpo {
+        if osr_blocks.contains(&pred) {
+            continue;
+        }
         let Some(term) = &func.blocks[pred].term else {
             continue;
         };
         for (k, edge) in term.edges().iter().enumerate() {
             if reachable[edge.block] {
                 incoming[edge.block].push((pred, k));
+            }
+        }
+    }
+    let mut order: SecondaryMap<Block, usize> = SecondaryMap::new();
+    for (index, &block) in rpo.iter().enumerate() {
+        order[block] = index;
+    }
+    let mut widen_at: SecondaryMap<Block, bool> = SecondaryMap::new();
+    for &pred in &rpo {
+        let Some(term) = &func.blocks[pred].term else {
+            continue;
+        };
+        for edge in term.edges() {
+            if reachable[edge.block] && order[edge.block] <= order[pred] {
+                widen_at[edge.block] = true;
             }
         }
     }
@@ -220,11 +260,17 @@ pub(super) fn analyze<'a>(func: &'a Func<'a>) -> Analysis<'a> {
         entries[func.entry].insert(param, state);
     }
 
+    let mut visited: SecondaryMap<Block, bool> = SecondaryMap::new();
+    visited[func.entry] = true;
     let mut analysis = Analysis {
         func,
         entries,
         incoming,
         rpo,
+        visited,
+        dom: func.dom_tree(),
+        widen_at,
+        inst_block: inst_blocks(func),
     };
 
     // Gauss-Seidel over reverse postorder: predecessors are usually updated
@@ -241,13 +287,22 @@ pub(super) fn analyze<'a>(func: &'a Func<'a>) -> Analysis<'a> {
             let computed = analysis.block_entry(block);
             let old = analysis.entries[block].clone();
             let merged = analysis.merge_entry(block, &old, computed);
-            if merged != old {
+            if merged != old || !analysis.visited[block] {
                 analysis.entries[block] = merged;
+                analysis.visited[block] = true;
                 changed = true;
             }
         }
         iterations += 1;
-        if !changed || iterations >= 512 {
+        if !changed {
+            break;
+        }
+        if iterations >= 512 {
+            for &block in &analysis.rpo {
+                if block != func.entry {
+                    analysis.entries[block].clear();
+                }
+            }
             break;
         }
     }
@@ -368,8 +423,11 @@ impl<'a> Analysis<'a> {
         let key = canon(self.func, value);
         let mut state = if let Some(refined) = refs.and_then(|map| map.get(&key).copied()) {
             refined
-        } else if let Some(&known) = self.entries[block].get(&key) {
-            known
+        } else if let Some(known) = self.dominating_entry(block, key) {
+            match self.func.value_def(key) {
+                ValueDef::Inst(inst) => known.intersect(self.transfer(block, inst, refs, memo)),
+                ValueDef::Param { .. } => known,
+            }
         } else {
             match self.func.value_def(key) {
                 ValueDef::Param { block: owner, .. } => {
@@ -401,6 +459,29 @@ impl<'a> Analysis<'a> {
         let state = clamp_for_type(self.func.value_type(key), state);
         memo.insert((block, value), state);
         state
+    }
+
+    /// Whether `value` is defined in a block that strictly dominates `block`.
+    fn defined_above(&self, block: Block, value: Value) -> bool {
+        let owner = match self.func.value_def(value) {
+            ValueDef::Param { block: owner, .. } => Some(owner),
+            ValueDef::Inst(inst) => self.inst_block[inst],
+        };
+        owner.is_some_and(|owner| owner != block && self.dom.dominates(owner, block))
+    }
+
+    fn dominating_entry(&self, block: Block, key: Value) -> Option<State> {
+        let mut current = Some(block);
+        for _ in 0..4096 {
+            let block = current?;
+            if let Some(&state) = self.entries[block].get(&key)
+                && state != State::Top
+            {
+                return Some(state);
+            }
+            current = self.dom.idom(block);
+        }
+        None
     }
 
     /// An operand's state. A raw operand with no fact is still within its own
@@ -507,7 +588,12 @@ impl<'a> Analysis<'a> {
                 }
                 _ => State::Top,
             },
-            Op::CheckBigIntFits64 | Op::CheckU64 => State::I64,
+            Op::CheckBigIntFits64 => match state_of(memo, 0) {
+                State::Bottom => State::Bottom,
+                state @ State::Range { .. } => state,
+                State::Top => State::I64,
+            },
+            Op::CheckU64 => State::I64,
             Op::LoadRationalComponent { .. }
             | Op::LoadRationalComponentWide { .. }
             | Op::Int128Low
@@ -546,8 +632,30 @@ impl<'a> Analysis<'a> {
                 }
                 _ => State::Top,
             },
+            // A logical shift of a non-negative operand is the arithmetic one.
+            Op::ShiftI32(ShiftKind::Shr, n) | Op::ShiftI64(ShiftKind::Shr, n)
+                if matches!(raw(memo, 0), State::Range { lo: 0.., .. }) =>
+            {
+                let (lo, hi) = raw(memo, 0).bounds().expect("a range");
+                State::range(lo >> n, hi >> n)
+            }
             Op::ShiftI32(ShiftKind::Shr, n) => State::range(0, i64::from(u32::MAX >> n)),
             Op::ShiftI64(ShiftKind::Shr, n) if n > 0 => State::range(0, (u64::MAX >> n) as i64),
+            // A total left shift is a multiply by `2^n` that wraps.
+            Op::ShiftI32(ShiftKind::Shl, n) if n < 31 => arith(
+                Arith::Mul,
+                raw(memo, 0),
+                State::range(1i64 << n, 1i64 << n),
+                Type::Int32,
+                true,
+            ),
+            Op::ShiftI64(ShiftKind::Shl, n) if n < 63 => arith(
+                Arith::Mul,
+                raw(memo, 0),
+                State::range(1i64 << n, 1i64 << n),
+                Type::Int64,
+                true,
+            ),
             // A count known to be in `0..32` is not masked; the extremes of
             // the result come from the extremes of both operands.
             Op::ShiftI32Var(ShiftKind::Sar) => match (raw(memo, 0), raw(memo, 1)) {
@@ -596,6 +704,9 @@ impl<'a> Analysis<'a> {
         let params = self.func.params(block).to_vec();
         let mut edges: Vec<(Block, Edge, HashMap<Value, State>)> = Vec::new();
         for &(pred, k) in &self.incoming[block] {
+            if !self.visited[pred] {
+                continue;
+            }
             let Some(term) = &self.func.blocks[pred].term else {
                 continue;
             };
@@ -604,11 +715,13 @@ impl<'a> Analysis<'a> {
             edges.push((pred, edge, refs));
         }
 
-        // A value refined on one incoming edge is unconstrained on the
-        // others, so its entry range joins every edge's view of it.
         let mut keys: HashSet<Value> = HashSet::new();
         for (_, _, refs) in &edges {
-            keys.extend(refs.keys().copied());
+            keys.extend(
+                refs.keys()
+                    .copied()
+                    .filter(|&key| self.defined_above(block, key)),
+            );
         }
         let keys: Vec<Value> = keys.into_iter().collect();
 
@@ -640,7 +753,9 @@ impl<'a> Analysis<'a> {
                 .iter()
                 .map(|states| states[index])
                 .fold(State::Bottom, State::join);
-            if state != State::Bottom && state != State::Top {
+            // `Top` is kept: an absent fact would let the merge keep an
+            // older, narrower one.
+            if state != State::Bottom {
                 out.insert(param, clamp_for_type(self.func.value_type(param), state));
             }
         }
@@ -649,7 +764,7 @@ impl<'a> Analysis<'a> {
                 .iter()
                 .map(|states| states[slot])
                 .fold(State::Bottom, State::join);
-            if state != State::Bottom && state != State::Top {
+            if state != State::Bottom {
                 out.insert(key, state);
             }
         }
@@ -666,20 +781,22 @@ impl<'a> Analysis<'a> {
     ) -> HashMap<Value, State> {
         let params = self.func.params(block).to_vec();
         let mut out = computed;
+        // A fact is only ever relaxed. One the visited edges no longer give
+        // is unknown now; keeping the old one would stay narrower than an
+        // edge that has since become visible.
         for (&key, &state) in old {
-            match out.get(&key).copied() {
-                Some(current) => {
-                    out.insert(key, current.join(state));
-                }
-                None => {
-                    out.insert(key, state);
-                }
-            }
+            let merged = match out.get(&key).copied() {
+                Some(current) => current.join(state),
+                None => State::Top,
+            };
+            out.insert(key, merged);
         }
         for &param in &params {
             let new = out.get(&param).copied().unwrap_or(State::Bottom);
             let state = match old.get(&param).copied() {
-                Some(previous) if previous != State::Bottom => widen(previous, new),
+                Some(previous) if previous != State::Bottom && self.widen_at[block] => {
+                    widen(previous, new)
+                }
                 _ => new,
             };
             if state == State::Bottom {
