@@ -1,20 +1,24 @@
 //! Strength reduction
 //!
-//! Four rewrites:
+//! Five rewrites:
 //!
-//! 1. Multiply by a constant. A total `mul.i64` by `2^k` (or `-2^k`) becomes
-//!    `k` doublings with `add.i64`, which is one add for the common `*2`; by
-//!    `0`, `1` or `-1` it becomes a constant, the operand itself, or a
-//!    subtraction. A checked `mul.i32.ovf` takes the same rewrites only when
-//!    the operand's range keeps every intermediate inside `i32`, so the guard
-//!    can never fire and its frame stays on the replacement.
+//! 1. Multiply by a constant. A total `mul.i64` by `2` becomes `x + x`, and
+//!    by a larger `2^k` a left shift; by `-2^k` it is `k` doublings and a
+//!    negation; by `0`, `1` or `-1` it becomes a constant, the operand
+//!    itself, or a subtraction. A checked `mul.i32.ovf` by `2^k` becomes a
+//!    total `shl.i32` when the operand's range keeps the product inside
+//!    `i32`, and the checked `shl.i32.ovf` (with the multiply's frame)
+//!    otherwise.
 //!
 //! 2. Quotient, remainder and modulo by a constant. `quot` by `1` is the
 //!    operand; by `-1` is a negation when the range excludes `MIN`; by a
 //!    constant larger than the operand's magnitude it is zero. `rem` by `+-1`
 //!    is zero and by a larger constant it is the operand. `mod` by `+-1` is
 //!    zero, and when the operand's range lies inside one period
-//!    `[k*d, (k+1)*d)` the modulo is `x + (-k*d)`, a single add.
+//!    `[k*d, (k+1)*d)` the modulo is `x + (-k*d)`, a single add. By a power
+//!    of two `2^k`, `mod` is a mask; `quot` is an arithmetic shift, with a
+//!    bias for a negative operand unless the range proves it non-negative,
+//!    and `rem` of a non-negative operand is a mask.
 //!
 //! 3. Constant reassociation. The total `add.i64`/`sub.i64` wrap like the
 //!    machine, so `(x + c1) + c2` is `x + (c1 + c2)` exactly, and the pair
@@ -30,6 +34,12 @@
 //!    every back edge. The multiply then runs once per entry instead of once
 //!    per iteration. Index arithmetic such as `(* i 8)` in a vector loop is
 //!    the target.
+//!
+//! 5. Floor shifts. The builder computes `fxdiv`/`div` by `2^k` as
+//!    `(x - (x & (2^j - 1))) >> k` with `j == k`. Clearing low bits that the
+//!    shift drops anyway changes nothing, so for `j <= k` this is `x >> k`.
+//!    `fxdiv` of a length by a power of two is then one shift, which
+//!    [`bce`](super::bce) reads as the length scaled down.
 
 use std::collections::HashMap;
 
@@ -67,12 +77,22 @@ enum Rep {
         constant: i64,
         constant_first: bool,
     },
-    /// An i64 `mod` or `quot` by the constant `2^shift`: a mask, or a shift
-    /// of the operand biased toward zero.
+    /// A `mod`, `rem` or `quot` by the constant `2^shift`, in the lane of
+    /// the result: a mask, or a shift of the operand biased toward zero.
+    /// `nonneg` says the operand is never negative, so the quotient needs no
+    /// bias.
     PowerOfTwo {
         base: Value,
         shift: u8,
         quotient: bool,
+        nonneg: bool,
+    },
+    /// The result is the one-operand `op` (a shift by an immediate) of
+    /// `base`, with `frame` when `op` can deopt.
+    Unary {
+        op: Op,
+        base: Value,
+        frame: Option<FrameState>,
     },
     /// The result is `base * 2^k`, optionally negated, built by doubling
     /// with `op`.
@@ -148,6 +168,21 @@ fn classify(func: &Func, analysis: &range::Analysis<'_>, block: Block, inst: Ins
     let result = data.result?;
     let ty = func.value_type(result);
     let left = *args.first()?;
+    if let Op::ShiftI64(ShiftKind::Sar, shift) | Op::ShiftI32(ShiftKind::Sar, shift) = data.op {
+        return floor_shift_rep(func, data.op, left, shift);
+    }
+    // A checked shift whose operand range keeps the product in `i32`, for
+    // example once a later round bounds a loop counter.
+    if let Op::ShlI32Ovf(shift) = data.op {
+        let (lo, hi) = analysis.range_of(block, left)?;
+        let scale = 1i128 << shift;
+        let fits = lo as i128 * scale >= i32::MIN as i128 && hi as i128 * scale <= i32::MAX as i128;
+        return fits.then_some(Rep::Unary {
+            op: Op::ShiftI32(ShiftKind::Shl, shift),
+            base: left,
+            frame: None,
+        });
+    }
     let right = *args.get(1)?;
 
     match data.op {
@@ -176,6 +211,13 @@ fn classify(func: &Func, analysis: &range::Analysis<'_>, block: Block, inst: Ins
         Op::CmpI64(_) => compare_shifted(func, analysis, block, left, right),
         Op::MulI64 => {
             let (value, constant) = constant_operand(func, left, right)?;
+            if ty == Type::Int64 && constant >= 4 && (constant as u64).is_power_of_two() {
+                return Some(Rep::Unary {
+                    op: Op::ShiftI64(ShiftKind::Shl, constant.trailing_zeros() as u8),
+                    base: value,
+                    frame: None,
+                });
+            }
             mul_rep(ty, value, constant)
         }
         Op::MulI32Ovf => {
@@ -191,6 +233,42 @@ fn classify(func: &Func, analysis: &range::Analysis<'_>, block: Block, inst: Ins
         }
         _ => None,
     }
+}
+
+/// `(x - (x & (2^j - 1))) >> k` as `x >> k`, for `j <= k`. The subtraction
+/// clears the low `j` bits, which an arithmetic shift by `k` drops anyway.
+/// The total subtraction cannot wrap: it computes `x & !(2^j - 1)`.
+fn floor_shift_rep(func: &Func, op: Op, value: Value, shift: u8) -> Option<Rep> {
+    let (sub, and) = match op {
+        Op::ShiftI64(..) => (Op::SubI64, Op::BitI64(BitOp::And)),
+        _ => (Op::SubI32, Op::BitI32(BitOp::And)),
+    };
+    let inst = super::forward::def_inst(func, value)?;
+    if func.insts[inst].op != sub {
+        return None;
+    }
+    let &[x, low] = func.args(inst) else {
+        return None;
+    };
+    let masked = super::forward::def_inst(func, low)?;
+    if func.insts[masked].op != and {
+        return None;
+    }
+    let mask_args = func.args(masked);
+    let (other, mask) = constant_operand(func, mask_args[0], mask_args[1])?;
+    if other != x || mask < 0 {
+        return None;
+    }
+    // `mask + 1` is a power of two no larger than `2^shift`.
+    let bits = (mask as u64).wrapping_add(1);
+    if !bits.is_power_of_two() || bits.trailing_zeros() > u32::from(shift) {
+        return None;
+    }
+    Some(Rep::Unary {
+        op,
+        base: x,
+        frame: None,
+    })
 }
 
 fn reassociate(func: &Func, value: Value, outer: i64) -> Option<Rep> {
@@ -300,20 +378,36 @@ fn mul32_rep(
     if constant == 1 {
         return Some(Rep::Value(value));
     }
-    let (lo, hi) = analysis.range_of(block, value)?;
     let magnitude = constant.unsigned_abs();
     if !magnitude.is_power_of_two() {
         return None;
     }
     let times = magnitude.trailing_zeros();
-    // Every intermediate and the final negation must fit i32.
-    let mut scale: i128 = 1;
-    for _ in 0..times {
-        scale *= 2;
-        if lo as i128 * scale < i32::MIN as i128 || hi as i128 * scale > i32::MAX as i128 {
-            return None;
-        }
+    let range = analysis.range_of(block, value);
+    // Every intermediate (and the final negation) must fit i32 for the
+    // total forms.
+    let fits = range.is_some_and(|(lo, hi)| {
+        let scale = 1i128 << times;
+        lo as i128 * scale >= i32::MIN as i128 && hi as i128 * scale <= i32::MAX as i128
+    });
+    if constant > 0 {
+        // A product the range keeps in `i32` is a plain shift. Otherwise the
+        // checked shift deopts exactly when the multiply would.
+        return Some(Rep::Unary {
+            op: if fits {
+                Op::ShiftI32(ShiftKind::Shl, times as u8)
+            } else {
+                Op::ShlI32Ovf(times as u8)
+            },
+            base: value,
+            frame: if fits { None } else { frame },
+        });
     }
+    let (lo, _) = range?;
+    if !fits {
+        return None;
+    }
+    let scale: i128 = 1 << times;
     if constant < 0 && lo as i128 * scale == i32::MIN as i128 {
         return None;
     }
@@ -355,7 +449,7 @@ fn division_rep(
             if magnitude_lt(analysis, block, value, constant) {
                 return Some(zero());
             }
-            power_of_two_rep(op, value, constant)
+            power_of_two_rep(op, value, constant, nonneg(analysis, block, value))
         }
         Op::RemI64 | Op::RemI32 => {
             if constant == 1 || constant == -1 {
@@ -366,6 +460,11 @@ fn division_rep(
                 // value itself.
                 return Some(Rep::Value(value));
             }
+            // The remainder of a non-negative value takes its sign, so it is
+            // the modulo, a mask for a power of two.
+            if nonneg(analysis, block, value) {
+                return power_of_two_rep(op, value, constant, true);
+            }
             None
         }
         Op::ModI64 | Op::ModI32 => {
@@ -373,7 +472,7 @@ fn division_rep(
                 return Some(zero());
             }
             let Some(delta) = period_offset(analysis, block, value, constant, int64) else {
-                return power_of_two_rep(op, value, constant);
+                return power_of_two_rep(op, value, constant, nonneg(analysis, block, value));
             };
             if delta == 0 {
                 return Some(Rep::Value(value));
@@ -399,27 +498,45 @@ fn division_rep(
     }
 }
 
-/// `mod.i64` and `quot.i64` by a positive power of two above one. The divisor
-/// is positive, so `mod` is the low bits, and `quot` rounds toward zero by
-/// adding `2^k - 1` to a negative operand before the arithmetic shift.
-fn power_of_two_rep(op: Op, value: Value, constant: i64) -> Option<Rep> {
+/// `mod`, `quot` and `rem` (of a non-negative operand) by a positive power of
+/// two above one, in either lane. The divisor is positive, so `mod` is the
+/// low bits, and `quot` rounds toward zero by adding `2^k - 1` to a negative
+/// operand before the arithmetic shift. A `nonneg` operand needs no bias. The
+/// division's own frame is not needed: a nonzero constant divisor other than
+/// `-1` cannot fail.
+fn power_of_two_rep(op: Op, value: Value, constant: i64, nonneg: bool) -> Option<Rep> {
     if constant < 2 || constant & (constant - 1) != 0 {
         return None;
     }
     let shift = constant.trailing_zeros() as u8;
     match op {
-        Op::ModI64 => Some(Rep::PowerOfTwo {
+        Op::ModI64 | Op::ModI32 => Some(Rep::PowerOfTwo {
             base: value,
             shift,
             quotient: false,
+            nonneg,
         }),
-        Op::QuotI64 => Some(Rep::PowerOfTwo {
+        Op::RemI64 | Op::RemI32 if nonneg => Some(Rep::PowerOfTwo {
+            base: value,
+            shift,
+            quotient: false,
+            nonneg,
+        }),
+        Op::QuotI64 | Op::QuotI32 => Some(Rep::PowerOfTwo {
             base: value,
             shift,
             quotient: true,
+            nonneg,
         }),
         _ => None,
     }
+}
+
+/// Whether the range of `value` excludes every negative number.
+fn nonneg(analysis: &range::Analysis<'_>, block: Block, value: Value) -> bool {
+    analysis
+        .range_of(block, value)
+        .is_some_and(|(lo, _)| lo >= 0)
 }
 
 /// `0 - value`, as an `i64` total subtraction or a proved-safe `i32` one.
@@ -578,48 +695,64 @@ fn apply(func: &mut Func, plan: &Plan, ty: Type, subst: &mut Subst) -> Option<bo
             base,
             shift,
             quotient,
+            nonneg,
         } => {
-            if !matches!(ty, Type::Int64) {
-                return None;
-            }
+            let (sar, shr, add, and, width) = match ty {
+                Type::Int64 => (
+                    Op::ShiftI64(ShiftKind::Sar, 0),
+                    Op::ShiftI64(ShiftKind::Shr, 0),
+                    Op::AddI64,
+                    Op::BitI64(BitOp::And),
+                    64u8,
+                ),
+                Type::Int32 => (
+                    Op::ShiftI32(ShiftKind::Sar, 0),
+                    Op::ShiftI32(ShiftKind::Shr, 0),
+                    Op::AddI32,
+                    Op::BitI32(BitOp::And),
+                    32u8,
+                ),
+                _ => return None,
+            };
+            let shift_op = |op: Op, n: u8| match op {
+                Op::ShiftI64(kind, _) => Op::ShiftI64(kind, n),
+                Op::ShiftI32(kind, _) => Op::ShiftI32(kind, n),
+                other => other,
+            };
             let block = plan.block;
             let start = func.blocks[block].insts.len();
-            let int64 = Some(Type::Int64);
+            let lane = Some(ty);
             let result_value = if quotient {
-                let sign = func.push_inst(
-                    block,
-                    Op::ShiftI64(ShiftKind::Sar, 63),
-                    &[base],
-                    int64,
-                    None,
-                )?;
-                let bias = func.push_inst(
-                    block,
-                    Op::ShiftI64(ShiftKind::Shr, 64 - shift),
-                    &[sign],
-                    int64,
-                    None,
-                )?;
-                let sum = func.push_inst(block, Op::AddI64, &[base, bias], int64, None)?;
-                func.push_inst(
-                    block,
-                    Op::ShiftI64(ShiftKind::Sar, shift),
-                    &[sum],
-                    int64,
-                    None,
-                )?
+                let dividend = if nonneg {
+                    base
+                } else {
+                    let sign =
+                        func.push_inst(block, shift_op(sar, width - 1), &[base], lane, None)?;
+                    let bias =
+                        func.push_inst(block, shift_op(shr, width - shift), &[sign], lane, None)?;
+                    func.push_inst(block, add, &[base, bias], lane, None)?
+                };
+                func.push_inst(block, shift_op(sar, shift), &[dividend], lane, None)?
             } else {
                 let mask = func.push_inst(
                     block,
-                    Op::Const(Constant::Int64((1i64 << shift) - 1)),
+                    Op::Const(constant_for(ty, (1i64 << shift) - 1)),
                     &[],
-                    int64,
+                    lane,
                     None,
                 )?;
-                func.push_inst(block, Op::BitI64(BitOp::And), &[base, mask], int64, None)?
+                func.push_inst(block, and, &[base, mask], lane, None)?
             };
             move_new_insts(func, block, start, plan.inst);
             subst.add(result, result_value);
+            Some(true)
+        }
+        Rep::Unary { op, base, frame } => {
+            let block = plan.block;
+            let start = func.blocks[block].insts.len();
+            let value = func.push_inst(block, op, &[base], Some(ty), frame)?;
+            move_new_insts(func, block, start, plan.inst);
+            subst.add(result, value);
             Some(true)
         }
         Rep::Double {
