@@ -41,7 +41,7 @@
   (export run-cli)
   (import (rnrs)
     (only (capy) current-directory file-exists? file-directory? directory-list delete-directory*
-      create-directory* implementation-version getenv home-directory executable-path microsecond
+      create-directory* implementation-name implementation-version getenv home-directory executable-path microsecond
       canonicalize-path-string)
     (only (core thread) go)
     (only (capy channel) make-channel channel-send channel-recv channel-recv/ok channel-close)
@@ -792,7 +792,7 @@
           (let-values ([(stage pkgs tree version) (toolchain-of results)])
             (create-directory* prefix)
             (layout-toolchain! ui stage pkgs tree (absolute prefix) version)
-            (ui-status! ui "Installed" (string-append "CapyScheme " version " in " (absolute prefix)))
+            (ui-status! ui "Installed" (string-append (implementation-name) " " version " in " (absolute prefix)))
             0))]
       [else
         (let ([prefix (absolute (or (option-value results "prefix") (default-install-prefix)))])
@@ -1255,7 +1255,7 @@
                   (report-error mode (condition-message e)) 1])
         (cond
           [(and (pair? args) (string=? (car args) "--version"))
-            (put-string (current-output-port) (string-append "CapyScheme " (implementation-version) "\n"))
+            (put-string (current-output-port) (string-append (implementation-name) " " (implementation-version) "\n"))
             0]
           [(driver-command-line? args)
             (let-values ([(driver-args run-trailing) (split-run-arguments args)])

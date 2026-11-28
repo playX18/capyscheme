@@ -271,7 +271,7 @@
           (define res (parse-flags specs (cdr args)))
 
           (when (flag-ref res "version")
-            (format #t "CapyScheme ~a~%" (implementation-version))
+            (format #t "~a ~a~%" (implementation-name) (implementation-version))
             (exit 0))
 
           (let ([log-level (flag-ref res "log-level")])
@@ -299,7 +299,7 @@
           (if (not (zero? (log:max-level)))
             (log:set-logger! *simple-logger*))
           (when (flag-ref res "help")
-            (format #t "CapyScheme ~a~%" (implementation-version))
+            (format #t "~a ~a~%" (implementation-name) (implementation-version))
             (format #t "Usage: ~a [options] [--] [file.scm [args ...]]~%~a~%"
               (program-name (car args) "capy") (flags-usage specs))
             (format #t "Examples:~%")
@@ -376,7 +376,7 @@
   (define specs compiler-specs)
 
   (define (print-help)
-    (format #t "CapyScheme Compiler ~a~%" (implementation-version))
+    (format #t "~a Compiler ~a~%" (implementation-name) (implementation-version))
     (format #t "Usage: ~a [options] file ...~%~a~%" (program-name (car args) "capyc") (flags-usage specs))
     (format #t "Examples:~%")
     (format #t "  capyc -o prog.fasl prog.scm             Compile prog.scm to prog.fasl~%")
@@ -416,7 +416,7 @@
           (set! options (cons 'disassembly options)))
         (reverse options)))
 
-    (when version (format #t "CapyScheme Compiler ~a~%" (implementation-version)) (exit 0))
+    (when version (format #t "~a Compiler ~a~%" (implementation-name) (implementation-version)) (exit 0))
     (when barrier-kind
       (unless (member barrier-kind '("nobarrier" "objbarrier" "satbbarrier"))
         (format (current-error-port)
