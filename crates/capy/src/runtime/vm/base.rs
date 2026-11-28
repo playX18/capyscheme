@@ -40,6 +40,18 @@ pub(crate) fn cpu_time_ms() -> u64 {
     (ts.tv_sec as u64) * 1000 + (ts.tv_nsec as u64) / 1_000_000
 }
 
+/// One field of `uname(2)`, or `None` when the call fails.
+fn uname_field(field: impl Fn(&libc::utsname) -> &[libc::c_char]) -> Option<String> {
+    // SAFETY: `utsname` is plain data, and `uname` fills it in when it returns 0.
+    let mut u: libc::utsname = unsafe { std::mem::zeroed() };
+    if unsafe { libc::uname(&mut u) } != 0 {
+        return None;
+    }
+    // SAFETY: on success every field is a NUL-terminated string within its array.
+    let s = unsafe { std::ffi::CStr::from_ptr(field(&u).as_ptr()) };
+    Some(s.to_string_lossy().into_owned())
+}
+
 #[scheme(path=capy)]
 pub mod base_ops {
     #[scheme(name = "implementation-version")]
@@ -47,6 +59,36 @@ pub mod base_ops {
         let version = env!("CARGO_PKG_VERSION");
         let version = Str::new(ctx, version, true);
         version.into()
+    }
+
+    #[scheme(name = "implementation-name")]
+    pub fn implementation_name() -> Value<'gc> {
+        Str::new(ctx, "CapyScheme", true).into()
+    }
+
+    /// The architecture the runtime was compiled for, as Rust names it
+    /// (`aarch64`, `x86_64`, ...).
+    #[scheme(name = "cpu-architecture")]
+    pub fn cpu_architecture() -> Value<'gc> {
+        Str::new(ctx, std::env::consts::ARCH, true).into()
+    }
+
+    /// The kernel name from `uname` (`Darwin`, `Linux`, ...), or #f.
+    #[scheme(name = "os-name")]
+    pub fn os_name() -> Value<'gc> {
+        match super::uname_field(|u| &u.sysname) {
+            Some(s) => Str::new(ctx, &s, true).into(),
+            None => Value::new(false),
+        }
+    }
+
+    /// The kernel release from `uname`, or #f.
+    #[scheme(name = "os-version")]
+    pub fn os_version() -> Value<'gc> {
+        match super::uname_field(|u| &u.release) {
+            Some(s) => Str::new(ctx, &s, true).into(),
+            None => Value::new(false),
+        }
     }
 
     #[scheme(name = "native-endianness")]
