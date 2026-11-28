@@ -128,20 +128,21 @@
            (core:mutex-release m)
            (apply values vals)))]))
 
-  ;; Records the outcome of `t` unless it already has one, wakes its joiners and abandons the
-  ;; mutexes it still owns.
   (define (finish! t outcome)
     (let ([owned
            (with-lock (thread-lock t)
-             (if (eq? (thread-state t) 'terminated)
-               '()
+             (if (memq (thread-state t) '(ending terminated))
+               #f
                (let ([owned (thread-owned t)])
                  (thread-outcome-set! t outcome)
-                 (thread-state-set! t 'terminated)
+                 (thread-state-set! t 'ending)
                  (thread-owned-set! t '())
-                 (core:condition-variable-broadcast (thread-cond t))
                  owned)))])
-      (for-each (lambda (m) (abandon! m t)) owned)))
+      (when owned
+        (for-each (lambda (m) (abandon! m t)) owned)
+        (with-lock (thread-lock t)
+          (thread-state-set! t 'terminated)
+          (core:condition-variable-broadcast (thread-cond t))))))
 
   (define (run t)
     (%self t)
@@ -196,6 +197,8 @@
            (with-lock (thread-lock t)
              (case (thread-state t)
                [(terminated) 'none]
+               ;; It is abandoning its mutexes; cancelling it now would leave some locked.
+               [(ending) (if (eq? t (current-thread)) 'none 'wait)]
                [(new)
                 (thread-outcome-set! t '(term))
                 (thread-state-set! t 'terminated)
@@ -206,6 +209,7 @@
         [(self)
          (finish! t '(term))
          (core:thread-cancel! (thread-core t))]
+        [(wait) (wait-terminated t)]
         [(other)
          (core:thread-cancel! (thread-core t))
          (if (thread-foreign? t)
@@ -213,12 +217,15 @@
              (guard (e [#t #f]) (core:thread-join (thread-core t)))
              (finish! t '(term)))
            ;; The runner records the end as it unwinds.
-           (with-lock (thread-lock t)
-             (let loop ()
-               (unless (eq? (thread-state t) 'terminated)
-                 (core:condition-variable-wait (thread-cond t) (thread-lock t))
-                 (loop)))))]
+           (wait-terminated t))]
         [else (if #f #f)])))
+
+  (define (wait-terminated t)
+    (with-lock (thread-lock t)
+      (let loop ()
+        (unless (eq? (thread-state t) 'terminated)
+          (core:condition-variable-wait (thread-cond t) (thread-lock t))
+          (loop)))))
 
   (define (outcome-values t outcome)
     (case (car outcome)
@@ -343,7 +350,7 @@
        (%mutex-state-set! m 'locked)
        (mutex-owner-set! m #f)]
       [(with-lock (thread-lock owner)
-         (and (not (eq? (thread-state owner) 'terminated))
+         (and (not (memq (thread-state owner) '(ending terminated)))
               (begin (thread-owned-set! owner (cons m (thread-owned owner))) #t)))
        (%mutex-state-set! m 'locked)
        (mutex-owner-set! m owner)]
