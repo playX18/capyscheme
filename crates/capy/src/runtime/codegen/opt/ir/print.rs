@@ -230,6 +230,12 @@ impl Display for Op {
                 elem.bytes * 8,
                 if elem.big_endian { ".be" } else { "" }
             ),
+            Op::LoadBytevectorFloat { single } => {
+                write!(f, "load.bytevector.f{}", if *single { 32 } else { 64 })
+            }
+            Op::StoreBytevectorFloat { single } => {
+                write!(f, "store.bytevector.f{}", if *single { 32 } else { 64 })
+            }
             Op::CharFromCode => write!(f, "char.from.code"),
             Op::StoreBytevectorU8 => write!(f, "store.bytevector.u8"),
             Op::StoreBytevector(elem) => write!(

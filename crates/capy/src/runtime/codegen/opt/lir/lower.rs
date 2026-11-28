@@ -894,6 +894,40 @@ impl<'a> Lowerer<'a> {
                     index,
                 });
             }
+            Op::LoadBytevectorFloat { single } => {
+                let vector = self.reg(args[0])?;
+                let index = self.reg(args[1])?;
+                let base = self.out.new_vreg(VRepr::RawBits, None);
+                self.push(LirInst::LoadField {
+                    dst: base,
+                    obj: vector,
+                    field: BYTEVECTOR_CONTENTS_FIELD,
+                });
+                let dst = self.define_as(inst, VRepr::Double)?;
+                self.push(LirInst::LoadFloat {
+                    single,
+                    dst,
+                    base,
+                    index,
+                });
+            }
+            Op::StoreBytevectorFloat { single } => {
+                let vector = self.reg(args[0])?;
+                let index = self.reg(args[1])?;
+                let src = self.reg(args[2])?;
+                let base = self.out.new_vreg(VRepr::RawBits, None);
+                self.push(LirInst::LoadField {
+                    dst: base,
+                    obj: vector,
+                    field: BYTEVECTOR_CONTENTS_FIELD,
+                });
+                self.push(LirInst::StoreFloat {
+                    single,
+                    base,
+                    index,
+                    src,
+                });
+            }
             Op::AddF64 | Op::SubF64 | Op::MulF64 | Op::DivF64 | Op::MinF64 | Op::MaxF64 => {
                 let op = match op {
                     Op::AddF64 => FloatOp::Add,

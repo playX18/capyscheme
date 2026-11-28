@@ -2278,6 +2278,23 @@ impl<'a> Emitter<'a> {
                 self.mov(t.reg, T2);
                 self.commit(t);
             }
+            LirInst::LoadFloat {
+                single,
+                dst,
+                base,
+                index,
+            } => {
+                let b = self.read(*base, T0)?;
+                let i = self.read(*index, T1)?;
+                let mem = self.masm.assembler().mem_indexed(b, i, 1, 0);
+                let t = self.write(*dst)?;
+                if *single {
+                    onlineasm!(*self.asm(); loadf {t.reg}, {mem}; cf2d {t.reg}, {t.reg};);
+                } else {
+                    onlineasm!(*self.asm(); loadd {t.reg}, {mem};);
+                }
+                self.commit(t);
+            }
             LirInst::Int64Arith {
                 op,
                 dst,
@@ -3283,6 +3300,24 @@ impl<'a> Emitter<'a> {
                     2 => onlineasm!(*self.asm(); storeh {mem}, {v};),
                     4 => onlineasm!(*self.asm(); storei {mem}, {v};),
                     _ => onlineasm!(*self.asm(); storeq {mem}, {v};),
+                }
+            }
+            LirInst::StoreFloat {
+                single,
+                base,
+                index,
+                src,
+            } => {
+                let b = self.read(*base, T0)?;
+                let i = self.read(*index, T1)?;
+                let tmp = self.fpr_temp();
+                let s = self.read(*src, tmp)?;
+                let mem = self.masm.assembler().mem_indexed(b, i, 1, 0);
+                if *single {
+                    // Round in the temporary, so the source keeps its double.
+                    onlineasm!(*self.asm(); cd2f {tmp}, {s}; storef {mem}, {tmp};);
+                } else {
+                    onlineasm!(*self.asm(); stored {mem}, {s};);
                 }
             }
             LirInst::SlotGet {

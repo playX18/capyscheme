@@ -162,6 +162,15 @@ pub enum LirInst {
         base: VReg,
         index: VReg,
     },
+    /// `dst <- float(base + index)`: a native-endian binary64, or with
+    /// `single` a binary32 widened to a double. `base` is a bytevector's
+    /// contents pointer; the address needs no alignment.
+    LoadFloat {
+        single: bool,
+        dst: VReg,
+        base: VReg,
+        index: VReg,
+    },
     /// Total int64 add, subtract or multiply.
     Int64Wrapping {
         op: IntOp,
@@ -490,6 +499,15 @@ pub enum LirInst {
         index: VReg,
         src: VReg,
     },
+    /// `float(base + index) <- src`: the double `src` as a native-endian
+    /// binary64, or with `single` rounded to a binary32. `base` is a
+    /// bytevector's contents pointer; the address needs no alignment.
+    StoreFloat {
+        single: bool,
+        base: VReg,
+        index: VReg,
+        src: VReg,
+    },
     /// `dst <- obj.slot`, through the inline entry of the `get_slot` site at
     /// `meta`. Branches to `exit` unless the entry matches `obj` (class and
     /// layout stamp) and the slot is bound. See `emit/slots.rs`.
@@ -726,6 +744,13 @@ impl LirInst {
                 ops.push(use_any(*index));
                 ops.push(def_any(*dst));
             }
+            LirInst::LoadFloat {
+                dst, base, index, ..
+            } => {
+                ops.push(use_any(*base));
+                ops.push(use_any(*index));
+                ops.push(def_any(*dst));
+            }
             LirInst::BoxInt64 { dst, src } => {
                 ops.push(use_any(*src));
                 ops.push(def_any(*dst));
@@ -945,6 +970,9 @@ impl LirInst {
             }
             LirInst::StoreByte { base, index, src }
             | LirInst::StoreBytes {
+                base, index, src, ..
+            }
+            | LirInst::StoreFloat {
                 base, index, src, ..
             } => {
                 ops.push(use_any(*base));

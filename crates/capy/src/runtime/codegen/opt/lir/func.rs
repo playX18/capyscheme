@@ -551,6 +551,20 @@ impl LirFunc {
                 };
                 self.require_repr(*src, repr)?;
             }
+            LirInst::LoadFloat {
+                dst, base, index, ..
+            } => {
+                self.require(*base, word, "a word")?;
+                self.require_repr(*index, RawInt)?;
+                self.require_repr(*dst, Double)?;
+            }
+            LirInst::StoreFloat {
+                base, index, src, ..
+            } => {
+                self.require(*base, word, "a word")?;
+                self.require_repr(*index, RawInt)?;
+                self.require_repr(*src, Double)?;
+            }
             LirInst::SlotGet { dst, obj, .. } => {
                 self.require_repr(*obj, Tagged)?;
                 self.require_repr(*dst, Tagged)?;

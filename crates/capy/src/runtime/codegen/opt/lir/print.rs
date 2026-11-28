@@ -164,6 +164,26 @@ impl Display for LirInst {
             LirInst::Int64Wrapping { op, dst, lhs, rhs } => {
                 write!(f, "{dst} = int64.{op}.wrap {lhs}, {rhs}")
             }
+            LirInst::LoadFloat {
+                single,
+                dst,
+                base,
+                index,
+            } => write!(
+                f,
+                "{dst} = load.f{} {base}[{index}]",
+                if *single { 32 } else { 64 }
+            ),
+            LirInst::StoreFloat {
+                single,
+                base,
+                index,
+                src,
+            } => write!(
+                f,
+                "store.f{} {base}[{index}], {src}",
+                if *single { 32 } else { 64 }
+            ),
             LirInst::BoxInt64 { dst, src } => {
                 write!(f, "{dst} = box.int64 {src}")
             }

@@ -629,6 +629,12 @@ pub enum Op {
     /// bytevector and `index..index + bytes` was bounds checked. See
     /// [`BvElem::result_type`].
     LoadBytevector(BvElem),
+    /// `[bytevector, index: Int32] -> Double`. Reads the native-endian IEEE
+    /// element at byte offset `index`: a binary64, or with `single` a
+    /// binary32 widened to a double. The object is a class-checked
+    /// bytevector and `index..index + size` was bounds checked; the access
+    /// needs no alignment.
+    LoadBytevectorFloat { single: bool },
     /// `[code: Int32] -> Any`. The character with code point `code`, which
     /// was checked to be a Unicode scalar value.
     CharFromCode,
@@ -642,6 +648,11 @@ pub enum Op {
     /// order. The object is a class-checked bytevector, `index..index +
     /// bytes` was bounds checked, and `v` was range checked.
     StoreBytevector(BvElem),
+    /// `[bytevector, index: Int32, v: Double] -> none`. Writes `v` at byte
+    /// offset `index` as a native-endian binary64, or with `single` rounded
+    /// to a binary32. The object is a class-checked bytevector and `index..
+    /// index + size` was bounds checked; the access needs no alignment.
+    StoreBytevectorFloat { single: bool },
 
     /// `[car, cdr] -> Pair`
     AllocPair,
@@ -799,10 +810,13 @@ impl Op {
             | Op::StringRef
             | Op::LoadElement
             | Op::LoadBytevector(_)
+            | Op::LoadBytevectorFloat { .. }
             | Op::LoadBytevectorU8 => Some(2),
-            Op::StoreElement | Op::StoreBytevectorU8 | Op::StoreBytevector(_) | Op::Select => {
-                Some(3)
-            }
+            Op::StoreElement
+            | Op::StoreBytevectorU8
+            | Op::StoreBytevector(_)
+            | Op::StoreBytevectorFloat { .. }
+            | Op::Select => Some(3),
             Op::AddI32Ovf
             | Op::SubI32Ovf
             | Op::MulI32Ovf
@@ -872,6 +886,7 @@ impl Op {
                 | Op::StoreElement
                 | Op::StoreBytevectorU8
                 | Op::StoreBytevector(_)
+                | Op::StoreBytevectorFloat { .. }
                 | Op::SlotPut { .. }
                 | Op::Safepoint
         )
@@ -1053,10 +1068,10 @@ impl Op {
             Op::StoreElement => Effects::write(MemoryRegion::Heap, SemanticEffects::VECTOR),
             // Bytevector storage is separate from every other effect kind, so
             // these load and store no aliasing semantic state.
-            Op::LoadBytevectorU8 | Op::LoadBytevector(_) => {
+            Op::LoadBytevectorU8 | Op::LoadBytevector(_) | Op::LoadBytevectorFloat { .. } => {
                 Effects::read(MemoryRegion::Heap, SemanticEffects::NONE)
             }
-            Op::StoreBytevectorU8 | Op::StoreBytevector(_) => {
+            Op::StoreBytevectorU8 | Op::StoreBytevector(_) | Op::StoreBytevectorFloat { .. } => {
                 Effects::write(MemoryRegion::Heap, SemanticEffects::NONE)
             }
             Op::SlotGet { .. } => Effects::read(MemoryRegion::Heap, SemanticEffects::NONE).checked(),

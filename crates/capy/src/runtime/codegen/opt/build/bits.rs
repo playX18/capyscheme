@@ -192,8 +192,45 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             (P::BvU64Ref, &[bv, index]) if speculate => {
                 self.bytevector_load(elem(8, false, false), bv, index, frame)
             }
+            (P::BvS64Ref, &[bv, index]) if speculate => {
+                self.bytevector_load(elem(8, true, false), bv, index, frame)
+            }
             (P::BvU64Set, &[bv, index, value]) if speculate => {
                 self.bytevector_store(elem(8, false, false), bv, index, value, frame)
+            }
+            // The narrower setters take a fixnum in the element's range; a
+            // bignum (an s64 or u32 beyond the fixnum range included) deopts
+            // and the baseline call stores or reports it.
+            (P::BvS8Set, &[bv, index, value]) if speculate => {
+                self.bytevector_store_fixnum(elem(1, true, false), bv, index, value, frame)
+            }
+            (P::BvU16Set, &[bv, index, value]) if speculate => {
+                self.bytevector_store_fixnum(elem(2, false, false), bv, index, value, frame)
+            }
+            (P::BvS16Set, &[bv, index, value]) if speculate => {
+                self.bytevector_store_fixnum(elem(2, true, false), bv, index, value, frame)
+            }
+            (P::BvU32Set, &[bv, index, value]) if speculate => {
+                self.bytevector_store_fixnum(elem(4, false, false), bv, index, value, frame)
+            }
+            (P::BvS32Set, &[bv, index, value]) if speculate => {
+                self.bytevector_store_fixnum(elem(4, true, false), bv, index, value, frame)
+            }
+            (P::BvS64Set, &[bv, index, value]) if speculate => {
+                self.bytevector_store_fixnum(elem(8, true, false), bv, index, value, frame)
+            }
+            // The IEEE accessors read and write unboxed doubles.
+            (P::BvF64Ref, &[bv, index]) if speculate => {
+                self.bytevector_float_load(false, bv, index, frame)
+            }
+            (P::BvF32Ref, &[bv, index]) if speculate => {
+                self.bytevector_float_load(true, bv, index, frame)
+            }
+            (P::BvF64Set, &[bv, index, value]) if speculate => {
+                self.bytevector_float_store(false, bv, index, value, frame)
+            }
+            (P::BvF32Set, &[bv, index, value]) if speculate => {
+                self.bytevector_float_store(true, bv, index, value, frame)
             }
             _ => return None,
         })
@@ -489,6 +526,134 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let word = self.u64_operand(value, frame);
         self.effect_op(Op::StoreBytevector(elem), &[bv, first, word], None);
         self.undef()
+    }
+
+    fn bytevector_store_fixnum(
+        &mut self,
+        elem: BvElem,
+        bv: Value,
+        index: Value,
+        value: Value,
+        frame: FrameState,
+    ) -> Value {
+        let bv = self.check_bytevector(bv, frame);
+        let raw = self.value_op(Op::CheckInt64, &[index], Type::Int64, Some(frame));
+        let first = self.value_op(Op::CheckIndexRaw, &[bv, raw], Type::Int32, Some(frame));
+        if elem.bytes > 1 {
+            let extra = self.const_i64(i64::from(elem.bytes) - 1);
+            let last = self.value_op(Op::AddI64, &[raw, extra], Type::Int64, None);
+            self.value_op(Op::CheckIndexRaw, &[bv, last], Type::Int32, Some(frame));
+        }
+
+        let word = if elem.bytes == 8 {
+            self.value_op(Op::CheckInt64, &[value], Type::Int64, Some(frame))
+        } else {
+            let raw = self.fixnum_operand(value, frame);
+            let (min, max) = fixnum_store_range(elem);
+            if let Some(min) = min {
+                let bound = self.const_i32(min as i32);
+                let below = self.value_op(Op::CmpI32(Cmp::Lt), &[raw, bound], Type::Bool, None);
+                self.deopt_if(below, frame);
+            }
+            if let Some(max) = max {
+                let bound = self.const_i32(max as i32);
+                let above = self.value_op(Op::CmpI32(Cmp::Gt), &[raw, bound], Type::Bool, None);
+                self.deopt_if(above, frame);
+            }
+            raw
+        };
+        self.effect_op(Op::StoreBytevector(elem), &[bv, first, word], None);
+        self.undef()
+    }
+
+    fn bytevector_float_offset(
+        &mut self,
+        size: u8,
+        bv: Value,
+        index: Value,
+        frame: FrameState,
+    ) -> (Value, Value) {
+        let bv = self.check_bytevector(bv, frame);
+        let raw = self.value_op(Op::CheckInt64, &[index], Type::Int64, Some(frame));
+        let first = self.value_op(Op::CheckIndexRaw, &[bv, raw], Type::Int32, Some(frame));
+        let extra = self.const_i64(i64::from(size) - 1);
+        let last = self.value_op(Op::AddI64, &[raw, extra], Type::Int64, None);
+        self.value_op(Op::CheckIndexRaw, &[bv, last], Type::Int32, Some(frame));
+        let mask = self.const_i32(i32::from(size) - 1);
+        let low = self.value_op(Op::BitI32(BitOp::And), &[first, mask], Type::Int32, None);
+        let zero = self.const_i32(0);
+        let misaligned = self.value_op(Op::CmpI32(Cmp::Ne), &[low, zero], Type::Bool, None);
+        self.deopt_if(misaligned, frame);
+        (bv, first)
+    }
+
+    /// Reads the IEEE element at fixnum byte offset `index` of `bv` as a
+    /// flonum: a double, or with `single` a float widened to a double. The
+    /// box is over the raw double, so a flonum use takes the double itself.
+    fn bytevector_float_load(
+        &mut self,
+        single: bool,
+        bv: Value,
+        index: Value,
+        frame: FrameState,
+    ) -> Value {
+        let size = if single { 4 } else { 8 };
+        let (bv, first) = self.bytevector_float_offset(size, bv, index, frame);
+        let raw = self.value_op(
+            Op::LoadBytevectorFloat { single },
+            &[bv, first],
+            Type::Double,
+            None,
+        );
+        self.value_op(Op::Box(Repr::Double), &[raw], Type::Any, None)
+    }
+
+    fn bytevector_float_store(
+        &mut self,
+        single: bool,
+        bv: Value,
+        index: Value,
+        value: Value,
+        frame: FrameState,
+    ) -> Value {
+        let size = if single { 4 } else { 8 };
+        let (bv, first) = self.bytevector_float_offset(size, bv, index, frame);
+        let x = self.float_store_operand(value, frame);
+        self.effect_op(Op::StoreBytevectorFloat { single }, &[bv, first, x], None);
+        self.undef()
+    }
+
+    fn float_store_operand(&mut self, value: Value, frame: FrameState) -> Value {
+        if let ValueDef::Inst(def) = self.func.value_def(value) {
+            let op = self.func.insts[def].op;
+            let args = self.func.args(def);
+            match op {
+                Op::Box(Repr::Int32) => {
+                    let raw = args[0];
+                    return self.value_op(Op::Int32ToDouble, &[raw], Type::Double, None);
+                }
+                Op::Box(Repr::Int64) => {
+                    let raw = args[0];
+                    return self.value_op(Op::Int64ToDouble, &[raw], Type::Double, None);
+                }
+                _ => {}
+            }
+        }
+        if let Some(constant) = self.constant_value(value) {
+            let x = constant
+                .int32()
+                .map(f64::from)
+                .or_else(|| constant.flonum());
+            if let Some(x) = x {
+                return self.value_op(
+                    Op::Const(Constant::Double(x.to_bits())),
+                    &[],
+                    Type::Double,
+                    None,
+                );
+            }
+        }
+        self.fl_operand(value, frame)
     }
 
     /// Whether the raw i64 `raw` is non-negative by construction, so its
@@ -1068,6 +1233,21 @@ const fn elem(bytes: u8, signed: bool, big_endian: bool) -> BvElem {
         signed,
         big_endian,
     }
+}
+
+fn fixnum_store_range(elem: BvElem) -> (Option<i64>, Option<i64>) {
+    let bits = u32::from(elem.bytes) * 8;
+    let (min, max) = if elem.signed {
+        (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+    } else {
+        (0, (1i128 << bits) - 1)
+    };
+    let fix_min = i128::from(i32::MIN);
+    let fix_max = i128::from(i32::MAX);
+    (
+        (min > fix_min).then_some(min as i64),
+        (max < fix_max).then_some(max as i64),
+    )
 }
 
 /// The element of an explicit-endianness bytevector accessor.
