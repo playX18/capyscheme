@@ -88,7 +88,6 @@ const HELPERS: &[RuntimeExtern] = &[
     RuntimeExtern::OptVariableSet,
     RuntimeExtern::OptArith,
     RuntimeExtern::OptLength,
-    RuntimeExtern::OptAppend,
     RuntimeExtern::OptReduceRational128,
     RuntimeExtern::OptGenericSlotGet,
     RuntimeExtern::OptGenericSlotPut,

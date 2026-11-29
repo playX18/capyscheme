@@ -108,59 +108,57 @@ pub enum Helper {
     /// `[list] -> Any`: the length of a proper list as a fixnum. An improper
     /// or circular list is the status, so baseline raises the error.
     Length = 8,
-    /// `[a, b] -> Any`: `(append a b)` for a proper list `a`.
-    Append = 9,
     /// `[num_lo, num_hi, den_lo, den_hi] -> Any`
-    ReduceRational128 = 10,
+    ReduceRational128 = 9,
     /// `[generic, obj] -> Any`: a plain instance slot resolved by the generic's
     /// slot cache, guarded by the argument's class, the entry's writer bit and
     /// the instance storage's layout stamp. The cache is read at run time and
     /// the descriptor's epoch is read before and after, so a cleared cache, a
     /// re-fill or an odd/racing epoch is a deopt. A miss or an odd epoch is
     /// the status.
-    GenericSlotGet = 11,
+    GenericSlotGet = 10,
     /// `[generic, obj, src] -> Any`: the writer counterpart; the result is
     /// `src`. The store runs through the instance's checked slot setter, whose
     /// barrier names the storage. Never allocates, so no root is needed.
-    GenericSlotPut = 12,
+    GenericSlotPut = 11,
     /// `[generic, arg0, arg1, argc] -> Any`: the cached `NO_NEXT` method body
     /// for arguments of the given classes. `arg1` is ignored when `argc` is
     /// one, and `argc` is a raw integer. The lookup reads the method cache at
     /// run time under the epoch seqlock (read, match, re-read); a non-cell
     /// argument, no matching entry, or a changed epoch is the status.
-    GenericMethod = 13,
+    GenericMethod = 12,
     /// `[string, index, char] -> none`: `string-set!` after the inline
     /// string-class and index checks. A mutable buffer with a character that
     /// fits its encoding is stored directly; an immutable or shared string
     /// and a wide character in a narrow buffer deopt, so baseline raises or
     /// detaches exactly as before.
-    StringSet = 14,
+    StringSet = 13,
     /// `[ptr, count] -> Any`: the list of the `count` values at `ptr`, the
     /// extras of a `return_point_values_rest` entry. It allocates without
     /// collecting, so the unrooted callee frame it reads stays valid.
-    ValuesRest = 15,
+    ValuesRest = 14,
     /// `[list, index] -> Any`: `(list-ref list index)` for a fixnum index and
     /// a list with a pair at that position. Anything else is the status.
-    ListRef = 16,
+    ListRef = 15,
     /// `[list, n] -> Any`: `(list-head list n)`, a fresh list of the first `n`
     /// elements. A short list or a bad count is the status. It allocates.
-    ListHead = 17,
+    ListHead = 16,
     /// `[a, b] -> Any`: `(string=? a b)` for two strings. Anything else is the
     /// status.
-    StringEq = 18,
+    StringEq = 17,
     /// `[a, b] -> Any`: `(string-append a b)` for two strings; a fresh string.
     /// It allocates.
-    StringAppend = 19,
+    StringAppend = 18,
     /// `[string, start, end] -> Any`: `(substring string start end)`. A bad range
     /// or operand is the status. It allocates.
-    Substring = 20,
+    Substring = 19,
     /// `[list] -> Any`: `(list->vector list)` for a proper list. It allocates.
-    ListToVector = 21,
+    ListToVector = 20,
     /// `[vector] -> Any`: `(vector->list vector)`. It allocates.
-    VectorToList = 22,
+    VectorToList = 21,
     /// `[char] -> Any`: `(char-whitespace? char)` as `#t`/`#f`, the slow path
     /// for a non-ASCII character.
-    CharWhitespace = 23,
+    CharWhitespace = 22,
 }
 
 /// The effects of a call to `helper`. The list and string helpers are leaves

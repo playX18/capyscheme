@@ -173,14 +173,42 @@ Barrier kinds by plan:
 |------|-------|
 | `nobarrier` | MarkSweep, SemiSpace, Immix |
 | `objbarrier` | StickyImmix, GenImmix, GenCopy |
-| `satbbarrier` | ConcurrentImmix |
+| `satbbarrier` | ConcurrentImmix, IncrementalMarkSweep |
 
 ## Plans
 
 Allowed MMTk plans:
-StickyImmix, ConcurrentImmix, MarkSweep, Immix, SemiSpace, GenImmix, GenCopy.
+StickyImmix, ConcurrentImmix, MarkSweep, IncrementalMarkSweep, Immix, SemiSpace,
+GenImmix, GenCopy.
 The plan is selected with `--gc-plan` (default ConcurrentImmix). An unsupported
 plan also falls back to ConcurrentImmix.
+
+### IncrementalMarkSweep
+
+A non-moving mark-sweep collector that marks and sweeps in time-sliced pauses
+(`InitialMark`, `Increment`, `FinalMark`), aiming at a target mutator
+utilization. Select it with `MMTK_PLAN=IncrementalMarkSweep`. It needs MMTk's
+`eager_sweeping` feature, which the workspace `Cargo.toml` enables.
+
+The plan decides when to collect, so the trigger presets and pacing triggers
+below do not start its cycles. Heap sizing still applies. Objects allocated
+while a cycle marks survive it, so the default sizing leaves them out of the
+live figure, counting at least half of the occupied heap. Tune the plan with:
+
+| Env | Default | Effect |
+|-----|---------|--------|
+| `MMTK_INCREMENTAL_MARKSWEEP_BEAT_US` | 3000 | Length of one increment |
+| `MMTK_INCREMENTAL_MARKSWEEP_WINDOW_US` | 20 x beat | Utilization window |
+| `MMTK_INCREMENTAL_MARKSWEEP_TARGET_UTILIZATION` | 70 | Mutator share of the window, percent |
+| `MMTK_INCREMENTAL_MARKSWEEP_TRIGGER_PERCENT` | 50 | Heap use that starts a cycle |
+| `MMTK_INCREMENTAL_MARKSWEEP_HEADROOM_BYTES` | 1 MiB | Added to live bytes to re-arm the trigger |
+
+Generated code allocates fixed-size objects of up to 128 bytes itself
+(`runtime/codegen/gc/alloc.rs`). Each thread borrows MMTk's free lists, one
+`FreeListWindow` per size class (`heap/lab.rs`), so the fast path only touches
+the thread header. Windows go back at every pause and thread switch. A window
+lent while a cycle marks says so, and the fast path then sets the new object's
+mark bit.
 
 ## Heuristics and tuning
 

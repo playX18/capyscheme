@@ -81,6 +81,39 @@
                           (loop (cdr y) (inexact x) #f))
                         (else (loop (cdr y) x exact))))))))
     max))
+
+(define (%append2 a b)
+  (cond
+    [(pair? a)
+      (let ([head (cons (car a) '())])
+        (let loop ([tail head] [fast (cdr a)] [slow a] [step #f])
+          (cond
+            [(pair? fast)
+              (let ([p (cons (car fast) '())])
+                (set-cdr! tail p)
+                (if step
+                  (let ([slow (cdr slow)])
+                    (if (eq? slow (cdr fast))
+                      (assertion-violation 'append "expected a list" a)
+                      (loop p (cdr fast) slow #f)))
+                  (loop p (cdr fast) slow #t)))]
+            [(null? fast) (set-cdr! tail b) head]
+            [else (assertion-violation 'append "expected a list" a)])))]
+    [(null? a) b]
+    [else (assertion-violation 'append "expected a list" a)]))
+
+(define (%append-n a rest)
+  (if (null? rest)
+    a
+    (%append2 a (%append-n (car rest) (cdr rest)))))
+
+(define append
+  (|#%case-lambda|
+    (lambda () '())
+    (lambda (a) a)
+    (lambda (a b) (%append2 a b))
+    (lambda (a b . rest) (%append2 a (%append-n b rest)))))
+
 (define (boolean? x) ((|#%primitive| boolean?) x))
 (define (alist-cons key datum alist) (cons (cons key datum) alist))
 (define (flatten lst)

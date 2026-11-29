@@ -1,8 +1,14 @@
-//! Allocation: the LAB bump, and `capy_op_alloc` when it fails.
+//! Allocation: the inline fast path (LAB bump or free list), and `capy_op_alloc` when it
+//! fails.
 
+use std::mem::offset_of;
+
+use mmtk::util::alloc::free_list_allocator::free_list_size_class;
 use onlineasm::{Label, VReg, onlineasm};
 
-use super::{GcCodegen, alloc_stats};
+use super::{GcCodegen, InlineAlloc, alloc_stats};
+use crate::heap::lab::{FREE_LIST_WINDOWS, FreeListWindow, MAX_WINDOW_CELL_BYTES};
+use crate::heap::mm::MemoryManager;
 use crate::runtime::codegen::import::{ImportKey, RuntimeSym};
 use crate::runtime::codegen::masm::{Masm, RuntimeExtern};
 use crate::runtime::codegen::template::{
@@ -40,7 +46,7 @@ impl PendingAlloc {
 
 impl GcCodegen {
     /// Allocate an object of `size` with header word `header_word` into
-    /// `obj`, bumping the LAB when the plan allows. Binds the join both
+    /// `obj`, inline when the plan allows. Binds the join both
     /// paths continue from, with the object in `obj` and `count` intact.
     /// Clobbers `end` and `limit` on the fast path, every other caller-saved
     /// register on the slow path.
@@ -54,10 +60,15 @@ impl GcCodegen {
         limit: VReg,
     ) -> PendingAlloc {
         let (slow, join) = (masm.label(), masm.label());
-        if self.info.inline_alloc {
-            self.emit_bump(masm, size, header_word, obj, end, limit, slow);
-        } else {
-            onlineasm!(*masm.assembler(); jmp {slow};);
+        match (self.info.inline_alloc, size) {
+            (InlineAlloc::Bump, _) => {
+                self.emit_bump(masm, size, header_word, obj, end, limit, slow);
+            }
+            // The size class must be known here, so variable sizes call the runtime.
+            (InlineAlloc::FreeList, AllocSize::Bytes(bytes)) => {
+                self.emit_free_list(masm, bytes, header_word, obj, end, limit, slow);
+            }
+            _ => onlineasm!(*masm.assembler(); jmp {slow};),
         }
         masm.bind(join);
         PendingAlloc {
@@ -164,13 +175,120 @@ impl GcCodegen {
             storeq {header}, {end};
             addp {obj}, {obj}, {sabi::OBJECT_HEADER_BYTES as i64};
         );
+        self.emit_count_fast_alloc(masm, end, limit);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_free_list(
+        &self,
+        masm: &mut Masm,
+        bytes: usize,
+        header_word: u64,
+        obj: VReg,
+        end: VReg,
+        limit: VReg,
+        slow: Label,
+    ) {
+        let bytes = bytes.next_multiple_of(8);
+        let class = (bytes < self.info.los_threshold && bytes <= MAX_WINDOW_CELL_BYTES)
+            .then(|| free_list_size_class::<MemoryManager>(bytes, 8))
+            .filter(|&(bin, cell)| bin < FREE_LIST_WINDOWS && cell <= MAX_WINDOW_CELL_BYTES);
+        let Some((bin, cell)) = class else {
+            onlineasm!(*masm.assembler(); jmp {slow};);
+            return;
+        };
+        let (refill, single, install, take) =
+            (masm.label(), masm.label(), masm.label(), masm.label());
+
+        let window = sabi::TC_FREE_LISTS + bin * size_of::<FreeListWindow>();
+        let mut field = |offset: usize| masm.assembler().mem(regs::TC, (window + offset) as i32);
+        let cursor = field(offset_of!(FreeListWindow, cursor));
+        let bound = field(offset_of!(FreeListWindow, limit));
+        let next = field(offset_of!(FreeListWindow, next));
+        let mark_bits = field(offset_of!(FreeListWindow, mark_bits));
+        // The header of an interval of free cells.
+        let link = masm.assembler().mem(obj, 0);
+        let link_end = masm.assembler().mem(obj, 8);
+        onlineasm!(*masm.assembler();
+            loadp {obj}, {cursor};
+            addp {end}, {obj}, {cell as i64};
+            loadp {limit}, {bound};
+            bpa {end}, {limit}, {refill};
+            storep {cursor}, {end};
+            jmp {take};
+        );
+
+        // Bit 0 of the first word marks a one-cell interval, which has no end word.
+        masm.bind(refill);
+        onlineasm!(*masm.assembler();
+            loadp {obj}, {next};
+            btqz {obj}, {slow};
+            loadp {end}, {link};
+            btpnz {end}, 1, {single};
+            storep {next}, {end};
+            loadp {end}, {link_end};
+            jmp {install};
+        );
+        masm.bind(single);
+        onlineasm!(*masm.assembler();
+            subp {end}, {end}, 1;
+            storep {next}, {end};
+            addp {end}, {obj}, {cell as i64};
+        );
+        masm.bind(install);
+        onlineasm!(*masm.assembler();
+            storep {bound}, {end};
+            addp {end}, {obj}, {cell as i64};
+            storep {cursor}, {end};
+        );
+
+        masm.bind(take);
+        onlineasm!(*masm.assembler(); move {end}, 0;);
+        for offset in (8..cell).step_by(8) {
+            let word = masm.assembler().mem(obj, offset as i32);
+            onlineasm!(*masm.assembler(); storeq {word}, {end};);
+        }
+        let header = masm.assembler().mem(obj, 0);
+        onlineasm!(*masm.assembler();
+            move {end}, {header_word as i64};
+            storeq {header}, {end};
+            addp {obj}, {obj}, {sabi::OBJECT_HEADER_BYTES as i64};
+        );
+
+        // Only this thread allocates in the block, and the collector only runs while it is
+        // stopped, so the bits can be set without an atomic.
+        let unmarked = masm.label();
+        let log_region = MemoryManager::mark_bit_spec().log_bytes_in_region;
+        let byte = masm.assembler().mem(limit, 0);
+        onlineasm!(*masm.assembler();
+            loadp {limit}, {mark_bits};
+            btpz {limit}, {unmarked};
+            move {end}, {obj};
+            urshiftp {end}, {(log_region + 3) as i64};
+            addp {limit}, {limit}, {end};
+            urshiftp {obj}, {log_region as i64};
+            andp {obj}, 7;
+            move {end}, 1;
+            lshiftp {end}, {obj};
+            loadb {obj}, {byte};
+            orp {obj}, {end};
+            storeb {byte}, {obj};
+            // `obj` again: the cell ends at the cursor.
+            loadp {obj}, {cursor};
+            subp {obj}, {obj}, {(cell - sabi::OBJECT_HEADER_BYTES) as i64};
+        );
+        masm.bind(unmarked);
+        self.emit_count_fast_alloc(masm, end, limit);
+    }
+
+    fn emit_count_fast_alloc(&self, masm: &mut Masm, t: VReg, t2: VReg) {
         if alloc_stats() {
-            let counter = masm.assembler().mem(end, 0);
-            masm.load_import(end, ImportKey::Runtime(RuntimeSym::FastAllocs));
+            let counter = masm.assembler().mem(t, 0);
+            masm.load_import(t, ImportKey::Runtime(RuntimeSym::FastAllocs));
             onlineasm!(*masm.assembler();
-                loadq {limit}, {counter};
-                addq {limit}, {limit}, 1;
-                storeq {counter}, {limit};
+                loadq {t2}, {counter};
+                addq {t2}, {t2}, 1;
+                storeq {counter}, {t2};
             );
         }
     }

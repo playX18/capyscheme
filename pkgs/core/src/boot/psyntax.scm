@@ -3414,7 +3414,7 @@
                                    (values
                                      inner-var
                                      (cons (cons (cons outer-var inner-var) (car maps)) outer-maps)))))))))))
-              (gen-mappend (lambda (e map-env) (list 'apply '(primitive append) (gen-map e map-env))))
+              (gen-mappend (lambda (e map-env) (list 'apply '(boot-prim append) (gen-map e map-env))))
               (gen-map
                 (lambda (e map-env)
                   (let ((formals (map cdr map-env)) (actuals (map (lambda (x) (list 'ref (car x))) map-env)))
@@ -3459,6 +3459,12 @@
                             (build-call no-source
                               (build-global-reference no-source 'map '(hygiene boot prim))
                               (map regen (cdr x))))
+                          ((memv key '(append))
+                            (build-call no-source
+                              (build-global-reference no-source 'append '(hygiene boot prim))
+                              (map regen (cdr x))))
+                          ((memv key '(boot-prim))
+                            (build-global-reference no-source (cadr x) '(hygiene boot prim)))
                           (else (build-primcall no-source (car x) (map regen (cdr x)))))))))
       (lambda (e r w s mod)
         (let* ((e (source-wrap e w s mod)) (tmp e) (tmp ($sc-dispatch tmp '(_ any))))

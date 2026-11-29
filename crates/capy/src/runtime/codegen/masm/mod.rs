@@ -99,7 +99,6 @@ runtime_externs! {
         OptVariableSet => opt::glue::capy_opt_variable_set,
         OptArith => opt::glue::capy_opt_arith,
         OptLength => opt::glue::capy_opt_length,
-        OptAppend => opt::glue::capy_opt_append,
         OptReduceRational128 => opt::glue::capy_opt_reduce_rational128,
         OptGenericSlotGet => opt::glue::capy_opt_generic_slot_get,
         OptGenericSlotPut => opt::glue::capy_opt_generic_slot_put,

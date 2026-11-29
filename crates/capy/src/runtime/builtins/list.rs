@@ -227,44 +227,6 @@ pub mod list_ops {
         Ok(current)
     }
 
-    #[scheme(name = "append")]
-    pub fn append(args: &'gc [Value<'gc>]) -> Result<Value<'gc>, Value<'gc>> {
-        if args.is_empty() {
-            return Ok(Value::null());
-        }
-
-        let mut res = args[args.len() - 1];
-        for arg in args[..args.len() - 1].iter().rev() {
-            if !arg.is_list() {
-                call.wrong_argument_violation(
-                    "append",
-                    "expected a list",
-                    Some(*arg),
-                    Some(1),
-                    1,
-                    &[*arg],
-                );
-                return Err(Value::undefined());
-            }
-            match append_impl(ctx, *arg, res) {
-                Some(v) => res = v,
-                None => {
-                    call.wrong_argument_violation(
-                        "append",
-                        "expected a list",
-                        Some(*arg),
-                        Some(1),
-                        1,
-                        &[*arg],
-                    );
-                    return Err(Value::undefined());
-                }
-            }
-        }
-
-        Ok(res)
-    }
-
     #[scheme(name = "acons")]
     pub fn acons(
         key: Value<'gc>,
@@ -528,39 +490,6 @@ pub mod list_ops {
 
         lst
     }
-}
-
-fn append_impl<'gc>(
-    ctx: MutationContext<'gc>,
-    mut ls1: Value<'gc>,
-    ls2: Value<'gc>,
-) -> Option<Value<'gc>> {
-    let mut first = Value::null();
-    let mut last = Value::null();
-
-    while ls1.is_pair() {
-        let v = Value::cons(ctx, ls1.car(), Value::null());
-        if first.is_null() {
-            first = v;
-        } else {
-            last.set_cdr(ctx, v);
-        }
-
-        last = v;
-        ls1 = ls1.cdr();
-    }
-
-    if !ls1.is_null() {
-        return None;
-    }
-
-    if last.is_null() {
-        return Some(ls2);
-    }
-
-    last.set_cdr(ctx, ls2);
-
-    Some(first)
 }
 
 fn transpose_impl<'gc>(

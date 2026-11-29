@@ -6855,7 +6855,7 @@
           (gen-mappend
             (lambda (e map-env)
               (list 'apply
-                    '(primitive append)
+                    '(boot-prim append)
                     (gen-map e map-env))))
           (gen-map
             (lambda (e map-env)
@@ -6924,6 +6924,19 @@
                             'map
                             '(hygiene boot prim))
                           (map regen (cdr x))))
+                       ((append)
+                        (build-call
+                          no-source
+                          (build-global-reference
+                            no-source
+                            'append
+                            '(hygiene boot prim))
+                          (map regen (cdr x))))
+                       ((boot-prim)
+                        (build-global-reference
+                          no-source
+                          (cadr x)
+                          '(hygiene boot prim)))
                        (else
                         (build-primcall
                           no-source

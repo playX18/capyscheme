@@ -1,8 +1,8 @@
 /target
 
-/benchmarks/r7rs-benchmark.png
-/benchmarks/r7rs-report.html
-/benchmarks/r7rs-results.csv
+/benchmarks/*.png
+/benchmarks/*.html
+/benchmarks/*.csv
 
 /.direnv
 .direnv/

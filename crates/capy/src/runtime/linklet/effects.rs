@@ -72,7 +72,6 @@ const FRESH: &[&str] = &[
 const PURE: &[&str] = &[
     "list*",
     "cons*",
-    "append",
     "reverse",
     "vector->list",
     "list->vector",

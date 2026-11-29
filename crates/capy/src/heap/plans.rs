@@ -7,6 +7,7 @@ pub const ALLOWED_GC_PLAN_NAMES: &[&str] = &[
     "StickyImmix",
     "ConcurrentImmix",
     "MarkSweep",
+    "IncrementalMarkSweep",
     "Immix",
     "SemiSpace",
     "GenImmix",
@@ -19,6 +20,7 @@ pub fn is_allowed_plan(plan: PlanSelector) -> bool {
         PlanSelector::StickyImmix
             | PlanSelector::ConcurrentImmix
             | PlanSelector::MarkSweep
+            | PlanSelector::IncrementalMarkSweep
             | PlanSelector::Immix
             | PlanSelector::SemiSpace
             | PlanSelector::GenImmix
@@ -49,12 +51,18 @@ pub fn validate_plan(plan: PlanSelector) {
     );
 }
 
+/// Whether the plan alone decides when to collect. IncrementalMarkSweep paces its cycles
+/// itself: an extra trigger during a cycle would only force more increments.
+pub fn paces_itself(plan: PlanSelector) -> bool {
+    plan == PlanSelector::IncrementalMarkSweep
+}
+
 /// Stdlib / cache directory bucket for FASL keyed by the live plan's write barrier.
 pub fn barrier_artifact_kind(plan: PlanSelector) -> &'static str {
     match plan {
         PlanSelector::MarkSweep | PlanSelector::SemiSpace | PlanSelector::Immix => "nobarrier",
         PlanSelector::StickyImmix | PlanSelector::GenImmix | PlanSelector::GenCopy => "objbarrier",
-        PlanSelector::ConcurrentImmix => "satbbarrier",
+        PlanSelector::ConcurrentImmix | PlanSelector::IncrementalMarkSweep => "satbbarrier",
         _ => unreachable!("GC plan validated at startup"),
     }
 }

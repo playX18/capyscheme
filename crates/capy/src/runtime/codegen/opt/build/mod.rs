@@ -3511,12 +3511,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 Type::Any,
                 Some(frame),
             ),
-            (P::Append, &[a, b]) => self.value_op(
-                Op::CallHelper(Helper::Append.helper_ref()),
-                &[a, b],
-                Type::Any,
-                Some(frame),
-            ),
 
             (P::IsBoolean, &[x]) => {
                 let test = self.value_op(Op::TestBoolean, &[x], Type::Bool, None);

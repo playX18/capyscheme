@@ -557,17 +557,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "delegate"
-version = "0.13.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "780eb241654bf097afb00fc5f054a09b687dad862e485fdcf8399bb056565370"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -656,7 +645,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1308,17 +1297,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "is-terminal"
-version = "0.4.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
-dependencies = [
- "hermit-abi",
- "libc",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1543,7 +1521,7 @@ dependencies = [
 [[package]]
 name = "mmtk"
 version = "0.33.0"
-source = "git+https://github.com/mmtk/mmtk-core#d154f4f0dcca27439b920165ce5c948ca18aef24"
+source = "git+https://github.com/playX18/mmtk-core?branch=ap-incremental-mark-sweep#81477fc821fff71a97948ae7024e54d09472d754"
 dependencies = [
  "atomic",
  "atomic-traits",
@@ -1552,10 +1530,8 @@ dependencies = [
  "bytemuck",
  "cfg-if",
  "crossbeam",
- "delegate",
  "downcast-rs",
  "enum-map",
- "is-terminal",
  "itertools",
  "lazy_static",
  "libc",
@@ -1566,7 +1542,6 @@ dependencies = [
  "portable-atomic",
  "probe",
  "regex",
- "rustversion",
  "spin",
  "static_assertions",
  "strum",
@@ -1578,7 +1553,7 @@ dependencies = [
 [[package]]
 name = "mmtk-macros"
 version = "0.33.0"
-source = "git+https://github.com/mmtk/mmtk-core#d154f4f0dcca27439b920165ce5c948ca18aef24"
+source = "git+https://github.com/playX18/mmtk-core?branch=ap-incremental-mark-sweep#81477fc821fff71a97948ae7024e54d09472d754"
 dependencies = [
  "proc-macro-error",
  "proc-macro2",
@@ -2105,7 +2080,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

@@ -28,6 +28,12 @@
 (|#%require|)
 (|#%provide| all-defined)
 
+;; `append` of two proper lists. `append` is a Scheme procedure of `(boot prim)`, which this file
+;; cannot import, so it has its own.
+(define (linker-append a b)
+  (let loop ([rev (reverse a)] [out b])
+    (if (null? rev) out (loop (cdr rev) (cons (car rev) out)))))
+
 ;;; Library keys
 
 ;; Whether KEY names a boot library, `(boot ...)`.
@@ -258,7 +264,7 @@
   (let* ([n (linker-srfi-number (car (cdr key)))]
          [colon (string->symbol (string-append ":" (number->string n)))]
          [rest (cdr (cdr key))])
-    (append
+    (linker-append
       (list (cons 'srfi (cons colon rest)) (cons 'srfi (cons n rest)))
       (if (and (pair? rest) (null? (cdr rest)) (symbol? (car rest)))
         (list (list 'srfi colon) (list 'srfi n))
@@ -352,7 +358,7 @@
       (let ([tail (linker-name-tail (linker-pattern-base visible) name)])
         (and (pair? tail)
           (cons (length visible)
-            (append (linker-pattern-base real) tail))))
+            (linker-append (linker-pattern-base real) tail))))
       (and (equal? visible name) (cons 1000000 real)))))
 
 ;; The key of the library the view VIEW sees under the name NAME, or #f when the view has no
@@ -389,7 +395,7 @@
                      (let ([tail (linker-name-tail (linker-pattern-base real) name)])
                        (and (pair? tail)
                          (if (linker-pattern-prefix? visible)
-                           (append (linker-pattern-base visible) tail)
+                           (linker-append (linker-pattern-base visible) tail)
                            #f)))
                      (and (equal? real name)
                        (if (linker-pattern-prefix? visible) #f visible))))])

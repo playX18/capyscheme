@@ -20,6 +20,9 @@ pub const TC_OFFSET: usize = offset_of!(VirtualThread, tc);
 /// `AP`/`EAP` are the local allocation buffer cursor and limit.
 pub const TC_AP: usize = offset_of!(VirtualThread, ap);
 pub const TC_EAP: usize = offset_of!(VirtualThread, eap);
+/// The thread's free-list windows, one [`FreeListWindow`](crate::heap::lab::FreeListWindow)
+/// per size class.
+pub const TC_FREE_LISTS: usize = offset_of!(VirtualThread, free_lists);
 
 /// Native data base to `ThreadContext.stack` fields.
 pub const TC_STACK_FP: usize =

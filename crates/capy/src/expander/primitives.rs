@@ -982,22 +982,6 @@ primitive_expanders!(
         }
     }
 
-    "append" ex_append<'gc>(ctx, args, src) {
-        if args.is_empty() {
-            Some(constant(ctx, Value::null()))
-        } else if args.len() == 1 {
-            Some(args[0])
-        } else if args.len() == 2 {
-            Some(prim_call_term(ctx, sym_append(ctx).into(), args, src))
-        } else {
-            let x = args[0];
-
-            let rest = &args[1..];
-            // (append x (append ...rest))
-            Some(prim_call_term(ctx, sym_append(ctx).into(), [x, ex_append(ctx, rest, src)?], src))
-        }
-    }
-
     "acons" ex_acons<'gc>(ctx, args, src) {
         if args.len() != 3 {
             return None;

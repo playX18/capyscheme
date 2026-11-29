@@ -158,7 +158,6 @@
       acons
       cons
       cons*
-      append
       make-syntax
       list
       vector
@@ -739,21 +738,6 @@
           (list
             (car args)
             (expand-single-primcall (make-primcall src 'cons* (cdr args)))))]))
-
-  (define-primitive-expansion* append (src args)
-    (cond
-      [(null? args) (make-constant src '())]
-      [(null? (cdr args))
-        (car args)]
-      [(null? (cddr args))
-        (make-primcall src 'append args)]
-      [else
-        (make-primcall
-          src
-          'append
-          (list
-            (car args)
-            (expand-single-primcall (make-primcall src 'append (cdr args)))))]))
 
   (define-primitive-expansion acons (x y z)
     (cons (cons x y) z))

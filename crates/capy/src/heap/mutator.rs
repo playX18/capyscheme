@@ -1,3 +1,4 @@
+use crate::heap::lab::FREE_LIST_WINDOWS;
 use crate::{
     heap::{
         ObjectSlot,
@@ -18,7 +19,10 @@ use mmtk::{
     AllocationSemantics, BarrierSelector, MutatorContext,
     util::{
         Address,
-        alloc::{AllocatorSelector, BumpAllocator, ImmixAllocator},
+        alloc::{
+            AllocatorSelector, BumpAllocator, ImmixAllocator,
+            free_list_allocator::free_list_size_class,
+        },
         conversions::raw_align_up,
         metadata::side_metadata::global_side_metadata_vm_base_address,
     },
@@ -720,6 +724,20 @@ impl<'gc> Mutation<'gc> {
 
         unsafe {
             self.flush_tlab();
+            let window = (self.nd().alloc_fastpath() == AllocFastPath::FreeList
+                && semantics == AllocationSemantics::Default)
+                .then(|| {
+                    free_list_size_class::<MemoryManager>(
+                        size + size_of::<HeapObjectHeader>(),
+                        alignment,
+                    )
+                    .0
+                })
+                .filter(|&bin| bin < FREE_LIST_WINDOWS);
+            if let Some(bin) = window {
+                self.nd()
+                    .return_free_list(&mut *self.virtual_thread_ptr(), bin);
+            }
             // MMTk exclusivity: a worker touches its mutator for one thread at a
             // time, and a thread runs on one worker at a time, so this borrow is the
             // only live one.
@@ -754,6 +772,10 @@ impl<'gc> Mutation<'gc> {
                 let _ = user_collect_garbage();
                 Thread::leave_native();
                 self.flush_tlab();
+                if let Some(bin) = window {
+                    self.nd()
+                        .return_free_list(&mut *self.virtual_thread_ptr(), bin);
+                }
                 let mutator = self.nd().mutator_unchecked();
                 let retried = mmtk::memory_manager::alloc_slow_with_options(
                     mutator,
@@ -768,6 +790,13 @@ impl<'gc> Mutation<'gc> {
             } else {
                 object_start
             };
+
+            if let Some(bin) = window
+                && gc_stress_interval() == 0
+            {
+                self.nd()
+                    .borrow_free_list(&mut *self.virtual_thread_ptr(), bin);
+            }
 
             if object_start.is_zero() {
                 // The allocation functions cannot fail by signature, so there is nothing to

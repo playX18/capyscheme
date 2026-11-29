@@ -23,6 +23,7 @@ use super::queue::{DYNAMIC_POOL_MAX, PooledDynamic, Shared, WorkerRng};
 use super::reactor::{self, Dir, WAKE_CLOSED, WAKE_NONE, WAKE_READY, WAKE_TIMER};
 use super::stack::{Stack, StackCache, install_guard_handler};
 use super::sysmon;
+use crate::heap::lab::{FREE_LIST_WINDOWS, FreeListWindow};
 use crate::heap::mutator::Mutator;
 use crate::heap::sync::thread::{
     NativeCtx, Thread, VirtualThread, current_thread, try_current_native_data,
@@ -574,6 +575,7 @@ impl Builder {
                 None => Box::into_raw(Box::new(VirtualThread {
                     ap: Address::ZERO,
                     eap: Address::ZERO,
+                    free_lists: [FreeListWindow::EMPTY; FREE_LIST_WINDOWS],
                     mutation_ptr: std::ptr::null(),
                     take_yieldpoint: AtomicI32::new(0),
                     tc: UnsafeCell::new(ThreadContext::new()),
@@ -1034,6 +1036,7 @@ impl VirtualThread {
     fn reinit(&mut self, task: *const Task, entry: Entry, start: Option<SchemeStart>) {
         self.ap = Address::ZERO;
         self.eap = Address::ZERO;
+        self.free_lists = [FreeListWindow::EMPTY; FREE_LIST_WINDOWS];
         self.mutation_ptr = std::ptr::null();
         self.take_yieldpoint.store(0, Ordering::Relaxed);
         *self.tc.get_mut() = ThreadContext::new();
@@ -1699,7 +1702,7 @@ pub(crate) unsafe fn flush_queued_labs() {
             let gp = task.header();
             // SAFETY: a queued task is not running, and the world is stopped.
             unsafe {
-                if (*gp).ap.is_zero() {
+                if !(*gp).holds_allocation_window() {
                     return;
                 }
                 let native = &*(*gp).mutation_ptr;
@@ -1903,7 +1906,10 @@ fn run(
         (*gp).mutation_ptr = native;
         task.home.store(w, Ordering::SeqCst);
 
-        debug_assert!((*gp).ap.is_zero(), "switched-in thread holds a LAB window");
+        debug_assert!(
+            !(*gp).holds_allocation_window(),
+            "switched-in thread holds an allocation window"
+        );
 
         task.phase.store(PHASE_RUNNING, Ordering::SeqCst);
         slot.slice_id.store(epoch, Ordering::Release);
