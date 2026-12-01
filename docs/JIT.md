@@ -1,11 +1,8 @@
 # JIT
 
-The JIT lives in `crates/capy/src/runtime/codegen/`. 
+The JIT lives in `crates/capy/src/runtime/codegen/`.
 
-There are two tiers. The baseline tier is the template JIT and Tier 2
-(`codegen/opt/`) is the optimizing compiler.
-Tier 2 builds an SSA form of a hot procedure, runs optimization passes over it,
-and emits code.
+There are two tiers. The baseline tier is the template JIT. Tier 2 (`codegen/opt/`) is the optimizing compiler. It builds an SSA form of a hot procedure, runs optimization passes over it, and emits code.
 
 ## Baseline pipeline
 
@@ -24,13 +21,7 @@ The baseline JIT compiles one procedure at a time, straight from its bytecode:
    builds the `ResumeTable`. The finished `CodeUnit` (`unit.rs`) is held
    inline by a heap `CodeImage`.
 
-Compiles run one of two ways. With `CAPY_JIT_WORKERS=0`, `compile_with`
-builds and publishes on the requesting mutator. Otherwise the request goes
-to a worker (`jit/worker.rs`, `submit`). The worker runs `TierCompiler::build`.
-A mutator later calls `try_install`,
-which installs the finished unit through `publish`. Only whole-procedure
-compiles go through the worker. Lazy hits always materialize on the hitting
-mutator.
+There are two ways to compile. With `CAPY_JIT_WORKERS=0`, `compile_with` builds and publishes on the requesting mutator. Otherwise the request goes to a worker (`jit/worker.rs`, `submit`), which runs `TierCompiler::build`. A mutator later calls `try_install`, which installs the finished unit through `publish`. Only whole-procedure compiles go through the worker. Lazy hits always materialize on the hitting mutator.
 
 Machine code is allocated through `CodeMemory` (`runtime/code_memory.rs`),
 which wraps asmkit's `JitAllocator`. Patching live code goes through the same
@@ -71,12 +62,12 @@ way as in baseline.
    registers. Each value has a `VRepr` that fixes its class (GPR or FPR) and
    whether a stack map has it. `lir/schedule.rs` places each pure value in
    the block with the lowest loop depth that its uses allow.
-5. **Register allocation** (`regalloc/`). One of two allocators, chosen by
-   `CAPY_OPT_REGALLOC`: Wimmer–Franz linear scan with lifetime holes and
-   interval splitting, or a greedy allocator based on JSC/LLVM.
+5. **Register allocation** (`regalloc/`). The allocator is chosen by
+   `CAPY_OPT_REGALLOC`. It is either linear scan (Wimmer and Franz, with lifetime holes and
+   interval splitting) or a greedy allocator based on JSC and LLVM.
 6. **Layout** (`passes/layout.rs`). Runs only with `CAPY_OPT_LAYOUT`. Without
    it, blocks stay in reverse postorder.
-7. **Emit** (`emit/`, `emit/x64.rs`, `emit/aarch64.rs`). Onlineasm generates the function
+7. **Emit** (`emit/`, `emit/x64.rs`, `emit/aarch64.rs`). The `onlineasm!` macro generates the function
    prologue, the blocks in allocation order, then the slow paths and deopt code.
 8. **Deopt** (`deopt/`). A failed guard jumps to its exit. Deopt code saves
    the registers and calls `capy_opt_deopt` (`deopt/runtime.rs`). That function
@@ -86,9 +77,7 @@ way as in baseline.
 
 ### Fixpoint
 
-`passes::run` (`passes/mod.rs`) runs the optimization pipeline in fixpoint. Each function gets a budget of `DEFAULT_GAS`
-work units (400,000). A pass is charged for the instructions and blocks it
-visits. When the budget runs out, the driver stops optimizations.
+`passes::run` (`passes/mod.rs`) runs the passes repeatedly until nothing changes. Each function gets a budget of `DEFAULT_GAS` work units (400,000). Each pass is charged for the instructions and blocks it visits. When the budget runs out, the driver stops optimizing.
 
 ### Passes
 
@@ -108,21 +97,22 @@ until the flag is set.
 | `version` | `CAPY_OPT_VERSION` (off) | Duplicates a loop behind a pure test on the invariant guards. The fast clone has no guards, and the original loop runs otherwise. |
 | `unswitch` | `CAPY_OPT_UNSWITCH` (off) | Splits a loop on a loop-invariant branch into two clones, each with the branch folded to one arm. |
 | `strength` | always | Multiplies by powers of two become shifts or adds. Quotient, remainder and modulo by constants fold, using range facts. |
+| `predicate` | `CAPY_OPT_PREDICATE` (default on) | In a counted loop over a vector or bytevector, replaces the per-iteration index checks with one test in the preheader. Runs before the unrollers. |
 | `unroll` | always | 2x unrolling of counted loops with a canonical `±1` counter. The original header stays as the one-iteration tail. |
 | `unroll_all` | `CAPY_OPT_UNROLL_ALL` (off) | Replicates small innermost loops that are not counted. |
 | `forward` | always | Store-to-load forwarding within an extended basic block. Removes write barriers on objects allocated in the same block. |
 | `bce` | always | Drops bounds checks that a dominating `index < length` test and a non-negative counter prove. |
-| `predicate` | `CAPY_OPT_PREDICATE` (off) | In a counted loop, replaces the per-iteration index checks with one test in the preheader. |
 | `pea` | `CAPY_OPT_PEA` (default on) | Partial escape analysis (Stadler et al., CGO 2014). Replaces SROA and Cells passes. |
 | `sroa` | `CAPY_OPT_PEA=0` | Whole-function escape analysis. Scalar-replaces pairs, closures, envs, vectors, tuples and instances that do not escape. Frame states name the objects, and deopt rebuilds them. |
 | `cells` | `CAPY_OPT_PEA=0` | Local cell elimination. A `make-variable` box that cannot escape becomes SSA values. Deopt rebuilds the variable from a remat descriptor. |
 | `repr` | always | Typed block parameters, so a loop-carried flonum stays in an FPR. Raw frame states. |
 | `dce` | always | Dead pure instructions and unreachable blocks. Values named by a live frame state stay live. |
+| `strip` | `CAPY_OPT_STRIP_MINE` (default on) | Once, after the rounds. A counted loop without calls runs in chunks of `CAPY_OPT_STRIP_CHUNK` steps (1024) inside an outer loop that holds the safepoint poll. A loop that range facts bound to one chunk loses its poll. |
 
 
 ## Template contexts
 
-A template is generic over `TemplateContext`, which is a union of
+A template is generic over `TemplateContext`, which combines
 four traits (`template/mod.rs`):
 
 - `Operands`: where values come from (registers, constants, metadata).
@@ -144,12 +134,12 @@ traits directly. The JIT uses `CompiledContext<'e, T: Targets, S: SpecSource>`
 `Targets::target` maps a bytecode pc to a `Target`: `Label` (inside the
 image being built), `Absolute` (a known machine address), or `Edge` (a
 label of a lazy edge). `Targets::placement` returns `Deferred` (slow blocks
-at the end, so fast paths fall through) or `Inline`. 
+at the end, so fast paths fall through) or `Inline`.
 
 ## Multiple-values returns
 
 A return of any count but one decodes the header of the return address
-(`Masm::emit_mv_jump` / `emit_mv_target`) and jumps. 
+(`Masm::emit_mv_jump` / `emit_mv_target`) and jumps.
 
 | Header | Target |
 |---|---|
@@ -161,7 +151,7 @@ A return of any count but one decodes the header of the return address
 
 A lazy edge is a label that generated code jumps to when a fast path fails
 or a block has not been compiled yet. Each edge has a cell. The cell holds the
-behaviour of the edge (a `Lazy`) and the address the edge jumps through.
+behavior of the edge (a `Lazy`) and the address the edge jumps through.
 
 ### The `Lazy` trait
 
@@ -234,8 +224,7 @@ It is implemented twice:
 - `MaterializeCx` (after load): the cell is pushed into the unit's
   `CellArena` now, and its address is baked into the code.
 
-Because of the second impl, code materialized from an edge can declare edges
-of its own. A `Targets` implementation can declare an edge too.
+Because `MaterializeCx` implements `Lazies`, code materialized from an edge can declare edges of its own. A `Targets` implementation can declare an edge too.
 
 ### Hits
 
@@ -339,7 +328,7 @@ four traits directly, as `InterpreterTemplateContext` does. A template bound by
 `C: TemplateContext` then works with the new context without changes.
 
 `Speculation` has default methods for `arith_site`, `profiling`,
-`link_checks`, `known` and `refine`. 
+`link_checks`, `known` and `refine`.
 
 
 
@@ -352,7 +341,7 @@ four traits directly, as `InterpreterTemplateContext` does. A template bound by
   entry and each loop back-edge adds in baseline code. Defaults 25 and 1.
 - `CAPY_JIT_WORKERS=n`: tier-up worker threads. Default 1. `0` compiles on the
   requesting thread.
-- `CAPY_JIT_LOG=1`: the decision log. The log target is `capy::jit`, and `capy::jit::resume` has the resume trace.
+- `CAPY_JIT_LOG=1`: the decision log. Its target is `capy::jit`. The resume trace goes to `capy::jit::resume`.
 - `CAPY_JIT_LOG_VERBOSE=1`: adds bulky per-procedure detail (bytecode dump,
   full address maps, control-flow trace) to the decision log.
 - `CAPY_JIT_LOG_RESUME=1`: log every resume into compiled code.
@@ -361,7 +350,7 @@ four traits directly, as `InterpreterTemplateContext` does. A template bound by
 - `CAPY_JIT_MAX_CODE=bytes|max`: stop tier-up past this much live code.
 - `CAPY_JIT_MAX_CODE_PER_BLOCK=bytes|max`: procedures whose image is larger
   stay interpreted.
-- `CAPY_JIT_LIMIT=n` compiles only the first `n` procedures
+- `CAPY_JIT_LIMIT=n` compiles only the first `n` procedures.
 - `CAPY_JIT_FILTER=name` compiles only procedures whose metadata mentions `name`.
 
 ### Tier 2 variables
@@ -371,15 +360,17 @@ Defaults are in `utils/flags.rs`.
 - `CAPY_OPT_JIT=0` turns Tier 2 off. Default 1.
 - `CAPY_JIT_OPT_THRESHOLD=n`: hot count before a baseline procedure is queued for
   Tier 2. Default 1000.
-- `CAPY_OPT_VERSION`, `CAPY_OPT_UNSWITCH`, `CAPY_OPT_PREDICATE`,
+- `CAPY_OPT_VERSION`, `CAPY_OPT_UNSWITCH`,
   `CAPY_OPT_SPEC_HOIST`, `CAPY_OPT_LAYOUT`, `CAPY_OPT_GENERICS`,
   `CAPY_OPT_LAZY`: off by default. See the pass and option tables above.
 - `CAPY_OPT_LAZY_CALLS`, `CAPY_OPT_LAZY_SLOTS`, `CAPY_OPT_LAZY_RECORDS`,
   `CAPY_OPT_LAZY_GENERICS`: on by default. They apply only with `CAPY_OPT_LAZY`.
+- `CAPY_OPT_PREDICATE`, `CAPY_OPT_STRIP_MINE`: bounds-check predication and loop strip mining. On by
+  default. `CAPY_OPT_STRIP_CHUNK=n` sets the steps between two polls (default 1024).
 - `CAPY_OPT_UNROLL_ALL`: replicate small non-counted innermost loops. Off by default.
 - `CAPY_OPT_VERIFY=1`: verify the IR after every pass. Always on in debug builds. The IR after
   building and after the pipeline, and the LIR after lowering, are verified in every build.
-- `CAPY_OPT_REGALLOC=kind[,kind...]`: register allocator. LSRA or Greedy.
+- `CAPY_OPT_REGALLOC=kind[,kind...]`: the register allocator, `LSRA` or `Greedy`.
 - `CAPY_OPT_DUMP=stage,...`: write the IR of each named stage to
   `CAPY_JIT_DUMP_DIR`.
 - `CAPY_OPT_ANNOTATE=1`: keep the per-instruction text for annotated listings.

@@ -46,9 +46,6 @@
     (reverse events))
   '(first second done))
 
-;; The cases below hand-shake with the worker instead of spinning for a fixed
-;; number of iterations: a thread cannot be interrupted before it has started,
-;; and an interrupt sent to a thread that has finished never runs.
 
 (test-equal "masked interrupts wait until unmasked"
   (let* ([started #f]

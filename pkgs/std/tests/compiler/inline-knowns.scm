@@ -1,6 +1,3 @@
-;;; Calls of procedures that (tests compiler inline-provider) exports as inline knowns. The
-;;; importer gets copies of their bodies; each test checks that a copy computes what the call
-;;; would, including when one body is spliced several times into one expression.
 (import (rnrs) (srfi 64) (tests compiler inline-provider))
 
 (test-begin "inline-knowns")

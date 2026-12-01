@@ -5,7 +5,7 @@
 
 ;; Tier 2 generic calls (-) must give the same answers as dispatch after
 
-;; Redefinitions are top-level forms: a second `define-class` of one name in
+;; Redefinitions are top-level forms. A second `define-class` of one name in
 ;; the same body is a duplicate internal definition.
 
 (test-begin "boot class mop jit generics")
@@ -115,7 +115,7 @@
             'custom 'native))
 
 ;; ---------------------------------------------------------------------------
-;; Two arguments, a few shapes: the new method takes the mixed (b a) shape.
+;; Two arguments, a few shapes. The new method takes the mixed (b a) shape.
 
 (define-generic jg-pair)
 (define-method (jg-pair (x <jg-a>) (y <jg-a>)) 'aa)
@@ -134,7 +134,7 @@
             '(aa bb aa) '(aa bb ba)))
 
 ;; ---------------------------------------------------------------------------
-;; Many shapes: more cached classes than the class-test arms hold.
+;; Many shapes, with more cached classes than the class-test arms hold.
 
 (define-class <jg-k1> (<jg-a>) ())
 (define-class <jg-k2> (<jg-a>) ())
@@ -294,9 +294,6 @@
                                                                        (lambda (o) 7))))
                 3 7)))
 
-;; ---------------------------------------------------------------------------
-;;: an unbound slot. Unbinding makes the hot read raise; binding it again
-;; returns the new value.
 
 (define-class <js-u> () ((x #:init-value 4 #:accessor js-u-x)))
 (define js-u1 (make <js-u>))
@@ -312,9 +309,6 @@
                         (lambda () (slot-set! js-u1 'x 5)))
             'unbound 5))
 
-;; ---------------------------------------------------------------------------
-;; and the slot protocol: a slot-ref-using-class method for a user
-;; metaclass installed after the reader was compiled must be seen.
 
 (define-class <jg-meta> (<class>) ())
 (define-class <js-m> () ((x #:init-value 1 #:accessor js-m-x)) #:metaclass <jg-meta>)
@@ -330,9 +324,6 @@
                                        #f #f #f #f '())))
             1 'protocol))
 
-;; ---------------------------------------------------------------------------
-;;: a subclass added after the leaf's call was compiled, with its own
-;; method. The leaf's answers stay put, and the subclass answers its method.
 
 (define-class <jg-p> () ())
 (define-class <jg-q> (<jg-p>) ())
@@ -391,9 +382,6 @@
             ;; The eight-shape test above left e8 answering e8.
             (append (make-list 7 'a) '(e8 a)) (append (make-list 7 'a) '(e8 e9))))
 
-;; ---------------------------------------------------------------------------
-;; with a taking site: the call's values feed `+`, six shapes, one of
-;; them changed mid-loop. Only the k6 call changes.
 
 (define-generic jg-six)
 (define-method (jg-six (o <jg-a>)) 1)
@@ -412,9 +400,6 @@
           (map (lambda (i) (if (and (= (modulo i 6) 5) (>= i 150)) 60 1))
                (iota-list 300))))
 
-;; ---------------------------------------------------------------------------
-;;: a combined generic. An around method added mid-loop wraps the hot
-;; call's effective method, and removing it restores the primary's answer.
 
 (define-generic jg-comb)
 (define-method (jg-comb (o <jg-a>)) 'a)
@@ -436,9 +421,6 @@
                           (remove-method! jg-comb (method-for jg-comb <jg-b>))))
             '(around a) 'a))
 
-;; ---------------------------------------------------------------------------
-;; Sealing: sealing and unsealing a generic or a class mid-loop changes no
-;; answer.
 
 (define-generic jg-seal2)
 (define-method (jg-seal2 (o <jg-a>)) 'a)

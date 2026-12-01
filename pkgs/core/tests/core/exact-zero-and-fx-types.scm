@@ -1,7 +1,3 @@
-;; Regression: division by exact zero and fx/fl type checks must agree on all
-;; engines, before and after JIT warm-up, for literal and non-literal operands.
-;; R6RS 11.7.4.3: an inexact dividend over exact 0 is +inf.0/+nan.0 (not an
-;; error); an exact dividend over exact 0 is &assertion.
 (import (rnrs) (rnrs r5rs))
 
 (define (outcome thunk)

@@ -1,6 +1,3 @@
-;; mop/resolved-keys: generics that specialize on funcallable classes dispatch
-;; on resolved class ids, so a generic object and an invocable instance pick
-;; the method of their own class.
 (import (srfi 64)
         (capy)
         (capy mop))

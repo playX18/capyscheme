@@ -214,7 +214,7 @@ primitive_expanders!(
 
     "apply" ex_apply<'gc>(ctx, args, src) {
         // TODO(expander): expand apply into a call when possible?
-        // Right now just reify into a normal call...
+        // For now, reify into a normal call...
         let _ = args;
         let _ = src;
         let _ = ctx;
@@ -222,7 +222,7 @@ primitive_expanders!(
     }
 
     // expands `(call-with-values producer consumer)`
-    // into `(receive <consmer.args> <producer.body> <consumer.body>)`
+    // into `(receive <consumer.args> <producer.body> <consumer.body>)`
     // assuming both values are procedures and producer takes no arguments
     "call-with-values" ex_call_with_values<'gc>(ctx, args, src) {
         if args.len() != 2 {
@@ -317,7 +317,7 @@ primitive_expanders!(
             let check = prim_call_term(ctx, sym.into(), [key, constant(ctx, v1)], src);
             return Some(if_term(ctx, check, constant(ctx, ls), constant(ctx, Value::new(false))));
         } else if len > 5 {
-            // too much elements to check: reify into a normal call
+            // too many elements to check, so keep a normal call
             return None;
         }
 
@@ -366,7 +366,7 @@ primitive_expanders!(
             let check = prim_call_term(ctx, sym_eqp(ctx).into(), [key, constant(ctx, v1)], src);
             return Some(if_term(ctx, check, constant(ctx, ls), constant(ctx, Value::new(false))));
         } else if len > 5 {
-            // too much elements to check: reify into a normal call
+            // too many elements to check, so keep a normal call
             return None;
         }
 
@@ -982,22 +982,6 @@ primitive_expanders!(
         }
     }
 
-    "append" ex_append<'gc>(ctx, args, src) {
-        if args.is_empty() {
-            Some(constant(ctx, Value::null()))
-        } else if args.len() == 1 {
-            Some(args[0])
-        } else if args.len() == 2 {
-            Some(prim_call_term(ctx, sym_append(ctx).into(), args, src))
-        } else {
-            let x = args[0];
-
-            let rest = &args[1..];
-            // (append x (append ...rest))
-            Some(prim_call_term(ctx, sym_append(ctx).into(), [x, ex_append(ctx, rest, src)?], src))
-        }
-    }
-
     "acons" ex_acons<'gc>(ctx, args, src) {
         if args.len() != 3 {
             return None;
@@ -1042,7 +1026,7 @@ primitive_expanders!(
 
     "slot-ref" ex_slot_ref<'gc>(ctx, args, src) {
         // Only a literal slot name becomes a primcall (and later a
-        // `get_slot`), anything else stays a call to `(capy) slot-ref`.
+        // `get_slot`); anything else stays a call to `(capy) slot-ref`.
         if args.len() != 2 {
             return None;
         }
@@ -1589,7 +1573,7 @@ pub fn expand_primitive_calls<'gc>(ctx: MutationContext<'gc>, t: TermRef<'gc>) -
                 if let Some(term) = term {
                     term
                 } else {
-                    // failed expansion: reify primitive into a function call to it instead
+                    // the expansion failed, so call the primitive as a function instead
                     let prim_ref = ctx.allocate(Term {
                         source: t.source().into(),
                         kind: TermKind::PrimRef(*name),
@@ -1602,7 +1586,7 @@ pub fn expand_primitive_calls<'gc>(ctx: MutationContext<'gc>, t: TermRef<'gc>) -
             {
                 t
             } else {
-                // failed expansion: reify primitive into a function call to it instead
+                // the expansion failed, so call the primitive as a function instead
                 let prim_ref = ctx.allocate(Term {
                     source: t.source().into(),
                     kind: TermKind::PrimRef(*name),

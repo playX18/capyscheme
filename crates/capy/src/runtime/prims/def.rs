@@ -29,6 +29,7 @@ pub enum Primitive {
     IsUnspecified,
     IsPair,
     IsList,
+    /// Reserved
     Append,
     List,
     Memq,
@@ -517,7 +518,6 @@ impl Primitive {
             "unspecified?" => Some(Self::IsUnspecified),
             "pair?" => Some(Self::IsPair),
             "list?" => Some(Self::IsList),
-            "append" => Some(Self::Append),
             "list" => Some(Self::List),
             "memq" => Some(Self::Memq),
             "memv" => Some(Self::Memv),
@@ -750,7 +750,7 @@ impl Primitive {
             Self::IsUnspecified => "unspecified?",
             Self::IsPair => "pair?",
             Self::IsList => "list?",
-            Self::Append => "append",
+            Self::Append => "%reserved-append",
             Self::List => "list",
             Self::Memq => "memq",
             Self::Memv => "memv",
@@ -954,9 +954,9 @@ impl Primitive {
         }
     }
 
-    /// Whether `(if (prim args...) ...)` becomes a `branch-prim` term: the
-    /// primitive is a predicate or comparison that never needs its result
-    /// as a value.
+    /// Whether `(if (prim args...) ...)` becomes a `branch-prim` term. This
+    /// holds for a predicate or comparison that never needs its result as a
+    /// value.
     pub fn is_branch_fusable(self) -> bool {
         use Primitive as P;
         matches!(

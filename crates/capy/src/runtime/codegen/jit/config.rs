@@ -8,7 +8,7 @@ use crate::utils::flags;
 /// The register allocator Tier 2 runs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum RegAllocKind {
-    /// Wimmer–Franz linear scan with lifetime holes and splitting.
+    /// Wimmer-Franz linear scan with lifetime holes and splitting.
     LinearScan,
     /// Greedy register allocator based on JSC/LLVM Greedy regalloc.
     Greedy,
@@ -100,7 +100,7 @@ pub(crate) struct OptConfig {
 
     /// From `CAPY_OPT_VERSION`: version a loop on the invariant guards in its
     /// body, running a guard-free clone when the tests pass and the original
-    /// loop otherwise. Off by default, no significant perf gains yet
+    /// loop otherwise. Off by default because it has shown no significant gain yet.
     pub(crate) version: bool,
     /// From `CAPY_OPT_UNSWITCH`: split a loop on a loop-invariant branch into
     /// two clones with the branch folded. Off by default
@@ -114,6 +114,10 @@ pub(crate) struct OptConfig {
     pub(crate) spec_hoist: bool,
     /// From `CAPY_OPT_PREDICATE`: loop predication of bounds checks.
     pub(crate) predicate: bool,
+    /// From `CAPY_OPT_STRIP_MINE`: strip mining of counted loops.
+    pub(crate) strip_mine: bool,
+    /// From `CAPY_OPT_STRIP_CHUNK`: iterations between two polls.
+    pub(crate) strip_chunk: usize,
     /// From `CAPY_OPT_PEA`: partial escape analysis in place of `sroa` and
     /// `cells`.
     pub(crate) pea: bool,
@@ -126,7 +130,7 @@ pub(crate) struct OptConfig {
     pub(crate) regallocs: Vec<RegAllocKind>,
     /// From `CAPY_OPT_EVICT`: linear scan may evict a cheaper active piece.
     pub(crate) evict: bool,
-    /// Verify after every pass: debug builds or `CAPY_OPT_VERIFY=1`.
+    /// Verify after every pass. Set in debug builds or by `CAPY_OPT_VERIFY=1`.
     /// The IR is always verified once after building and the LIR once after
     /// lowering, in every build; a failure falls back to baseline code.
     pub(crate) verify: bool,
@@ -194,6 +198,8 @@ impl OptConfig {
             unroll_full: flags::opt_unroll_full(),
             spec_hoist: flags::opt_spec_hoist(),
             predicate: flags::opt_predicate(),
+            strip_mine: flags::opt_strip_mine(),
+            strip_chunk: flags::opt_strip_chunk(),
             pea: flags::opt_pea(),
             layout: flags::opt_layout(),
             regallocs: parse_regalloc(flags::opt_regalloc().unwrap_or("greedy")),

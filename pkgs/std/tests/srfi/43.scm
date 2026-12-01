@@ -1,6 +1,3 @@
-;;; Adapted from the SRFI 43 smoke test (old Capy port). Some expectations were wrong
-;;; (fold-right with cons, binary search with a boolean `<`, and unfold-right returning one value
-;;; where the SRFI wants an element and a seed) and are corrected here.
 (import (except (rnrs) vector-fill! vector->list list->vector vector-map vector-for-each)
   (srfi 64)
   (srfi 43))

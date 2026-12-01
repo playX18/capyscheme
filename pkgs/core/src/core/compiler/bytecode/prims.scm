@@ -45,7 +45,7 @@
       unspecified?
       pair?
       list?
-      append
+      %reserved-append
       list
       memq
       memv

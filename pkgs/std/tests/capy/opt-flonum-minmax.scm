@@ -1,9 +1,4 @@
 (import (rnrs) (srfi 64))
-;; flmin, flmax and flabs in the optimizing tier, against a reference
-;; written with comparisons only. Each check runs 20000 times so the
-;; procedure reaches Tier 2 and its inline lowering is what is tested. NaN
-;; operands and signed zeros are part of the input set: flmin/flmax return
-;; NaN when either operand is NaN, and order -0.0 below +0.0.
 (test-begin "opt flonum min/max/abs")
 (define failures '())
 (define (same? a b)

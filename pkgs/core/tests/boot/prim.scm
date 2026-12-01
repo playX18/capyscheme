@@ -12,9 +12,6 @@
     ;; `'(1 2 3)` constants in this compilation unit.
     (define circular-list (list 1 2 3))
     (set-cdr! circular-list circular-list)
-    ;; Known limitation: `filter` does not detect a circular list and loops, so the case is
-    ;; not tested.
-    ;;(test-error "circular list errors" &assertion-violation (filter (lambda (x) #t) circular-list))
     )
 
   (test-group "eq?"

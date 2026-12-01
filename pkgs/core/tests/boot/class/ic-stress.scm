@@ -5,10 +5,6 @@
 
 (test-begin "boot class ic stress")
 
-;; Two readers call a generic while a third thread keeps replacing the
-;; method body. A reader must never see the value go backwards, and once the
-;; writer is done every reader must observe the final body: a cache fill
-;; computed against an old method set must not outlive the clear.
 
 (define-class <st-a> () ())
 (define-generic st-f)
@@ -73,10 +69,6 @@
   (test-equal '() (locked (lambda () failures)))
   (test-equal rounds (st-f (make <st-a>))))
 
-;; A hot slot read races repeated redefinition of its class. Each
-;; redefinition changes where `kept` lives, so a read that pairs a cached
-;; index with the wrong slots array would index out of bounds or return the
-;; wrong slot. Every read must see the migrated value.
 
 (define-values (redef-reader-done redef-writer-done) (values #f #f))
 (define redef-failures 0)
@@ -91,10 +83,6 @@
       (if (locked (lambda () stop))
           (locked (lambda () (set! reads n) (set! redef-reader-done #t)))
           (begin
-            ;; A redefinition between the touch and the protocol dispatch in
-            ;; the slow path raises a class/instance mismatch; that is the
-            ;; documented price of unsynchronized redefinition. A returned
-            ;; value must still be the migrated one.
             (guard (e [#t #f])
               (unless (eqv? (slot-ref inst 'kept) 42)
                 (locked (lambda () (set! redef-failures (+ redef-failures 1))))))

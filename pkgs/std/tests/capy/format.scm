@@ -9,9 +9,6 @@
 
 (define (fmt text) (format-text text))
 
-;; ---------------------------------------------------------------------------------------
-;; Goldens
-;; ---------------------------------------------------------------------------------------
 
 (test-equal "body forms"
   "(define (f x)\n  (let loop ((i 0)\n             (acc '()))\n    (when (< i x)\n      (loop (+ i 1) (cons i acc)))))\n"
@@ -99,9 +96,6 @@
   "(a\n b)\n"
   (format-text (cst-read-document "(a\n    b)" "t")))
 
-;; ---------------------------------------------------------------------------------------
-;; Edits
-;; ---------------------------------------------------------------------------------------
 
 ;; Applies edits (lines from 1, columns in code points) to TEXT, last to first.
 (define (apply-edits text edits)
@@ -149,9 +143,6 @@
     "(let ((a 1))\n  (f a))"
     (apply-edits text (format-on-type text '(2 . 14) #\)))))
 
-;; ---------------------------------------------------------------------------------------
-;; The sources of the repository
-;; ---------------------------------------------------------------------------------------
 
 (define (source-files dir)
   (append-map

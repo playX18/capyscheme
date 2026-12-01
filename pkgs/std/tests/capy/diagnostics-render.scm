@@ -7,15 +7,12 @@
 
 (test-begin "capy diagnostics render")
 
-;; The expected text: each argument is a line.
+;; The expected text. Each argument is a line.
 (define (lines . ls)
   (apply string-append (map (lambda (l) (string-append l "\n")) ls)))
 
 (define (span l c el ec) (make-span "app.scm" l c el ec #f #f))
 
-;; ---------------------------------------------------------------------------------------
-;; Single line, with a help and a note
-;; ---------------------------------------------------------------------------------------
 
 (test-equal "single-line label, help and note"
   (lines
@@ -55,9 +52,6 @@
   (diagnostic->string
     (make-diagnostic 'error 'read/unclosed "cannot continue" #f '() (list "nothing to point at"))))
 
-;; ---------------------------------------------------------------------------------------
-;; Multi-line span with a secondary label
-;; ---------------------------------------------------------------------------------------
 
 (test-equal "multi-line span with a secondary label"
   (lines
@@ -93,9 +87,6 @@
       (list (make-label (span 1 0 7 4) 'primary "all of it")))
     "(a\n b\n c\n d\n e\n f\n g)\n"))
 
-;; ---------------------------------------------------------------------------------------
-;; Several labels on a line, tabs, code points
-;; ---------------------------------------------------------------------------------------
 
 (test-equal "two labels on a line, tabs expanded"
   (lines
@@ -126,9 +117,6 @@
       (list (make-label (span 1 5 1 6) 'primary "")))
     "(\x3bb;\x3bb;\x3bb; x)\n"))
 
-;; ---------------------------------------------------------------------------------------
-;; Conditions
-;; ---------------------------------------------------------------------------------------
 
 (define use-sv (vector "app.scm" 3 2 3 15 #f #f 'read '()))
 (define macro-sv (vector "util.scm" 1 4 1 9 #f #f 'macro (list use-sv)))
@@ -183,9 +171,6 @@
   (test-equal "no position" #f (diagnostic-primary d))
   (test-equal "severity" 'error (diagnostic-severity d)))
 
-;; ---------------------------------------------------------------------------------------
-;; Plain data, summary
-;; ---------------------------------------------------------------------------------------
 
 (let ((d (make-diagnostic 'error 'x "m" (span 1 0 1 1)
            (list (make-label (span 1 0 1 1) 'primary "t")) '("n") '("h")

@@ -5,11 +5,6 @@
 
 (test-begin "boot class ic poly stress")
 
-;; Six classes, each with the slot at a different index, are read through
-;; one site by several threads. The site holds the first class inline and
-;; three more in its extra entries, so the other two keep missing and
-;; refilling while the hot ones hit. Every read must return the value of
-;; its own object: a torn or stale entry would read the wrong index.
 
 (define-class <ps-0> () ((v #:init-value 0)))
 (define-class <ps-1> () ((pad1 #:init-value -1) (v #:init-value 1)))

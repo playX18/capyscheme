@@ -1,7 +1,14 @@
 use crate::prelude::*;
+use crate::runtime::hooks::Hook;
 use crate::runtime::prelude::*;
 pub(crate) fn init_eval<'gc>(ctx: MutationContext<'gc>) {
     eval_ops::register(ctx);
+    // Installed here and not by a boot file: the optimizing JIT compiles
+    // boot code that runs before any later file could install it.
+    let apply = ctx
+        .public_ref("capy", "apply")
+        .expect("`apply` was just registered");
+    ctx.globals().hooks.install(Hook::Apply, apply);
 }
 
 pub(crate) fn is_applicable(value: Value<'_>) -> bool {

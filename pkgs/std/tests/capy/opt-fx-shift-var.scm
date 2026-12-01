@@ -1,9 +1,4 @@
 (import (rnrs) (srfi 64))
-;; fxarithmetic-shift-left and -right with a count that is not a constant: Tier 2 lowers them
-;; to register shifts (ShlI32OvfVar, ShiftI32Var). Each check runs 20000 times, so the
-;; procedure reaches the optimizing tier; the counts sweep their range, and the out-of-range
-;; and overflowing cases must still raise (by deopting to baseline). The first mismatch of
-;; every check is kept.
 (test-begin "opt variable fixnum shifts")
 (define failures '())
 (define (check name got want)

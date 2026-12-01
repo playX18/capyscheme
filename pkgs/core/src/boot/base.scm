@@ -1,9 +1,6 @@
 (|#%require| (boot prim) (boot control) (boot environments) (boot records) (boot conditions) (boot violations) (boot raise) (boot exceptions) (boot expand) (boot interpreter) (boot enums) (boot sys) (boot osdep) (boot ports-core) (boot transcoder) (boot binary-ports) (boot textual-ports) (boot custom-ports) (boot file-ports) (boot console-ports) (boot port-api) (boot print) (boot format) (boot log) (boot match-syntax) (boot units) (boot psyntax-exp) (boot str2num) (boot num2str) (boot reader) (boot eval) (boot time))
 (|#%provide| all-defined)
 
-;; The optimizing JIT calls `apply` itself for an `apply` it cannot spread.
-(install-runtime-hook! 'apply apply)
-
 (define-syntax syntax-rules
   (lambda (xx)
     (define (expand-clause clause)
@@ -137,11 +134,10 @@
                       x)))))))))))
 
 ;; Andre van Tonder's case macro has been replaced by the R7RS definition.
-;; This is, strictly speaking, an incompatible change to the R6RS semantics,
-;; which is of course forbidden, but it won't break anything and most
-;; people would regard the R7RS semantics as an improvement.
-;; Besides, using the same definition for R6RS as for R7RS is essential
-;; for smooth interoperability.
+;; This is an incompatible change to the R6RS semantics, but it does not
+;; break existing programs and most people prefer the R7RS semantics.
+;; Using the same definition for R6RS and R7RS also keeps code that mixes
+;; the two working.
 
 ;  (define-syntax case
 ;    (lambda (x)
@@ -1074,6 +1070,22 @@
 ;; defined (`#:accessor name` on several classes). Reuse a bound generic so the
 ;; new class adds a method to it instead of replacing it.
 
+;; #f, or the procedure hot reloading watches definitions with. It is called as
+;;   (observer 'generic name signature make)
+;;   (observer 'class name applicable? metaclass default-old make)
+;;   (observer 'method generic locked? add)
+;; and returns what the definition makes: `(make)`, `(make old-class)` or `(add)`,
+;; or an object made by an earlier evaluation.
+(define %definition-observer #f)
+
+(define (%set-definition-observer! observer)
+  (set! %definition-observer observer))
+
+(define (%define-generic-object name signature make)
+  (if %definition-observer
+    (%definition-observer 'generic name signature make)
+    (make)))
+
 (define %shared-generics (make-core-hash-eq))
 
 (define (%remembered-generic env name)
@@ -1107,7 +1119,11 @@
   (syntax-rules ()
     [(_ name)
       (define name
-        (%reusable-generic (expansion-env) (env-local-variable (expansion-env) 'name) 'name))]))
+        (%define-generic-object 'name '%shared
+          (lambda ()
+            (%reusable-generic (expansion-env)
+              (env-local-variable (expansion-env) 'name)
+              'name))))]))
 
 (define-syntax %ensure-accessor-setter
   (syntax-rules ()
@@ -2002,19 +2018,23 @@
         (syntax-violation 'define-generic
           "generic-function-class is not supported for setter generics"
           x))
-      (with-syntax ([getter-id name]
+      (with-syntax ([signature (datum->syntax x (syntax->datum x))]
+                    [getter-id name]
                     [setter-id (setter-binding-name name)]
                     [required-dispatch-args required-dispatch-args]
                     [(option-form ...)
                       (generic-option-forms (setter-binding-name name) options)])
         #'(begin
-           (define setter-id (make-generic 'setter-id required-dispatch-args))
+           (define setter-id
+             (%define-generic-object 'setter-id 'signature
+               (lambda () (make-generic 'setter-id required-dispatch-args))))
            option-form
            ...
            (set-setter! getter-id setter-id))))
     (define (expand-generic name required-dispatch-args options)
       (let ([class (generic-class-option options)])
-        (with-syntax ([name name]
+        (with-syntax ([signature (datum->syntax x (syntax->datum x))]
+                      [name name]
                       [required-dispatch-args required-dispatch-args]
                       [(option-form ...) (generic-option-forms name options)])
           (with-syntax ([maker
@@ -2023,13 +2043,17 @@
                               #'(%make-generic-of-class 'name required-dispatch-args class))
                             #'(make-generic 'name required-dispatch-args))])
             #'(begin
-               (define name (%remember-generic! (expansion-env) 'name maker))
+               (define name
+                 (%remember-generic! (expansion-env) 'name
+                   (%define-generic-object 'name 'signature (lambda () maker))))
                option-form
                ...)))))
     (syntax-case x (setter)
       [(_ name)
         (identifier? #'name)
-        #'(define name (%remember-generic! (expansion-env) 'name (make-generic 'name)))]
+        #'(define name
+            (%remember-generic! (expansion-env) 'name
+              (%define-generic-object 'name '(name) (lambda () (make-generic 'name)))))]
       [(_ name option value ...)
         (and (identifier? #'name)
           (or (keyword? (syntax->datum #'option))

@@ -38,9 +38,6 @@
       (test-equal (u8-list->bytevector '(65)) (get)))))
 
 (test-group "custom binary output port with flush"
-  ;; Capy bug: the builtin make-custom-binary-output-port takes only the five required
-  ;; arguments, not SRFI 181's optional flush procedure, so this call raises an arity error.
-  ;; The test is marked as an expected failure until the builtin accepts the sixth argument.
   (define written 0)
   (test-expect-fail 1)
   (test-equal 1

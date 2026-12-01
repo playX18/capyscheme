@@ -1,7 +1,3 @@
-;;; Tests for (srfi 172) and (srfi 172 functional). The old port's exhaustive eval probe
-;;; is not repeated: this host resolves base names in every environment, so absence cannot
-;;; be checked at runtime. The tests check that the exported names resolve and that the
-;;; syntax keywords behave.
 (import (scheme base) (scheme eval) (srfi 64) (srfi 172) (srfi 172 functional))
 
 (define safe-env (environment '(srfi 172)))

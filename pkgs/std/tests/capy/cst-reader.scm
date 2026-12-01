@@ -19,9 +19,6 @@
            (cst-form-start-byte f) (cst-form-end-byte f)))
     (cst-document-forms doc)))
 
-;; ---------------------------------------------------------------------------------------
-;; Spans and multibyte text
-;; ---------------------------------------------------------------------------------------
 
 (let ((doc (parse "(define \x3bb; \"\xe9;\")\n(foo \x1f600; x)")))
   (test-equal "no errors" '() (cst-document-errors doc))
@@ -53,9 +50,6 @@
   (test-equal "token bytes" '(3 5) (list (cst-token-start-byte lam) (cst-token-end-byte lam)))
   (test-equal "token columns" '(3 4) (list (cst-token-start-col lam) (cst-token-end-col lam))))
 
-;; ---------------------------------------------------------------------------------------
-;; Error codes
-;; ---------------------------------------------------------------------------------------
 
 (let ((doc (parse "(a (b c")))
   (test-equal "unclosed list at end of file" '(read/unclosed read/unclosed) (error-codes doc))
@@ -85,9 +79,6 @@
 (test-equal "valid text has no errors" '()
   (error-codes (parse "(a . b) [c d] #(1 2) #u8(1 2) 'x `(,y ,@z) ; c\n#| b |# #;d e")))
 
-;; ---------------------------------------------------------------------------------------
-;; Indentation recovery
-;; ---------------------------------------------------------------------------------------
 
 (let* ((text "(define (f x)\n  (g x\n(define (h) 1)\n(display 2)\n")
        (doc (parse text)))
@@ -115,9 +106,6 @@
   (test-equal "no recovery for balanced input" '() (cst-document-errors doc))
   (test-equal "forms" 2 (length (cst-document-forms doc))))
 
-;; ---------------------------------------------------------------------------------------
-;; Incremental parsing keeps byte offsets right
-;; ---------------------------------------------------------------------------------------
 
 (let* ((old "(a \x3bb;)\n(b 1)\n(c \x1f600;)")
        (new "(a \x3bb;)\n(b 10)\n(c \x1f600;)")
@@ -128,7 +116,7 @@
   (test-equal "same spans as a full parse" (form-spans full) (form-spans inc)))
 
 ;; A change in the whitespace and comments between forms, or right after a form, is part of what
-;; is parsed again (it used to be dropped: the new text was parsed from the old offset).
+;; is parsed again (it used to be dropped, because the new text was parsed from the old offset).
 (let* ((old "(0)\n(a)\n\n; note\n(b)\n(c)\n(d)")
        (doc (parse old)))
   (define (check name new)
@@ -149,9 +137,6 @@
   (check "an unclosed form" "(0)\n(a)\n\n; note\n(b\n(c)\n(d)")
   (check "after the last form" "(0)\n(a)\n\n; note\n(b)\n(c)\n(d)\n(e"))
 
-;; ---------------------------------------------------------------------------------------
-;; Every sub-form has a syntax object with its own span
-;; ---------------------------------------------------------------------------------------
 
 ;; The (datum line col end-line end-col) of the syntax objects below STX, outermost first.
 (define (syntax-spans stx)
@@ -247,9 +232,6 @@
     (list (let ((sv (syntax-sourcev tail))) (list (vector-ref sv 1) (vector-ref sv 2) (vector-ref sv 3) (vector-ref sv 4))))))
 
 
-;; ---------------------------------------------------------------------------------------
-;; Tokens that read others, line comments, warnings and directives
-;; ---------------------------------------------------------------------------------------
 
 (define (token-list text)
   (let* ((doc (parse text)) (acc '()))

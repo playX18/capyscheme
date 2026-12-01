@@ -1,6 +1,3 @@
-;;; Adapted from the SRFI 29 smoke test (old Capy port). The old test formatted templates with
-;;; SRFI 28 `format`, which this batch does not provide, so those cases check the template
-;;; strings directly.
 (import (rnrs)
   (srfi 64)
   (srfi 29))

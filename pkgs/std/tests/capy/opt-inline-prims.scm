@@ -1,7 +1,4 @@
 (import (rnrs) (srfi 64) (only (capy) fx+/wraparound fx-/wraparound fx*/wraparound fxsll/wraparound fxsrl fxrotr32 fxrotl32))
-;; Each check runs 20000 times, so the procedure reaches the optimizing
-;; tier and its inline lowerings (and their deopts) are what is tested. The
-;; first mismatch of every check is kept.
 (test-begin "opt inline primitives")
 (define failures '())
 (define (check name got want)

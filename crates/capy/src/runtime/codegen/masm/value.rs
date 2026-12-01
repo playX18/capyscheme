@@ -74,14 +74,14 @@ impl Masm {
     }
 
     /// Pad so that a patchable `jmp` emitted next has its displacement
-    /// field 4-byte aligned, which keeps it inside one aligned 8-byte word:
-    /// the runtime retargets it with a single atomic 4-byte store
+    /// field 4-byte aligned, which keeps it inside one aligned 8-byte word.
+    /// The runtime retargets it with a single atomic 4-byte store
     /// ([`CodeMemory::patch_live_u32`](crate::runtime::code_memory::CodeMemory::patch_live_u32))
     /// while other threads may execute it. AArch64 instructions are already
     /// 4-aligned and the `b` is the field. On x86-64 the rel32 ends the
-    /// 5-byte `jmp rel32`, so the jump starts at 3 mod 4: a real `align`
-    /// (the assembler keeps it through jump shrinking) and three 1-byte
-    /// `nop`s.
+    /// 5-byte `jmp rel32`, so the jump starts at 3 mod 4. This takes a real
+    /// `align` (the assembler keeps it through jump shrinking) and three
+    /// 1-byte `nop`s.
     pub fn align_patchable_jump(&mut self) {
         self.asm.align(4);
         if self.asm.target() == Target::X64 {
@@ -131,7 +131,7 @@ impl Masm {
     }
 
     /// Declares a direct prim wrapper by prim id. The JIT resolves it to
-    /// the wrapper's address at load, declaring the same id again returns
+    /// the wrapper's address at load. Declaring the same id again returns
     /// the same handle.
     pub fn declare_prim_fn(&mut self, id: u16) -> Extern {
         self.declare_extern(ExternalName::user(EXTERN_NAMESPACE_PRIM, id as u32))
@@ -144,8 +144,8 @@ impl Masm {
     }
 
     /// Branch to `target` when `val` is an int32. `NUMBER_TAG` is exactly
-    /// the top 15 bits, so `raw >= NUMBER_TAG` (unsigned) iff every tag bit
-    /// is set. Reads the reserved tag register, `tmp` is unused, kept so callers need no target-specific scratch.
+    /// the top 15 bits, so `raw >= NUMBER_TAG` (unsigned) if and only if every
+    /// tag bit is set. Reads the reserved tag register. `tmp` is unused and kept so callers need no target-specific scratch.
     pub fn branch_if_fixnum(&mut self, val: VReg, tmp: VReg, target: Label) {
         let _ = tmp;
         let number_tag = regs::NUMBER_TAG;
@@ -164,7 +164,7 @@ impl Masm {
 
     /// Branch to `target` when `val` is a heap object (`raw & NOT_CELL_MASK
     /// == 0`, excluding the empty sentinel). Reads the reserved mask
-    /// register. `tmp` is unused; the masked test does not write `val` on
+    /// register. `tmp` is unused. The masked test does not write `val` on
     /// either target, so the test folds into one instruction.
     pub fn branch_if_cell(&mut self, val: VReg, tmp: VReg, target: Label) {
         let _ = tmp;
@@ -242,7 +242,26 @@ impl Masm {
         );
     }
 
-    /// `dst = box(src as i32)`. Only the low 32 bits of `src` are read, the
+    /// Branches to `target` unless `val` is a mutable or an immutable
+    /// bytevector.
+    pub fn branch_if_not_bytevector(&mut self, val: VReg, tmp: VReg, target: Label) {
+        let not_cell = regs::NOT_CELL_MASK;
+        let class_mask = sabi::CLASS_ID_MASK as i64;
+        let mutable = i64::from(builtin_class_ids::MUTABLE_BYTEVECTOR);
+        let immutable = i64::from(builtin_class_ids::IMMUTABLE_BYTEVECTOR);
+        let done = self.asm.label();
+        onlineasm!(self.asm;
+            bqeq {val}, 0, {target};
+            btqnz {val}, {not_cell}, {target};
+            loadq {tmp}, [{val} - 8];
+            andq {tmp}, {tmp}, {class_mask};
+            bqeq {tmp}, {mutable}, {done};
+            bqneq {tmp}, {immutable}, {target};
+        );
+        self.asm.bind(done);
+    }
+
+    /// `dst = box(src as i32)`. Only the low 32 bits of `src` are read. The
     /// tag comes from the reserved register.
     pub fn box_int32(&mut self, dst: VReg, src: VReg) {
         let number_tag = regs::NUMBER_TAG;
@@ -363,7 +382,7 @@ impl Masm {
     }
 
     /// Like [`Masm::emit_rp_header`] with the mv return address pointing at
-    /// its own return address: a stub takes any value count itself.
+    /// its own return address, so a stub takes any value count itself.
     pub fn emit_rp_header_self(
         &mut self,
         livemask: impl Into<Livemask>,
@@ -486,7 +505,7 @@ impl Masm {
         );
     }
 
-    /// `dst = the value of import `key``: one PC-relative load.
+    /// `dst` = the value of import `key`, loaded with one PC-relative load.
     /// Lets [`load_import`](Self::load_import) use the AArch64 literal form
     /// for the rest of this image. Only for an image that stays well under
     /// 1 MiB; one that does not fails at `finish`.
@@ -497,7 +516,7 @@ impl Masm {
     pub fn load_import(&mut self, dst: VReg, key: ImportKey) {
         let label = self.import(key);
         // Import slots sit at the image start. A small image reaches them with
-        // one literal load; any other uses the page pair, which reaches ±4 GiB.
+        // one literal load; any other uses the page pair, which reaches 4 GiB in either direction.
         let at = if self.near_imports {
             self.asm.mem_label(label)
         } else {

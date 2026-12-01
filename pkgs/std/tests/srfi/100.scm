@@ -1,6 +1,3 @@
-;;; The top-level tests run directly. The checks of the
-;;; common (shared) fields run inside eval, because Capy fails to expand the `(,,name ...)` field
-;;; syntax, and that failure is recorded as one expected failure below.
 (import (scheme base) (scheme eval) (srfi 64) (srfi 100))
 
 (test-begin "srfi 100")
@@ -40,9 +37,6 @@
 (test-assert "hidden-auto" (equal? (sp3 'pop) 'rose))
 (test-assert "hidden-absent" (guard (e (else #t)) (begin (sp3 'stack) #f)))
 
-;; Capy bug: a common field written (,,name value) fails to expand with "reference to
-;; identifier outside its scope", so the checks of the epoint and jar groups are evaluated
-;; inside a guard and the failure is an expected failure.
 (define common-results
   (guard (e ((error-object? e) (list (quote error) (error-object-message e))))
     ((eval

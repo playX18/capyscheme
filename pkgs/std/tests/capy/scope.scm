@@ -37,7 +37,7 @@
 (define (unbox b) (cell-value b))
 (define (set-box! b v) (cell-value-set! b v))
 (define log-lock (make-mutex))
-;; Several threads append to the same log: make the update atomic.
+;; Several threads append to the same log, so the update must be atomic.
 (define (note! log tag)
   (with-mutex log-lock (set-box! log (cons tag (unbox log)))))
 
@@ -202,9 +202,6 @@
     (< (- (* 1000 (current-second)) start) 5000)))
 
 (test-assert "a stopped timer leaves no thread behind"
-  ;; Threads cancelled by earlier tests may still be retiring, so the count
-  ;; can only go down. The timer's thread, asleep for 30 seconds, would keep
-  ;; it above `before` for the whole wait.
   (let* ([before (length (thread-list))]
          [t (make-timer 30)])
     (timer-stop! t)

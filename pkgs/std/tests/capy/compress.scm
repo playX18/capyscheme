@@ -45,11 +45,8 @@
 
 ;; A fixed-code block with a match at distance 2 after one byte of output.
 (define (deflate-fixed-far)
-  ;; Bits, LSB first: BFINAL 1, BTYPE 01; literal 'a' (8 bits: 0x30 + 97 = 0x91, reversed);
-  ;; length 3 (symbol 257, 7 bits 0000001 reversed); distance code 1 (5 bits 00001 reversed);
-  ;; end of block (7 zero bits).
   (let ([bits '()])
-    (define (put! v n) ; MSB-first code -> pushed LSB first in stream order
+    (define (put! v n) ; MSB-first code is pushed LSB first in stream order
       (do ([k (- n 1) (- k 1)]) ((< k 0))
         (set! bits (cons (bitwise-and 1 (bitwise-arithmetic-shift-right v k)) bits))))
     (define (put-lsb! v n)

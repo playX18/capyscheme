@@ -22,7 +22,7 @@ pub const EXTERN_NAMESPACE_TEST: u32 = 2;
 pub const EXTERN_NAMESPACE_PRIM: u32 = 3;
 
 /// Declares [`RuntimeExtern`]: one line per Rust helper generated code
-/// calls, giving its variant, symbol and address
+/// calls, giving its variant, symbol and address.
 macro_rules! runtime_externs {
     ($($kind:ident { $($variant:ident => $($path:ident)::+),* $(,)? })*) => {
         /// A Rust helper generated code can call. The discriminant is the
@@ -99,7 +99,6 @@ runtime_externs! {
         OptVariableSet => opt::glue::capy_opt_variable_set,
         OptArith => opt::glue::capy_opt_arith,
         OptLength => opt::glue::capy_opt_length,
-        OptAppend => opt::glue::capy_opt_append,
         OptReduceRational128 => opt::glue::capy_opt_reduce_rational128,
         OptGenericSlotGet => opt::glue::capy_opt_generic_slot_get,
         OptGenericSlotPut => opt::glue::capy_opt_generic_slot_put,
@@ -160,7 +159,7 @@ pub enum Cmp {
     Gt,
 }
 
-/// What a recorded symbol names
+/// What a recorded symbol names.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SymbolKind {
     Function,
@@ -177,7 +176,7 @@ pub struct SymbolRecord {
     pub kind: SymbolKind,
 }
 
-/// One `CFA = sp + K` rule over an address range
+/// One `CFA = sp + K` rule over an address range.
 pub struct CfiRecord {
     pub start: Label,
     pub end: Label,
@@ -256,7 +255,7 @@ pub struct Masm {
 }
 
 impl Masm {
-    /// Finalizes the emitted image
+    /// Finalizes the emitted image.
     pub fn finish(&mut self) -> Result<UnloadedImage, onlineasm::asmkit::AsmError> {
         let symbols = std::mem::take(&mut self.symbols);
         let cfi = std::mem::take(&mut self.cfi);

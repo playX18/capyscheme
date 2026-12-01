@@ -9,7 +9,7 @@
     (core compiler tree-il terms))
 
   ;; Fresh variable names are numbered from 0 in every run of the pass, not by the process-wide
-  ;; `gensym` counter: what the compiler writes must not depend on what the process did before.
+  ;; `gensym` counter. What the compiler writes must not depend on what the process did before.
   (define fresh-counter 0)
   (define (fresh-symbol prefix)
     (set! fresh-counter (+ fresh-counter 1))
@@ -158,7 +158,6 @@
       acons
       cons
       cons*
-      append
       make-syntax
       list
       vector
@@ -420,7 +419,7 @@
   (define-primitive-expansion equal? (x y) (equal? x y))
 
   ;; (memv KEY '(a b c)) becomes a chain of comparisons of KEY with each datum. KEY appears in
-  ;; every one of them, so unless it is a variable or a constant it is bound first: it must be
+  ;; every one of them, so unless it is a variable or a constant it is bound first, because it must be
   ;; evaluated once, as in a call of memv.
   (define (expand-list-search src args op)
     (cond
@@ -739,21 +738,6 @@
           (list
             (car args)
             (expand-single-primcall (make-primcall src 'cons* (cdr args)))))]))
-
-  (define-primitive-expansion* append (src args)
-    (cond
-      [(null? args) (make-constant src '())]
-      [(null? (cdr args))
-        (car args)]
-      [(null? (cddr args))
-        (make-primcall src 'append args)]
-      [else
-        (make-primcall
-          src
-          'append
-          (list
-            (car args)
-            (expand-single-primcall (make-primcall src 'append (cdr args)))))]))
 
   (define-primitive-expansion acons (x y z)
     (cons (cons x y) z))

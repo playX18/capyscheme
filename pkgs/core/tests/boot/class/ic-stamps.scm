@@ -4,9 +4,6 @@
 
 (test-begin "boot class ic stamps")
 
-;; Slot caches check the layout stamp of the instance's storage, so a
-;; redefinition must make an obsolete instance miss, migrate and read its
-;; migrated value, while instances of other classes are unaffected.
 
 (define-class <st-a> () ((p #:init-value 1) (q #:init-value 2)))
 (define-class <st-b> () ((p #:init-value 10)))

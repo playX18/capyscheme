@@ -1,10 +1,6 @@
 (import (rnrs) (srfi 64)
   (only (capy) u64+/wraparound u64-/wraparound u64*/wraparound u64sll/wraparound
     u64srl u64rotl u64rotr u64->flonum))
-;; The u64 lane of the optimizing tier, checked against exact-integer
-;; arithmetic. Each check runs 20000 times, so the procedures reach Tier 2
-;; and their inline lowerings (and deopts) are what is tested. The first
-;; mismatch of every check is kept.
 (test-begin "opt u64 lane")
 (define failures '())
 (define (check name got want)
@@ -63,9 +59,6 @@
 
 (do ([i 0 (+ i 1)]) ((= i 20000)) (run i))
 
-;; Words that reach a xor chain through a join (the `if`), where the builder
-;; cannot see them and picks the signed lane; simplification moves the chain
-;; to the u64 lane. A word at or above 2^63 must come out right either way.
 (define (joined a b flip)
   (let* ([x (if flip (u64+/wraparound a 0) (u64+/wraparound b 0))]
          [y (if flip (u64+/wraparound b 0) (u64+/wraparound a 0))]

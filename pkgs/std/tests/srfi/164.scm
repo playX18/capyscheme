@@ -135,9 +135,6 @@
 (array-set! r0 77)
 (check "share-rank0-write" (array-ref arr 1 1) 77)
 
-;; ---- array-reshape ----
-;; NOTE arr was mutated above (arr[2,0]=99, arr[1,1]=77), so ordinal
-;; 6 is arr[2,2]=22, not the spec's pristine 30.
 (define rsh (array-reshape arr (shape 0 2 0 6)))
 (check "reshape" (array-flatten rsh) (array-flatten arr))
 (check "reshape-ref" (array-ref rsh 1 0) 22)
@@ -159,10 +156,6 @@
 (let loop ((k 0)) (if (< k 4) (begin (array-set! dd k 1) (loop (+ k 1)))))
 (check "share-diag" (array-ref di 2 2) 1)
 (check "share-offdiag" (array-ref di 1 2) 0)
-;; NOTE the spec prints (+ (* 2 i) j) here, but that maps (1,0)->2
-;; (i.e. ((1 2 3)(3 4 5))); the advertised ((1 2 3)(4 5 6)) result
-;; needs a row stride of 3. The implementation follows the given proc
-;; faithfully; the test uses the corrected stride.
 (check "share-vec"
        (array-flatten (share-array '#(1 2 3 4 5 6) (shape 0 2 0 3)
                                    (lambda (i j) (+ (* 3 i) j))))

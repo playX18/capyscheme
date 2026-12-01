@@ -99,10 +99,6 @@
         (list (s:with-continuation-mark 'k 2
                 (s:continuation-mark-set->list (s:current-continuation-marks) 'k))))))
 
-;; Known limitation. The library decides that two marks belong to the same
-  ;; frame by comparing the continuations that `call/cc` returns with `eq?`. This
-  ;; runtime allocates a new continuation on every capture, so a mark set in
-  ;; tail position cannot replace its parent's mark: both stay visible.
   (test-expect-fail "a mark in tail position replaces the one in its frame")
   (test-equal "a mark in tail position replaces the one in its frame"
     '(2)

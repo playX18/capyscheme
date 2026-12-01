@@ -3,7 +3,7 @@
 Capy has a thread system similar to Go's. It maps M virtual threads to N OS
 threads. Preemption is automatic. It happens every 10ms by default, and on I/O and other blocking calls.
 
-Most concurrent Go code ports to Capy Scheme easily. See the cheat sheet at the end.
+Most Go concurrency code ports to Capy Scheme with few changes. The cheat sheet at the end maps Go names to Capy names.
 
 
 ## Threads
@@ -94,8 +94,7 @@ Each of these also has a procedure form taking a thunk: `call-with-thread-scope`
 
 ## Cancelling a thread
 
-`(thread-cancel! t)` asks a thread to stop. It does not wait: join the thread to
-wait. The thread unwinds from wherever it is, including from `sleep`, a mutex
+`(thread-cancel! t)` asks a thread to stop. It does not wait. Join the thread to wait for it. The thread unwinds from wherever it is, including from `sleep`, a mutex
 or condition wait, a join, I/O, and a busy loop, and runs the after-thunks of
 its `dynamic-wind`s on the way out. `thread-join` on a cancelled thread raises
 `&terminated-thread-exception`.
@@ -167,7 +166,7 @@ deadlock among 2 threads: #2 (alice) -> #3 (bob) -> #2 (alice)
 
 A trace samples every thread's state every `interval` seconds (5ms by default)
 and writes each stretch of one state as a span, in Chrome Trace Event JSON.
-Open the file at <https://ui.perfetto.dev> or in `chrome://tracing`: each thread
+Open the file at <https://ui.perfetto.dev> or in `chrome://tracing`. Each thread
 is a row, and spans read `running`, `runnable`, `blocked on mutex` and so on.
 A span is only as sharp as the interval, so a state shorter than that can be
 missed.
@@ -297,6 +296,26 @@ Example:
 ```
 
 Output: `5050`.
+
+### Visibility of writes
+
+A write to a variable, pair, vector, record field or other data made by one
+thread is not guaranteed to be seen by another unless the two synchronize,
+through an atomic, a mutex, a channel or a join. The same holds for a write
+made by an interrupt thunk, as seen by the code it interrupted. This is the
+rule for unsynchronized access in Go, Java and C. The optimizing compiler
+relies on it. A loop that calls nothing may read a value once and reuse it.
+
+```scheme
+(define done #f)                    ; may loop forever once compiled
+(let loop () (unless done (loop)))
+
+(define done (make-atomic #f))      ; sees (atomic-set! done #t)
+(let loop () (unless (atomic-ref done) (loop)))
+```
+
+Atomics take a lock, so an interrupt thunk must not use an atomic that the
+interrupted thread may be using. The thunk can block on a lock that its own thread holds.
 
 `errgroup-go` runs a thunk in a thread that belongs to the group.
 `errgroup-wait` waits for all of them and returns the first condition any of

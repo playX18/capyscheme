@@ -7,7 +7,7 @@
 //! has an unknown effect, which the shaker treats as the worst one.
 //!
 //! The entries are claims about the primitives, so they must stay true when a primitive
-//! changes: a primitive that starts to write somewhere, or to retain its argument, has to
+//! changes. A primitive that starts to write somewhere, or to retain its argument, has to
 //! leave its list.
 
 /// What a call of a primitive does, when its result is not used.
@@ -72,7 +72,6 @@ const FRESH: &[&str] = &[
 const PURE: &[&str] = &[
     "list*",
     "cons*",
-    "append",
     "reverse",
     "vector->list",
     "list->vector",

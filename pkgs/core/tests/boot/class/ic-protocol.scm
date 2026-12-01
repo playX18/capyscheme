@@ -4,9 +4,6 @@
 
 (test-begin "boot class ic protocol")
 
-;; The slot protocol is decided per class: a user method on
-;; `slot-ref-using-class` changes the classes it can apply to, and leaves
-;; every other class's caches alone.
 
 (define-class <pr-plain> () ((v #:init-value 1)))
 (define-class <pr-base> () ())

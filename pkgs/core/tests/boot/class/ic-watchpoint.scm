@@ -5,10 +5,6 @@
 
 (test-begin "boot class ic watchpoints")
 
-;; Slot inline caches depend on the slot protocol staying plain. Adding a
-;; `slot-ref-using-class` method after the caches warmed up must take effect
-;; on every thread by the time `define-method` returns, including on a thread
-;; that is spinning in a hot compiled `slot-ref` loop.
 
 (define-class <wp-a> () ((val #:init-value 1)))
 (define-class <wp-b> (<wp-a>) ())

@@ -389,7 +389,7 @@
                      (let ([tail (linker-name-tail (linker-pattern-base real) name)])
                        (and (pair? tail)
                          (if (linker-pattern-prefix? visible)
-                           (append (linker-pattern-base visible) tail)
+                           (linker-append (linker-pattern-base visible) tail)
                            #f)))
                      (and (equal? real name)
                        (if (linker-pattern-prefix? visible) #f visible))))])
@@ -524,6 +524,24 @@
   (let ([entry (linker-libmap-entry key)])
     (and entry (car (cdr (cdr (cdr (cdr entry)))))
       (linker-libmap-file (car (cdr (cdr (cdr (cdr entry)))))))))
+
+;; Whether a source file the libmap lists may be reloaded: none may, unless a program that
+;; watches its sources says which.
+(define linker-libmap-reload-hook (lambda (source) #f))
+(define (linker-set-libmap-reload-hook! hook) (set! linker-libmap-reload-hook hook))
+
+;; Whether the library KEY stays the way the compiled file the libmap lists defines it.
+(define (linker-libmap-pinned? key)
+  (and (linker-libmap-fasl key)
+    (let ([source (linker-libmap-source key)])
+      (not (and source (linker-libmap-reload-hook source))))))
+
+;; Forgets the compiled file the libmap lists for the library KEY, which is loaded from its
+;; source from now on.
+(define (linker-libmap-use-source! key)
+  (let ([entry (linker-libmap-entry key)])
+    (if (and entry (car entry) (car (cdr entry)))
+      (core-hash-put! linker-libmap-table key (list (car entry) #f #f #f #f)))))
 
 ;; The keys of the libraries of the libmap.
 (define (linker-libmap-keys)
@@ -831,17 +849,22 @@
   (let ([reg (linker-registry)]
         [key (linker-canonical-key requested)])
     (or (library-instance reg key)
-      (begin
-        (linker-traced key
-          (lambda ()
-            (linker-entering key
-              (lambda ()
-                (if (linker-boot-file-key? key)
-                  (linker-require-boot! key)
-                  (linker-require-resolved! reg key))))))
-        (or (library-instance reg key)
-          (linker-error 'linker-require! "the file of the library registered no instance of it"
-            key (linker-library-file key)))))))
+      (linker-call-locked
+        (lambda ()
+          ; another thread may have loaded it while this one waited
+          (or (library-instance reg key)
+            (begin
+              (linker-traced key
+                (lambda ()
+                  (linker-entering key
+                    (lambda ()
+                      (if (linker-boot-file-key? key)
+                        (linker-require-boot! key)
+                        (linker-require-resolved! reg key))))))
+              (or (library-instance reg key)
+                (linker-error 'linker-require!
+                  "the file of the library registered no instance of it"
+                  key (linker-library-file key))))))))))
 
 ;;; Boot trace
 ;;;

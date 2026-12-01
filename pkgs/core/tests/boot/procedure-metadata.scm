@@ -2,10 +2,6 @@
 
 (test-begin "procedure-metadata")
 
-;; Native closures carry attached metadata (source, documentation) built by
-;; capy-derive. The keys must be symbols, like the expander stores for Scheme
-;; closures, or `procedure-property` lookups miss. Regression test: the derive
-;; macro once emitted string keys, making every native doc unreachable.
 (test-group "native metadata"
   (test-assert "native metadata keys are symbols"
     (symbol? (caar (procedure-properties car))))

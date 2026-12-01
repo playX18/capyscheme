@@ -599,8 +599,14 @@ define_flags! {
     opt_spec_hoist: Bool, "CAPY_OPT_SPEC_HOIST", Some("--opt-spec-hoist"), "0", "jit",
         "Optimizing tier: hoist a guard on loop-invariant operands out of a conditionally executed block of a loop. Off by default.";
 
-    opt_predicate: Bool, "CAPY_OPT_PREDICATE", Some("--opt-predicate"), "0", "jit",
-        "Optimizing tier: loop predication. A counted loop that indexes an invariant vector with its counter gets one preheader test (start >= 0, bound <= length) that deopts to the loop entry, and its per-iteration bounds checks are dropped. Off by default.";
+    opt_predicate: Bool, "CAPY_OPT_PREDICATE", Some("--opt-predicate"), "1", "jit",
+        "Optimizing tier: loop predication. A counted loop that indexes an invariant vector or bytevector with its counter gets one preheader test (start >= 0, bound <= length) that deopts to the loop entry, and its per-iteration bounds checks are dropped. On by default.";
+
+    opt_strip_mine: Bool, "CAPY_OPT_STRIP_MINE", Some("--opt-strip-mine"), "1", "jit",
+        "Optimizing tier: strip mining. A counted loop without calls runs in chunks inside an outer loop that holds the safepoint poll, and a loop proved to fit in one chunk drops its poll. On by default.";
+
+    opt_strip_chunk: Usize(1, None), "CAPY_OPT_STRIP_CHUNK", Some("--opt-strip-chunk"), "1024", "jit",
+        "Optimizing tier: the number of counter steps between two safepoint polls of a strip-mined loop.";
 
     opt_pea: Bool, "CAPY_OPT_PEA", Some("--opt-pea"), "1", "jit",
         "Optimizing tier: partial escape analysis. An allocation that escapes on some paths only is moved to those paths, objects that never escape are replaced by their fields, and virtual objects that meet at a join merge into one. Replaces the sroa and cells passes; 0 runs those instead. On by default.";

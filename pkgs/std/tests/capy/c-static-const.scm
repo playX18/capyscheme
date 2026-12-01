@@ -1,6 +1,3 @@
-;; c-include turns `static const` (and plain `const`) objects with constant initializers into
-;; Scheme constants, evaluated by the parser with the declared type: the way webgpu.h and other
-;; headers declare flags instead of with #define.
 
 (import (rnrs) (srfi 64) (capy c) (core foreign))
 

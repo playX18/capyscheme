@@ -1,6 +1,3 @@
-;; mop/forward-classes: a superclass name that is not defined yet makes a
-;; forward-referenced placeholder, resolved by the later definition (CLISP
-;; semantics). The AMOP-semantics mode is deferred (decision D11).
 (import (srfi 64)
         (capy)
         (capy mop)

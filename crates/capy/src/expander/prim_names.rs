@@ -191,7 +191,6 @@ prim_names!(
     acons = "acons"
     cons = "cons"
     cons_star = "cons*"
-    append = "append"
     make_syntax = "make-syntax"
 
     list = "list"

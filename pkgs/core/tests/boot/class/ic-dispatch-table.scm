@@ -6,9 +6,6 @@
 
 (test-begin "boot class ic dispatch table")
 
-;; Generic dispatch keys on the classes of the arguments that methods
-;; specialize, not on all of them, and the key table stays correct when it
-;; holds many classes, grows, and is cleared by a new method.
 
 (define-class <dt-base> () ())
 (define-generic dt-f)
@@ -85,9 +82,6 @@
       (test-eq 'int (dt-3 'x 'y 5))
       (test-eq 'base (dt-3 'p 'q (cadr objs))))))
 
-;; A generic over 200 classes is served from the dispatch table without
-;; entering the Rust dispatcher (the machine stub probes the table for
-;; `NO_NEXT` methods).
 (define (spin f calls)
   (let loop ([i 0] [sum 0])
     (if (= i calls)
@@ -156,7 +150,7 @@
   (go (reader 3))
   (go (reader 11))
   (go writer)
-  ;; Wait on the clock, not a spin count: a slow runner must not make us
+  ;; Wait on the clock, not a spin count. A slow runner must not make us
   ;; check the final body before the writer is done.
   (let wait ([naps 0])
     (mutex-acquire lock)
