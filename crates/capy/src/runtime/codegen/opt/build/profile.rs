@@ -192,7 +192,7 @@ fn observed_targets<'gc>(link: &CallLinkInfo, site_hits: u32) -> Vec<CallTarget<
         .iter()
         .enumerate()
         .filter_map(|(index, case)| {
-            let callee = case.get()?;
+            let callee = case.get().filter(|callee| !callee.is_retired())?;
             let hits = if index == 0 && link.case_hits[0].load(Relaxed) == 0 {
                 site_hits
             } else {
@@ -203,6 +203,7 @@ fn observed_targets<'gc>(link: &CallLinkInfo, site_hits: u32) -> Vec<CallTarget<
         .collect();
 
     if let Some(callee) = link.callee.get()
+        && !callee.is_retired()
         && !targets.iter().any(|target| {
             SchemeValue::from(target.callee).bits() == SchemeValue::from(callee).bits()
         })
@@ -219,14 +220,15 @@ fn observed_targets<'gc>(link: &CallLinkInfo, site_hits: u32) -> Vec<CallTarget<
 /// How Tier 2 lowers one arithmetic or comparison site, from its profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArithPlan {
-    /// Both operands fixnums alone: the int32 path. Any other operand kind,
-    /// or an int32 overflow, deopts before the instruction.
+    /// Both operands were only ever fixnums, so the site uses the int32 path.
+    /// Any other operand kind, or an int32 overflow, deopts before the
+    /// instruction.
     Fixnum,
-    /// Both operands flonums alone: the double path. Any other operand kind
-    /// deopts before the instruction.
+    /// Both operands were only ever flonums, so the site uses the double path.
+    /// Any other operand kind deopts before the instruction.
     Flonum,
     /// Each operand seen only as a fixnum or a flonum, with both kinds
-    /// observed across the site: an inline path for each pair. A fixnum pair
+    /// observed across the site. The site has an inline path for each pair. A fixnum pair
     /// whose result leaves the int32 range takes the generic helper.
     Dual,
     /// The site saw exact integers only (fixnums and/or bignums) and at least
@@ -235,15 +237,15 @@ pub enum ArithPlan {
     Wide,
     /// The site saw exact rationals (with or without fixnum/bignum integers)
     /// and no flonum, complex or non-number. Both operands are lifted to
-    /// `n/d` i64 components: a rational's fields load directly when they are
+    /// `n/d` i64 components. A rational's fields load directly when they are
     /// fixnums, an integer becomes `n/1`, and a bignum component or integer
     /// operand deopts.
     Rational,
     /// The same site, but it observed a rational operand with a `BIGINT`
     /// component.
     RationalWide,
-    /// Anything else: a side never observed, a non-number, ratnum or complex
-    /// operand, no profile at all, or a blocked pc. The generic helper runs
+    /// Anything else, such as a side never observed, a non-number, ratnum or
+    /// complex operand, no profile at all, or a blocked pc. The generic helper runs
     /// the operation, and it deopts only on a non-number.
     Generic,
 }
@@ -260,8 +262,8 @@ pub fn plan_for(word: Option<u32>) -> ArithPlan {
         _ => {
             let lhs = word & NUMBER_KIND_MASK;
             let rhs = (word >> ARITH_RHS_SHIFT) & NUMBER_KIND_MASK;
-            // An exact-rational site: at least one side was a rational, and
-            // the other is an exact integer (fixnum or bignum). A flonum,
+            // An exact-rational site has at least one rational side, and
+            // the other side is an exact integer (fixnum or bignum). A flonum,
             // complex or non-number side keeps the generic plan so the double
             // and generic paths are still available.
             if lhs != 0 && rhs != 0 {
@@ -287,8 +289,8 @@ pub fn plan_for(word: Option<u32>) -> ArithPlan {
                     return ArithPlan::Wide;
                 }
                 // Each side is a fixnum or a flonum, and the site is not
-                // fixnum/fixnum or flonum/flonum (those returned above): the
-                // mixed plan. This must sit outside the exact-integer guard,
+                // fixnum/fixnum or flonum/flonum (those returned above). That is
+                // the mixed plan. This must sit outside the exact-integer guard,
                 // or a fixnum/flonum pair can never select it.
                 if lhs & !numeric == 0 && rhs & !numeric == 0 {
                     return ArithPlan::Dual;

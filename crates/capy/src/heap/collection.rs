@@ -22,20 +22,26 @@ impl mmtk::vm::Collection<MemoryManager> for Collection {
     where
         F: FnMut(&'static mut mmtk::Mutator<MemoryManager>),
     {
-        super::logging::gc_pause_started(&super::GarbageCollector::get().mmtk);
         let gc = super::GarbageCollector::get();
         gc.constraints.write().did_start_marking();
         let threads = &gc.threads;
         threads.block_all_mutators_for_gc();
         unsafe { threads.flush_tlabs() };
+        super::migrate::world_stopped();
         for thread in super::active_plan::ActivePlan::mutators() {
             mutator_visitor(thread);
         }
+        super::logging::gc_pause_started(&super::GarbageCollector::get().mmtk);
+        crate::runtime::gc_stats::mark_pause_start(
+            crate::runtime::vm::base::real_time_ms(),
+            crate::runtime::vm::base::cpu_time_ms(),
+        );
     }
 
     fn resume_mutators(_tls: mmtk::util::VMWorkerThread) {
         let gc = super::GarbageCollector::get();
         gc.constraints.write().did_finish_marking();
+        super::migrate::world_resuming();
         gc.threads.resume_all_mutators_from_gc();
         super::logging::log_gc_completed(&gc.mmtk);
     }

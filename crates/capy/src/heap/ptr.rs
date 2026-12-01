@@ -149,8 +149,8 @@ impl<'gc, T> Gc<'gc, T> {
         self.ptr.as_ptr()
     }
 
-    /// Check that identities of `this` and `other` are equal. Internally
-    /// simply compares raw pointers.
+    /// Check that `this` and `other` are the same object. This compares the raw
+    /// pointers.
     pub fn ptr_eq(this: Self, other: Self) -> bool {
         this.as_ptr() == other.as_ptr()
     }
@@ -197,7 +197,7 @@ impl<'gc, T> Gc<'gc, T> {
         }
     }
 
-    /// Triggers a write barrier on this `Gc`, allowing for safe mutation.
+    /// Triggers a write barrier on this `Gc` and returns a [`Write`] that permits mutation.
     ///
     ///
     /// Call it before the write, which the returned [`Write`] enforces. The
@@ -373,11 +373,19 @@ impl ObjectSlot {
 impl Slot for ObjectSlot {
     fn load(&self) -> Option<ObjectReference> {
         let object: Option<ObjectReference> = unsafe { self.addr.load() };
+        if crate::heap::migrate::rewriting()
+            && let Some(new) = object.and_then(crate::heap::migrate::replacement)
+        {
+            // Stored here because the collector writes a slot back only when
+            // the object it names moves.
+            self.store(new);
+            return Some(new);
+        }
         if let Some(obj) = object
             && crate::heap::collection::CHECK_EDGES
             && !mmtk::memory_manager::is_in_mmtk_spaces(obj)
         {
-            // A GC edge that is not a heap object: a stale or raw word in a
+            // A GC edge that is not a heap object. It is a stale or raw word in a
             // slot the collector was told holds a reference.
             crate::heap::logging::ensure_max_level(log::LevelFilter::Error);
             log::error!(

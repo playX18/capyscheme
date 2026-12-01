@@ -18,12 +18,13 @@ use crate::bytecode::def;
 use crate::heap::Gc;
 use crate::heap::Write;
 use crate::heap::mmtk::util::Address;
-use crate::runtime::interp::profile::{CALL_IC_CASES, CallLinkInfo, GcCell, LINK_MEGA};
+use crate::runtime::interp::profile::{CALL_IC_CASES, CallLinkInfo, LINK_MEGA};
 use crate::runtime::interp::rust_interp;
 use crate::runtime::interp::slow;
 use crate::runtime::interp::stack::Slot;
 use crate::runtime::objectmodel::{Closure, CodeBuffer, NativeReturn, ReturnCode, Value};
 use crate::runtime::objectmodel::{CodeBlock, CodeImage};
+use crate::runtime::record_ops::record_op_from_meta;
 use crate::runtime::sabi::{self, regs};
 use crate::runtime::{MutationContext, ThreadContext};
 use crate::utils::flags;
@@ -252,7 +253,7 @@ pub fn emit_dispatch(masm: &mut Masm, map: Label) {
 }
 
 /// Dispatch when the next opcode byte is already in the dispatch scratch
-/// (`t5`): the table jump without the opcode load. Used by fall-through
+/// (`t5`). This is the table jump without the opcode load. Used by fall-through
 /// `next`, which issues the load before bumping `PC`.
 pub fn emit_dispatch_preloaded(masm: &mut Masm, map: Label) {
     #[cfg(target_arch = "aarch64")]
@@ -309,8 +310,8 @@ fn reload_transient(masm: &mut Masm) {
     );
 }
 
-/// Tail of a stub or bail handler: the control path returned its address in
-/// `r0`, save it aside, reload the transient registers, and jump there.
+/// Tail of a stub or bail handler. The control path returned an address in
+/// `r0`. This saves it aside, reloads the transient registers, and jumps there.
 pub(crate) fn emit_control_tail(masm: &mut Masm) {
     let (r0, _) = ret_regs();
     let scratch = tmp::T2;
@@ -392,7 +393,7 @@ pub fn emit_exit_glue(masm: &mut Masm) {
 /// `interpreter_enter`: `CP` from `fp[1]`, then the interpreter entry (which
 /// heals a closure of compiled code and jumps to it when the JIT is on).
 /// Returns the label just after the `CP` reload, for callers that already
-/// set `CP` .
+/// set `CP`.
 pub fn emit_interpreter_enter(masm: &mut Masm, map: Label) -> Label {
     let (sfp, cp) = (regs::SFP, regs::CP);
     onlineasm!(*masm.assembler();
@@ -602,7 +603,7 @@ pub(crate) fn emit_subr_call(masm: &mut Masm, path: Extern) {
     emit_control_tail(masm);
 }
 
-/// Or dispatch key class.
+/// Or the class id of the object in `t1` into `key`, shifted left by `shift`.
 fn emit_key_class(masm: &mut Masm, key: VReg, shift: i64, giveup: Label) {
     let (t1, rv) = (tmp::T1, regs::RV);
     let class_mask = sabi::CLASS_ID_MASK as i64;
@@ -710,7 +711,7 @@ pub(crate) fn emit_generic_call(masm: &mut Masm, subr_call: Label) {
         move {ac}, 1;
         jmp {ra_at};
     );
-    // A writer entry: the store goes to the slot storage, which the unlog
+    // A writer entry. The store goes to the slot storage, which the unlog
     // bit guards.
     masm.bind(writer_path);
     onlineasm!(*masm.assembler();
@@ -746,7 +747,7 @@ pub(crate) fn emit_generic_call(masm: &mut Masm, subr_call: Label) {
         subq {t3}, {t3}, 1;
         bqneq {t3}, 0, {looping};
     );
-    // No slot entry served the call: try the method cache
+    // No slot entry served the call. Try the method cache
     masm.bind(reset);
     {
         use crate::runtime::objectmodel::class::generic::method_cache_layout as ml;
@@ -849,7 +850,7 @@ pub(crate) fn emit_generic_call(masm: &mut Masm, subr_call: Label) {
             subq {t3}, {t3}, 1;
             bqneq {t3}, 0, {mloop};
         );
-        // The method cache missed: probe the open-addressed dispatch table.
+        // The method cache missed. Probe the open-addressed dispatch table.
         // Generics dispatching on more than two arguments have `rest` ids
         // the probe does not compare, and stay on the Rust path.
         masm.bind(fail);
@@ -1045,8 +1046,8 @@ pub(crate) fn emit_generic_call(masm: &mut Masm, subr_call: Label) {
     }
 }
 
-/// One generated call IC stub: the image its site's `stub` word points
-/// into. Owned by the stub's [`CodeImage`]
+/// One generated call IC stub. Its site's `stub` word points into the
+/// image. Owned by the stub's [`CodeImage`]
 pub(crate) struct CallIcStub {
     pub(crate) image: LoadedImage,
     /// Machine-code bytes, charged to the `Stub` partition.
@@ -1084,7 +1085,7 @@ static IC_MISSES: AtomicU64 = AtomicU64::new(0);
 /// The `call` miss path: a link miss in compiled code. The template staged
 /// `argc` in `ThreadContext::ac`, `frame` is the callee frame and `link` the site.
 /// Enters through the shared control core like `capy_call_slow`, and grows
-/// the site mono -> poly -> megamorphic.
+/// the site from monomorphic to polymorphic to megamorphic.
 pub(crate) unsafe extern "C" fn capy_ic_miss_call(
     th: *const (),
     frame: Slot<'static>,
@@ -1123,7 +1124,7 @@ unsafe fn ic_miss(
         let callee = *frame.add(1);
         let buffer = link.buffer().map(Value::from_gc);
 
-        // Lazy is better rn, if we find bugs turn off
+        // Lazy stub generation is on. Set this to false if it causes bugs.
         const LAZY: bool = true;
         if !LAZY && let (Some(buffer), true) = (buffer, callee.is::<Closure>()) {
             let block = Value::from_gc(Closure::code_block(Closure::from_value(callee)));
@@ -1176,7 +1177,7 @@ enum CaseInsert {
     Present,
     /// Stored into an empty slot.
     Added,
-    /// No empty slot left: the site is megamorphic.
+    /// No empty slot left, so the site is megamorphic.
     Full,
 }
 
@@ -1191,19 +1192,24 @@ fn insert_case(
     block: Value<'_>,
 ) -> CaseInsert {
     let mut result = CaseInsert::Full;
-    for wanted in [link.callee.get_value(), Some(block)].into_iter().flatten() {
-        result = insert_one(barrier, &link.cases, wanted);
+    let callee = link
+        .callee
+        .get_value()
+        .filter(|callee| !callee.downcast::<CodeBlock>().is_retired());
+    for wanted in [callee, Some(block)].into_iter().flatten() {
+        result = insert_one(barrier, link, wanted);
     }
     result
 }
 
 fn insert_one(
     barrier: &Write<CodeBuffer<'_>>,
-    cases: &[GcCell<CodeBlock<'static>>; CALL_IC_CASES],
+    link: &CallLinkInfo,
     block: Value<'_>,
 ) -> CaseInsert {
     let mut empty = None;
-    for (index, case) in cases.iter().enumerate() {
+    let mut retired = None;
+    for (index, case) in link.cases.iter().enumerate() {
         let found = case.bits();
         if found == block.bits() {
             return CaseInsert::Present;
@@ -1211,14 +1217,31 @@ fn insert_one(
         if found == 0 && empty.is_none() {
             empty = Some(index);
         }
+        if retired.is_none()
+            && let Some(old) = case.get_value()
+            && replaces(old, block)
+        {
+            retired = Some(index);
+        }
     }
-    match empty {
+    match empty.or(retired) {
         Some(index) => {
-            cases[index].set_value(barrier, Some(block));
+            link.case_hits[index].store(0, Relaxed);
+            link.cases[index].set_value(barrier, Some(block));
             CaseInsert::Added
         }
         None => CaseInsert::Full,
     }
+}
+
+/// Whether the case of `old`, a code block, may be given to `new`. That holds when a reload
+/// retired `old`, and both are the same kind of record procedure or neither
+/// is one, which is what the site's stub was generated for.
+fn replaces(old: Value<'_>, new: Value<'_>) -> bool {
+    let record_kind =
+        |block: Gc<'_, CodeBlock<'_>>| record_op_from_meta(block.metadata.get()).map(|op| op.kind);
+    let old = old.downcast::<CodeBlock>();
+    old.is_retired() && record_kind(old) == record_kind(new.downcast::<CodeBlock>())
 }
 
 /// Record `block` in a lazy call site's case array, marking the site
@@ -1233,12 +1256,12 @@ pub(crate) fn note_call_case<'gc>(
     };
     let _writes = SITE_WRITES.lock();
     let barrier = Gc::write(mutator, buffer.downcast::<CodeBuffer>());
-    if insert_one(barrier, &link.cases, block) == CaseInsert::Full {
+    if insert_one(barrier, link, block) == CaseInsert::Full {
         link.polymorphic.store(LINK_MEGA, Relaxed);
     }
 }
 
-/// A generated but unpublished stub: the owner that holds it.
+/// A generated but unpublished stub, with the owner that holds it.
 struct BuiltStub<'gc> {
     base: Address,
     owner: Gc<'gc, CodeImage<'gc>>,
@@ -1275,8 +1298,8 @@ fn generate_stub<'gc>(
     let bytes = loaded.code_size();
     #[cfg(test)]
     LIVE_STUBS.lock().insert(base);
-    // The owner: a non-moving object that holds the stub, finalized to
-    // release it.
+    // The owner is a non-moving object that holds the stub and is
+    // finalized to release it.
     super::cache::charge(super::cache::Partition::Stub, bytes);
     let owner = CodeImage::alloc(
         mutator,
@@ -1299,7 +1322,7 @@ fn publish_or_free<'gc>(
 ) {
     let writes = SITE_WRITES.lock();
     if !link.stub.load(Relaxed).is_zero() {
-        // The loser's owner is unreferenced: the collector finds it dead.
+        // The loser's owner is unreferenced, so the collector finds it dead.
         return;
     }
     let base = built.base;
@@ -1350,7 +1373,7 @@ pub fn emit_call_ic_stub(masm: &mut Masm, miss: Extern, is_call: bool) {
             bqeq {t2}, {t3}, {entered};
         );
     }
-    // A miss: `argc` to its `ThreadContext` slot, then the miss path as
+    // On a miss, store `argc` in its `ThreadContext` slot, then call the miss path as
     // `(th, frame, link)`. The link moves first because it is baked, and
     // the frame before `save_scheme_state`, which repoints `SFP` on x86-64.
     let ac_slot = masm.assembler().mem(regs::TC, sabi::TC_AC as i32);
@@ -1379,7 +1402,7 @@ pub fn emit_call_ic_stub(masm: &mut Masm, miss: Extern, is_call: bool) {
             jmp {hit};
         );
     }
-    // A hit: point `SFP` at the callee frame (a `tail-call` already does), then
+    // On a hit, point `SFP` at the callee frame (a `tail-call` already does), then
     // enter the block's best compiled code (optimized, else baseline; the
     // entries are 0 before compiling and all ones when they never will be),
     // otherwise the closure's machine entry, like `enter_callee`.

@@ -16,7 +16,7 @@ use super::profile::{self, CallShape};
 use super::text::Text;
 use super::{Arith, Builder};
 
-/// Fixnums are 32-bit: a shift count is valid below this.
+/// Fixnums are 32-bit, so a shift count is valid below this.
 const FIXNUM_WIDTH: i32 = 32;
 
 impl<'s, 'gc> Builder<'s, 'gc> {
@@ -39,7 +39,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.value_op(Op::Box(Repr::Int64), &[raw], Type::Any, None)
     }
 
-    fn const_i64(&mut self, value: i64) -> Value {
+    pub(super) fn const_i64(&mut self, value: i64) -> Value {
         self.value_op(Op::Const(Constant::Int64(value)), &[], Type::Int64, None)
     }
 
@@ -85,7 +85,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
             (P::FxAshl, &[a, n]) if speculate => match self.fixnum_constant(n) {
                 Some(n) => {
-                    // An out-of-range constant count raises: leave the call.
+                    // An out-of-range constant count raises, so leave the call.
                     let n = Some(n).filter(|n| (0..FIXNUM_WIDTH).contains(n))?;
                     let a = self.fixnum_operand(a, frame);
                     let raw = self.value_op(Op::ShlI32Ovf(n as u8), &[a], Type::Int32, Some(frame));
@@ -110,7 +110,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 self.box_int32(raw)
             }
             (P::FxAshr, &[a, n]) if speculate => {
-                // The primitive masks the count to the word: `wrapping_shr`.
+                // The primitive masks the count to the word, as `wrapping_shr` does.
                 let n = self.fixnum_constant(n)? as u32 & 31;
                 let a = self.fixnum_operand(a, frame);
                 if n == 0 {
@@ -746,7 +746,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             return self.value_op(Op::Box(Repr::Double), &[d], Type::Any, None);
         }
         // A word at or above 2^63 halves with its low bit kept as a sticky
-        // bit, converts, and doubles: the rounding matches the direct one.
+        // bit, converts, and doubles. The rounding matches the direct one.
         let (join, result) = self.join_block(Type::Double);
         let small = self.func.new_block();
         let large = self.func.new_block();
@@ -870,7 +870,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 .filter(|n| (0..64).contains(n))
                 .map(|n| n as u8)
         };
-        // Only a word that may be at or above 2^63 switches lanes: a
+        // Only a word that may be at or above 2^63 switches lanes. A
         // non-negative int64 already works in the signed lane, which also
         // takes a negative mask.
         let lane = args.iter().any(|&a| self.is_u64_box(a));
@@ -971,7 +971,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 Native::Load(bytevector_ref_elem(name, big).unwrap())
             }
             // The numeric natives, reached through a first-class use such as
-            // `(sort xs <)`: the operand-dispatching lowering of an
+            // `(sort xs <)`. They get the operand-dispatching lowering of an
             // unprofiled `+`, `<` and the like. A non-number deopts.
             ("+", &[_, _]) => Native::Num(Arith::Add),
             ("-", &[_, _]) => Native::Num(Arith::Sub),
@@ -1002,7 +1002,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     ) -> Result<Value, String> {
         let value = match shape {
             Native::Bit(op) => {
-                // The wide lane: a fixnum or a bignum that fits i64. A wider
+                // The wide lane takes a fixnum or a bignum that fits i64. A wider
                 // operand deopts, and the pc ends up blocked.
                 let a = self.value_op(Op::CheckBigIntFits64, &[args[0]], Type::Int64, Some(frame));
                 let b = self.value_op(Op::CheckBigIntFits64, &[args[1]], Type::Int64, Some(frame));
@@ -1113,11 +1113,11 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     /// A non-fixnum operand, a zero divisor, and for the fx forms a result
     /// beyond the fixnum range (only `(fxdiv -2^31 -1)`) deopt to the native
     /// call, which raises the condition. The arithmetic is done in the i64
-    /// lane, where nothing overflows for fixnum operands: with
+    /// lane, where nothing overflows for fixnum operands. With
     /// `m = x mod |y|` (`mod` of the floor division, so `0 <= m < |y|`),
     /// `d = (x - m) / y` is exact.
     fn euclidean_divide(&mut self, kind: DivKind, x: Value, y: Value, frame: FrameState) -> Value {
-        // A constant power of two divisor needs no division: the remainder is a
+        // A constant power of two divisor needs no division, since the remainder is a
         // mask and the quotient a shift (both floor, as `mod` and `div` are for
         // a positive divisor). Any other positive constant takes one division
         // and a correction of the truncated quotient.
@@ -1134,7 +1134,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             let m = self.value_op(Op::BitI64(BitOp::And), &[x, mask], Type::Int64, None);
             (y, m)
         } else if constant.is_some() {
-            // `x = q*y + r` with `r` of the sign of `x`: a negative `r` moves
+            // `x = q*y + r` with `r` of the sign of `x`. A negative `r` moves
             // up by `y`, and `q` down by one.
             let q = self.value_op(Op::QuotI64, &[x, y], Type::Int64, Some(frame));
             let product = self.value_op(Op::MulI64, &[q, y], Type::Int64, None);
@@ -1154,7 +1154,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         };
         let mut centered = None;
         if matches!(kind, DivKind::Div0 | DivKind::FxDiv0) {
-            // Centered: `m >= |y|/2` moves down by `|y|`. The mask is all ones
+            // For the centered forms, `m >= |y|/2` moves down by `|y|`. The mask is all ones
             // exactly when `|y| - 2m - 1 < 0`.
             let twice = self.value_op(Op::AddI64, &[m, m], Type::Int64, None);
             let gap = self.value_op(Op::SubI64, &[abs_y, twice], Type::Int64, None);
@@ -1179,7 +1179,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 )
             }
             (None, Some((q, neg))) => {
-                // The divisor is positive: `d = q + neg`, and the centered
+                // The divisor is positive, so `d = q + neg`, and the centered
                 // quotient one more when `m` moved down.
                 let d = self.value_op(Op::AddI64, &[q, neg], Type::Int64, None);
                 match centered {

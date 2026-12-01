@@ -80,8 +80,8 @@ pub(crate) fn instantiate<'gc>(
         return call.raise_assertion_violation(who, message, Value::new(initargs.len() as i32));
     }
 
-    // Default initargs for the keys not supplied. Their thunks may collect,
-    // so the class is the one they return.
+    // Default initargs for the keys not supplied. The thunks may run a
+    // collection, so use the class that the call returns.
     let completed;
     let (class, initargs) = if class.default_initargs().is_empty() {
         (class, initargs)
@@ -376,7 +376,7 @@ pub mod class_ops {
     #[scheme(name = "class-prototype")]
     pub fn class_prototype(class: Gc<'gc, ClassDescriptor<'gc>>) -> Value<'gc> {
         // A prototype is a `SchemeInstance`, so the class must lay out its
-        // instances that way: a Scheme class that is not a metaobject.
+        // instances that way. That means a Scheme class that is not a metaobject.
         if class.category() != ClassCategory::Scheme || class.layout_family() != LayoutFamily::None
         {
             let who = ctx.intern("class-prototype");
@@ -613,8 +613,8 @@ pub mod class_ops {
         method.generic().into()
     }
 
-    /// The specializers as written: a class for a class position, the
-    /// interned `eql-specializer` for an eql one.
+    /// The specializers as written. A class position gives a class, an eql
+    /// position gives the interned `eql-specializer`.
     #[scheme(name = "method-specializers")]
     pub fn method_specializers(method: Gc<'gc, MethodDescriptor<'gc>>) -> Value<'gc> {
         let objects = method
@@ -629,8 +629,8 @@ pub mod class_ops {
         Value::list_from_slice(ctx, &objects)
     }
 
-    /// The specializer `(eql object)`, interned: the same object for `eqv?`
-    /// arguments.
+    /// The specializer `(eql object)`, interned so that `eqv?` arguments give
+    /// the same specializer.
     #[scheme(name = "intern-eql-specializer")]
     pub fn intern_eql_specializer(object: Value<'gc>) -> Value<'gc> {
         Value::from(EqlSpecializer::intern(ctx, object))
@@ -706,7 +706,7 @@ pub mod class_ops {
 
     /// `(%generic-cache-emf! gf epoch emf args)`: publish `emf`, the effective
     /// method Scheme built for the applicable methods of the argument list
-    /// `args`, computed under `epoch` (refused once a change has happened).
+    /// `args`, computed under `epoch` (refused if the generic has changed since).
     #[scheme(name = "%generic-cache-emf!")]
     pub fn generic_cache_emf(
         generic: Value<'gc>,
@@ -851,8 +851,8 @@ pub mod class_ops {
         Value::undefined()
     }
 
-    /// Mark every method `generic` has now as a stock one: the boot library's own, as opposed to a
-    /// user override (called by `base.scm` right after defining a protocol generic).
+    /// Mark every method `generic` has now as a stock one. A stock method is the boot library's own,
+    /// not a user override (called by `base.scm` right after defining a protocol generic).
     #[scheme(name = "%mark-stock-methods!")]
     pub fn mark_stock_methods(generic: Value<'gc>) -> Value<'gc> {
         let Some(generic) = generic_descriptor_from_value(ctx, generic) else {
@@ -927,7 +927,7 @@ pub mod class_ops {
     }
 
     /// Mark `generic` as a boot instance lifecycle generic (called by `base.scm` once its stock
-    /// methods exist): a method added to it afterwards turns off the native `make` fast path.
+    /// methods exist). A method added to it afterwards turns off the native `make` fast path.
     #[scheme(name = "%mark-lifecycle-generic!")]
     pub fn mark_lifecycle_generic(generic: Value<'gc>) -> Value<'gc> {
         let Some(generic) = generic_descriptor_from_value(ctx, generic) else {
@@ -960,9 +960,9 @@ pub mod class_ops {
         Value::undefined()
     }
 
-    /// Count (or stop counting) calls that reach the Rust generic entry, and
-    /// read the count: shows whether the machine stub served a call (a test
-    /// aid).
+    /// Start or stop counting calls that reach the Rust generic entry, and reset
+    /// the count to 0. The count shows whether the machine stub served a call
+    /// (a test aid).
     #[scheme(name = "%generic-stats!")]
     pub fn generic_stats(on: bool) -> Value<'gc> {
         crate::runtime::objectmodel::class::generic::DISPATCH_STATS
@@ -1013,8 +1013,8 @@ pub mod class_ops {
         )
     }
 
-    /// Change watchpoint dependents of a generic (a test aid): how many Tier 2
-    /// units depend on its method set.
+    /// The number of Tier 2 units that depend on the method set of a generic
+    /// through its change watchpoint (a test aid).
     #[scheme(name = "%generic-change-watch-count")]
     pub fn generic_change_watch_count(generic: Value<'gc>) -> Value<'gc> {
         let Some(generic) = generic_descriptor_from_value(ctx, generic) else {
@@ -1191,7 +1191,7 @@ pub mod class_ops {
         slot.init_value()
     }
 
-    /// Whether the slot definition has an init value (`#:init-value`), as opposed to none.
+    /// Whether the slot definition has an init value (`#:init-value`).
     #[scheme(name = "%slot-definition-has-init-value?")]
     pub fn slot_definition_has_init_value(slot: Gc<'gc, SlotDefinitionDescriptor<'gc>>) -> bool {
         !slot.init_value().is_empty()
@@ -1389,7 +1389,7 @@ pub mod class_ops {
             let message = ctx.str("new class is not a Scheme class");
             return call.raise_assertion_violation(who, message, new_class.into());
         }
-        // A sealed class is not malleable: no instance may move into it or out.
+        // A sealed class is not malleable, so no instance may move into or out of it.
         let current = value.class_id().and_then(|id| class_table(ctx).lookup(id));
         if !new_class.flags().malleable() || current.is_some_and(|c| !c.flags().malleable()) {
             let who = ctx.intern("change-class");
@@ -1989,7 +1989,7 @@ pub mod class_ops {
             flags = flags.with_no_next();
         }
         // A body whose zero-argument next-method uses its own captured
-        // parameters: dispatch passes it a chain cursor (see `next_cursor`).
+        // parameters gets a chain cursor from dispatch (see `next_cursor`).
         if next_cursor.unwrap_or(false) && !no_next.unwrap_or(false) {
             flags = flags.with_next_cursor();
         }
@@ -2047,6 +2047,15 @@ pub mod class_ops {
         }
         let removed = GenericDescriptor::remove_method(ctx, generic, method);
         grace(ctx, Value::new(removed))
+    }
+
+    /// Let a locked method be removed or replaced. For hot reloading, which
+    /// evaluates the definition of the method again.
+    #[scheme(name = "%unlock-method!")]
+    pub fn unlock_method(method: Gc<'gc, MethodDescriptor<'gc>>) -> Value<'gc> {
+        let _mop = crate::runtime::objectmodel::class::lock::mop_lock(ctx);
+        MethodDescriptor::set_flags(ctx, method, method.flags().without_locked());
+        Value::undefined()
     }
 
     #[scheme(name = "set-generic-fallback!")]
@@ -2111,7 +2120,7 @@ pub mod class_ops {
             }
         };
         if !generic.flags().simple() {
-            // Combined methods: the effective method, as a generic call makes.
+            // Combined methods. Build the effective method the way a generic call does.
             let epoch = generic.epoch();
             return match GenericDescriptor::applicable_methods_at(ctx, generic, args, epoch) {
                 Ok(methods) => {
@@ -2320,15 +2329,15 @@ pub mod class_ops {
     }
 
     /// Run the next method of `next` with its own args, or the chain's tail,
-    /// or raise `no-next-method`. `#f` (no next-method object: the body was
-    /// entered without one) raises the same violation.
+    /// or raise `no-next-method`. `#f` raises the same violation (the body was
+    /// entered without a next-method object).
     #[scheme(name = "next-method-invoke")]
     pub fn next_method_invoke(next: Value<'gc>) -> Value<'gc> {
         next_method_call(ctx, call, next, None)
     }
 
     /// `next-method-invoke` with the arguments replaced: `(next-method-invoke-with
-    /// next arg ...)`. CLOS wants the same applicable methods; this is not checked.
+    /// next arg ...)`. CLOS requires the same applicable methods. This is not checked.
     #[scheme(name = "next-method-invoke-with")]
     pub fn next_method_invoke_with(next: Value<'gc>, args: &'gc [Value<'gc>]) -> Value<'gc> {
         next_method_call(ctx, call, next, Some(args))
@@ -2355,7 +2364,7 @@ pub mod class_ops {
         super::instantiate(ctx, call, class, initargs)
     }
 
-    /// `make-instance` with the initargs as one list: `make` calls it so it
+    /// `make-instance` with the initargs as one list. `make` calls it so it
     /// needs no `apply`.
     #[scheme(name = "%make-instance-list")]
     pub fn make_instance_list(
@@ -2408,8 +2417,8 @@ pub mod class_ops {
             };
         }
 
-        // A Scheme hook may collect: the values used below are rooted
-        // across the call and reloaded.
+        // A Scheme hook may run a collection, so the values used below are
+        // rooted across the call and reloaded.
         let mut frame = crate::runtime::sni::LocalFrame::push();
         let class_slot = frame.new_local_ref(class.into()).as_ptr();
         let receiver_slot = frame.new_local_ref(receiver).as_ptr();
@@ -2586,8 +2595,8 @@ pub mod class_ops {
             );
         }
 
-        // A Scheme hook may collect: `name` is rooted across the call and
-        // reloaded.
+        // A Scheme hook may run a collection, so `name` is rooted across the
+        // call and reloaded.
         let mut frame = crate::runtime::sni::LocalFrame::push();
         let name_slot = frame.new_local_ref(name.into()).as_ptr();
 
@@ -2858,8 +2867,8 @@ pub mod class_ops {
             }
             value
         } else if !accessor.init_thunk().is_empty() {
-            // The thunk may collect: everything used afterwards is rooted
-            // across the call and reloaded.
+            // The thunk may run a collection, so everything used afterwards is
+            // rooted across the call and reloaded.
             let mut frame = crate::runtime::sni::LocalFrame::push();
             let instance_slot = frame.new_local_ref(instance.into()).as_ptr();
             let definition_slot = frame.new_local_ref(accessor_definition.into()).as_ptr();
@@ -2925,8 +2934,8 @@ pub mod class_ops {
         let receiver = Value::from(instance);
         let accessor_name = Symbol::from_str(ctx, accessor.name()).into();
 
-        // A Scheme hook may collect: `accessor_name` is rooted across the
-        // call and reloaded.
+        // A Scheme hook may run a collection, so `accessor_name` is rooted
+        // across the call and reloaded.
         let mut frame = crate::runtime::sni::LocalFrame::push();
         let name_slot = frame.new_local_ref(accessor_name).as_ptr();
 
@@ -2996,8 +3005,8 @@ pub mod class_ops {
         let receiver = Value::from(instance_obj);
         let accessor_name = Symbol::from_str(ctx, accessor.name()).into();
 
-        // A Scheme hook may collect: `accessor_name` is rooted across the
-        // call and reloaded.
+        // A Scheme hook may run a collection, so `accessor_name` is rooted
+        // across the call and reloaded.
         let mut frame = crate::runtime::sni::LocalFrame::push();
         let name_slot = frame.new_local_ref(accessor_name).as_ptr();
 
@@ -3092,8 +3101,8 @@ pub mod class_ops {
             );
         }
 
-        // A Scheme hook may collect: `name` is rooted across the call and
-        // reloaded.
+        // A Scheme hook may run a collection, so `name` is rooted across the
+        // call and reloaded.
         let mut frame = crate::runtime::sni::LocalFrame::push();
         let name_slot = frame.new_local_ref(name.into()).as_ptr();
 
@@ -3152,8 +3161,8 @@ pub mod class_ops {
         let receiver = Value::from(instance);
         let accessor_name = Symbol::from_str(ctx, accessor.name()).into();
 
-        // A Scheme hook may collect: `accessor_name` is rooted across the
-        // call and reloaded.
+        // A Scheme hook may run a collection, so `accessor_name` is rooted
+        // across the call and reloaded.
         let mut frame = crate::runtime::sni::LocalFrame::push();
         let name_slot = frame.new_local_ref(accessor_name).as_ptr();
 
@@ -3254,8 +3263,8 @@ fn next_method_call<'gc>(
     let index = next_method.index() + 1;
     if index < methods.len() {
         let body = methods[index].body();
-        // A body that never reads its next-method argument gets `#f`: the
-        // chain step allocates nothing then. A cursor body gets no argument
+        // A body that never reads its next-method argument gets `#f`, so the
+        // chain step allocates nothing. A cursor body gets no argument
         // array either.
         let lead = NextMethodDescriptor::lead(
             ctx,

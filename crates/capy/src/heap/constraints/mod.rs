@@ -19,7 +19,7 @@ use mmtk::vm::ObjectTracer;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum ConstraintVolatility {
-    /// Unlikely to produce, run late as a tie-breaker.
+    /// Unlikely to produce work, so it runs late as a tie-breaker.
     SeldomGreyed = 0,
     /// Classic roots: GC start and after mutator resumes.
     GreyedByExecution = 1,
@@ -41,7 +41,7 @@ pub enum ConstraintParallelism {
     Parallel,
 }
 
-/// Visitor facade for constraint bodies (retains / greys objects).
+/// Visitor passed to constraint bodies. It retains or greys objects.
 pub struct ConstraintVisitor<'a> {
     tracer: Option<&'a mut dyn ObjectTracer>,
     visit_count: usize,
@@ -69,6 +69,7 @@ impl<'a> ConstraintVisitor<'a> {
     /// Retain / grey `object` if a tracer is present.
     pub fn trace_object(&mut self, object: ObjectReference) -> ObjectReference {
         self.visit_count += 1;
+        let object = crate::heap::migrate::replacement(object).unwrap_or(object);
         if let Some(tracer) = self.tracer.as_mut() {
             tracer.trace_object(object)
         } else {

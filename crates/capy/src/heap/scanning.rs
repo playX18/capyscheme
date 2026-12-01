@@ -22,6 +22,7 @@ impl mmtk::vm::Scanning<MemoryManager> for RustScanning {
     ) {
         let mut visitor = unsafe { Visitor::new(VisitorKind::Slot(slot_visitor), Some(object)) };
 
+        crate::heap::migrate::scanned(GcObject::from(object));
         GcObject::from(object).trace(&mut visitor);
     }
 
@@ -29,7 +30,7 @@ impl mmtk::vm::Scanning<MemoryManager> for RustScanning {
         _tls: mmtk::util::VMWorkerThread,
         _object: mmtk::util::ObjectReference,
     ) -> bool {
-        // TRUE for all objects right now.
+        // True for all objects for now.
         true
     }
 
@@ -39,6 +40,7 @@ impl mmtk::vm::Scanning<MemoryManager> for RustScanning {
         object_tracer: &mut OT,
     ) {
         let mut visitor = unsafe { Visitor::new(VisitorKind::Trace(object_tracer), Some(object)) };
+        crate::heap::migrate::scanned(GcObject::from(object));
         GcObject::from(object).trace(&mut visitor);
     }
 
@@ -85,6 +87,7 @@ impl mmtk::vm::Scanning<MemoryManager> for RustScanning {
         mut factory: impl mmtk::vm::RootsWorkFactory<<MemoryManager as mmtk::vm::VMBinding>::VMSlot>,
     ) {
         crate::heap::oop_storage::OopStorageSet::get().scan_strong(&mut factory);
+        crate::heap::migrate::scan_roots(&mut factory);
         crate::heap::GarbageCollector::get()
             .finalizers
             .scan_ready(&mut factory);
@@ -151,16 +154,24 @@ impl mmtk::vm::Scanning<MemoryManager> for RustScanning {
         mut tracer_context: impl mmtk::vm::ObjectTracerContext<MemoryManager>,
     ) -> bool {
         let gc = crate::heap::GarbageCollector::get();
-        // Existing weak/ephemeron + finalizer processing (may expand TC).
+        // Weak reference, ephemeron and finalizer processing. It may extend the
+        // transitive closure.
         let weak_dirty = gc.weak.run(worker, &mut tracer_context)
             || gc.finalizers.process(worker, &mut tracer_context);
-        // GreyedByMarking constraint convergence (may schedule VMRefClosure packets).
+        // Runs the GreyedByMarking constraints to convergence. This may schedule
+        // VMRefClosure packets.
         let constraint_dirty = {
             let set = gc.constraints.read();
             set.execute_vmref_convergence(worker, &mut tracer_context)
         };
 
-        weak_dirty || constraint_dirty
+        let dirty = weak_dirty || constraint_dirty;
+        if !dirty {
+            // The last round: nothing is marked after it, so what is
+            // unmarked now is dead.
+            gc.finalizers.process_reclaims();
+        }
+        dirty
     }
 
     fn forward_weak_refs(

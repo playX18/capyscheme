@@ -2,8 +2,7 @@
 ;;; Expansion environments: the compile-time bindings of a library, an
 ;;; interface, or a namespace.
 ;;;
-;;; An environment is a record (so the table of its fields is the one place to read), with these
-;;; fields:
+;;; An environment is a record with these fields:
 ;;;   key          library name (list of symbols) or #f
 ;;;   kind         'library | 'interface | 'namespace
 ;;;   locals       eq table: symbol -> variable
@@ -527,7 +526,7 @@
 
 ;;; Registry of library environments
 
-;; The table of library key -> environment of the current registry.
+;; The table of library keys to environments of the current registry.
 (define (env-registry) (registry-envs (current-library-registry)))
 
 ;; Libraries loaded from compiled code have no environment until something expands
@@ -654,8 +653,8 @@
                     (lambda (sym) sym))])
     (if (and public (pair? version-reference) (pair? (car version-reference)))
       (check-import-version! key (%env-version env) (car version-reference)))
-    ;; A missing library is reported, and the import binds nothing: the error
-    ;; returns to the caller, so the empty interface stands in for the library.
+    ;; A missing library is reported and the import binds nothing. The error
+    ;; returns to the caller, so an empty interface stands in for the library.
     (cond
       [(not public)
         (error-without-irritants ($library-not-found-message-hook key))
@@ -1056,7 +1055,7 @@
       key
       (string-append "#native " (symbol->string (car (cdr key))) " " (symbol->string (car (cdr (cdr key))))))))
 
-;; The dependencies noted so far, sorted by path, which are forgotten.
+;; Returns the dependencies noted so far, sorted by path, and forgets them.
 (define (take-compile-dependencies!)
   (let ([deps compile-dependencies])
     (set! compile-dependencies '())
@@ -1252,6 +1251,11 @@
 ;; of the library, IMPORT-KEYS the keys of the linklets its body refers to, which count
 ;; as imports besides the ones the library imported, and DEFINED the names its body defines
 ;; as variables.
+;; The compiler id a compiled form of the library KEY has to have. The loader replaces it, to
+;; tell apart the ways a library can be compiled, see `tracked-library?` in units.scm.
+(define env-compiler-id-hook (lambda (key) (%compiler-id)))
+(define (env-set-compiler-id-hook! hook) (set! env-compiler-id-hook hook))
+
 (define (env-library-decl env knowns import-keys defined)
   (let* ([exports (env-library-exports env defined)]
          [replacements (env-library-replacements env)]
@@ -1271,7 +1275,7 @@
                 (library-interface-hash (%env-version env) exports replacements knowns
                   (env-defines-macros? env) source-hash deps)
                 deps
-                (%compiler-id)
+                (env-compiler-id-hook (%env-key env))
                 knowns
                 (take-compile-dependencies!))])
     (%env-set-decl! env decl)
@@ -1337,14 +1341,15 @@
       [(not decls) #t]
       [(null? decls) (%file-newer? source-path fasl-path)]
       [else
-        (let ([source-hash (source-file-hash source-path)]
-              [compiler-id (%compiler-id)])
+        (let ([source-hash (source-file-hash source-path)])
           (or (not source-hash)
             (let loop ([ds decls])
               (cond
                 [(null? ds) #f]
                 [(not (library-decl? (car ds))) #t]
-                [(not (equal? (library-decl-compiler-id (car ds)) compiler-id)) #t]
+                [(not (equal? (library-decl-compiler-id (car ds))
+                        (env-compiler-id-hook (library-decl-key (car ds)))))
+                  #t]
                 [(not (equal? (library-decl-source-hash (car ds)) source-hash)) #t]
                 [(not (compile-dependencies-current? (library-decl-compile-deps (car ds)) source-path)) #t]
                 [(library-dependencies-changed? (car ds) decls resolver) #t]
@@ -1521,10 +1526,10 @@
           (car entry) (cdr entry))))))
 
 ;; Fills the library environment ENV from the META of the library and its instance INST:
-;; every variable of the instance is bound in it, the imports are replayed, and the
-;; export table is exported through its public interface. Only the export table is
-;; public
-(define (env-fill-from-meta! env decl inst)
+;; every variable of the instance is bound in it (or those named by the optional list), the
+;; imports are replayed, and the export table is exported through its public interface. Only
+;; the export table is public.
+(define (env-fill-from-meta! env decl inst . maybe-syms)
   (let ([public (env-public-interface env)])
     (env-begin-unit! env (library-decl-version decl))
     (%env-set-decl! env decl)
@@ -1536,7 +1541,7 @@
       (library-decl-exports decl))
     (for-each
       (lambda (sym) (env-add! env sym (instance-variable inst sym)))
-      (instance-symbols inst))
+      (if (pair? maybe-syms) (car maybe-syms) (instance-symbols inst)))
     (for-each
       (lambda (entry) (env-apply-import-entry! env entry))
       (library-decl-imports decl))
@@ -1584,6 +1589,74 @@
       [else
         (env-register-lazy! key meta inst)
         #f])))
+
+;;; Redefining a loaded library
+;;;
+;;; `reload` (core reload) runs the new body of a library in the instance it has, and fills
+;;; the environment it has anew. Both are the objects importers hold, so they are changed in
+;;; place.
+
+;; The decl of the library KEY of the current registry, or #f. Does not build a lazy
+;; environment.
+(define (library-registered-decl key)
+  (let ([env (lookup-env-registered key)])
+    (if env
+      (%env-decl env)
+      (let ([entry (core-hash-ref (lazy-envs) key #f)])
+        (and entry (library-decl? (car entry)) (car entry))))))
+
+(define (%table-restore! table entries)
+  (core-hash-clear! table)
+  (for-each (lambda (kv) (core-hash-put! table (car kv) (cdr kv))) entries))
+
+(define (%env-tables env)
+  (list (%env-locals env) (%env-origins env) (%env-cache env) (%env-macros env)
+    (%env-replacements env)))
+
+;; Takes the state of the library environment ENV and returns a thunk that puts it back.
+(define (env-snapshot env)
+  (let* ([envs (if (%env-public env) (list env (%env-public env)) (list env))]
+         [tables (apply append (map %env-tables envs))]
+         [contents (map core-hash->list tables)]
+         [imports (%env-raw-imports env)]
+         [pending (%env-pending env)]
+         [applied (%env-applied env)]
+         [version (%env-version env)]
+         [language (%env-language env)]
+         [export-log (%env-export-log env)]
+         [import-log (%env-import-log env)]
+         [deps (%env-deps env)]
+         [decl (%env-decl env)])
+    (lambda ()
+      (for-each %table-restore! tables contents)
+      (%env-set-imports! env imports)
+      (%env-set-pending! env pending)
+      (%env-set-applied! env applied)
+      (%env-set-version! env version)
+      (%env-set-language! env language)
+      (%env-set-export-log! env export-log)
+      (%env-set-import-log! env import-log)
+      (%env-set-deps! env deps)
+      (%env-set-decl! env decl))))
+
+;; Makes the library environment ENV the one of a new body of its library, with the decl META
+;; and the instance INST, of which the new body defines EXPORTS. What the old body bound or
+;; imported is forgotten.
+(define (env-reload-library! env meta inst exports)
+  (for-each core-hash-clear! (%env-tables env))
+  (let ([public (%env-public env)])
+    (if public
+      (for-each core-hash-clear! (%env-tables public))))
+  (%env-set-imports! env '())
+  (%env-set-pending! env '())
+  (%env-set-applied! env '())
+  (env-fill-from-meta! env meta inst exports))
+
+;; Forgets what the environments of the current registry cached about their imports.
+(define (env-clear-import-caches!)
+  (for-each
+    (lambda (entry) (core-hash-clear! (%env-cache (cdr entry))))
+    (core-hash->alist (env-registry))))
 
 ;;; Resolution and definition of library environments
 

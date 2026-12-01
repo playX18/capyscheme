@@ -1,7 +1,7 @@
 //! Optimization passes over the SSA IR.
 //!
 //! [`run`] applies the passes in rounds until a round changes nothing or the
-//! gas budget runs out. A pass is a complete rewrite of the function: it leaves
+//! gas budget runs out. A pass is a complete rewrite of the function. It leaves
 //! the IR valid when it returns, so the pipeline may stop between passes.
 //!
 //! The passes:
@@ -65,6 +65,11 @@
 //! - [`repr`]: typed block parameters (loop-carried flonums stay in
 //!   FPRs) and raw frame states.
 //! - [`dce`]: dead pure instructions and unreachable blocks.
+//!
+//! One pass runs once, after the rounds:
+//!
+//! - [`strip`]: strip mining of counted loops, which moves the safepoint poll
+//!   to an outer loop that runs once per chunk of iterations.
 
 pub(crate) mod bce;
 pub(crate) mod cells;
@@ -85,6 +90,7 @@ pub(crate) mod repr;
 pub(crate) mod simplify;
 pub(crate) mod sroa;
 pub(crate) mod strength;
+pub(crate) mod strip;
 pub(crate) mod typeprop;
 pub(crate) mod unroll;
 pub(crate) mod unswitch;
@@ -176,6 +182,10 @@ const PIPELINE: [PassDef; 21] = [
         run: strength::run,
     },
     PassDef {
+        name: "predicate",
+        run: predicate::run,
+    },
+    PassDef {
         name: "unroll_full",
         run: peel::run_full,
     },
@@ -194,10 +204,6 @@ const PIPELINE: [PassDef; 21] = [
     PassDef {
         name: "bce",
         run: bce::run,
-    },
-    PassDef {
-        name: "predicate",
-        run: predicate::run,
     },
     PassDef {
         name: "pea",
@@ -256,7 +262,7 @@ fn enabled(config: &crate::runtime::codegen::jit::config::OptConfig, pass: &str)
 /// out of gas. `name` names the dump files.
 pub(crate) fn run(func: &mut Func, name: &str) -> Result<PipelineStats, String> {
     let config = opt();
-    // On the builder's output, before any pass folds a branch: every path
+    // On the builder's output, before any pass folds a branch, so every path
     // the interpreter may have taken before an OSR transfer is still here.
     osralias::compute(func);
     let timed = crate::utils::flags::jit_stats();
@@ -300,6 +306,19 @@ pub(crate) fn run(func: &mut Func, name: &str) -> Result<PipelineStats, String> 
         }
         if !changed {
             break;
+        }
+    }
+    // Removes the polls that earlier passes read their frames from, so it
+    // follows the rounds.
+    if config.strip_mine && strip::run(func).changed {
+        dce::run(func);
+        if config.verify {
+            verify(func).map_err(|errors| {
+                format!("pass strip produced invalid IR: {}", errors.join("; "))
+            })?;
+        }
+        if config.dump.iter().any(|stage| stage == "strip") {
+            dump(func, name, "strip", stats.rounds);
         }
     }
     if !config.verify {

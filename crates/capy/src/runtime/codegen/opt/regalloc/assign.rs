@@ -334,9 +334,11 @@ pub(crate) fn coherence(
         }
     }
 
-    // Positions of the instructions that may move objects. A register that
-    // lives across one is updated by the collector but the vreg's own slot is
-    // not, so the slot is stale from there until it is stored again.
+    // Positions of the instructions that may move objects. A GC root that
+    // lives in a register across one is updated by the collector but the
+    // vreg's own slot is not, so the slot is stale from there until it is
+    // stored again. The collector rewrites roots only: the slot of a raw value
+    // stays current.
     let mut kills: Vec<u32> = Vec::new();
     for &b in &num.order {
         for (k, inst) in func.blocks[b].insts.iter().enumerate() {
@@ -412,6 +414,7 @@ pub(crate) fn coherence(
         if !segs[v].iter().any(|s| s.2) {
             continue;
         }
+        let kills: &[u32] = if func.is_gc_root(v) { &kills } else { &[] };
         let mut list = std::mem::take(&mut segs[v]);
         list.sort_unstable();
         // The segments of the vreg, split at block boundaries.
@@ -462,7 +465,7 @@ pub(crate) fn coherence(
                 }
                 let ok = preds[b]
                     .iter()
-                    .all(|p| blocks.get(p).is_some_and(|i| scan(i, &kills).0));
+                    .all(|p| blocks.get(p).is_some_and(|i| scan(i, kills).0));
                 if !ok {
                     blocks.get_mut(&b).unwrap().entry_valid = false;
                     changed = true;
@@ -494,7 +497,7 @@ pub(crate) fn coherence(
         }
         for &b in &order {
             let info = &blocks[&b];
-            let (exit_valid, ivals, skips) = scan(info, &kills);
+            let (exit_valid, ivals, skips) = scan(info, kills);
             if exit_valid {
                 out.skip_edge.insert((v, b));
             }

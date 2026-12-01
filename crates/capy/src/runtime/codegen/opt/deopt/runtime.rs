@@ -306,7 +306,7 @@ unsafe fn deoptimize<'gc>(
     // where no value names the register
     if let Some((base, vector)) = rest_area {
         // The empty-rest fast path binds the canonical empty list instead of
-        // an empty vector: there is no rest area to restore, and the count
+        // an empty vector, so there is no rest area to restore, and the count
         // register already says zero.
         if !vector.is_null() {
             if !vector.is::<Vector>() {
@@ -505,7 +505,15 @@ unsafe fn deoptimize<'gc>(
     if lazy && crate::utils::flags::jit_stats() {
         crate::runtime::codegen::jit::config::OPT_LAZY_DEOPTS.fetch_add(1, Relaxed);
     }
-    let spent = !lazy && {
+
+    let outdated = !lazy && !already_invalid && outer.optimized_before_reload();
+
+    if outdated {
+        outer.refresh_for_reload();
+        let _ = invalidate_optimized(mutator, outer, owner);
+    }
+
+    let spent = !lazy && !outdated && {
         // An exit inside an inlined body counts against the body's own
         // block, so its next compile stops speculating there. The unit's
         // budget is the root's.
@@ -531,7 +539,7 @@ unsafe fn deoptimize<'gc>(
         // Only the unit that is still the block's current one charges its
         // recompile budget. A deopt from a superseded unit patches its own
         // entry and returns `None`.
-        if let Some(generation) = invalidate_optimized(outer, owner) {
+        if let Some(generation) = invalidate_optimized(mutator, outer, owner) {
             outer.note_recompile(generation);
         }
     }

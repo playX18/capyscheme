@@ -12,11 +12,10 @@
 ;;;   its file otherwise. It is an error when no library is found.
 ;;; - `(load-library key)` loads the file of the library and says whether that
 ;;;   succeeded.
-;;; - `(invalidate-library! key)` forgets the library, so the next resolution
-;;;   loads it again.
 ;;;
 ;;; A library that is being loaded is not loaded again by a cyclic import, and
-;;; one that is defined is not loaded again either, unless it is invalidated.
+;;; one that is defined is not loaded again either. `(core reload)` runs
+;;; a loaded library again, in the environment and the instance it has.
 ;;;
 
 (|#%require| (boot prim) (boot control) (boot records) (boot conditions) (boot violations)
@@ -275,7 +274,7 @@
 ;;; Load state
 
 ;; The keys of the libraries whose files are being loaded, innermost first. A library that is
-;; defined is known to the registry, so this is all the state there is: it breaks cyclic imports.
+;; defined is known to the registry, so this is all the state there is. It breaks cyclic imports.
 (define %libraries-loading '())
 
 (define (library-loading? key)
@@ -457,15 +456,5 @@
       (if (null? dirs)
         out
         (loop (cdr dirs) (string-append out ", " (car dirs)))))))
-
-;; Forgets the library KEY: its environment and its instance, so that the next resolution
-;; loads it again. Returns whether there was something to forget.
-(define (invalidate-library! key)
-  (core-hash-remove! (lazy-envs) key)
-  (let ([env (lookup-env key)])
-    (unregister-library-instance! (current-library-registry) key)
-    (when env
-      (core-hash-remove! (env-registry) key))
-    (and env #t)))
 
 ($set-library-manager-hooks! capy:execution-mode load-library library-not-found-message)

@@ -207,6 +207,11 @@ pub enum LirInst {
         dst: VReg,
         src: VReg,
     },
+    /// `dst <- src`, an int32 sign-extended to a raw int64.
+    SignExtendI32 {
+        dst: VReg,
+        src: VReg,
+    },
     /// `dst <- cond != 0 ? a : b`, without a branch. GPR words only.
     Select {
         dst: VReg,
@@ -330,7 +335,7 @@ pub enum LirInst {
         exit: DeoptExit,
     },
     /// Reads one inline `Number` component of a checked rational at `offset`
-    /// bytes (0 numerator, 16 denominator) as a raw `i64`: the tag word must
+    /// bytes (0 numerator, 16 denominator) as a raw `i64`. The tag word must
     /// be 0 (`TAG_FIXNUM`) and the low 32 bits of the payload are
     /// sign-extended. Any other tag deopts before the instruction.
     LoadNumberFixnum {
@@ -555,7 +560,7 @@ pub enum LirInst {
     Poll {
         safepoint: SafePoint,
         /// The lazy deopt exit taken after the yield when the unit has been
-        /// invalidated meanwhile. Only the slow path tests it: a thread whose
+        /// invalidated meanwhile. Only the slow path tests it. A thread whose
         /// unit is invalidated is asked for a yieldpoint by the invalidation's
         /// handshake. Its values are read at the poll, where the slow path
         /// restores every register it saved.
@@ -577,7 +582,7 @@ pub enum LirTerm {
         value: VReg,
         cases: Vec<(i32, LEdge)>,
         default: LEdge,
-        /// The key layout the builder saw: a dense table indexes the cases
+        /// The key layout the builder saw. A dense table indexes the cases
         /// directly, a sparse one searches them.
         density: crate::runtime::codegen::opt::ir::inst::SwitchDensity,
     },
@@ -764,7 +769,7 @@ impl LirInst {
                 ops.push(use_any(*src));
                 ops.push(def_any(*dst));
             }
-            LirInst::TruncateI64ToI32 { dst, src } => {
+            LirInst::TruncateI64ToI32 { dst, src } | LirInst::SignExtendI32 { dst, src } => {
                 ops.push(use_any(*src));
                 ops.push(def_any(*dst));
             }

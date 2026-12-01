@@ -346,9 +346,11 @@ impl<'f> Ctx<'f> {
             // These keep the number.
             Op::CheckInt32
             | Op::CheckInt64
+            | Op::CheckFitsI32
             | Op::CheckBigIntFits64
             | Op::Unbox(Repr::Int32)
             | Op::Unbox(Repr::Int64)
+            | Op::Int32ToInt64
             | Op::Box(Repr::Int32)
             | Op::Box(Repr::Int64)
             | Op::CheckBound { .. } => Some(sub(0)),
@@ -660,7 +662,7 @@ impl<'f> Ctx<'f> {
                     if seen.base != lin.base || seen.scale != s {
                         continue;
                     }
-                    // `index = seen + d` exactly: the checked value is in
+                    // `index = seen + d` exactly, since the checked value is in
                     // `[0, length)` with `length < 2^63`, and `d` is small.
                     let d = c - seen.offset;
                     if d >= 0 {
@@ -806,9 +808,11 @@ impl<'f> Ctx<'f> {
             }
             Op::CheckInt32
             | Op::CheckInt64
+            | Op::CheckFitsI32
             | Op::CheckBigIntFits64
             | Op::Unbox(Repr::Int32)
             | Op::Unbox(Repr::Int64)
+            | Op::Int32ToInt64
             | Op::Box(Repr::Int32)
             | Op::Box(Repr::Int64) => self.scaled_at(args[0], depth + 1, visiting),
             // A scaled length is non-negative and at most `i32::MAX`, so the
@@ -1099,9 +1103,11 @@ fn canon_value(func: &Func, subst: &Subst, value: Value) -> Value {
         match func.insts[inst].op {
             Op::CheckInt32
             | Op::CheckInt64
+            | Op::CheckFitsI32
             | Op::CheckBigIntFits64
             | Op::Unbox(Repr::Int32)
             | Op::Unbox(Repr::Int64)
+            | Op::Int32ToInt64
             | Op::Box(Repr::Int32)
             | Op::Box(Repr::Int64) => value = subst.resolve(func.args(inst)[0]),
             _ => break,
@@ -1110,7 +1116,7 @@ fn canon_value(func: &Func, subst: &Subst, value: Value) -> Value {
     value
 }
 
-/// `x` when `value` is `x - (x & (2^j - 1))` with `j <= shift`: the bits it
+/// `x` when `value` is `x - (x & (2^j - 1))` with `j <= shift`. The bits it
 /// clears are the ones a shift by `shift` drops.
 fn floor_source(func: &Func, value: Value, shift: u8) -> Option<Value> {
     let inst = def_inst(func, value)?;
@@ -1243,8 +1249,8 @@ fn plan_entry(
     normal: &Ctx<'_>,
 ) -> Option<(Block, Vec<EntryGuard>)> {
     let header = lp.header;
-    // One entering block, a jump, and no OSR edge straight into the header:
-    // that block is the preheader, and every entry passes it.
+    // One entering block, a jump, and no OSR edge straight into the header.
+    // That block is the preheader, and every entry passes it.
     let mut entering: Vec<Block> = Vec::new();
     for &pred in dom.rpo() {
         if lp.member[pred] {

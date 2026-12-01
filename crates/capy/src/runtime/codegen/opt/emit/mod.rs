@@ -25,8 +25,8 @@
 //!
 //! The deopt exit saves the frame's registers in the layout that
 //! [`SaveArea`](super::deopt::metadata::SaveArea) reads, and resumes at the
-//! address the runtime returns, with the registers reloaded. A constant-table slot is loaded through the owner import, the
-//! address of the code image, at a fixed offset into its inline references.
+//! address the runtime returns, with the registers reloaded. A constant-table slot is loaded through the owner import (the
+//! address of the code image) at a fixed offset into its inline references.
 //! [`HELPERS`] lists the runtime helpers that a `CallHelper` names by index. The
 //! builder emits those calls.
 
@@ -88,7 +88,6 @@ const HELPERS: &[RuntimeExtern] = &[
     RuntimeExtern::OptVariableSet,
     RuntimeExtern::OptArith,
     RuntimeExtern::OptLength,
-    RuntimeExtern::OptAppend,
     RuntimeExtern::OptReduceRational128,
     RuntimeExtern::OptGenericSlotGet,
     RuntimeExtern::OptGenericSlotPut,
@@ -604,7 +603,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// `dst = &target`. Every label here lives in this function's own
-    /// buffer, far below the ±1 MiB an AArch64 `adr` reaches, so this is one
+    /// buffer, far below the 1 MiB in either direction that an AArch64 `adr` reaches, so this is one
     /// instruction rather than `adrp` + `add`. A function that did outgrow it
     /// fails at `finish` and stays in baseline.
     fn label_addr(&mut self, dst: MReg, target: Label) {
@@ -947,13 +946,13 @@ impl<'a> Emitter<'a> {
                         self.masm.unbox_int32(reg, from);
                     }
                 }
-            } else if let Some(i) = m.konst {
+            } else if let Some(k) = m.konst {
                 // A reload of a constant: rebuild it from its immediate.
                 let Loc::Reg(p) = m.dst else {
                     return Err("a constant is rebuilt into a slot".to_string());
                 };
                 let reg = self.gpr_of(p)?;
-                let bits = match consts[i as usize] {
+                let bits = match consts[k.index as usize] {
                     Constant::Int32(v) => v as i64,
                     Constant::Int64(v) => v,
                     Constant::Bits(b) => b as i64,
@@ -1510,8 +1509,8 @@ impl<'a> Emitter<'a> {
             jmp {top};
         );
         self.masm.bind(done);
-        // The count goes to `r[cnt]` last: that register may share a slot with
-        // an extra, which the loop above had to read first.
+        // The count goes to `r[cnt]` last, because that register may share a
+        // slot with an extra, which the loop above had to read first.
         onlineasm!(*self.asm(); loadq {T1}, {length_at};);
         if skip != 0 {
             onlineasm!(*self.asm(); addp {T1}, {T1}, {i64::from(skip)};);
@@ -1547,13 +1546,13 @@ impl<'a> Emitter<'a> {
             }
         }
         self.find_immediates();
-        // Alignment policy (`CAPY_OPT_ALIGN`). Indirect-branch destinations
-        // and loop headers are where placement decides throughput: the
-        // opcode dispatch benchmark swings between 0.56 s and 0.87 s across
-        // register assignments with identical code, purely from where its 64
-        // handlers land. The defaults give loop headers a cache line and
-        // switch targets a stable 16-byte start; both are tunable because the
-        // best boundary is microarchitecture-specific.
+        // Alignment policy (`CAPY_OPT_ALIGN`). The placement of indirect-branch
+        // destinations and loop headers affects throughput. The opcode
+        // dispatch benchmark runs between 0.56 s and 0.87 s across register
+        // assignments with identical code, depending on where its 64
+        // handlers land. The defaults align loop headers to a cache line and
+        // switch targets to 16 bytes. Both are tunable because the best
+        // boundary depends on the microarchitecture.
         let (loop_align, switch_align) = block_alignment();
         let position: HashMap<LBlock, usize> = alloc
             .order
@@ -1772,8 +1771,8 @@ impl<'a> Emitter<'a> {
     }
 
     /// `acc = lhs op rhs` with both operands spilled. The right operand goes
-    /// in a second FPR: `%xmm8` on x86-64, outside the pool and caller-saved,
-    /// and `v6` on AArch64, outside the pool and caller-saved.
+    /// in a second FPR, `%xmm8` on x86-64 and `v6` on AArch64. Both are outside
+    /// the pool and caller-saved.
     fn spilled_float_arith(&mut self, op: FloatOp, acc: MReg, lhs: u32, rhs: u32) {
         let (ml, mr) = (self.slot_mem(lhs), self.slot_mem(rhs));
         #[cfg(target_arch = "x86_64")]
@@ -2534,6 +2533,12 @@ impl<'a> Emitter<'a> {
                 self.mov(t.reg, s);
                 self.commit(t);
             }
+            LirInst::SignExtendI32 { dst, src } => {
+                let s = self.read(*src, T0)?;
+                let t = self.write(*dst)?;
+                onlineasm!(*self.asm(); sxi2q {t.reg}, {s};);
+                self.commit(t);
+            }
             LirInst::Int64ToDouble { dst, src } => {
                 let s = self.read(*src, T0)?;
                 let t = self.write(*dst)?;
@@ -2579,7 +2584,7 @@ impl<'a> Emitter<'a> {
                 let y = self.read(*b, T3)?;
                 let t = self.write(*dst)?;
                 // The result register may be the one of an operand that dies
-                // here: then the select runs in T2, which no read used.
+                // here. In that case the select runs in T2, which no read used.
                 let r = if t.reg == c || t.reg == x { T2 } else { t.reg };
                 if r != y {
                     self.mov(r, y);
@@ -2841,8 +2846,8 @@ impl<'a> Emitter<'a> {
                 offset,
                 exit,
             } => {
-                // A rational's component: guard the stable Number tag (0 for
-                // a fixnum), then sign-extend the low 32 bits of the payload.
+                // Loads a rational's component. It guards the stable Number tag
+                // (0 for a fixnum), then sign-extends the low 32 bits of the payload.
                 let o = self.read(*obj, T0)?;
                 let t = self.write(*dst)?;
                 let fail = self.exit_label(*exit);
@@ -2914,10 +2919,10 @@ impl<'a> Emitter<'a> {
                 lhs,
                 rhs,
             } => {
-                // Signed 64x64 -> 128 by magnitudes: negate each operand into
-                // its unsigned magnitude, multiply the magnitudes with the
+                // Signed 64x64 to 128-bit multiply by magnitudes. It negates each operand
+                // into its unsigned magnitude, multiplies the magnitudes with the
                 // four 32-bit partial products (a 5-register algorithm), and
-                // negate the two-limb result when exactly one operand was
+                // negates the two-limb result when exactly one operand was
                 // negative. Every product of two magnitudes fits 126 bits.
                 let (fl, fh) = self.wide_enter();
                 let l = self.read(*lhs, T0)?;
@@ -2934,7 +2939,7 @@ impl<'a> Emitter<'a> {
                     xorq {T3}, {T3}, {fh};
                     subq {T3}, {T3}, {fh};
                     xorq {fl}, {fl}, {fh};
-                    // Unsigned 64x64 -> 128.
+                    // Unsigned 64x64 to 128-bit multiply.
                     move {fh}, {T2};
                     urshiftq {fh}, 32;
                     move {T0}, {T3};
@@ -3399,6 +3404,10 @@ impl<'a> Emitter<'a> {
     fn branch_unless(&mut self, test: Test, s: MReg, fail: Label) -> Result<(), String> {
         match test {
             Test::Fixnum => self.masm.branch_if_not_fixnum(s, T1, fail),
+            Test::FitsI32 => onlineasm!(*self.asm();
+                sxi2q {T1}, {s};
+                bqneq {T1}, {s}, {fail};
+            ),
             Test::Flonum => self.masm.branch_if_not_double(s, T1, fail),
             Test::Pair => self
                 .masm
@@ -3406,6 +3415,7 @@ impl<'a> Emitter<'a> {
             Test::Class(class) => self
                 .masm
                 .branch_not_heap_class(s, class.class_id(), T1, fail),
+            Test::Bytevector => self.masm.branch_if_not_bytevector(s, T1, fail),
             Test::Heap => self.masm.branch_if_not_cell(s, T1, fail),
             Test::Char => {
                 let ok = self.masm.label();
@@ -3603,7 +3613,7 @@ impl<'a> Emitter<'a> {
 
     /// The callee frame sits above this frame, at `fp[frame_words]`. It takes
     /// the arguments, the return point and the closure. With no `safepoint`
-    /// the call is a tail call: it replaces this frame's arguments instead, so
+    /// the call is a tail call. It replaces this frame's arguments instead, so
     /// the callee runs in place.
     fn frame_call(
         &mut self,
@@ -3643,7 +3653,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// A call to the known code block `code` (IR `CallKnown`). The frame is
-    /// built exactly as a generic call's; only the entry differs: the code
+    /// built exactly as a generic call's. Only the entry differs. The code
     /// block's compiled entry is loaded from the constant table instead of
     /// the closure's `code` field, which saves a dependent load and the
     /// baseline entry's optimized-entry redirect on every call.
@@ -3931,8 +3941,8 @@ impl<'a> Emitter<'a> {
         if helper == crate::runtime::codegen::opt::ir::inst::Helper::VariableSet.helper_ref() {
             // The owner word names the unit, so the helper can tell a write
             // that broke this unit's own assumption, which must deopt. The
-            // argument register after `var` and `value` holds nothing live:
-            // the call clobbers it.
+            // argument register after `var` and `value` holds nothing live,
+            // because the call clobbers it.
             let (_, _, _, a3, _) = stubs::arg_regs5();
             self.label_addr(a3, self.owner);
             operands.push(OpArg::Reg(a3));
@@ -4312,8 +4322,8 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// The exit of a return that deopts: the callee frame is at `SFP` and the
-    /// value count in `AC`. Pops the frame, keeps the count in the thread
+    /// The exit of a return that deopts. The callee frame is at `SFP` and the
+    /// value count is in `AC`. It pops the frame, keeps the count in the thread
     /// context, and deopts to the return point, where baseline reads both.
     fn returned_exit(&mut self, exit: DeoptExit, callee: i32) {
         self.masm.lea_disp(SFP, SFP, -callee);
@@ -4399,8 +4409,8 @@ impl<'a> Emitter<'a> {
                 } => {
                     self.masm.bind(wide);
                     // The raw i64 is either in a pool register or in a spill
-                    // slot. Spill it to the native stack before the LAB bump:
-                    // the slow path calls the allocator, and the bump uses
+                    // slot. Spill it to the native stack before the LAB bump,
+                    // because the slow path calls the allocator and the bump uses
                     // emitter temporaries. No safepoint runs before the
                     // payload is written.
                     let s = match src {
@@ -4567,7 +4577,7 @@ impl<'a> Emitter<'a> {
                     // The collector walks the parked callee frame as an entry
                     // frame (`fp+1..sp`), and `sp` is not kept up to date for
                     // compiled frames. Park it on the callee's `ra` for the
-                    // duration of the yield: the caller's slots come from `ra`'s
+                    // duration of the yield, because the caller's slots come from `ra`'s
                     // header. The old `sp` waits in the callee's closure slot,
                     // which the walk never reads, and goes back afterwards.
                     let next = self.masm.assembler().mem(SFP, callee + 8);
@@ -4625,7 +4635,7 @@ impl<'a> Emitter<'a> {
                     self.rp_header(ra, HeaderTarget::Label(ra), livemask);
                 }
                 Deferred::SwitchTable { label, targets } => {
-                    // Data, not code: no path reaches it, since a switch
+                    // This is data, not code. No path reaches it, since a switch
                     // ends in a jump. Align before binding so the table's
                     // offset is the label's.
                     self.masm.align(8);

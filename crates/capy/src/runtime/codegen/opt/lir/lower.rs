@@ -53,7 +53,7 @@ struct Lowerer<'a> {
     /// The high-limb register of each lowered `Int128` value.
     int128_hi: SecondaryMap<Value, Option<VReg>>,
     /// Immediate constants are rebuilt in each block that uses them, so they
-    /// never live across a call or take a spill slot: one register per
+    /// never live across a call or take a spill slot. There is one register per
     /// (IR block, value).
     local_consts: std::collections::HashMap<(Block, Value), VReg>,
     const_cache: SecondaryMap<Block, std::collections::HashMap<Constant, VReg>>,
@@ -377,7 +377,7 @@ impl<'a> Lowerer<'a> {
 
     /// The register that stands for `value` in the frame state `frame`. An
     /// alias of one of the state's virtual objects gets a marker register of
-    /// its own: it has no runtime value, and its descriptor holds the fields
+    /// its own. It has no runtime value, and its descriptor holds the fields
     /// this state gives it. Two names of one alias share the marker, so the
     /// deopt allocates the object once (F3).
     fn frame_vreg(
@@ -594,6 +594,16 @@ impl<'a> Lowerer<'a> {
                 let dst = self.define_as(inst, VRepr::RawInt64)?;
                 self.push(LirInst::UntagInt64 { dst, src });
             }
+            Op::CheckFitsI32 => {
+                let src = self.reg(args[0])?;
+                let exit = self.exit(frame, GuardKind::Fixnum)?;
+                self.push(LirInst::Guard {
+                    test: Test::FitsI32,
+                    src: Some(src),
+                    exit,
+                });
+                self.alias(inst, src)?;
+            }
             Op::CheckBigIntFits64 => {
                 let obj = self.reg(args[0])?;
                 let exit = self.exit(frame, GuardKind::BigInt)?;
@@ -640,6 +650,16 @@ impl<'a> Lowerer<'a> {
                 let exit = self.exit(frame, GuardKind::Class)?;
                 self.push(LirInst::Guard {
                     test: Test::Class(class),
+                    src: Some(src),
+                    exit,
+                });
+                self.alias(inst, src)?;
+            }
+            Op::CheckBytevector => {
+                let src = self.reg(args[0])?;
+                let exit = self.exit(frame, GuardKind::Class)?;
+                self.push(LirInst::Guard {
+                    test: Test::Bytevector,
                     src: Some(src),
                     exit,
                 });
@@ -700,6 +720,11 @@ impl<'a> Lowerer<'a> {
                 let src = self.reg(args[0])?;
                 let dst = self.define_as(inst, VRepr::RawInt64)?;
                 self.push(LirInst::UntagInt64 { dst, src });
+            }
+            Op::Int32ToInt64 => {
+                let src = self.reg(args[0])?;
+                let dst = self.define_as(inst, VRepr::RawInt64)?;
+                self.push(LirInst::SignExtendI32 { dst, src });
             }
             Op::Int64ToInt32 => {
                 let src = self.reg(args[0])?;
@@ -972,6 +997,15 @@ impl<'a> Lowerer<'a> {
                     dst,
                     src,
                     test: Test::Fixnum,
+                });
+            }
+            Op::TestFitsI32 => {
+                let src = self.reg(args[0])?;
+                let dst = self.define_as(inst, VRepr::RawBits)?;
+                self.push(LirInst::TestTag {
+                    dst,
+                    src,
+                    test: Test::FitsI32,
                 });
             }
             Op::Int32ToDouble => {
@@ -1609,7 +1643,7 @@ impl<'a> Lowerer<'a> {
                     dst,
                     layout: AllocLayout::Instance { class, slots },
                 });
-                // A fresh instance: the class pointer and storage need no
+                // A fresh instance. The class pointer and storage need no
                 // write barrier, and no safepoint runs before both stores.
                 self.push(LirInst::StoreField {
                     obj: dst,
@@ -1810,7 +1844,7 @@ impl<'a> Lowerer<'a> {
             _ => None,
         };
         // A frame call whose return point baseline can resume at gets a lazy
-        // exit: the shadow return address deopts there once the unit is
+        // exit. The shadow return address deopts there once the unit is
         // invalidated (see `lazy_return_frame`).
         let lazy = match target {
             CallTarget::Known(_) | CallTarget::Generic if self.lazy_return_frame(frame) => {

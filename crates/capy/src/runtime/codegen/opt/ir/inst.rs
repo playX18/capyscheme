@@ -17,7 +17,7 @@ entity_impl!(Inst, "inst");
 /// The object a [`Op::Remat`] marker rebuilds at a deopt.
 ///
 /// A marker stands in for an allocation that escape analysis removed from the
-/// code. It has no runtime definition: the value only exists in frame states,
+/// code. It has no runtime definition. The value only exists in frame states,
 /// and the deopt runtime reconstructs the object from the marker's operands
 /// (the object's fields).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -38,7 +38,7 @@ pub enum RematKind {
     /// descriptor up in the class table and rebuilds its slot storage.
     Instance { class: u32, slots: u32 },
     /// `[value] -> variable`. A fresh `VARIABLE` cell holding `value`, with no
-    /// watchpoint set. Used by the cell-elimination pass: a locally boxed
+    /// watchpoint set. Used by the cell-elimination pass. A locally boxed
     /// mutable variable that no code can observe needs to exist again only
     /// when baseline resumes a deoptimized frame.
     Variable,
@@ -108,59 +108,57 @@ pub enum Helper {
     /// `[list] -> Any`: the length of a proper list as a fixnum. An improper
     /// or circular list is the status, so baseline raises the error.
     Length = 8,
-    /// `[a, b] -> Any`: `(append a b)` for a proper list `a`.
-    Append = 9,
     /// `[num_lo, num_hi, den_lo, den_hi] -> Any`
-    ReduceRational128 = 10,
+    ReduceRational128 = 9,
     /// `[generic, obj] -> Any`: a plain instance slot resolved by the generic's
     /// slot cache, guarded by the argument's class, the entry's writer bit and
     /// the instance storage's layout stamp. The cache is read at run time and
     /// the descriptor's epoch is read before and after, so a cleared cache, a
     /// re-fill or an odd/racing epoch is a deopt. A miss or an odd epoch is
     /// the status.
-    GenericSlotGet = 11,
+    GenericSlotGet = 10,
     /// `[generic, obj, src] -> Any`: the writer counterpart; the result is
     /// `src`. The store runs through the instance's checked slot setter, whose
     /// barrier names the storage. Never allocates, so no root is needed.
-    GenericSlotPut = 12,
+    GenericSlotPut = 11,
     /// `[generic, arg0, arg1, argc] -> Any`: the cached `NO_NEXT` method body
     /// for arguments of the given classes. `arg1` is ignored when `argc` is
     /// one, and `argc` is a raw integer. The lookup reads the method cache at
     /// run time under the epoch seqlock (read, match, re-read); a non-cell
     /// argument, no matching entry, or a changed epoch is the status.
-    GenericMethod = 13,
+    GenericMethod = 12,
     /// `[string, index, char] -> none`: `string-set!` after the inline
     /// string-class and index checks. A mutable buffer with a character that
     /// fits its encoding is stored directly; an immutable or shared string
     /// and a wide character in a narrow buffer deopt, so baseline raises or
     /// detaches exactly as before.
-    StringSet = 14,
+    StringSet = 13,
     /// `[ptr, count] -> Any`: the list of the `count` values at `ptr`, the
     /// extras of a `return_point_values_rest` entry. It allocates without
     /// collecting, so the unrooted callee frame it reads stays valid.
-    ValuesRest = 15,
+    ValuesRest = 14,
     /// `[list, index] -> Any`: `(list-ref list index)` for a fixnum index and
     /// a list with a pair at that position. Anything else is the status.
-    ListRef = 16,
+    ListRef = 15,
     /// `[list, n] -> Any`: `(list-head list n)`, a fresh list of the first `n`
     /// elements. A short list or a bad count is the status. It allocates.
-    ListHead = 17,
+    ListHead = 16,
     /// `[a, b] -> Any`: `(string=? a b)` for two strings. Anything else is the
     /// status.
-    StringEq = 18,
+    StringEq = 17,
     /// `[a, b] -> Any`: `(string-append a b)` for two strings; a fresh string.
     /// It allocates.
-    StringAppend = 19,
+    StringAppend = 18,
     /// `[string, start, end] -> Any`: `(substring string start end)`. A bad range
     /// or operand is the status. It allocates.
-    Substring = 20,
+    Substring = 19,
     /// `[list] -> Any`: `(list->vector list)` for a proper list. It allocates.
-    ListToVector = 21,
+    ListToVector = 20,
     /// `[vector] -> Any`: `(vector->list vector)`. It allocates.
-    VectorToList = 22,
+    VectorToList = 21,
     /// `[char] -> Any`: `(char-whitespace? char)` as `#t`/`#f`, the slow path
     /// for a non-ASCII character.
-    CharWhitespace = 23,
+    CharWhitespace = 22,
 }
 
 /// The effects of a call to `helper`. The list and string helpers are leaves
@@ -220,7 +218,7 @@ pub enum Constant {
         index: u32,
     },
     /// The address of a section of code block `code`'s buffer, plus
-    /// `offset` bytes: a raw pointer into the non-moving buffer. Code loads
+    /// `offset` bytes. It is a raw pointer into the non-moving buffer. Code loads
     /// it through the unit's import table, never as an immediate.
     Block {
         code: CodeRef,
@@ -235,7 +233,7 @@ pub enum Repr {
     Int32,
     Int64,
     /// An unboxed two-limb integer. Only `Box(Repr::Int128)` is defined for
-    /// it: a fixnum when the value fits `i32`, otherwise a one- or two-limb
+    /// it, which gives a fixnum when the value fits `i32`, otherwise a one- or two-limb
     /// sign-magnitude `BIGINT`.
     Int128,
     Double,
@@ -261,7 +259,7 @@ pub enum ReturnValues {
     Take(u32),
     /// A return point that forwards to a `return_point_values_rest` entry
     /// taking this many values or more. The callee's values stay in the
-    /// callee frame: the fixed ones are read with `Op::ReturnedValue`, the
+    /// callee frame. The fixed ones are read with `Op::ReturnedValue`, the
     /// extras with `Op::ReturnedCount` and `Op::ReturnedAddr`. A count below
     /// this leaves for a deopt exit at the entry, as `Forward` does.
     TakeRest(u32),
@@ -300,7 +298,7 @@ pub struct BvElem {
 }
 
 impl BvElem {
-    /// The IR type of the loaded value: an unsigned 32-bit element does not
+    /// The IR type of the loaded value. An unsigned 32-bit element does not
     /// fit the int32 lane.
     pub fn result_type(self) -> crate::runtime::codegen::opt::ir::types::Type {
         use crate::runtime::codegen::opt::ir::types::Type;
@@ -349,6 +347,11 @@ pub enum Op {
     /// payload. Runtime fixnums stay 32-bit, so the guard is the same one as
     /// `CheckInt32`; only the widened result differs.
     CheckInt64,
+    /// `[v: Int64] -> Int64`. Deopts unless the raw value is in the fixnum
+    /// range, that is, equals the sign extension of its low 32 bits; the
+    /// result is the operand. It is what remains of [`Op::CheckInt64`] once
+    /// representation selection has made the operand a raw int64.
+    CheckFitsI32,
     /// `[v] -> Int64`. A fixnum gives its sign-extended payload. Otherwise
     /// deopts unless `v` is a `BIGINT` whose magnitude fits an i64. Reads the
     /// sign-magnitude payload exactly as `BigInt::try_as_i64` does: `count`
@@ -371,6 +374,9 @@ pub enum Op {
     /// `[v] -> Int32`. Deopts unless `v` is a character. The result is the
     /// code point.
     CheckChar,
+    /// `[v: Any] -> Bytevector`. Deopts unless `v` is a mutable or an
+    /// immutable bytevector. A bytevector's class and length never change.
+    CheckBytevector,
     /// `[v] -> Heap(class)`. Deopts unless `v` is an instance of the class.
     CheckClass(ClassRef),
     /// `[closure] -> Closure(Some(code))`. Deopts unless the closure runs `code`.
@@ -383,7 +389,7 @@ pub enum Op {
     /// `Box(Repr::Int64)` tags a fixnum when the value fits `i32` and
     /// otherwise allocates a one-limb sign-magnitude `BIGINT` (class 22,
     /// 8-byte header plus a 16-byte `{count, negative, pad, word}` payload) in
-    /// a deferred allocation block. It therefore **allocates**; see
+    /// a deferred allocation block. It therefore allocates; see
     /// [`Op::effects`]. The object holds no GC-visible fields, so the
     /// allocator does not trace it, and the payload is written before any
     /// safepoint. Values always fit i64 here; results past i64 are prevented
@@ -396,6 +402,8 @@ pub enum Op {
     /// (an index or a fixnum conversion), instead of boxing it and untagging
     /// it again.
     Int64ToInt32,
+    /// `[v: Int32] -> Int64`. The sign extension of an int32.
+    Int32ToInt64,
     /// `[v: Int64] -> Any`. Boxes the bit pattern `v` as an unsigned
     /// integer: a fixnum below `2^31`, otherwise a one-limb `BIGINT`. It
     /// allocates, as `Box(Repr::Int64)` does. When only frame states name it,
@@ -417,7 +425,7 @@ pub enum Op {
     /// `[a, b] -> Int32`, modulo with the sign of `b`. Deopts when `b` is zero.
     ModI32,
 
-    /// `[a, b] -> Int32`. Total: the 32-bit two's-complement wrapping add.
+    /// `[a, b] -> Int32`. Total 32-bit two's-complement wrapping add.
     AddI32,
     /// `[a, b] -> Int32`. Total wrapping subtract.
     SubI32,
@@ -443,7 +451,7 @@ pub enum Op {
     /// `[a, n] -> Int32`. `a << n` for an int32 `n`. Deopts unless `n` is in
     /// `0..32` and the exact product fits int32.
     ShlI32OvfVar,
-    /// `[a, b] -> Int64`. Total: a two's-complement wrap cannot happen for
+    /// `[a, b] -> Int64`. Total. A two's-complement wrap cannot happen for
     /// two fixnum operands, and the wide lane treats it as the machine add.
     AddI64,
     /// `[a, b] -> Int64`. Total.
@@ -508,6 +516,9 @@ pub enum Op {
     /// fixnums are still 32-bit values, so it tests exactly what `TestInt32`
     /// does; it exists so the wide path names its own test.
     TestInt64,
+    /// `[v: Int64] -> Bool`. Whether the raw value is in the fixnum range:
+    /// [`Op::TestInt64`] on a raw int64.
+    TestFitsI32,
     /// `[v] -> Bool`. Whether `v` is a flonum.
     TestDouble,
     /// `[v: Int32] -> Double`. The exact double of an int32.
@@ -674,7 +685,7 @@ pub enum Op {
     /// descriptor as the first element. The length is the operand count.
     AllocTuple,
     /// `[class, header, stamp_len, slot...] -> Any`. Allocates a Scheme class
-    /// instance of `class`: a `SchemeInstance` payload `[descriptor, storage]`
+    /// instance of `class`, made of a `SchemeInstance` payload `[descriptor, storage]`
     /// and a `SlotStorage` with the layout stamp and one value per slot.
     /// `header` and `stamp_len` are raw `Int64` operands (the slot storage's
     /// type-class header word, and `(slots << 32) | stamp`); the descriptor is
@@ -694,7 +705,7 @@ pub enum Op {
     /// stores.
     AllocRational,
 
-    /// `[fields...] -> Any`. A rematerialization marker: it stands in for a
+    /// `[fields...] -> Any`. A rematerialization marker. It stands in for a
     /// removed allocation whose object is only needed to rebuild a frame at a
     /// deopt. It has no runtime effect and emits no code; an exit whose frame
     /// state names it gets a [`RematKind`] descriptor in its deopt metadata,
@@ -756,6 +767,7 @@ impl Op {
             Op::Const(_) | Op::CheckNotInvalid | Op::Safepoint => Some(0),
             Op::CheckInt32
             | Op::CheckInt64
+            | Op::CheckFitsI32
             | Op::CheckBigIntFits64
             | Op::CheckU64
             | Op::BoxU64
@@ -763,10 +775,12 @@ impl Op {
             | Op::CheckChar
             | Op::VectorLength
             | Op::CheckClass(_)
+            | Op::CheckBytevector
             | Op::CheckCode(_)
             | Op::Box(_)
             | Op::Unbox(_)
             | Op::Int64ToInt32
+            | Op::Int32ToInt64
             | Op::ShiftI32(..)
             | Op::ShiftI64(..)
             | Op::ShlI32Ovf(_)
@@ -782,6 +796,7 @@ impl Op {
             | Op::Load { .. }
             | Op::TestInt32
             | Op::TestInt64
+            | Op::TestFitsI32
             | Op::TestDouble
             | Op::Int32ToDouble
             | Op::Int64ToDouble
@@ -900,11 +915,13 @@ impl Op {
             self,
             Op::CheckInt32
                 | Op::CheckInt64
+                | Op::CheckFitsI32
                 | Op::CheckBigIntFits64
                 | Op::CheckU64
                 | Op::CheckDouble
                 | Op::CheckChar
                 | Op::CheckClass(_)
+                | Op::CheckBytevector
                 | Op::CheckCode(_)
                 | Op::CheckNotInvalid
                 | Op::VectorLength
@@ -984,6 +1001,7 @@ impl Op {
             | Op::Unbox(Repr::Int64)
             | Op::Unbox(Repr::Int128)
             | Op::Int64ToInt32
+            | Op::Int32ToInt64
             | Op::AddI32
             | Op::SubI32
             | Op::MulI32
@@ -1017,6 +1035,7 @@ impl Op {
             | Op::EqBits
             | Op::TestInt32
             | Op::TestInt64
+            | Op::TestFitsI32
             | Op::TestDouble
             | Op::Int32ToDouble
             | Op::Int64ToDouble
@@ -1051,13 +1070,15 @@ impl Op {
                 Effects::read(MemoryRegion::Heap, SemanticEffects::NONE)
             }
             // Every other check deopts on failure, so it is observable and
-            // cannot be dropped. `CheckBigIntFits64` additionally reads the
+            // cannot be dropped. `CheckBigIntFits64` also reads the
             // object's class and limbs.
             Op::CheckInt32
             | Op::CheckInt64
+            | Op::CheckFitsI32
             | Op::CheckDouble
             | Op::CheckChar
             | Op::CheckClass(_)
+            | Op::CheckBytevector
             | Op::CheckCode(_)
             | Op::VectorLength
             | Op::CheckIndex
@@ -1132,11 +1153,12 @@ impl Op {
             Op::WriteBarrier => Effects::write(MemoryRegion::Heap, SemanticEffects::NONE),
             Op::CallHelper(helper) => helper_effects(helper),
             Op::CallKnown(..) | Op::CallGeneric(_) => Effects::for_call(),
-            // A safepoint polls for the collector but runs no Scheme code:
-            // the collector preserves every Scheme value, and finalization
-            // runs on the service thread, never at the poll. It therefore
-            // changes no memory a load could observe and keeps its call
-            // shape for liveness and frame-state purposes.
+            // A safepoint can run interrupt thunks and switch tasks, so
+            // Scheme data may change across it. The language does not
+            // promise that unsynchronized writes are seen (see "Visibility
+            // of writes" in docs/CONCURRENCY.md), so the poll writes nothing
+            // here and loads may move across it. It keeps its call shape
+            // for liveness and frame-state purposes.
             Op::Safepoint => Effects::pure(),
             Op::CallPrim { effects, .. } => effects,
         }
@@ -1260,7 +1282,7 @@ impl Terminator {
         }
     }
 
-    /// Iterate each edge in terminator, same as [`edges`](Self::edges) but does not allocate vector.
+    /// Iterate each edge of the terminator. Same as [`edges`](Self::edges), but does not allocate a vector.
     pub fn for_each_edge(&self, f: impl Fn(&Edge) -> bool) {
         match self {
             Terminator::Jump(edge) => {
@@ -1297,7 +1319,7 @@ impl Terminator {
         }
     }
 
-    /// Iterate each edge in terminator, same as [`edges`](Self::edges) but does not allocate vector.
+    /// Iterate each edge of the terminator. Same as [`edges`](Self::edges), but does not allocate a vector.
     pub fn for_each_edge_mut(&mut self, mut f: impl FnMut(&mut Edge) -> bool) {
         match self {
             Terminator::Jump(edge) => {

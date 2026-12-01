@@ -138,12 +138,10 @@ fn builtin_cpl(id: ClassId) -> ([ClassId; BUILTIN_CPL_CAPACITY], usize) {
 }
 
 pub fn builtin_primitive_layout_hooks(id: ClassId) -> Option<PrimitiveLayoutHooks> {
-    if let Some(hooks) = EXTERNAL_LAYOUT_HOOKS.get().and_then(|hooks| {
-        hooks
-            .iter()
-            .find(|(class_id, _)| *class_id == id)
-            .map(|(_, hooks)| *hooks)
-    }) {
+    if let Some(hooks) = EXTERNAL_LAYOUT_HOOKS
+        .get()
+        .and_then(|table| table.get(id.bits() as usize).copied().flatten())
+    {
         return Some(hooks);
     }
     let hooks = match id.bits() {
@@ -253,15 +251,24 @@ pub fn builtin_primitive_layout_hooks(id: ClassId) -> Option<PrimitiveLayoutHook
 
 /// Builtin classes whose heap-object types live outside the object model
 /// register their layout hooks here at startup. Kept as data so this module
-/// does not depend on the engines or the primitive surface.
-static EXTERNAL_LAYOUT_HOOKS: std::sync::OnceLock<Vec<(ClassId, PrimitiveLayoutHooks)>> =
+/// does not depend on the engines or the primitives.
+///
+/// Indexed by raw class id, because the collector looks hooks up several times
+/// for every object it visits.
+static EXTERNAL_LAYOUT_HOOKS: std::sync::OnceLock<Vec<Option<PrimitiveLayoutHooks>>> =
     std::sync::OnceLock::new();
 
 /// Install the layout hooks of every builtin class defined outside the object
 /// model. Called once from [`crate::runtime::registry`] before the class table
 /// is built; later lookups are lock-free.
 pub fn set_layout_hooks(hooks: Vec<(ClassId, PrimitiveLayoutHooks)>) {
-    let _ = EXTERNAL_LAYOUT_HOOKS.set(hooks);
+    let len = hooks.iter().map(|(id, _)| id.bits() as usize + 1).max();
+    let mut table = vec![None; len.unwrap_or(0)];
+    for (id, hooks) in hooks {
+        // The first registration of an id wins.
+        table[id.bits() as usize].get_or_insert(hooks);
+    }
+    let _ = EXTERNAL_LAYOUT_HOOKS.set(table);
 }
 
 macro_rules! builtin_specs {

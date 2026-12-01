@@ -267,8 +267,8 @@
 
 ;; `capy build --toolchain STAGE [--packages pkgs]` builds the toolchain itself, core, std and
   ;; the packages that ship with them (the driver among them), from the directory of the tree
-  ;; they are in, into STAGE. The directories are made absolute: the runtime loads files by
-  ;; absolute paths, and the compiled files name the sources they were made from by them.
+  ;; they are in, into STAGE. The directories are made absolute, because the runtime loads files by
+  ;; absolute paths and the compiled files name the sources they were made from by them.
   (define (build-toolchain ui results)
     (let ([stage (path-join (current-directory) (arg-results-ref results "toolchain"))]
           [packages (path-join (current-directory) (arg-results-ref results "packages"))])
@@ -322,6 +322,11 @@
                   "); name the member with -p"))]
         [else (list (car (car owners)))])))
 
+  (define (run-parser)
+    (let ([p (common-parser #t)])
+      (add-flag! p "watch" not-negatable (help "Reload what changes while the program runs"))
+      p))
+
   (define (command-run ui results program-arguments)
     (let ()
       (let* ([rest (arg-results-rest results)]
@@ -348,14 +353,21 @@
                      [(find (lambda (p) (string=? (symbol->string (result-program-name p)) (car rest))) programs) => values]
                      [else (fail (string-append "the " what " has no program " (car rest)))])]
                  [path (result-program-path program)])
-            (ui-status! ui "Running" (string-append "`" path "`"))
+            (define watch? (arg-results-ref results "watch"))
+            (define source (result-program-source program))
+            (when (and watch? (result-program-static? program))
+              (fail "a static program cannot be watched"))
+            (ui-status! ui "Running" (string-append "`" (if watch? source path) "`"))
             (if (result-program-static? program)
               (exec! path (cons path program-arguments))
               (exec! (toolchain-runtime toolchain)
                 (append (list "capy") (runtime-arguments result (result-program-package program))
+                  ;; a watched program runs from its source, and the libraries of the project
+                  ;; are reloaded as they change
+                  (if watch? (list "--watch" "--watch-root" (project-root project)) '())
                   ;; `--` ends the runtime's own options: everything after it is the program's,
                   ;; so `capy run -- --backend x` is not mistaken for a runtime flag
-                  (list "-s" path "--") program-arguments))))))))
+                  (list "-s" (if watch? source path) "--") program-arguments))))))))
 
   ;; Outside a package, `capy repl` is the REPL of the runtime, with the standard libraries only.
   (define (command-repl ui results)
@@ -377,7 +389,7 @@
             (let skip ([j (+ i m)])
               (cond
                 [(>= j n) 0]
-                ;; The reporter paints the number: step over the escape sequence
+                ;; The reporter paints the number, so step over the escape sequence
                 [(char=? (string-ref text j) (integer->char 27))
                   (let end ([k j])
                     (cond
@@ -399,7 +411,7 @@
   ;; test file is a file of tests/ or a directory below it that ends in `.scm` (a script) or
   ;; `.sps` (an R6RS program, run with --r6rs and with the package directory in the load path,
   ;; so that tests/x/y.sls is the library (tests x y)). A file or directory whose name starts with
-  ;; `_` or `.` is not a test: it holds helpers. Every file runs in its own runtime, in the
+  ;; `_` or `.` is not a test. It holds helpers. Every file runs in its own runtime, in the
   ;; directory of the package, and passes when it exits with 0 and its SRFI 64 report counts no
   ;; unexpected failure and no unexpected success.
   ;;
@@ -463,7 +475,7 @@
   ;; A test file to run: the package it is of, its name (relative to tests/), and how to run it.
   (define-record-type test-job (fields package name program args env cwd))
 
-  ;; What running one came to. STATUS is the exit status, or `timeout`.
+  ;; The result of running one. STATUS is the exit status, or `timeout`.
   (define-record-type test-outcome (fields job status passed failed output microseconds))
 
   ;; The counts of the SRFI 64 report in OUTPUT, the output of a test file.
@@ -475,7 +487,7 @@
 
   ;; Why the test file failed, as a string, or #f when it passed. STATUS is the exit status of
   ;; the runtime (negative: the signal that ended it) or `timeout`; COUNTS is `report-counts`.
-  ;; The counts of the report come first: they say more than an exit status. A file that exits
+  ;; The counts of the report come first. They say more than an exit status. A file that exits
   ;; with 0 and reports nothing passes, since a test file need not use SRFI 64.
   (define (test-failure status counts)
     (let* ([count (lambda (key) (cdr (assq key counts)))]
@@ -568,7 +580,7 @@
                 (let loop ()
                   (let-values ([(job ok?) (channel-recv/ok queue)])
                     (when ok?
-                      ;; the worker stops the run itself: the collector would see the failure
+                      ;; the worker stops the run itself, because the collector would see the failure
                       ;; only after this worker had taken the next job
                       (channel-send done
                         (and (not stop?)
@@ -608,7 +620,7 @@
            [label (lambda (job) (if several? (string-append (test-job-package job) ": " (test-job-name job)) (test-job-name job)))])
       (when (null? roots) (fail "no member of the workspace has a tests/ directory"))
       (let* ([ids (toolchain-package-ids toolchain)]
-             ;; one build of every member tested: they share target/ and its libmap
+             ;; one build of every member tested, because they share target/ and its libmap
              [built (filter (lambda (dir) (not (memq (manifest-name (read-manifest (path-join dir "package.scm"))) ids)))
                       roots)]
              [result (and (pair? built)
@@ -951,7 +963,7 @@
         (for-each (lambda (edit) (check-root-file (path-join (car edit) "package.scm"))) edits)
         (resolve-dependencies root (make-resolve-options offline? #f update?) ui))))
 
-  ;; Reads the package.scm PATH: the package in it, or the workspace when it is only one.
+  ;; Checks the package.scm PATH. It must hold a package, or a workspace without a root package.
   (define (check-root-file path)
     (let ([ws (read-workspace-file path)])
       (unless (and ws (not (workspace-root-package? ws)))
@@ -1110,7 +1122,7 @@
 
   ;;; Scripts
 
-  ;; Removes the leading `--offline` and `--locked` of ARGS: the rest, and the two flags.
+  ;; Removes the leading `--offline` and `--locked` flags of ARGS. Returns the rest, and the two flags.
   (define (split-script-flags args)
     (let loop ([args args] [offline? #f] [locked? #f])
       (cond
@@ -1185,8 +1197,8 @@
             " [OPTIONS]" (build-parser)
             (with-ui (lambda (ui results) (command-build ui results #t))))
           (driver-command "run" "build, then run a program of the package"
-            "Builds the package, then runs one of its programs. The arguments after -- are the program's."
-            " [PROGRAM] [OPTIONS] [-- ARGUMENT ...]" (common-parser #t)
+            "Builds the package, then runs one of its programs. The arguments after -- are the program's.\nWith --watch the program runs from its source, and the sources of the project are reloaded as\nthey change."
+            " [PROGRAM] [OPTIONS] [-- ARGUMENT ...]" (run-parser)
             (with-ui (lambda (ui results) (command-run ui results (run-trailing)))))
           (driver-command "test" "build, then run the test files of tests/"
             "Builds the package (not a package of the toolchain: its tests run with the toolchain's libraries), then runs\nevery test file of tests/: tests/**/*.scm as scripts, tests/**/*.sps as R6RS programs. Names that start with _ or .\nare helpers. A FILTER keeps the files whose path (relative to tests/) has it in it; --filter runs only the SRFI 64\ntest of that name. The first file that fails stops the run, unless --no-fail-fast. In a workspace it tests the\nmember it is run in; -p NAME and --workspace select others (every member with a tests/ directory)."

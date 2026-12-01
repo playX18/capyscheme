@@ -299,6 +299,33 @@ impl InstallState {
         }
     }
 
+    /// Restores the whole recompile budget. A block that had spent it may
+    /// compile again.
+    pub(crate) fn forgive(&self) {
+        let mut word = self.0.load(Ordering::Acquire);
+        loop {
+            let current = decode(word);
+            let phase = match current.phase {
+                Phase::Failed => Phase::NotEntrant,
+                other => other,
+            };
+            let next = encode(
+                phase,
+                current.generation,
+                0,
+                current.prev_phase,
+                current.prev_gen,
+            );
+            match self
+                .0
+                .compare_exchange_weak(word, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return,
+                Err(actual) => word = actual,
+            }
+        }
+    }
+
     /// Count one recompile after a retire without incrementing twice for an
     /// already-failed block.
     pub(crate) fn note_recompile(&self, generation: Generation) -> Phase {

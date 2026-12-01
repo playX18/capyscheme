@@ -164,7 +164,7 @@
 ;;; status.
 (define %%file-compiler (make-parameter #f))
 
-;; First, the initial compiler: the seed of a bootstrap runtime. `(boot compiler)` replaces it by
+;; The initial compiler, which seeds a bootstrap runtime. `(boot compiler)` replaces it with
 ;; the compiler written in Scheme once that is available.
 (%%file-compiler
   (lambda (filename compiled-path env load-thunk? . maybe-dump-options)
@@ -206,10 +206,28 @@
       (lambda ()
         (%runtime-stats-end-compilation)))))
 
+;; Makes the loader lock (see `linker-call-locked`), which a program needs once a second
+;; thread of it loads or reloads code.
+(define loader-mutex #f)
+(define (enable-loader-lock!)
+  (unless loader-mutex
+    (set! loader-mutex (make-mutex #t))
+    (linker-set-locker!
+      (lambda (thunk)
+        (dynamic-wind
+          (lambda () (mutex-acquire loader-mutex))
+          thunk
+          (lambda () (mutex-release loader-mutex)))))))
+
+;; Called with the name of every file `compile-file` is asked to compile, see
+;; `(core reload watch)`.
+(define compile-observer (lambda (file) #f))
+(define (set-compile-observer! observer) (set! compile-observer observer))
+
 ;; Compile `filename` and put output into `compiled-path`.
 ;; Env is a module where the file is being compiled.
 ;; load-thunk? indicates whether to return a thunk to initialize compiled
-;; file or just compile and return. If its #f use load-thunk-in-vicinity
+;; file or just compile and return. If it is #f use load-thunk-in-vicinity
 (define (compile-file file compiled-path env load-thunk? . maybe-dump-options)
   ; The compiled file names its source (spans, backtraces) by its canonical path, however the
   ; file was named by whoever compiles it (`capyc lib/x.scm`, or the loader finding it).
@@ -237,9 +255,12 @@
               env
               load-thunk?
               (if (null? maybe-dump-options) '() (car maybe-dump-options))))))))
-  (if (%time-loads?)
-    ($as-time-goes-by (list 'compile-file filename) compile)
-    (compile)))
+  (compile-observer file)
+  (linker-call-locked
+    (lambda ()
+      (if (%time-loads?)
+        ($as-time-goes-by (list 'compile-file filename) compile)
+        (compile)))))
 
 ;;; Compiled files and their freshness
 ;;;
@@ -250,7 +271,7 @@
 ;;; `library-fasl-resolver`, which makes them current, so the interface hash it reads is the
 ;;; one the library has now, see below.
 
-;; Library key -> path of the current compiled file of the library, for the libraries
+;; Maps library key to path of the current compiled file of the library, for the libraries
 ;; checked in the extent of the outermost load.
 (define current-fasls (make-core-hash-equal))
 (define current-fasls-depth 0)
@@ -268,6 +289,21 @@
     thunk
     (lambda ()
       (set! current-fasls-depth (- current-fasls-depth 1)))))
+
+;; Calls THUNK in a load of its own: nothing the surrounding load found current is taken to
+;; be, since a source may have changed since.
+(define (call-with-new-fasl-epoch thunk)
+  (let ([saved #f] [saved-depth 0])
+    (dynamic-wind
+      (lambda ()
+        (set! saved current-fasls)
+        (set! saved-depth current-fasls-depth)
+        (set! current-fasls (make-core-hash-equal))
+        (set! current-fasls-depth 0))
+      (lambda () (call-with-fasl-epoch thunk))
+      (lambda ()
+        (set! current-fasls saved)
+        (set! current-fasls-depth saved-depth)))))
 
 ;; The first of the compiled files CANDIDATES of the source file SOURCE that is fresh, or #f.
 ;; RESOLVER finds the compiled files of the libraries SOURCE imports (`library-fasl-resolver`
@@ -301,6 +337,11 @@
                 (if path (core-hash-put! current-fasls key path))
                 path))
             (lambda () (set! checking-fasls saved))))])))
+
+;; The libraries of the runtime and, unless they are watched, those the libmap lists stay
+;; as they are.
+(unit-set-reloadable-library-hook!
+  (lambda (key) (not (or (core-library-key? key) (linker-libmap-pinned? key)))))
 
 ;; The libmap is trusted: a library it lists is current as it is.
 (define (current-library-fasl key)
@@ -600,7 +641,8 @@
         (if #f #f))
       (call-with-unit (make-file-unit env #f 'e)
         (lambda ()
-          (primitive-eval (macroexpand x 'e '(eval))))))))
+          (primitive-eval
+            (linker-call-locked (lambda () (macroexpand x 'e '(eval))))))))))
 
 ;; The library manager is defined before the ports and `load`, so they are handed to it here.
 ($set-library-services! open-input-file read-char close-port load)

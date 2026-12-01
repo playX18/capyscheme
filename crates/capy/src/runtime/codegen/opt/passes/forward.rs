@@ -117,7 +117,9 @@ impl ObjectWalk<'_> {
     fn walk(&mut self, func: &Func, subst: &Subst, value: Value, depth: usize) -> Value {
         if let Some(inst) = def_inst(func, value) {
             return match func.insts[inst].op {
-                Op::CheckClass(_) => self.object_at(func, subst, func.args(inst)[0], depth + 1),
+                Op::CheckClass(_) | Op::CheckBytevector => {
+                    self.object_at(func, subst, func.args(inst)[0], depth + 1)
+                }
                 _ => value,
             };
         }

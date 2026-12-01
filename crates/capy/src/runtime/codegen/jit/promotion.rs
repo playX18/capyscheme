@@ -43,7 +43,7 @@ pub(crate) fn set_boot_hold(hold: bool) {
     BOOT_HOLD.store(hold, Relaxed);
 }
 
-/// Promotion policy: when is a block hot enough to tier up.
+/// Promotion policy. It decides when a block is hot enough to tier up.
 pub(crate) trait HotnessPolicy {
     /// Heat threshold for baseline, or `None` when tier-up is off
     fn hot_threshold(&self) -> Option<u32>;
@@ -200,6 +200,7 @@ fn request_optimized<'gc, P: HotnessPolicy>(
     closure: Option<Gc<'gc, Closure<'gc>>>,
 ) -> PromotionOutcome {
     use PromotionOutcome::*;
+    code_block.refresh_for_reload();
     if policy.next_tier(&code_block) != Some(Tier::Optimizing) {
         code_block.hot_count.store(0, Relaxed);
         return Installed;

@@ -4,12 +4,14 @@ impl Display for Test {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Test::Fixnum => f.write_str("fixnum"),
+            Test::FitsI32 => f.write_str("fits-i32"),
             Test::Flonum => f.write_str("flonum"),
             Test::Pair => f.write_str("pair"),
             Test::Char => f.write_str("char"),
             Test::Boolean => f.write_str("boolean"),
             Test::Number => f.write_str("number"),
             Test::Class(class) => write!(f, "class {class}"),
+            Test::Bytevector => f.write_str("bytevector"),
             Test::Heap => f.write_str("heap"),
             Test::Code(code) => write!(f, "code {code}"),
             Test::CodeOfClosure(code) => write!(f, "code-of-closure {code}"),
@@ -120,6 +122,7 @@ impl Display for LirInst {
             LirInst::UntagInt { dst, src } => write!(f, "{dst} = untag.int {src}"),
             LirInst::UntagInt64 { dst, src } => write!(f, "{dst} = untag.int64 {src}"),
             LirInst::TruncateI64ToI32 { dst, src } => write!(f, "{dst} = truncate.int64 {src}"),
+            LirInst::SignExtendI32 { dst, src } => write!(f, "{dst} = sign.extend.int32 {src}"),
             LirInst::IntToDouble { dst, src } => write!(f, "{dst} = int.to.double {src}"),
             LirInst::Int64ToDouble { dst, src } => write!(f, "{dst} = int64.to.double {src}"),
             LirInst::FloorF64 { dst, src } => write!(f, "{dst} = floor.f64 {src}"),

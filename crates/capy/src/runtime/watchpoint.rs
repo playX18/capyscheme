@@ -51,7 +51,7 @@ pub static DEPENDENTS_CLEARED: std::sync::atomic::AtomicU64 = std::sync::atomic:
 const CLEAR: u8 = 0;
 /// At least one dependent registered.
 const WATCHED: u8 = 1;
-/// The assumption is false for good, nothing may register.
+/// The assumption is false for good, so nothing may register.
 const INVALIDATED: u8 = 2;
 
 /// Which slot operation a [`Dependent::BytecodeSite`] caches.
@@ -136,6 +136,24 @@ impl<'gc> Dependent<'gc> {
         }
     }
 
+    /// Keep what this dependent names alive through the collection that is
+    /// running, for a copy of it that goes into a new object.
+    fn carried(self, ctx: MutationContext<'gc>) -> Self {
+        match self {
+            Self::BytecodeSite { buffer, .. } => {
+                let _ = buffer.upgrade(ctx);
+            }
+            Self::GenericSlotCache(generic) => {
+                let _ = generic.upgrade(ctx);
+            }
+            Self::Code { block, image } => {
+                let _ = block.upgrade(ctx);
+                let _ = image.upgrade(ctx);
+            }
+        }
+        self
+    }
+
     fn is_dead(&self) -> bool {
         match self {
             Self::BytecodeSite { buffer, .. } => buffer.is_broken(),
@@ -167,7 +185,7 @@ impl<'gc> Dependent<'gc> {
             }
             Self::Code { block, image } => {
                 if let (Some(block), Some(image)) = (block.upgrade(ctx), image.upgrade(ctx)) {
-                    if invalidate_optimized(block, image).is_some() {
+                    if invalidate_optimized(ctx, block, image).is_some() {
                         block
                             .watch_invalidations
                             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -239,8 +257,8 @@ impl<'gc> WatchpointSet<'gc> {
     }
 
     /// Register `dependent`. Returns `false`, registering nothing, when the
-    /// set is (or becomes, while registering) invalidated: the caller drops
-    /// its fill, or clears it if already published.
+    /// set is (or becomes, while registering) invalidated. The caller then
+    /// drops its fill, or clears it if already published.
     pub fn add(this: Gc<'gc, Self>, ctx: MutationContext<'gc>, dependent: Dependent<'gc>) -> bool {
         for _ in 0..=FILL_RETRIES {
             if this.is_invalid() {
@@ -255,11 +273,12 @@ impl<'gc> WatchpointSet<'gc> {
             // Drop dead dependents when more than half are, so a long-lived
             // set does not keep every buffer's tombstone.
             let dead = current.iter().filter(|d| d.is_dead()).count();
-            let keep: Vec<Dependent<'gc>> = if dead * 2 > current.len() {
-                current.iter().copied().filter(|d| !d.is_dead()).collect()
-            } else {
-                current.iter().copied().collect()
-            };
+            let keep: Vec<Dependent<'gc>> = current
+                .iter()
+                .copied()
+                .filter(|d| dead * 2 <= current.len() || !d.is_dead())
+                .map(|d| d.carried(ctx))
+                .collect();
             let appended = Array::new(ctx, keep.len() + 1, |_, index| {
                 if index < keep.len() {
                     keep[index]

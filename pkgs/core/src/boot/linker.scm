@@ -28,6 +28,12 @@
 (|#%require|)
 (|#%provide| all-defined)
 
+;; `append` of two proper lists. `append` is a Scheme procedure of `(boot prim)`, which this file
+;; cannot import, so it has its own.
+(define (linker-append a b)
+  (let loop ([rev (reverse a)] [out b])
+    (if (null? rev) out (loop (cdr rev) (cons (car rev) out)))))
+
 ;;; Library keys
 
 ;; Whether KEY names a boot library, `(boot ...)`.
@@ -258,7 +264,7 @@
   (let* ([n (linker-srfi-number (car (cdr key)))]
          [colon (string->symbol (string-append ":" (number->string n)))]
          [rest (cdr (cdr key))])
-    (append
+    (linker-append
       (list (cons 'srfi (cons colon rest)) (cons 'srfi (cons n rest)))
       (if (and (pair? rest) (null? (cdr rest)) (symbol? (car rest)))
         (list (list 'srfi colon) (list 'srfi n))
@@ -352,7 +358,7 @@
       (let ([tail (linker-name-tail (linker-pattern-base visible) name)])
         (and (pair? tail)
           (cons (length visible)
-            (append (linker-pattern-base real) tail))))
+            (linker-append (linker-pattern-base real) tail))))
       (and (equal? visible name) (cons 1000000 real)))))
 
 ;; The key of the library the view VIEW sees under the name NAME, or #f when the view has no
@@ -839,6 +845,20 @@
       (resolver key)
       (linker-error 'linker-require! "library not available" key))))
 
+;;; The loader lock
+;;;
+;;; Requiring, compiling and reloading libraries change state every thread shares. A program
+;;; that watches its sources does these from a second thread, and gives the lock with
+;;; `linker-set-locker!`; until then there is none to take.
+
+;; A procedure that calls a thunk with the lock held, or #f.
+(define linker-locker #f)
+(define (linker-set-locker! locker) (set! linker-locker locker))
+
+;; Calls THUNK with the loader lock held, so one thread runs it at a time.
+(define (linker-call-locked thunk)
+  (if linker-locker (linker-locker thunk) (thunk)))
+
 ;; Instantiates the library KEY unless it is, and returns its instance. KEY is canonicalized
 ;; first (see `linker-canonical-key`). A boot library is found by its name in the load path or
 ;; the libmap, any other with the resolver of the current registry. It is an error when KEY is
@@ -950,6 +970,28 @@
             (begin
               (set! linker-early-exports (cons (vector inst exports meta) linker-early-exports))
               (apply body slots)))
+          (register-library-instance! reg name inst))))))
+
+;; Runs the library linklet LK again in the instance its name has: the variables the instance
+;; has are the ones the new body assigns, so importers see them. PREPARE is called with the
+;; instance, the exports and the meta of LK before the body runs, and returns the expansion
+;; environment of the body.
+(define (linker-reinstantiate! lk prepare)
+  (let* ([reg (linker-registry)]
+         [name (linklet-name lk)]
+         [body (linklet-body lk)])
+    (linker-entering name
+      (lambda ()
+        (let* ([import-instances (linker-import-instances reg (linklet-imports lk))]
+               [inst (or (library-instance reg name)
+                       (linker-error 'linker-reinstantiate! "library has no instance" name))]
+               [slots (linklet-slots reg lk import-instances inst)]
+               [env (prepare inst (linklet-exports lk) (linklet-meta lk))]
+               [saved-env (linker-current-expansion-env)])
+          (linker-current-expansion-env env)
+          (apply body slots)
+          (linker-current-expansion-env saved-env)
+          ; records the origins of the variables the new body added
           (register-library-instance! reg name inst))))))
 
 ;; The import instances of the groups of a namespace linklet: the namespace itself, then the

@@ -66,11 +66,11 @@ pub enum VRepr {
     /// An unboxed int32, held as a full word in a GPR. Not a GC root.
     RawInt,
     /// An unboxed int64, held as a full word in a GPR. Not a GC root. A deopt
-    /// reboxes it: a value that fits `i32` becomes a fixnum, and a wider one
+    /// reboxes it. A value that fits `i32` becomes a fixnum, and a wider one
     /// allocates a bignum during frame reconstruction.
     RawInt64,
     /// The low limb of an unboxed int128. A 128-bit value is lowered to a
-    /// pair of vregs: the low one has this representation and the high one is
+    /// pair of vregs. The low one has this representation and the high one is
     /// an `RawInt64`. The two limbs are independent register-allocator
     /// values (each spends an 8-byte slot when spilled, 16 bytes together),
     /// and the wide instructions take them as explicit `lo`/`hi` operands
@@ -210,6 +210,8 @@ pub enum WideShiftOp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Test {
     Fixnum,
+    /// A raw int64 that equals the sign extension of its low 32 bits.
+    FitsI32,
     Flonum,
     Pair,
     /// A character whose code point is a Unicode scalar value (not a
@@ -222,6 +224,8 @@ pub enum Test {
     Number,
     /// A heap object of the class.
     Class(ClassRef),
+    /// A mutable or an immutable bytevector.
+    Bytevector,
     /// Any heap object (a cell).
     Heap,
     /// A closure running the code block.
@@ -371,7 +375,7 @@ pub struct DeoptExitData {
     pub frame: FrameState,
     /// In the order of [`Func::frame_values`](crate::runtime::codegen::opt::ir::func::Func::frame_values).
     pub values: Vec<FrameValue>,
-    /// The check that failed. Diagnostics only
+    /// The check that failed. Used for diagnostics only.
     pub kind: GuardKind,
 }
 

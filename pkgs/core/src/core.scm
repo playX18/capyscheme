@@ -934,6 +934,8 @@
     real-part
     real-valued?
     real?
+    %set-definition-observer!
+    %unlock-method!
     redefine-class!
     redefine-invocable-class!
     ref

@@ -77,7 +77,7 @@ pub enum Type {
     /// the result is a fixnum or (in a later milestone) a bignum.
     Int64,
     /// An unboxed 128-bit integer, held as two 64-bit limbs (low, high). It
-    /// only exists inside compiled code: the wide rational plan computes
+    /// only exists inside compiled code. The wide rational plan computes
     /// cross-products in it and boxes a result with `box.int128`. An `Int128`
     /// value is lowered to a fixed pair of LIR registers; it is never a block
     /// parameter or a frame value.
@@ -92,6 +92,8 @@ pub enum Type {
     Cell,
     /// A heap object of a known class.
     Heap(ClassRef),
+    /// A mutable or immutable bytevector, as `check.bytevector` proves it.
+    Bytevector,
     /// An exact rational number (`RATIONAL`, class 23). It is a Scheme value
     /// like the other heap kinds; the type only marks that the object was
     /// built by `alloc.rational` and has the two-`Number` payload.
@@ -112,6 +114,9 @@ impl Type {
             (a, b) if a == b => true,
             (Type::Bottom, _) | (_, Type::Any) => true,
             (Type::Closure(Some(_)), Type::Closure(None)) => true,
+            (Type::Heap(class), Type::Bytevector) => {
+                class == ClassRef::MUTABLE_BYTEVECTOR || class == ClassRef::IMMUTABLE_BYTEVECTOR
+            }
             _ => false,
         }
     }

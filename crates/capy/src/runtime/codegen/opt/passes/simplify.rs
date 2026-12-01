@@ -31,7 +31,7 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
 
     let mut subst = Subst::default();
     // A comparison against a known-false Bool is the other Bool itself. This
-    // is the consumer side of constant comparison folding: the producing
+    // is the consumer side of constant comparison folding. The producing
     // comparison is already decided, but a Bool has no constant form.
     changed |= fold_bool_ops(func, &mut subst);
     changed |= fold_box_compares(func, &rpo);
@@ -204,7 +204,7 @@ fn known_test(func: &Func, op: Op, value: Value) -> Option<bool> {
 
 /// Rewrites `ne false, x` (and its mirror) to `x` when `x` is a Bool flag,
 /// and a `select` of one value or on a known condition to that value.
-/// The false operand is a comparison whose constant operands decide it; a
+/// The false operand is a comparison whose constant operands decide it. A
 /// Bool has no constant form, so the producer stays until DCE sees it unused.
 fn fold_bool_ops(func: &Func, subst: &mut Subst) -> bool {
     let mut changed = false;
@@ -297,8 +297,8 @@ fn fold_box_compares(func: &mut Func, rpo: &[Block]) -> bool {
             let fixnum = |value: Value| -> Option<i32> {
                 SchemeValue::from_raw(bits_const(func, value)?).int32()
             };
-            // The compare, its left operand and its right operand: a value,
-            // or an immediate to create.
+            // The compare, its left operand, and its right operand, which is a
+            // value or an immediate to create.
             let rewrite = match (boxed(args[0]), boxed(args[1])) {
                 (Some((Repr::Int32, a)), Some((Repr::Int32, b))) => {
                     Some((Op::CmpI32(Cmp::Eq), a, Err(b)))
@@ -366,8 +366,8 @@ fn fold_inst(func: &mut Func, inst: Inst) -> bool {
         Op::Box(Repr::Int32) => {
             int32_const(func, args[0]).map(|n| Constant::Bits(SchemeValue::from_i32(n).bits()))
         }
-        // Only an in-range value folds: a wider one makes the box deopt so
-        // that baseline builds the bignum.
+        // Only an in-range value folds. A wider one makes the box deopt, so
+        // baseline builds the bignum.
         Op::Box(Repr::Int64) => int64_const(func, args[0])
             .and_then(|n| i32::try_from(n).ok())
             .map(|n| Constant::Bits(SchemeValue::from_i32(n).bits())),
@@ -379,6 +379,7 @@ fn fold_inst(func: &mut Func, inst: Inst) -> bool {
             .and_then(|bits| SchemeValue::from_raw(bits).int32())
             .filter(|n| *n >= 0)
             .map(|n| Constant::Int64(i64::from(n))),
+        Op::Int32ToInt64 => int32_const(func, args[0]).map(|n| Constant::Int64(i64::from(n))),
         Op::Int64ToDouble => {
             int64_const(func, args[0]).map(|n| Constant::Double((n as f64).to_bits()))
         }
@@ -438,7 +439,7 @@ fn fold_inst(func: &mut Func, inst: Inst) -> bool {
             (Some(a), Some(n)) => Some(Constant::Int32(shift_i32(kind, (n & 31) as u8, a))),
             _ => None,
         },
-        // A count outside `0..32` deopts, as does an overflow: only the exact
+        // A count outside `0..32` deopts, as does an overflow, so only the exact
         // case folds.
         Op::ShlI32OvfVar => match (int32_const(func, args[0]), int32_const(func, args[1])) {
             (Some(a), Some(n)) if (0..32).contains(&n) => {
@@ -649,7 +650,9 @@ fn checked_join(
     let strip = |mut value: Value| {
         while let ValueDef::Inst(inst) = func.value_def(value) {
             match func.insts[inst].op {
-                Op::CheckClass(_) | Op::CheckCode(_) => value = subst.resolve(func.args(inst)[0]),
+                Op::CheckClass(_) | Op::CheckCode(_) | Op::CheckBytevector => {
+                    value = subst.resolve(func.args(inst)[0])
+                }
                 _ => break,
             }
         }
@@ -715,9 +718,8 @@ fn remove_trivial_params(func: &mut Func, subst: &mut Subst) -> bool {
                 }
             }
             // A join of one object, checked on some edges and not on the
-            // others (`check_bytevector`'s two classes), is the object: the
-            // checks stay on their edges, and every use past the join saw
-            // only the parameter's own type.
+            // others, is the object. The checks stay on their edges, and every
+            // use past the join saw only the parameter's own type.
             if !trivial {
                 same = checked_join(func, subst, &incoming[block], index, param);
                 trivial = same.is_some();

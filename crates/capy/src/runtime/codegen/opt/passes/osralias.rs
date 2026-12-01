@@ -92,7 +92,7 @@ fn escapes(func: &Func, site: Inst) -> bool {
                     continue;
                 }
                 match op {
-                    Op::CheckClass(_) | Op::CheckCode(_) => {
+                    Op::CheckClass(_) | Op::CheckCode(_) | Op::CheckBytevector => {
                         if let Some(r) = res {
                             let l = level[args[0]];
                             if l != NOT {

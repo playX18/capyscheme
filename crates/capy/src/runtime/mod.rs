@@ -23,6 +23,7 @@ pub mod objectmodel;
 pub(crate) mod prims;
 pub(crate) mod profile;
 pub(crate) mod record;
+pub(crate) mod record_migrate;
 pub(crate) mod record_ops;
 pub(crate) mod registry;
 pub mod root;
@@ -83,6 +84,7 @@ pub(crate) fn init<'gc>(mc: MutationContext<'gc>) {
     builtins::random::init(mc);
     variable::variable_ops::register(mc);
     record_ops::record_ops::register(mc);
+    record_migrate::migrate_ops::register(mc);
     hooks::hooks_ops::register(mc);
     linklet::init_linklets(mc);
     builtins::strings::init_strings(mc);

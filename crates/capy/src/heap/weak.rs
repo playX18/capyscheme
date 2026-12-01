@@ -66,9 +66,8 @@ unsafe impl<'gc, K, V: Trace> Trace for Ephemeron<'gc, K, V> {
         };
         let mut vis = weak_processor.visitor();
 
-        // SAFETY: It is perfectly safe to trace the value due to the fact
-        // that even if value or it's internals were not traced by GC they
-        // will be traced after this function call
+        // SAFETY: Tracing the value here is safe. If the GC has not traced the
+        // value or its internals yet, it traces them after this function returns.
         unsafe {
             value.trace(&mut vis);
         }
@@ -154,7 +153,7 @@ pub struct WeakProcessor<'a> {
 /// left unvisited and unmarked, so `is_reachable` calls a live mature or
 /// non-moving object dead. Such an object is live by definition of a nursery
 /// collection, and it is not moved by it.
-fn is_reachable_in_this_gc(object: ObjectReference) -> bool {
+pub(crate) fn is_reachable_in_this_gc(object: ObjectReference) -> bool {
     if object.is_reachable() {
         return true;
     }
@@ -166,9 +165,9 @@ fn is_reachable_in_this_gc(object: ObjectReference) -> bool {
 }
 
 impl<'a> WeakProcessor<'a> {
-    /// Process weak pointer by either breaking it or keeping it alive.
+    /// Break the weak pointer, or keep its target alive.
     ///
-    /// If weak pointer is kept alive, pointer might be moved around memory by moving GC.
+    /// A kept pointer is updated to the target's new address if the GC moved it.
     pub fn process_weak<T: Sized>(&mut self, weak: &mut Weak<'_, T>) {
         let Some(object_reference) = weak
             .ptr
@@ -179,6 +178,9 @@ impl<'a> WeakProcessor<'a> {
             weak.ptr = None;
             return;
         };
+
+        let object_reference =
+            crate::heap::migrate::replacement(object_reference).unwrap_or(object_reference);
 
         if is_reachable_in_this_gc(object_reference) {
             let new_object_reference = object_reference
@@ -197,8 +199,8 @@ impl<'a> WeakProcessor<'a> {
         }
     }
 
-    /// Checks if object is live and potentially returns new reference, or old but live reference
-    /// OR `GcObject::NULL` if object is dead.
+    /// Checks whether `object` is live. Returns its new reference if it moved, the old
+    /// reference if it is live and did not move, or `GcObject::NULL` if it is dead.
     ///
     /// # Safety
     ///
@@ -208,6 +210,9 @@ impl<'a> WeakProcessor<'a> {
         let Some(object_reference) = object.to_object_reference() else {
             return GcObject::NULL;
         };
+
+        let object_reference =
+            crate::heap::migrate::replacement(object_reference).unwrap_or(object_reference);
 
         if is_reachable_in_this_gc(object_reference) {
             let new = object_reference

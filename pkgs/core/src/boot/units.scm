@@ -57,16 +57,16 @@
 ;;; The record
 ;;;
 ;;; The fields are `kind`, `key`, `env`, `parent` (see above), `groups` (the import groups, newest
-;;; first: a vector of the key of the linklet, the `(sym . slot)` pairs newest first, and the eq
-;;; table sym -> slot), `own` (eq table: sym -> export slot), `own-order` (the own names in the
+;;; first, each a vector of the key of the linklet, the `(sym . slot)` pairs newest first, and the eq
+;;; table sym -> slot), `own` (eq table, sym -> export slot), `own-order` (the own names in the
 ;;; order their slot was made, newest first), `assigned`, `counter` (for the unique names),
 ;;; `provide` (the names a `|#%provide|` form lists), `provide-all?` (whether a `|#%provide|`
 ;;; form says `all-defined`), `body` and `forward-refs` (`(sym . source)` for each reference or
-;;; assignment to a name that nothing binds when it is expanded, newest first: a name that is
-;;; defined later in the unit is fine, the others are reported when the unit is closed) and
+;;; assignment to a name that nothing binds when it is expanded, newest first. A name that is
+;;; defined later in the unit is fine, and the others are reported when the unit is closed) and
 ;;; `unresolved` (`(interface . name)` for each import of a library that does not exist, newest
-;;; first: the interface is the empty one the import stands for, NAME how people write the
-;;; library; the unbound names of the unit may come from it, see `unbound-entries`).
+;;; first. The interface is the empty one the import stands for, and NAME is how people write the
+;;; library. The unbound names of the unit may come from it, see `unbound-entries`).
 
 (define &unit
   (let* ([rtd (make-record-type-descriptor '&unit #f #f #f #f
@@ -243,7 +243,7 @@
     found))
 
 ;; The variable SYM that U defines. A boot file that defines a name of `(#%capy)` assigns the
-;; variable of the primitive instead of defining its own: that is how `boot/prim.scm` and the
+;; variable of the primitive instead of defining its own. That is how `boot/prim.scm` and the
 ;; files after it supply the procedures the runtime has only a variable for (`memq`, ...), and
 ;; how references to the name, from any file, reach the definition. Such a definition is not
 ;; exported and does not rebind the name, which stays the `(#%capy)` one.
@@ -257,7 +257,7 @@
         (list (unit-key u) sym (unit-import-slot! u (unit-key u) sym))
         (list (unit-key u) sym (unit-own-slot! u sym)))]))
 
-;; Whether a definition of SYM in U assigns the `(#%capy)` variable SYM: U is a boot unit, SYM
+;; Whether a definition of SYM in U assigns the `(#%capy)` variable SYM. That is so when U is a boot unit, SYM
 ;; is a name of `(#%capy)`, and the `|#%provide|` form of U does not list it (a listed name is
 ;; exported, as `call/cc` by `boot/control.scm`).
 (define (boot-primitive-definition? u sym)
@@ -614,7 +614,7 @@
 ;; procedures (the record type, the tuple index of a field). The name starts with "%rec " (a
 ;; space, so a program cannot write it without `|...|`). A library exports such a variable
 ;; from its linklet although the export spec does not list it, and an inline body may refer to
-;; it: this is how an accessor of a record type that another library defined inlines there.
+;; it. This is how an accessor of a record type that another library defined inlines there.
 ;; The decl does not list it (a program cannot import it), and the interface hash covers it
 ;; through the bodies of the knowns that mention it.
 (define (inline-exposed-name? sym)
@@ -635,7 +635,7 @@
   (cond
     [(program-key? (unit-key u)) defined]
     [(eq? (unit-kind u) 'library)
-      (if (env-defines-macros? (unit-env u))
+      (if (or (env-defines-macros? (unit-env u)) (tracked-library? (unit-key u)))
         defined
         (only (env-export-internals (unit-env u))))]
     [(or (unit-provide-all? u) (null? (unit-provide u))) defined]
@@ -670,8 +670,8 @@
 ;;; (environments.scm): an importer that folded one is compiled again when the library
 ;;; changes it.
 
-;; Whether the datum X is a literal that can be copied into the code of an importer: one that
-;; has no identity.
+;; Whether the datum X is a literal that can be copied into the code of an importer. Such a
+;; literal has no identity.
 (define (known-literal? x)
   (or (boolean? x)
     (null? x)
@@ -763,7 +763,7 @@
 ;;;   - it is a `lambda` with a fixed number of arguments
 ;;;   - it refers to no variable but its own formals, variables bound inside it, and global
 ;;;     variables (by key and name, so the importer refers to the same variable)
-;;;   - it makes no closure and assigns nothing: copies of it share no state, the way calls of
+;;;   - it makes no closure and assigns nothing, so copies of it share no state, the way calls of
 ;;;     the procedure would not
 ;;;   - its constants have no identity (`known-literal?`), so a copy is `eq?` to the original
 ;;;   - it does not call itself
@@ -777,7 +777,7 @@
 ;;;   #(s t t)          sequence              #(let t ... t)    let, the right-hand sides first
 ;;;
 ;;; and the whole body is `#(arity t)`. A variable is the number of its binding, in the order of
-;;; the formals first and then of the `let`s, and has no name: neither the gensym nor the name of
+;;; the formals first and then of the `let`s, and has no name. Neither the gensym nor the name of
 ;;; a variable is part of the datum. So the datum is a function of the procedure alone (not of
 ;;; how many gensyms its unit made before it), and the Rust boot expander, whose variables are
 ;;; named differently from those of psyntax, makes the same datum from the same source.
@@ -938,15 +938,71 @@
   (let ([decl (library-decl-of key)])
     (if decl (library-decl-knowns decl) (env-boot-knowns key))))
 
+;; Whether the library KEY can be reloaded. Which libraries can is up to the loader, which
+;; comes after this file and says so with the setter.
+(define unit-reloadable-library-hook (lambda (key) #f))
+(define (unit-set-reloadable-library-hook! hook) (set! unit-reloadable-library-hook hook))
+
+;; Whether libraries may be reloaded under the programs and namespaces compiled from now on,
+;; as in the REPL and under `--reload`.
+(define unit-tracking-reloads? #f)
+(define (unit-track-reloads! on?) (set! unit-tracking-reloads? on?))
+
+;; Whether libraries are compiled to be reloaded while they run, as under `--reload` and
+;; `--watch`. The REPL only tracks reloads, and keeps its libraries optimized inside.
+(define unit-live-reloads? #f)
+
+;; Turns live reloading on. Its compiled files go to a cache of their own, so that runs
+;; without reloading never find them, nor have theirs replaced.
+(define (unit-live-reload!)
+  (unit-track-reloads! #t)
+  (unless unit-live-reloads?
+    (set! unit-live-reloads? #t)
+    (%compile-cache-use-live-reload!)))
+
+;; Whether the library KEY is compiled to be reloaded while it runs. Its definitions are then
+;; all variables of its instance, and it refers to them through those: a procedure that was
+;; running across a reload calls what the new body defines.
+(define (tracked-library? key)
+  (and unit-live-reloads? (unit-reloadable-library-hook key) #t))
+
+;; The compiled form of a tracked library differs from the optimized one, so neither is a
+;; fresh compiled file for the other.
+(env-set-compiler-id-hook!
+  (lambda (key)
+    (if (tracked-library? key)
+      (string-append (%compiler-id) "+reload")
+      (%compiler-id))))
+
+;; Whether the body of U must have no copy of what a library that can be reloaded defines,
+;; because it does not run again when one is, or keeps running after it did: U is a tracked
+;; library, or it is a program or a namespace unit, and reloads are tracked or it imports
+;; one of the libraries that reload.
+(define (reloading-unit? u)
+  (cond
+    [(program-key? (unit-key u))
+      (or unit-tracking-reloads?
+        (let ([imports (unit-import-groups u)])
+          (or (assoc '(core reload) imports)
+            (assoc '(core reload watch) imports)
+            (assoc '(capy reload) imports)))
+        #f)]
+    [(eq? (unit-kind u) 'library) (tracked-library? (unit-key u))]
+    [else (and unit-tracking-reloads? (memq (unit-kind u) '(namespace program)) #t)]))
+
 ;; The knowns of the libraries U imports: `((key . knowns) ...)`, without the libraries that have none.
+;; A unit that can see a reload gets only those of the libraries that cannot be reloaded.
 (define (imported-knowns-tables u)
-  (let ([self (unit-key u)])
+  (let ([self (unit-key u)]
+        [reloading? (and (reloading-unit? u) #t)])
     (let loop ([groups (unit-import-groups u)] [out '()])
       (cond
         [(null? groups) out]
         [(equal? (car (car groups)) self) (loop (cdr groups) out)]
         [else
-          (let ([knowns (imported-knowns (car (car groups)))])
+          (let ([knowns (if (and reloading? (unit-reloadable-library-hook (car (car groups))))
+                          '()
+                          (imported-knowns (car (car groups))))])
             (loop (cdr groups)
               (if (null? knowns) out (cons (cons (car (car groups)) knowns) out))))]))))
 
@@ -1021,7 +1077,7 @@
 ;;;             see `raise-collected-errors`
 ;;;
 ;;; The sink is a box (a list of one element) of entries `(diagnostic . condition)`, newest
-;;; first: the diagnostic (see (core diagnostics)) and the condition `raise` mode raises for the
+;;; first. Each entry has the diagnostic (see (core diagnostics)) and the condition `raise` mode raises for the
 ;;; same error, or #f.
 
 (define expansion-error-mode (make-parameter 'raise))
@@ -1049,7 +1105,7 @@
 ;;; when it first needs it.
 
 ;; The macro uses one top-level form may have, and the macro uses that expand into a macro use,
-;; one after the other: what keeps a macro that does not end from running for ever.
+;; one after the other. They keep a macro that does not end from running forever.
 (define expansion-fuel-limit 100000)
 (define macro-chain-limit 1000)
 
@@ -1078,7 +1134,7 @@
 ;; The most diagnostics a compilation keeps
 (define diagnostic-limit 200)
 
-;; Whether errors are being collected: the sink when they are, otherwise #f.
+;; Whether errors are being collected. The result is the sink when they are, otherwise #f.
 (define (collecting-sink)
   (and (memq (expansion-error-mode) '(collect)) (current-diagnostic-sink)))
 
@@ -1131,7 +1187,7 @@
               (with-exception-handler
                 (lambda (e) (set! failure e) (k #f))
                 (lambda () (condition-diagnostician c))))))
-      ;; the diagnostician failed, or there is none: the diagnostic has the message, and says that
+      ;; the diagnostician failed, or there is none. The diagnostic has the message, and says that
       ;; the explanation of the error is missing when it was an error of the diagnostician
       (diagnostic-vector 'error 'error
         (if failure
@@ -1246,7 +1302,7 @@
                 (lambda () (unbound-suggester sym visible))))))
         '()))
     ;; A unit that imports a library that does not exist cannot tell which of the names it
-    ;; does not bind come from that library: they are hints, and say so.
+    ;; does not bind come from that library, so the diagnostics are hints, and say so.
     (define unresolved
       (let loop ([in (reverse (unit-unresolved u))] [out '()])
         (cond
@@ -1327,7 +1383,7 @@
     (application-operands il)
     (list il)))
 
-;; Called when the compilation of a file is done, with the terms IL: raises the errors the sink
+;; Called when the compilation of a file is done, with the terms IL. It raises the errors the sink
 ;; collected. The condition has the simple conditions of the first error, the ones it would have
 ;; raised on its own, so that handlers for them work as they do in `raise` mode, and a
 ;; `&compilation-errors` with the diagnostics of all of them, warnings and hints included.
@@ -1361,7 +1417,7 @@
 ;;; A call of a procedure the compiler knows the arity of (see "Knowns": one that an imported
 ;;; library defines once and never assigns, or the unit defines itself that way) with a number of
 ;;; arguments it does not take is a `call/arity` warning on the call. The call still raises when
-;;; it runs, so this is a warning and not an error: the code may be unreachable.
+;;; it runs, so this is a warning and not an error. The code may be unreachable.
 
 (define lint-calls? (make-parameter #f))
 
@@ -1421,7 +1477,7 @@
             (and known (eq? (car known) 'procedure)
               (cons (cadr known) #f))))))
     ;; a procedure of the runtime itself (`car`, `vector-ref`: the libraries `(#%capy)` and the boot
-    ;; ones) has no decl to say what it takes: the procedure does.
+    ;; ones) has no decl to say what it takes, so the procedure itself is asked.
     (define (runtime-known op)
       (let ([key (global-ref-key op)])
         (and (pair? key) (memq (car key) '(boot |#%capy|))
@@ -1511,11 +1567,13 @@
                           [(null? syms) (reverse out)]
                           [(core-hash-ref exported (car syms) #f) (loop (cdr syms) out)]
                           [else (loop (cdr syms) (cons (car syms) out))])))]
-           [locals (localizable-definitions u defs
-                     (cond
-                       [(not (env-defines-macros? (unit-env u))) '()]
-                       [library? (env-export-internals (unit-env u))]
-                       [else exports]))]
+           [locals (if (and library? (tracked-library? key))
+                     '()
+                     (localizable-definitions u defs
+                       (cond
+                         [(not (env-defines-macros? (unit-env u))) '()]
+                         [library? (env-export-internals (unit-env u))]
+                         [else exports])))]
            [body (bind-private-variables u (bind-local-definitions body locals) private)])
       (make-linklet-term #f key
         (unit-import-groups u)

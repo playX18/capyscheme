@@ -1,22 +1,22 @@
 //! Loop predication of bounds checks.
 //!
-//! A counted loop that indexes an invariant vector with its counter checks
-//! `index < length` on every iteration. When the counter runs from `start` up
+//! A counted loop that indexes an invariant vector or bytevector with its
+//! counter checks `index < length` on every iteration. When the counter runs from `start` up
 //! to a bound the loop tests, the checks hold for all iterations if two facts
 //! hold at loop entry: `0 <= start` and `bound <= length`. This pass proves
-//! them once in the preheader and drops the per-iteration checks. It is the
-//! range-check elimination of Graal's `LoopPredication`, with HotSpot's
-//! `RangeCheckElimination` shape: one test before the loop in place of one
-//! check in it.
+//! them once in the preheader and drops the per-iteration checks. It follows
+//! Graal's `LoopPredication` and HotSpot's `RangeCheckElimination`. One test
+//! before the loop replaces one check inside it.
 //!
-//! The loop must test its counter in the header, against an invariant bound,
-//! and advance the counter by `+1` ([`unroll::counter`]). It continues on
+//! The loop must test its counter in the header, against an invariant bound
+//! (or an int64 check of one that is still in the header), and advance the counter by `+1` ([`unroll::counter`]). It continues on
 //! `counter < bound`, or on `counter != bound`, which also needs
 //! `start <= bound` so the counter reaches the bound instead of passing it.
 //! Only a check in a body block is rewritten: it runs after the header's test
 //! of the same iteration, so the counter is below the bound there. The index
-//! must be the counter parameter itself, and the vector a value defined
-//! outside the loop with a known vector class (its length never changes).
+//! must be the counter parameter itself, and the indexed object a value
+//! defined outside the loop that a vector or bytevector check covers (neither
+//! ever changes its length).
 //!
 //! A failing test deopts to the state at loop entry (the header's first
 //! frame, see [`licm::entry_frame_of`](super::licm::entry_frame_of)). Baseline then runs the loop and
@@ -87,14 +87,32 @@ fn continue_relation(counter: &Counter) -> Cmp {
     cmp
 }
 
-/// What a check reads: the invariant object that must be a vector, and
-/// whether the check itself is the tagged or the raw form.
+/// What a check reads. It holds the invariant object whose length the check
+/// tests, and whether the check itself is the tagged or the raw form.
 struct Candidate {
     inst: Inst,
-    /// The value that is checked to be a vector, defined outside the loop or
-    /// an invariant header parameter.
+    /// The value that is checked to be a vector or a bytevector, defined
+    /// outside the loop or an invariant header parameter.
     base: Value,
+    /// The guard that proves `base` has a length, and its result type.
+    guard: (Op, Type),
     raw: bool,
+}
+
+/// Whether `op` proves that its operand is a vector or a bytevector.
+fn is_length_guard(op: Op) -> bool {
+    matches!(op, Op::CheckClass(ClassRef::VECTOR) | Op::CheckBytevector)
+}
+
+/// The guard whose result has the type `ty`, if `ty` has an indexable length.
+fn guard_of_type(ty: Type) -> Option<(Op, Type)> {
+    if ty == Type::Heap(ClassRef::VECTOR) {
+        Some((Op::CheckClass(ClassRef::VECTOR), ty))
+    } else if ty.is_subtype_of(Type::Bytevector) && ty != Type::Bottom {
+        Some((Op::CheckBytevector, Type::Bytevector))
+    } else {
+        None
+    }
 }
 
 fn predicate_loop(func: &mut Func, lp: &super::loops::Loop) -> bool {
@@ -117,9 +135,23 @@ fn predicate_loop(func: &mut Func, lp: &super::loops::Loop) -> bool {
         }
         ValueDef::Inst(def) => !inst_block[def].is_some_and(|block| lp.member[block]),
     };
-    if !readable(counter.bound) {
-        return false;
-    }
+    // The bound is either readable already, or an int64 check in the header
+    // of a readable value, which the preheader can repeat: the header runs at
+    // least once, so the check fails there exactly when it would fail anyway.
+    let checked_bound = if readable(counter.bound) {
+        None
+    } else {
+        match def_inst(func, counter.bound) {
+            Some(def)
+                if func.insts[def].op == Op::CheckInt64
+                    && inst_block[def] == Some(lp.header)
+                    && readable(func.args(def)[0]) =>
+            {
+                Some(func.args(def)[0])
+            }
+            _ => return false,
+        }
+    };
 
     let mut checks: Vec<Candidate> = Vec::new();
     for &block in &lp.blocks {
@@ -139,17 +171,25 @@ fn predicate_loop(func: &mut Func, lp: &super::loops::Loop) -> bool {
             if index != counter.param || func.value_type(index) != wanted {
                 continue;
             }
-            // The vector is an invariant value, or the result of a vector
-            // class check on one.
-            let base = match def_inst(func, vector) {
-                Some(def) if func.insts[def].op == Op::CheckClass(ClassRef::VECTOR) => {
-                    func.args(def)[0]
-                }
-                _ if func.value_type(vector) == Type::Heap(ClassRef::VECTOR) => vector,
-                _ => continue,
+            // The object is an invariant value, or the result of a vector or
+            // bytevector check on one.
+            let (base, guard) = match def_inst(func, vector) {
+                Some(def) if is_length_guard(func.insts[def].op) => (
+                    func.args(def)[0],
+                    (func.insts[def].op, func.value_type(vector)),
+                ),
+                _ => match guard_of_type(func.value_type(vector)) {
+                    Some(guard) => (vector, guard),
+                    None => continue,
+                },
             };
             if readable(base) {
-                checks.push(Candidate { inst, base, raw });
+                checks.push(Candidate {
+                    inst,
+                    base,
+                    guard,
+                    raw,
+                });
             }
         }
     }
@@ -163,6 +203,9 @@ fn predicate_loop(func: &mut Func, lp: &super::loops::Loop) -> bool {
     let Some(entry) = entry_frame_of(func, lp) else {
         return false;
     };
+    if func.spec_blocked.contains(&func.frames[entry].pc) {
+        return false;
+    }
     let Some((pre, entry_args)) = ensure_preheader(func, lp) else {
         return false;
     };
@@ -191,7 +234,20 @@ fn predicate_loop(func: &mut Func, lp: &super::loops::Loop) -> bool {
                 .expect("must succeed"),
         }
     };
-    let bound = in_pre(counter.bound);
+    let bound = match checked_bound {
+        None => in_pre(counter.bound),
+        Some(source) => {
+            let source = in_pre(source);
+            func.push_inst(
+                pre,
+                Op::CheckInt64,
+                &[source],
+                Some(Type::Int64),
+                Some(frame),
+            )
+            .expect("a check has a result")
+        }
+    };
     let zero = func.push_i64(pre, 0);
     let mut tests: Vec<Value> = Vec::new();
     tests.push(
@@ -222,17 +278,12 @@ fn predicate_loop(func: &mut Func, lp: &super::loops::Loop) -> bool {
             continue;
         }
         let base = in_pre(check.base);
-        let vector = if func.value_type(base) == Type::Heap(ClassRef::VECTOR) {
+        let (op, ty) = check.guard;
+        let vector = if func.value_type(base).is_subtype_of(ty) {
             base
         } else {
-            func.push_inst(
-                pre,
-                Op::CheckClass(ClassRef::VECTOR),
-                &[base],
-                Some(Type::Heap(ClassRef::VECTOR)),
-                Some(frame),
-            )
-            .unwrap()
+            func.push_inst(pre, op, &[base], Some(ty), Some(frame))
+                .unwrap()
         };
         let length = func
             .push_inst(
@@ -267,7 +318,7 @@ fn predicate_loop(func: &mut Func, lp: &super::loops::Loop) -> bool {
         );
     }
 
-    // pre: test1 -> test2 -> ... -> header; any failure deopts at entry.
+    // pre: test1, test2, ... run in order, then the header; any failure deopts at entry.
     let deopt = func.new_block();
     func.set_terminator(deopt, Terminator::Deopt { frame });
     let mut current: Block = pre;

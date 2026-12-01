@@ -53,8 +53,8 @@ pub(super) fn find_loops(func: &Func, dom: &DomTree) -> Vec<Loop> {
 
     let mut loops = Vec::new();
     for header in headers {
-        // The entry has no outside predecessor to hang a preheader on. It is
-        // only a loop header after a self tail call, which is left alone.
+        // The entry has no outside predecessor to use as a preheader. It is
+        // only a loop header after a self tail call, which this skips.
         if header == func.entry {
             continue;
         }
@@ -262,7 +262,7 @@ pub(super) fn for_each_block_use(func: &Func, block: Block, f: &mut dyn FnMut(Va
 
 /// The values defined inside `lp` that a reachable block outside it reads,
 /// in discovery order. Edge arguments of loop-to-outside edges belong to
-/// loop blocks and are not counted: cloning re-points them.
+/// loop blocks and are not counted, because cloning re-points them.
 pub(super) fn outside_used_values(func: &Func, lp: &Loop) -> Vec<Value> {
     let defined = loop_defined(func, lp);
     let mut found: Vec<Value> = Vec::new();
@@ -314,7 +314,13 @@ pub(super) fn canon(func: &Func, mut value: Value) -> Value {
             break;
         };
         match func.insts[inst].op {
-            Op::CheckInt32 | Op::CheckInt64 | Op::Unbox(Repr::Int32) | Op::Unbox(Repr::Int64) => {
+            Op::CheckInt32
+            | Op::CheckInt64
+            | Op::CheckFitsI32
+            | Op::Unbox(Repr::Int32)
+            | Op::Unbox(Repr::Int64)
+            | Op::Int32ToInt64 => value = func.args(inst)[0],
+            Op::Int64ToInt32 if narrows_fixnum(func, func.args(inst)[0]) => {
                 value = func.args(inst)[0]
             }
             _ => break,
@@ -380,6 +386,13 @@ pub(super) fn induction_step(func: &Func, lp: &Loop, header: Block, index: usize
     Some(Step { delta: delta? })
 }
 
+/// Whether `value` is the result of a fixnum guard, so truncating it to
+/// int32 keeps the number.
+pub(super) fn narrows_fixnum(func: &Func, value: Value) -> bool {
+    def_inst(func, value)
+        .is_some_and(|inst| matches!(func.insts[inst].op, Op::CheckFitsI32 | Op::CheckInt64))
+}
+
 /// The constant a back-edge argument adds to `param`.
 fn step_of(func: &Func, param: Value, mut value: Value) -> Option<i64> {
     // Unwrap the boxes and guards that retag the updated counter.
@@ -388,9 +401,13 @@ fn step_of(func: &Func, param: Value, mut value: Value) -> Option<i64> {
             break;
         };
         match func.insts[inst].op {
-            Op::Box(_) | Op::Unbox(_) | Op::CheckInt32 | Op::CheckInt64 | Op::CheckBigIntFits64 => {
-                value = func.args(inst)[0]
-            }
+            Op::Box(_)
+            | Op::Unbox(_)
+            | Op::CheckInt32
+            | Op::CheckInt64
+            | Op::CheckFitsI32
+            | Op::CheckBigIntFits64
+            | Op::Int32ToInt64 => value = func.args(inst)[0],
             _ => break,
         }
     }

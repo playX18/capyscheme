@@ -32,8 +32,8 @@ use crate::runtime::codegen::opt::ir::func::{
     Block, CaseClause, Func, OsrEntry, RestInfo, Value, ValueDef,
 };
 use crate::runtime::codegen::opt::ir::inst::{
-    Cmp, Constant, Edge, Effects, Helper, Inst, MemoryRegion, Op, PrimRef, Repr, ReturnValues,
-    SwitchDensity, Terminator,
+    Cmp, Constant, Edge, EffectFlags, Effects, Helper, Inst, MemoryRegion, Op, PrimRef, Repr,
+    ReturnValues, SwitchDensity, Terminator,
 };
 use crate::runtime::codegen::opt::ir::types::{ClassRef, CodeRef, CodeSource, Type};
 use crate::runtime::codegen::opt::ir::verify::verify;
@@ -171,6 +171,12 @@ enum FirePoint {
 fn fire_point(func: &Func, inst: Inst) -> FirePoint {
     use crate::runtime::codegen::opt::ir::frame_state::ReturnedValues;
     let data = &func.insts[inst];
+    // A migration of records may pause the thread wherever it can collect.
+    let variable_set = matches!(data.op, Op::CallHelper(helper)
+        if helper == Helper::VariableSet.helper_ref());
+    if !variable_set && may_collect(data.op) && func.depends_on_records() {
+        return FirePoint::Eager;
+    }
     match data.op {
         Op::CallKnown(..) | Op::CallGeneric(_) => {
             let returns_here = data.frame.is_some_and(|frame| {
@@ -196,10 +202,15 @@ fn fire_point(func: &Func, inst: Inst) -> FirePoint {
     }
 }
 
+fn may_collect(op: Op) -> bool {
+    matches!(op, Op::CallHelper(_) | Op::CallPrim { .. })
+        || op.effects().flags.contains(EffectFlags::ALLOCATES) && !op.is_call()
+}
+
 /// Removes the `CheckNotInvalid` guards whose work lazy deopt does. A check
 /// covers what may have invalidated the unit since the check before it on
 /// every path. It stays when one of those may not leave by itself (a frame
-/// call whose return point no shadow describes: a call a generic dispatch
+/// call whose return point no shadow describes, such as a call a generic dispatch
 /// makes besides the one whose result is the call's); otherwise every
 /// invalidation it would see has already made the frame leave. The checks
 /// of OSR entries stay: they guard the transfer itself.
@@ -331,11 +342,11 @@ fn env_slot_word(index: u32) -> u32 {
 /// What an instruction may invalidate, which decides its `CheckNotInvalid`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Fire<'gc> {
-    /// Nothing: no check.
+    /// Nothing, so no check.
     No,
-    /// Any dependency of the unit: the check stays if the unit has one.
+    /// Any dependency of the unit. The check stays if the unit has one.
     Any,
-    /// The dependency on this variable only: the check stays if the unit
+    /// The dependency on this variable only. The check stays if the unit
     /// depends on it.
     Cell(SchemeValue<'gc>),
 }
@@ -378,8 +389,9 @@ struct PendingMv {
     base: u32,
     /// The call's single result, which sits in `r[base + 2]` for the entry.
     result: Value,
-    /// Whether one value continues in Tier 2 code: the entry takes exactly
-    /// one value. Otherwise even a single value exits at the entry.
+    /// Whether one value continues in Tier 2 code, which holds when the entry
+    /// takes exactly one value. Otherwise even a single value exits at the
+    /// entry.
     continues: bool,
 }
 
@@ -552,6 +564,9 @@ struct Builder<'s, 'gc> {
     /// `Flow::Next` but could not emit it yet, because a frame resuming there
     /// would miss the extras that only the `values-rest` after it stores.
     check_owed: Fire<'gc>,
+    /// Whether the unit has to allow for record migration, read once so that
+    /// its dependencies and its checks agree.
+    record_tracking: bool,
     /// Blocks no IR edge reaches: the entry after a `return_point_forward`
     /// that exits (only a multiple-value return reaches it), and the forward
     /// of a call that deopts because its entry is blocked. They are not part
@@ -632,7 +647,7 @@ const MAX_REST_SCALARS: u32 = 3;
 /// only by constant index (all below `n`, at most [`MAX_REST_SCALARS`]), never
 /// builds the rest list, and the first `n` extras sit below the spill slots.
 /// The last condition is what lets the entry read them after the allocator has
-/// stored its entry parameters: a spill slot is `fp[frame_size + s]` and the
+/// stored its entry parameters. A spill slot is `fp[frame_size + s]` and the
 /// extras start at `fp[2 + required]`. (The entry never writes `r[cnt]`, so the
 /// count register may share a slot with an extra.)
 fn scalar_rest(code: &[u8], frame_size: usize, required: u32, cnt: u32) -> Option<u32> {
@@ -937,6 +952,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             single_valued: HashMap::new(),
             rest_list: None,
             check_owed: Fire::No,
+            record_tracking: crate::runtime::record_migrate::enabled(),
             mv_only,
             cur: entry,
             state: Vec::new(),
@@ -1293,11 +1309,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
 
     /// Lowers the instruction at `pc`, which is `len` bytes long, and checks
     /// the unit's invalid word after anything that can fire a watchpoint the
-    /// unit depends on. The conservative policy
-    /// (`fold_guards` false) treats every call, primitive, variable
-    /// write and yieldpoint that way; the cheaper policy emits the check only
-    /// after a Scheme call, a loop-hint yield, a `variable-set!` or a write
-    /// to a dependency (see [`Self::may_fire_watchpoint`]).
+    /// unit depends on.
     fn lower(&mut self, ins: &Instruction, pc: usize, len: usize) -> Result<Flow, String> {
         let flow = self.lower_inner(ins, pc, len)?;
         if flow == Flow::Next
@@ -1307,7 +1319,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         {
             self.noreturn_at = None;
             // The callee raises and never returns here. Should it return,
-            // baseline continues: the path ends in a deopt, so the code
+            // baseline continues, so the path ends in a deopt and the code
             // after it is reached only from the paths that skip the call.
             let frame = self.frame(pc + len, pc + len)?;
             self.terminate(Terminator::Deopt { frame });
@@ -1318,8 +1330,20 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     }
 
     fn lower_inner(&mut self, ins: &Instruction, pc: usize, len: usize) -> Result<Flow, String> {
+        let before = self.func.insts.len();
         let flow = self.lower_one(ins, pc, len)?;
-        let owed = std::mem::replace(&mut self.check_owed, Fire::No);
+        let mut owed = std::mem::replace(&mut self.check_owed, Fire::No);
+
+        if self.record_tracking
+            && self
+                .func
+                .insts
+                .keys()
+                .skip(before)
+                .any(|inst| may_collect(self.func.insts[inst].op))
+        {
+            owed = owed.join(Fire::Any);
+        }
         if flow == Flow::Next && self.rest_list.is_some() {
             // A rest entry's extras are a list that reaches a register only
             // at the `values-rest` after it. A frame resuming at that
@@ -1541,7 +1565,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
             Instruction::OpCellRef(op) => {
                 // The constant is the cell itself. Its value is read in
-                // place, or folded when the cell is a bound variable: the
+                // place, or folded when the cell is a bound variable. The
                 // cell's identity is baked into the constant pool, so no
                 // runtime guard is needed beyond the dependency.
                 if self.fold {
@@ -2259,7 +2283,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         else {
             return self.finish_result(site, next, value);
         };
-        self.set(first_value, value)?;
+        self.set_taken(first_value, value)?;
         if let ReturnValues::TakeRest(_) = values {
             let extra = self.const_i32(0);
             let list = wants_list.then(|| self.bits(SchemeValue::VALUE_NULL as u64));
@@ -2325,7 +2349,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 let mut first = None;
                 for i in 0..count {
                     let read = self.value_op(Op::ReturnedValue(i), &[value], Type::Any, None);
-                    self.set(first_value + i, read)?;
+                    self.set_taken(first_value + i, read)?;
                     first.get_or_insert(read);
                 }
                 if rest {
@@ -2394,7 +2418,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 _ => return None,
             }
         }
-        // Each pair is used once: the cdr of the one before, or the site.
+        // Each pair is used once, by the cdr of the one before or by the site.
         for &inst in &block.insts {
             let args = self.func.args(inst);
             for (index, &pair) in pairs.iter().enumerate() {
@@ -2430,7 +2454,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let fixed_args = self.regs(first_arg..first_arg + fixed)?;
         let list = self.reg(first_arg + fixed)?;
 
-        // The elements are known: the call is the call of the callee with
+        // The elements are known, so the call is a call of the callee with
         // them as arguments, which can inline. A callee that is not a
         // procedure takes the generic path's error from baseline.
         if !(self.blocked)(pc)
@@ -2700,7 +2724,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.note_cold_call(pc, callee_reg);
         let next = pc + len;
         let mv_pc = next + forward_len;
-        // The return's values went through this entry too often: the call
+        // The return's values went through this entry too often, so the call
         // stays on baseline, which runs it from its pc. The rest of the
         // procedure still compiles, and the code after the deopt is dead.
         if (self.blocked)(mv_pc) {
@@ -2715,10 +2739,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             return Err(self.unsupported(ins, "has a multiple-value entry with another frame base"));
         }
         let first_value = base + 2;
-        if first_value as usize >= self.live.frame_size() {
-            return Err(self.unsupported(ins, "has no frame slot for its first returned value"));
-        }
-
         let mode = if shape.rest {
             ReturnValues::TakeRest(shape.nvals)
         } else if shape.nvals != 1 {
@@ -2727,8 +2747,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             ReturnValues::Forward
         };
         let taking = mode != ReturnValues::Forward;
-        if taking && (first_value + shape.nvals) as usize > self.live.frame_size() {
-            return Err(self.unsupported(ins, "has no frame slots for its returned values"));
+        // A taken value may fall past the frame (see `set_taken`); a forwarded
+        // one is read, so it must not.
+        if !taking && first_value as usize >= self.live.frame_size() {
+            return Err(self.unsupported(ins, "has no frame slot for its first returned value"));
         }
 
         let wants_list = shape.rest && {
@@ -2852,7 +2874,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             if let Some(results) = inlined {
                 let count = shape.nvals as usize;
                 for (i, &value) in results.iter().take(count).enumerate() {
-                    self.set(first_value + i as u32, value)?;
+                    self.set_taken(first_value + i as u32, value)?;
                 }
                 if shape.rest {
                     self.mv_rest = Some((results[count], wants_list.then(|| results[count + 1])));
@@ -2933,7 +2955,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             let count = shape.nvals;
             for i in 0..count {
                 let value = self.value_op(Op::ReturnedValue(i), &[result], Type::Any, None);
-                self.set(first_value + i, value)?;
+                self.set_taken(first_value + i, value)?;
             }
             if shape.rest {
                 let extra = self.value_op(Op::ReturnedCount(count), &[result], Type::Int32, None);
@@ -3511,12 +3533,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 Type::Any,
                 Some(frame),
             ),
-            (P::Append, &[a, b]) => self.value_op(
-                Op::CallHelper(Helper::Append.helper_ref()),
-                &[a, b],
-                Type::Any,
-                Some(frame),
-            ),
 
             (P::IsBoolean, &[x]) => {
                 let test = self.value_op(Op::TestBoolean, &[x], Type::Bool, None);
@@ -3771,7 +3787,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         })
     }
 
-    /// The primitive `prim` on `args`, as the direct wrapper call. .
+    /// The primitive `prim` on `args`, as the direct wrapper call.
     fn prim_value(&mut self, prim: Primitive, args: &[Value], frame: FrameState) -> Value {
         let op = Op::CallPrim {
             prim: PrimRef::new(prim.id() as usize),
@@ -3832,9 +3848,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         frame: FrameState,
     ) -> Value {
         if self.may_speculate() {
-            let raw_a = self.fixnum_operand(a, frame);
-            let raw_b = self.fixnum_operand(b, frame);
-            let test = self.value_op(Op::CmpI32(cmp), &[raw_a, raw_b], Type::Bool, None);
+            let raw_a = self.value_op(Op::CheckInt64, &[a], Type::Int64, Some(frame));
+            let raw_b = self.value_op(Op::CheckInt64, &[b], Type::Int64, Some(frame));
+            let test = self.value_op(Op::CmpI64(cmp), &[raw_a, raw_b], Type::Bool, None);
             return self.bool_value(test);
         }
         let (join, result) = self.join_block(Type::Any);
@@ -3862,9 +3878,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     /// `fxzero?`, `fxpositive?` and `fxnegative?`
     fn fx_predicate(&mut self, prim: Primitive, cmp: Cmp, x: Value, frame: FrameState) -> Value {
         if self.may_speculate() {
-            let raw = self.fixnum_operand(x, frame);
-            let zero = self.const_i32(0);
-            let test = self.value_op(Op::CmpI32(cmp), &[raw, zero], Type::Bool, None);
+            let raw = self.value_op(Op::CheckInt64, &[x], Type::Int64, Some(frame));
+            let zero = self.const_i64(0);
+            let test = self.value_op(Op::CmpI64(cmp), &[raw, zero], Type::Bool, None);
             return self.bool_value(test);
         }
         let (join, result) = self.join_block(Type::Any);
@@ -3920,7 +3936,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         result
     }
 
-    /// `even?`/`odd?` for a fixnum: the remainder by two cannot overflow, so
+    /// `even?`/`odd?` for a fixnum. The remainder by two cannot overflow, so
     /// the checked remainder is a guard that never fires. Every other integer
     /// representation (bignums, and the flonums that `integer?` accepts) takes
     /// the primitive.
@@ -4018,26 +4034,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.value_op(Op::Box(Repr::Double), &[root], Type::Any, None)
     }
 
-    /// The bytevector `value`, checked against either bytevector class. A
-    /// non-bytevector deopts, exactly as the primitive's class check raises.
+    /// The bytevector `value`, of either bytevector class. A non-bytevector
+    /// deopts, exactly as the primitive's class check raises.
     fn check_bytevector(&mut self, value: Value, frame: FrameState) -> Value {
-        let (join, result) = self.join_block(Type::Any);
-        let maybe_immutable = self.func.new_block();
-        let mutable = self.func.new_block();
-        let is_mutable = self.value_op(
-            Op::TestClass(ClassRef::MUTABLE_BYTEVECTOR),
-            &[value],
-            Type::Bool,
-            None,
-        );
-        self.branch_to(is_mutable, mutable, maybe_immutable);
-        self.cur = mutable;
-        self.jump_with(join, &[value]);
-        self.cur = maybe_immutable;
-        let checked = self.check_class(value, ClassRef::IMMUTABLE_BYTEVECTOR, frame);
-        self.jump_with(join, &[checked]);
-        self.cur = join;
-        result
+        self.value_op(Op::CheckBytevector, &[value], Type::Bytevector, Some(frame))
     }
 
     /// The fixnum `value` as an int32 in `0..=255`. Anything else deopts, so
@@ -4070,7 +4070,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let undef = self.undef();
         let unbound = self.value_op(Op::EqBits, &[value, undef], Type::Bool, None);
         let unbound_value = self.value_op(Op::BoolToValue, &[unbound], Type::Any, None);
-        // `bound` is the negation of `unbound`: a false boxed flag is bound.
+        // `bound` is the negation of `unbound`, since a false boxed flag
+        // means the variable is bound.
         let bound = self.false_test(unbound_value);
         self.value_op(Op::BoolToValue, &[bound], Type::Any, None)
     }
@@ -4212,8 +4213,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Some(self.value_const(value))
     }
 
-    /// The variable cell `var` is as a constant: a pool constant of the root,
-    /// or a table constant (a known closure's free variable).
+    /// The variable cell `var` names, as a constant. It is a pool constant of
+    /// the root or a table constant (a known closure's free variable).
     fn variable_constant(&self, var: Value) -> Option<SchemeValue<'gc>> {
         let var = self.resolved(var);
         if let Some(value) = self.pool_constant(var) {
@@ -4311,7 +4312,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     /// of the entry closure yields, when that cell held a foldable variable
     /// at build time. The build only knows the requesting closure's cells,
     /// so the fold is guarded: the emitted code compares the cell the read
-    /// actually came through with the folded cell and loads the cell on a
+    /// came through with the folded cell and loads the cell on a
     /// mismatch (another closure of the same code, a reloaded module). A
     /// write to the folded variable invalidates the unit through the
     /// dependency, as for a pool-constant variable.
@@ -4354,7 +4355,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             || current.is::<crate::runtime::objectmodel::Closure>();
         if identity && !(self.blocked)(pc) {
             let frame = self.frame(pc, pc)?;
-            let expected = self.bits(cell.bits());
+            let expected = self.value_const(cell);
             let same = self.value_op(Op::EqBits, &[var, expected], Type::Bool, None);
             self.guard_true(same, frame);
             if let Some(value) = self.folded_value(cell, current) {
@@ -4364,13 +4365,13 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             let loaded = self.value_op(Op::LoadCell, &[cell_value], Type::Any, None);
             return Ok(Some(loaded));
         }
-        // Guard the cell identity. A mismatch is not a deopt: another
+        // Guard the cell identity. A mismatch is not a deopt, because another
         // closure of this code (a second library instance, say) reads its
         // own cell, so the fallback path loads it, exactly as the
         // unfolded read does. Only the folded path registers the
         // dependency, since only it must be invalidated on a write.
         let frame = self.frame(pc, pc)?;
-        let expected = self.bits(cell.bits());
+        let expected = self.value_const(cell);
         let same = self.value_op(Op::EqBits, &[var, expected], Type::Bool, None);
         let folded_block = self.func.new_block();
         let load_block = self.func.new_block();
@@ -4491,6 +4492,16 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
             None => Err(self.error(format!("r{r} is outside the frame"))),
         }
+    }
+
+    /// Binds a value taken from a callee frame to register `r`. The frame ends
+    /// after the last register the code names, so a value past it is never
+    /// read: baseline leaves it in the callee frame.
+    fn set_taken(&mut self, r: u32, value: Value) -> Result<(), String> {
+        if r as usize >= self.state.len() {
+            return Ok(());
+        }
+        self.set(r, value)
     }
 
     /// The register `r`, or a placeholder when it has no value. A register

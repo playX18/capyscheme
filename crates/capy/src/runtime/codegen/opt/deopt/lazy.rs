@@ -71,7 +71,7 @@ pub(crate) unsafe fn shadow_of(ra: Ra) -> Option<Ra> {
         .map(|shadow| shadow as Ra)
 }
 
-/// The `invalid` word of a unit whose assumption broke: its live frames are
+/// The `invalid` word of a unit whose assumption broke. Its live frames are
 /// being evicted. `1` is an invalidation that leaves them running (a spent
 /// deopt budget, a cold retire), whose assumptions still hold.
 pub(crate) const ASSUMPTION_BROKEN: u32 = 2;
@@ -114,7 +114,7 @@ unsafe fn patch_frame(fp: Slot<'_>, ra: Ra) {
 ///
 /// As [`stack::visit_compiled_returns`].
 pub(crate) unsafe fn patch_stack(tc: &ThreadContext<'_>) {
-    // Read the epoch first: an invalidation during the walk leaves the
+    // Read the epoch first. An invalidation during the walk leaves the
     // stack behind, so the next check walks it again.
     let epoch = LAZY_EPOCH.load(Acquire);
     // SAFETY: by the caller's contract.
@@ -175,9 +175,9 @@ pub(crate) unsafe fn patch_reinstated<'gc>(fp: Slot<'gc>, bottom: Slot<'gc>) {
 }
 
 /// The return address to really return to for `ra`: its shadow when `ra`
-/// returns into a call site of an invalidated unit, else `ra` itself. For
-/// return addresses kept outside the stack, which no walk patches: a
-/// continuation's.
+/// returns into a call site of an invalidated unit, else `ra` itself. Use it
+/// for return addresses kept outside the stack, which no walk patches, such
+/// as a continuation's.
 ///
 /// # Safety
 ///
@@ -214,7 +214,7 @@ pub(crate) fn acquire_fence(ctx: crate::runtime::MutationContext<'_>) {
 }
 
 /// Whether the unit whose image's owner word is at `owner` had an
-/// assumption broken: a frame running it must leave at the next lazy point.
+/// assumption broken. A frame running it must leave at the next lazy point.
 ///
 /// # Safety
 ///
@@ -232,9 +232,9 @@ pub(crate) unsafe fn assumption_broken(owner: *const u8) -> bool {
 
 static STRESS_TICKS: AtomicU64 = AtomicU64::new(0);
 
-/// `CAPY_OPT_STRESS_LAZY_DEOPT=n`: at every n-th call, invalidate the unit
+/// With `CAPY_OPT_STRESS_LAZY_DEOPT=n`, every n-th call invalidates the unit
 /// running in the optimized frame `fp` (whose image's owner word is
-/// `owner`) as a broken assumption would, and evict its frames.
+/// `owner`) as a broken assumption would, and evicts its frames.
 ///
 /// # Safety
 ///
@@ -250,7 +250,6 @@ pub(crate) unsafe fn stress_tick(
     if every == 0 || STRESS_TICKS.fetch_add(1, Relaxed) % every != every - 1 {
         return;
     }
-    let _ = ctx;
     // SAFETY: by the caller's contract.
     let (owner, closure) = unsafe { (*(owner as *const Value<'_>), *fp.add(1)) };
     if !owner.is::<CodeImage>() || !closure.is::<crate::runtime::objectmodel::Closure>() {
@@ -260,7 +259,7 @@ pub(crate) unsafe fn stress_tick(
     let block = crate::runtime::objectmodel::Closure::code_block(
         crate::runtime::objectmodel::Closure::from_value(closure),
     );
-    let _ = crate::runtime::codegen::jit::compile::invalidate_optimized(block, image);
+    let _ = crate::runtime::codegen::jit::compile::invalidate_optimized(ctx, block, image);
     if break_assumption(image) {
         evict();
     }
@@ -290,11 +289,11 @@ impl HandshakeOp for PatchStacks {
 }
 
 /// Evict the live frames of the units that a broken assumption just
-/// invalidated: their `invalid` words are already set. Patches the current
+/// invalidated. Their `invalid` words are already set. Patches the current
 /// thread's stack before it returns, and every other mutator's at its next
 /// yieldpoint. Other virtual threads catch up when they are switched in.
 ///
-/// The current thread's stack registers must describe its frames: the
+/// The current thread's stack registers must describe its frames. The
 /// caller is a slow path that published its frame pointer.
 pub(crate) fn evict() {
     LAZY_EPOCH.fetch_add(1, AcqRel);

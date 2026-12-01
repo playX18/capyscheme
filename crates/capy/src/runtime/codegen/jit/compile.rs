@@ -176,8 +176,8 @@ pub(crate) trait TierCompiler: Send + Sync {
     ) -> io::Result<Option<BuiltUnit<'gc>>>;
 }
 
-/// The baseline compiler: the interpreter's templates with operands as
-/// immediates, one image per procedure ([`build_image`]).
+/// The baseline compiler. It uses the interpreter's templates with operands as
+/// immediates and builds one image per procedure ([`build_image`]).
 pub(crate) struct BaselineCompiler;
 
 impl TierCompiler for BaselineCompiler {
@@ -213,6 +213,10 @@ pub(crate) fn finish_optimized<'gc>(
     generation: super::super::install::Generation,
     result: Result<BuiltUnit<'gc>, ()>,
 ) {
+    if code_block.optimized_before_reload() {
+        let _ = code_block.abort_opt(generation);
+        return;
+    }
     let installed = match result {
         Ok(built) => install_optimized(mutator, code_block, built, id, generation).map_err(|err| {
             log::warn!(
@@ -314,6 +318,18 @@ fn install_optimized<'gc>(
     );
     unit.generation = generation;
     unit.opt = Some(opt);
+
+    for dependency in &dependencies {
+        let variable = dependency
+            .variable
+            .downcast::<crate::runtime::variable::Variable>();
+        if variable.get() != dependency.value {
+            variable.mark_hot();
+            return Err(io::Error::other(
+                "a global that the unit folded changed during the compile",
+            ));
+        }
+    }
     // The baseline image is read now, from the block that keeps it alive.
     let baseline = code_block
         .machine
@@ -362,6 +378,26 @@ fn install_optimized<'gc>(
     // Register the unit with each class layout it assumed
     for dependency in &class_dependencies {
         let value = dependency.class;
+        if dependency.kind == crate::runtime::codegen::opt::ir::func::ClassDepKind::Record {
+            let Some(rtd) = value.try_as::<crate::runtime::record::Rtd>() else {
+                return Err(io::Error::other(
+                    "a record dependency is not a record type descriptor",
+                ));
+            };
+            let set = crate::runtime::record::Rtd::watch_set(rtd, mutator);
+            let registered = crate::runtime::watchpoint::WatchpointSet::add(
+                set,
+                mutator,
+                crate::runtime::watchpoint::Dependent::code(code_block, owner),
+            );
+            std::sync::atomic::fence(AcqRel);
+            if !registered || set.is_invalid() {
+                return Err(io::Error::other(
+                    "a record type that the unit specialized is being migrated",
+                ));
+            }
+            continue;
+        }
         let Some(class) = value.try_as::<crate::runtime::objectmodel::class::ClassDescriptor>()
         else {
             return Err(io::Error::other(
@@ -377,14 +413,16 @@ fn install_optimized<'gc>(
             |class: &crate::runtime::objectmodel::class::ClassDescriptor| match dependency.kind {
                 ClassDepKind::Subtree => class.subclass_stamp(),
                 ClassDepKind::Layout | ClassDepKind::Protocol(_) => class.layout_stamp(),
+                ClassDepKind::Record => unreachable!("handled above"),
             };
-        // A protocol assumption has no stamp: decide it again under the
+        // A protocol assumption has no stamp, so decide it again under the
         // current set, which a change replaces before any later fill reads it.
         let holds = |class| match dependency.kind {
             ClassDepKind::Protocol(op) => {
                 crate::runtime::objectmodel::class::ic::protocol_is_plain(mutator, class, op)
             }
             ClassDepKind::Layout | ClassDepKind::Subtree => true,
+            ClassDepKind::Record => unreachable!("handled above"),
         };
         if current.map(|current| current.as_ptr()) != Some(class.as_ptr())
             || stamp_now(&class) != dependency.stamp
@@ -398,6 +436,7 @@ fn install_optimized<'gc>(
             ClassDepKind::Subtree => class.subclass_wp(),
             ClassDepKind::Layout => class.redefinition_wp(),
             ClassDepKind::Protocol(_) => class.slot_protocol_wp(),
+            ClassDepKind::Record => unreachable!("handled above"),
         };
 
         let registered = crate::runtime::watchpoint::WatchpointSet::add(
@@ -484,7 +523,7 @@ fn install_optimized<'gc>(
         unit.image.code_size()
     );
     if cold_generic {
-        retire_cold_unit(code_block, owner);
+        retire_cold_unit(mutator, code_block, owner);
     }
     Ok(())
 }
@@ -493,17 +532,22 @@ fn install_optimized<'gc>(
 pub(crate) const MAX_COLD_RETRIES: u32 = 6;
 
 /// Retire a cold-generic unit.
-fn retire_cold_unit<'gc>(code_block: Gc<'gc, CodeBlock<'gc>>, owner: Gc<'gc, CodeImage<'gc>>) {
+fn retire_cold_unit<'gc>(
+    ctx: MutationContext<'gc>,
+    code_block: Gc<'gc, CodeBlock<'gc>>,
+    owner: Gc<'gc, CodeImage<'gc>>,
+) {
     let retries = code_block.cold_retries.load(Relaxed);
     if retries >= MAX_COLD_RETRIES {
         return;
     }
     code_block.cold_retries.store(retries + 1, Relaxed);
-    let _ = invalidate_optimized(code_block, owner);
+    let _ = invalidate_optimized(ctx, code_block, owner);
 }
 
 /// Invalidate `code_block`'s optimized code, whose assumption broke.
 pub(crate) fn invalidate_optimized<'gc>(
+    ctx: MutationContext<'gc>,
     code_block: Gc<'gc, CodeBlock<'gc>>,
     owner: Gc<'gc, CodeImage<'gc>>,
 ) -> Option<super::super::install::Generation> {
@@ -531,6 +575,9 @@ pub(crate) fn invalidate_optimized<'gc>(
         }
 
         if flags::jit_stable_entry() {
+            // A live frame may still run this image, and this may be its last
+            // strong reference: concurrent marking has to see it first.
+            Gc::write(ctx, code_block);
             let _ = code_block
                 .optimized
                 .compare_exchange(Some(owner), None, AcqRel, Acquire);
@@ -931,8 +978,8 @@ fn build_image<'gc>(
             }
             None => masm.bind(label),
         }
-        // Reposition at every instruction, so the body treats all
-        // uniformly, a no-op the first time, where the context starts.
+        // Reposition at every instruction so the body treats all of them the
+        // same. The first reposition is a no-op, because the context starts there.
         context.set_instruction(
             DecodedInstruction {
                 op,
@@ -974,7 +1021,7 @@ fn build_image<'gc>(
 
         return Ok(None);
     }
-    // The last poll is behind us: link takes the code memory lock.
+    // The last poll is done. Link takes the code memory lock.
     let pcs: Vec<usize> = instructions.iter().map(|&(pc, ..)| pc).collect();
     let Linked {
         loaded,

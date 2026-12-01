@@ -14,6 +14,7 @@
     result-program-static?
     result-program-path
     result-program-package
+    result-program-source
     profile-directory)
   (import (rnrs)
     (rnrs hashtables)
@@ -52,6 +53,7 @@
   (define (result-program-static? p) (cadr p))
   (define (result-program-path p) (caddr p))
   (define (result-program-package p) (cadddr p))
+  (define (result-program-source p) (car (cddddr p)))
 
   (define (profile-directory root profile) (path-join root (path-join "target" profile)))
 
@@ -80,8 +82,8 @@
 
   (define (mtime path) (if (file-exists? path) (file-stat-mtime path) -1))
 
-  ;; Whether OUT may predate SOURCE. Modification times are whole seconds, so a source saved in
-  ;; the second its output was written may be the newer of the two: that counts as stale.
+  ;; Whether OUT may predate SOURCE. File systems round modification times, so a source with
+  ;; the time of its output may be the newer of the two, so it counts as stale.
   (define (stale-against? out source) (<= (mtime out) (mtime source)))
 
   (define (same-set? a b)
@@ -121,7 +123,7 @@
         packages)
       (scan-packages! packages)
       (let* ([units (library-graph packages toolchain)]
-             ;; (package . program) of the programs to build: the root's, or all of the toolchain's
+             ;; The (package . program) pairs of the programs to build, the root's or all of the toolchain's
              [programs (if stage
                         (apply append
                           (map (lambda (pkg)
@@ -150,30 +152,30 @@
                            (%compiler-id)
                            (libmap-compiler-id (toolchain-libmap toolchain)))]
              [toolchain-time (max (if stage -1 (mtime (toolchain-libmap-path toolchain))) (mtime runtime))]
-             ;; the native extensions of the packages, built before anything is compiled: a library
-             ;; can load one while it is expanded (c-include does). (key file identity) lists; the
-             ;; toolchain's own are in the libmap of the toolchain.
+             ;; the native extensions of the packages, built before anything is compiled, because a library
+             ;; can load one while it is expanded (c-include does). The entries are (key file identity)
+             ;; lists. The toolchain's own are in the libmap of the toolchain.
              [natives (build-package-natives! packages directory stage runtime compiler-id
                         (build-settings-profile settings) root-directory ui (and static-native? (not stage)))]
              [toolchain-natives (toolchain-native-entries toolchain)]
-             ;; key -> (key source fasl index interface-hash wpo) of the libraries of the graph
+             ;; Maps a key to (key source fasl index interface-hash wpo) for the libraries of the graph.
              [entries (make-hashtable equal-hash equal?)]
-             [changed (make-eq-hashtable)]    ; unit -> #t: its interface changed
-             [rebuilt (make-eq-hashtable)]    ; unit -> #t: it was compiled in this build
+             [changed (make-eq-hashtable)]    ; unit is #t if its interface changed
+             [rebuilt (make-eq-hashtable)]    ; unit is #t if it was compiled in this build
              [announced '()]
              [dirty #t]
              [all-units '()]
              [running '()]
              [results '()])
 
-        ;; node -> report of the compiler process of the node
+        ;; Maps a node to the report of its compiler process.
         (define reports (make-eq-hashtable))
         (define node-count 0)
         (define (next-order!)
           (set! node-count (+ node-count 1))
           node-count)
 
-        ;; What the compiler is told for the diagnostics: to write them as JSON for the driver
+        ;; The flags that tell the compiler to write diagnostics as JSON for the driver
         ;; (the toolchain build prints them as they are), and to lint.
         (define (diagnostic-flags)
           (if stage
@@ -200,7 +202,7 @@
             [(assoc key toolchain-natives) => caddr]
             [else #f]))
 
-        ;; The native section of the libmap, `(key path identity)`: the paths of a toolchain build are
+        ;; The native section of the libmap, `(key path identity)`. In a toolchain build the paths are
         ;; relative to its directory, like the others.
         (define (native-libmap-entries)
           (append toolchain-natives
@@ -247,8 +249,8 @@
 
         ;; The path of a source file as the compiler is told it. The compiled files record it, so
         ;; in a build of the toolchain it is relative to the directory the build runs in
-        ;; (`pkgs/core/src/boot/base.scm`), as the runtime names the files it loads from there:
-        ;; the compiled files do not depend on where the tree is.
+        ;; (`pkgs/core/src/boot/base.scm`), as the runtime names the files it loads from there.
+        ;; The compiled files do not depend on where the tree is.
         (define (source-argument path)
           (if stage (path-relative path (current-directory)) path))
 
@@ -353,7 +355,7 @@
               '())))
 
         (define unit-nodes (make-eq-hashtable))
-        ;; The edges of the nodes of UNITS, once every node exists: an ordering edge can point at a
+        ;; The edges of the nodes of UNITS, once every node exists, because an ordering edge can point at a
         ;; unit that comes later in the list.
         (define (link-unit-nodes! units)
           (for-each
@@ -380,10 +382,10 @@
               (link-unit-nodes! fresh)
               (set! live-nodes (append live-nodes (map nodes-of fresh))))))
 
-        ;; A unit has a compiled file: lists its libraries in the libmap, and finds what compiling
+        ;; A unit has a compiled file. This lists its libraries in the libmap, and finds what compiling
         ;; it generated. The code of a package can generate libraries into its output directory
-        ;; (`c-include`), which the compiled file imports without the source of the unit saying so:
-        ;; they are units of the package that are compiled too, and what imports the unit waits
+        ;; (`c-include`), which the compiled file imports without the source of the unit saying so.
+        ;; They are units of the package that are compiled too, and what imports the unit waits
         ;; for them.
         (define (finished! unit fasl)
           (register! unit fasl)
@@ -495,7 +497,7 @@
                  ;; A static executable has every library in it. A program that loads them
                  ;; depends on the interface of the ones it imports.
                  [relevant (if static? deps (cdr all-and-direct))])
-            (set! results (cons (list (program-name program) static? out pkg) results))
+            (set! results (cons (list (program-name program) static? out pkg source) results))
             (make-node
               (string-append "the program " (symbol->string (program-name program)))
               (symbol->string (program-name program))
@@ -605,7 +607,7 @@
                       (let ([failed? (not (eqv? (process-exit-status process) 0))])
                         (let-values ([(ds residual) (parse-compiler-output (process-stdout-string process))])
                           (hashtable-set! reports node (make-report failed? ds residual)))
-                        ;; the nodes that do not depend on this one go on: the build reports every
+                        ;; the nodes that do not depend on this one go on, so the build reports every
                         ;; error it can find. The ones that do stay pending
                         (cond
                           [failed? (node-state-set! node 'failed)]
@@ -646,7 +648,7 @@
                 (seconds-text (- (microsecond) started))))
             (make-build-result roots root libmap-path (reverse results) directory (package-out-directory root))))))
 
-  ;; The executables of a build are target/<profile>/bin/NAME: two programs of one name, of two
+  ;; The executables of a build are target/<profile>/bin/NAME. Two programs of one name, in two
   ;; members, would be the same file.
   (define (check-executable-names! programs)
     (let loop ([ps programs] [seen '()])

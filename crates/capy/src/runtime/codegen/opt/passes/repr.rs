@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use cranelift_entity::{EntityList, SecondaryMap};
 
-use super::simplify::edges_mut;
+use super::simplify::{edges_mut, insert_before};
 use super::{PassOutcome, Subst, range, reachable, replace_uses};
 use crate::runtime::codegen::opt::ir::frame_state::{FrameState, FrameStateData};
 use crate::runtime::codegen::opt::ir::func::{Block, DomTree, Func, Value, ValueData, ValueDef};
@@ -14,16 +14,12 @@ use crate::runtime::codegen::opt::ir::inst::{
 use crate::runtime::codegen::opt::ir::types::Type;
 use crate::runtime::objectmodel::Value as SchemeValue;
 
-/// Whether int32 block parameters are selected too. Frame states take raw
-/// int32 either way.
-const INT32_PARAMS: bool = false;
-
 /// The representation lattice of a candidate parameter. `Undef` is the
 /// optimistic start, `Bot` means the parameter stays tagged.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Ty {
     Undef,
-    Int,
+    /// Any int64. A fixnum is one, so int32 values are widened into it.
     I64,
     Dbl,
     Bot,
@@ -32,7 +28,6 @@ enum Ty {
 impl Ty {
     fn repr(self) -> Option<Repr> {
         match self {
-            Ty::Int => Some(Repr::Int32),
             Ty::I64 => Some(Repr::Int64),
             Ty::Dbl => Some(Repr::Double),
             _ => None,
@@ -41,7 +36,6 @@ impl Ty {
 
     fn ir_type(self) -> Type {
         match self {
-            Ty::Int => Type::Int32,
             Ty::I64 => Type::Int64,
             _ => Type::Double,
         }
@@ -49,7 +43,6 @@ impl Ty {
 
     fn guard_op(self) -> Op {
         match self {
-            Ty::Int => Op::CheckInt32,
             // The general guard: accepts a fixnum and a one-limb bignum, so
             // an edge from an OSR entry can carry either representation.
             Ty::I64 => Op::CheckBigIntFits64,
@@ -60,9 +53,8 @@ impl Ty {
     fn of_guard(op: Op) -> Option<Ty> {
         match op {
             Op::CheckDouble => Some(Ty::Dbl),
-            Op::CheckInt32 if INT32_PARAMS => Some(Ty::Int),
-            // `CheckInt64` and `CheckBigIntFits64` mark an int64 parameter.
-            Op::CheckInt64 | Op::CheckBigIntFits64 => Some(Ty::I64),
+            // The integer guards all mark an int64 parameter.
+            Op::CheckInt32 | Op::CheckInt64 | Op::CheckBigIntFits64 => Some(Ty::I64),
             _ => None,
         }
     }
@@ -71,12 +63,12 @@ impl Ty {
 /// How an edge argument reaches a typed parameter.
 #[derive(Clone, Copy, Debug)]
 enum Cls {
-    /// A raw value of this type is at hand: the operand of the `box`, or an
-    /// immediate to materialize.
+    /// A raw value of this type is at hand, either the operand of the `box`
+    /// or an immediate to materialize.
     Raw(Ty, Source),
     /// A candidate parameter that has no type yet.
     Undef,
-    /// A tagged value: it needs a guard.
+    /// A tagged value, which needs a guard.
     Unknown,
 }
 
@@ -84,6 +76,8 @@ enum Cls {
 enum Source {
     Value(Value),
     Imm(Constant),
+    /// An int32 to sign-extend.
+    Widen(Value),
 }
 
 pub(super) fn run(func: &mut Func) -> PassOutcome {
@@ -99,11 +93,7 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
 fn imm_of(bits: u64) -> Option<(Ty, Constant)> {
     let value = SchemeValue::from_raw(bits);
     if let Some(n) = value.int32() {
-        return Some(if INT32_PARAMS {
-            (Ty::Int, Constant::Int32(n))
-        } else {
-            (Ty::I64, Constant::Int64(n as i64))
-        });
+        return Some((Ty::I64, Constant::Int64(n as i64)));
     }
     value
         .flonum()
@@ -118,9 +108,12 @@ struct Ctx {
     ty: HashMap<Value, Ty>,
     /// The guard type each candidate parameter has.
     guard: HashMap<Value, Ty>,
+    /// Int64 parameters whose edge guard is `CheckInt64`: their own block
+    /// requires a fixnum, or they feed such a parameter along a jump.
+    fixnum_entry: HashSet<Value>,
     /// Parameters that must stay tagged.
     forced: HashMap<Value, ()>,
-    /// The incoming edges of each block: the predecessor and the edge index.
+    /// The incoming edges of each block, as the predecessor and the edge index.
     incoming: SecondaryMap<Block, Vec<(Block, usize)>>,
     /// The frame an edge guard into the block uses, if it has one.
     entry_frame: HashMap<Block, Option<FrameState>>,
@@ -130,7 +123,7 @@ struct Ctx {
 }
 
 impl Ctx {
-    /// The frame an edge `pred -> block` guard can deopt with, if any.
+    /// The frame a guard on the edge from `pred` to `block` can deopt with, if any.
     fn edge_frame(&self, func: &Func, block: Block, pred: Block) -> Option<FrameState> {
         if self.osr_blocks.contains(&pred) {
             // The OSR block holds a `CheckNotInvalid` carrying the baseline
@@ -144,9 +137,7 @@ impl Ctx {
         match func.value_def(arg) {
             ValueDef::Inst(def) => match func.insts[def].op {
                 Op::Box(Repr::Double) => Cls::Raw(Ty::Dbl, Source::Value(func.args(def)[0])),
-                Op::Box(Repr::Int32) if INT32_PARAMS => {
-                    Cls::Raw(Ty::Int, Source::Value(func.args(def)[0]))
-                }
+                Op::Box(Repr::Int32) => Cls::Raw(Ty::I64, Source::Widen(func.args(def)[0])),
                 // A boxed int64 carries the raw value it was built from, so a
                 // parameter can be kept raw and the box left for an edge or a
                 // tagged use.
@@ -159,9 +150,23 @@ impl Ctx {
             },
             ValueDef::Param { .. } => match self.ty.get(&arg) {
                 Some(Ty::Undef) => Cls::Undef,
-                Some(&ty @ (Ty::Int | Ty::I64 | Ty::Dbl)) => Cls::Raw(ty, Source::Value(arg)),
+                Some(&ty @ (Ty::I64 | Ty::Dbl)) => Cls::Raw(ty, Source::Value(arg)),
                 _ => Cls::Unknown,
             },
+        }
+    }
+
+    /// The guard an unknown edge into `param` of type `ty` needs.
+    ///
+    /// `CheckInt64` is used when `param` requires a fixnum on entry to its
+    /// block anyway, which also tells range analysis the entry value is one.
+    /// A requirement made later, in a loop body, is not hoisted, because a loop that
+    /// runs no iteration would then deopt for a check baseline never reaches.
+    fn edge_guard(&self, param: Value, ty: Ty) -> Op {
+        if ty == Ty::I64 && self.fixnum_entry.contains(&param) {
+            Op::CheckInt64
+        } else {
+            ty.guard_op()
         }
     }
 
@@ -202,8 +207,8 @@ impl Ctx {
     }
 }
 
-/// Whether the instructions of `block` before its first guard have no
-/// effect, and the frame of that guard names only values that exist on an
+/// The frame of the first guard of `block`, if the instructions before the
+/// guard have no effect and the frame names only values that exist on an
 /// edge into the block.
 fn find_entry_frame(
     func: &Func,
@@ -303,6 +308,9 @@ fn select_params(func: &mut Func, work: &mut usize) -> bool {
     }
 
     let range_analysis = range::analyze(func);
+    let mut fixnum_entry: HashSet<Value> = HashSet::new();
+    // Parameters some guard accepts a wider integer for.
+    let mut wide_entry: HashSet<Value> = HashSet::new();
     for &g in &rpo {
         for &inst in &func.blocks[g].insts {
             *work += 1;
@@ -323,12 +331,22 @@ fn select_params(func: &mut Func, work: &mut usize) -> bool {
             if !eligible {
                 continue;
             }
+            match func.insts[inst].op {
+                Op::CheckInt32 | Op::CheckInt64 if b == g => {
+                    fixnum_entry.insert(arg);
+                }
+                Op::CheckBigIntFits64 => {
+                    wide_entry.insert(arg);
+                }
+                _ => {}
+            }
             let entry = guard.entry(arg).or_insert(gty);
             if *entry != gty {
                 *entry = Ty::Bot;
             }
         }
     }
+    fixnum_entry.retain(|param| !wide_entry.contains(param));
     // A guard on a block parameter demands the same type of a parameter that
     // feeds it along an unconditional edge (a loop preheader). The demand
     // reaches the loop's entries, where an OSR block can carry the guard
@@ -355,8 +373,11 @@ fn select_params(func: &mut Func, work: &mut usize) -> bool {
                 if !ty.contains_key(&arg) {
                     continue;
                 }
+                if fixnum_entry.contains(&param) && fixnum_entry.insert(arg) {
+                    changed = true;
+                }
                 match guard.get(&arg).copied() {
-                    // `Bot` is the top of the lattice: re-inserting it would
+                    // `Bot` is the top of the lattice. Re-inserting it would
                     // report a change on every pass and never reach a fixed
                     // point.
                     Some(existing) if existing == gty || existing == Ty::Bot => {}
@@ -387,6 +408,7 @@ fn select_params(func: &mut Func, work: &mut usize) -> bool {
         inst_block,
         ty,
         guard,
+        fixnum_entry,
         forced: HashMap::new(),
         incoming,
         entry_frame,
@@ -433,21 +455,10 @@ fn select_params(func: &mut Func, work: &mut usize) -> bool {
                             .is_some_and(|uses| uses.iter().all(|&use_block| !lp.member[use_block]))
                     });
 
-            let int_fits = t == Ty::Int && range_analysis.fits_i32(block, param);
-            let int_exit_only = t == Ty::Int
-                && loops
-                    .iter()
-                    .find(|lp| lp.header == block)
-                    .is_some_and(|lp| {
-                        tagged
-                            .get(&param)
-                            .is_some_and(|uses| uses.iter().all(|&use_block| !lp.member[use_block]))
-                    });
-            let force = matches!(t, Ty::Int | Ty::Dbl | Ty::I64)
+            let force = matches!(t, Ty::Dbl | Ty::I64)
                 && tagged_use
                 && match t {
                     Ty::I64 => !i64_fits && !i64_exit_only,
-                    Ty::Int => !int_fits && !int_exit_only,
                     _ => !cx.guard.contains_key(&param),
                 }
                 && !cx.forced.contains_key(&param);
@@ -466,7 +477,7 @@ fn select_params(func: &mut Func, work: &mut usize) -> bool {
         .iter()
         .filter_map(|&(b, i, p)| {
             let t = cx.ty[&p];
-            matches!(t, Ty::Int | Ty::I64 | Ty::Dbl).then_some((b, i, p, t))
+            matches!(t, Ty::I64 | Ty::Dbl).then_some((b, i, p, t))
         })
         .collect();
     if selected.is_empty() {
@@ -480,7 +491,7 @@ fn select_params(func: &mut Func, work: &mut usize) -> bool {
 /// The candidate parameters that have a use needing a tagged value, with the
 /// block of each such use.
 fn tagged_uses(func: &Func, cx: &Ctx) -> HashMap<Value, Vec<Block>> {
-    let typed = |v: Value| matches!(cx.ty.get(&v), Some(Ty::Int | Ty::I64 | Ty::Dbl));
+    let typed = |v: Value| matches!(cx.ty.get(&v), Some(Ty::I64 | Ty::Dbl));
     let mut out: HashMap<Value, Vec<Block>> = HashMap::new();
     for (block, data) in func.blocks.iter() {
         if !cx.live[block] {
@@ -497,7 +508,7 @@ fn tagged_uses(func: &Func, cx: &Ctx) -> HashMap<Value, Vec<Block>> {
                 }
                 // The wide lane's operand probes are collapsed for a raw i64
                 // parameter (`apply`), so they do not need a tagged value.
-                if matches!(op, Op::TestInt64 | Op::CheckBigIntFits64)
+                if matches!(op, Op::TestInt32 | Op::TestInt64 | Op::CheckBigIntFits64)
                     && cx.ty.get(&arg) == Some(&Ty::I64)
                 {
                     continue;
@@ -550,7 +561,7 @@ fn tagged_uses(func: &Func, cx: &Ctx) -> HashMap<Value, Vec<Block>> {
                     .is_some_and(|p| cx.ty.get(p) == cx.ty.get(&arg));
                 if !same {
                     // The box runs on the edge, so the use is "in" the
-                    // block the edge enters: an edge leaving a loop is an
+                    // block the edge enters. An edge leaving a loop is an
                     // exit use, however deep in the loop its source is.
                     out.entry(arg).or_default().push(edge.block);
                 }
@@ -572,6 +583,9 @@ fn subst_frame(func: &mut Func, frame: FrameState, map: &HashMap<Value, Value>) 
 fn materialize(func: &mut Func, block: Block, ty: Ty, source: Source) -> Value {
     match source {
         Source::Value(v) => v,
+        Source::Widen(v) => func
+            .push_inst(block, Op::Int32ToInt64, &[v], Some(Type::Int64), None)
+            .expect("a widening has a result"),
         Source::Imm(constant) => func
             .push_inst(block, Op::Const(constant), &[], Some(ty.ir_type()), None)
             .expect("a constant has a result"),
@@ -638,7 +652,7 @@ fn apply(func: &mut Func, cx: &mut Ctx, selected: &[(Block, usize, Value, Ty)], 
                         let frame = subst_frame(func, frame, map);
                         func.push_inst(
                             site,
-                            t.guard_op(),
+                            cx.edge_guard(params[i], t),
                             &[orig[i]],
                             Some(t.ir_type()),
                             Some(frame),
@@ -680,7 +694,6 @@ fn apply(func: &mut Func, cx: &mut Ctx, selected: &[(Block, usize, Value, Ty)], 
             let mut args: Vec<Value> = func.edge_args(&term.edges()[k]).to_vec();
             for (i, t) in list {
                 let constant = match t {
-                    Ty::Int => Constant::Int32(0),
                     Ty::I64 => Constant::Int64(0),
                     _ => Constant::Double(0),
                 };
@@ -713,6 +726,26 @@ fn apply(func: &mut Func, cx: &mut Ctx, selected: &[(Block, usize, Value, Ty)], 
             *work += 1;
             let op = func.insts[inst].op;
             let args: Vec<Value> = func.args(inst).to_vec();
+            // A raw int64 parameter is any int64, so a fixnum guard on it
+            // leaves the range check behind.
+            if op == Op::CheckInt64 && args.len() == 1 && sel_ty.get(&args[0]) == Some(&Ty::I64) {
+                func.insts[inst].op = Op::CheckFitsI32;
+                continue;
+            }
+            // The int32 guard also narrows the value it passes.
+            if op == Op::CheckInt32 && args.len() == 1 && sel_ty.get(&args[0]) == Some(&Ty::I64) {
+                let checked =
+                    insert_before(func, block, inst, Op::CheckFitsI32, &[args[0]], Type::Int64);
+                let ValueDef::Inst(check) = func.value_def(checked) else {
+                    unreachable!("an inserted instruction defines its result");
+                };
+                func.insts[check].frame = func.insts[inst].frame;
+                let data = &mut func.insts[inst];
+                data.op = Op::Int64ToInt32;
+                data.args = EntityList::from_slice(&[checked], &mut func.pool);
+                data.frame = None;
+                continue;
+            }
             if let (Some(t), Some(result)) = (Ty::of_guard(op), func.insts[inst].result)
                 && sel_ty.get(&args[0]) == Some(&t)
             {
@@ -720,16 +753,16 @@ fn apply(func: &mut Func, cx: &mut Ctx, selected: &[(Block, usize, Value, Ty)], 
                 dead_guards.insert(inst);
                 continue;
             }
-            // A raw i64 value is an exact integer: the wide lane's operand
-            // probe is always true and its bignum-fit check always passes.
-            // Collapse them instead of boxing the parameter on every
-            // iteration (the box allocates a bignum once the value leaves
-            // i32, which is exactly the accumulator case).
-            if op == Op::TestInt64 && args.len() == 1 && sel_ty.get(&args[0]) == Some(&Ty::I64) {
-                let data = &mut func.insts[inst];
-                data.op = Op::Const(Constant::Bits(1));
-                data.args = EntityList::new();
-                data.frame = None;
+            // Test and check a raw i64 parameter directly instead of boxing
+            // it on every iteration (the box allocates a bignum once the
+            // value leaves i32, which is exactly the accumulator case). The
+            // fixnum probe becomes a range test, and the bignum-fit check
+            // always passes.
+            if matches!(op, Op::TestInt32 | Op::TestInt64)
+                && args.len() == 1
+                && sel_ty.get(&args[0]) == Some(&Ty::I64)
+            {
+                func.insts[inst].op = Op::TestFitsI32;
                 continue;
             }
             if op == Op::CheckBigIntFits64

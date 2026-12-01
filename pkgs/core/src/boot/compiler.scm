@@ -72,7 +72,7 @@
       [(char=? (car chars) #\,) (loop (cdr chars) '() (flush))]
       [else (loop (cdr chars) (cons (car chars) cur) acc)])))
 
-;; => list of the selected dump names ("ir" "gcps" "ssa" "noopt"), "all" expanded
+;; Returns the list of selected dump names ("ir" "gcps" "ssa" "noopt"), with "all" expanded.
 (define (dump-selection selections)
   (let* ([env (getenv "CAPY_COMPILE_DUMP")]
          [words (append (if env (split-on-commas env) '())
@@ -193,6 +193,28 @@
                 result)))))))
       (lambda ()
         (%runtime-stats-end-compilation))))
+
+;; The load thunk of the top-level forms FORMS of the file FILENAME, read as syntax, compiled
+;; in the namespace ENV and kept only in memory.
+(define (compile-forms-to-thunk forms env filename)
+  (unless (ensure-pipeline!)
+    (error 'compile-forms-to-thunk "the compiler is not loaded" filename))
+  (linker-call-locked
+    (lambda ()
+      (capy:call-with-file-language filename (capy:execution-mode)
+        (lambda ()
+          (call-with-own-imports env
+            (lambda ()
+              (call-with-new-fasl-epoch
+                (lambda ()
+                  (let* ([code (compile-tree-il forms env filename)]
+                         [code (resolve-primitives code #f)]
+                         [code (expand-primitives code)]
+                         [code (fix-letrec code)]
+                         [code (expand-well-known-procs code)]
+                         [code (eliminate-assignments code)])
+                    (%load-program-bytevector
+                      ((pipeline-ref 'compile-il-to-bytevector) code))))))))))))
 
 (%%file-compiler
   (lambda (filename compiled-path env load-thunk? . maybe-dump-options)

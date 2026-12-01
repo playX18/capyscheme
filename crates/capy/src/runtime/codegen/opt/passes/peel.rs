@@ -13,7 +13,7 @@
 //! now runs in the clone first, and the clone dominates the loop proper, so
 //! [`typeprop`](super::typeprop) removes the loop's copy of the guard, and
 //! the loads that it protected become invariant for [`licm`](super::licm).
-//! V8's loop peeling (`loop-peeling.cc`) is where we take algorithm from.
+//! The algorithm follows V8's loop peeling (`loop-peeling.cc`).
 //!
 //! Unlike [`version`](super::version), peeling needs no test and no second
 //! loop, and it keeps the original error timing: the first iteration deopts
@@ -27,8 +27,8 @@
 //! **Replication** ([`run_unroll`]) is the same cloning with `n` copies
 //! chained back to the original header, for small innermost loops that the
 //! counted 2x [`unroll`](super::unroll) leaves alone. Every copy keeps its
-//! exit test, so no trip count is needed; the win is fewer back edges and
-//! guards the copies make redundant for one another.
+//! exit test, so no trip count is needed. The gain is fewer back edges and
+//! guards that the copies make redundant for one another.
 //!
 //! A value defined in the loop and read after it goes through exit-block
 //! parameters first ([`lcssa`](super::lcssa)).
@@ -228,7 +228,7 @@ fn loop_size(func: &Func, lp: &Loop) -> usize {
         .sum()
 }
 
-/// The instructions of `lp` that cost code on its hot path: constants are
+/// The instructions of `lp` that cost code on its hot path. Constants are
 /// rebuilt where they are used and take no space of their own, and the
 /// builder's cold blocks (error and slow-path calls) are copied but never
 /// run.
@@ -258,7 +258,7 @@ fn run_peel(func: &mut Func) -> PassOutcome {
         if func.peeled.contains(&lp.header) {
             continue;
         }
-        // A loop over the size limit is judged again in a later round: the
+        // A loop over the size limit is judged again in a later round, because the
         // first rounds still hold code that `dce` and `gvn` remove, such
         // as the branches of an inlined record test that became guards.
         // Once escape analysis has put virtual objects in the frames the
@@ -362,7 +362,13 @@ fn profitable(func: &Func, lp: &Loop) -> bool {
 fn is_peel_guard(op: Op) -> bool {
     matches!(
         op,
-        Op::CheckInt32 | Op::CheckInt64 | Op::CheckClass(_) | Op::CheckCode(_) | Op::CheckDouble
+        Op::CheckInt32
+            | Op::CheckInt64
+            | Op::CheckFitsI32
+            | Op::CheckClass(_)
+            | Op::CheckBytevector
+            | Op::CheckCode(_)
+            | Op::CheckDouble
     )
 }
 
@@ -524,7 +530,7 @@ mod tests {
         assert!(func.peeled.contains(&header));
         assert_eq!(guards(&func), 2, "one in the peeled copy, one in the loop");
         verify(&func).expect("the peeled function is valid");
-        // A second run does nothing: the loop is marked.
+        // A second run does nothing because the loop is marked.
         assert!(!run_peel(&mut func).changed);
     }
 

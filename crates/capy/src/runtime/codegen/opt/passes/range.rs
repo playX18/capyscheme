@@ -7,7 +7,7 @@
 //!   operation that always deopts);
 //! - [`State::Range`]: the value is an integer in `[lo, hi]`. For an unboxed
 //!   `Int32`/`Int64` value it is the raw number; for a tagged `Any` value it
-//!   additionally means the value is certainly a fixnum with that payload;
+//!   also means the value is certainly a fixnum with that payload;
 //! - [`State::Top`]: no information.
 //!
 //! Block parameters are the only path-dependent values, so the dataflow state
@@ -20,7 +20,7 @@
 //!
 //! Guards and unboxing chain to one numeric value: `check.int64(x)`,
 //! `unbox.int32(x)` and a tagged `x` are canonicalized to the same key (see
-//! [`canon`]), and the guard's own range (`a fixnum payload fits `i32``) is
+//! [`canon`]), and the guard's own range (a fixnum payload fits `i32`) is
 //! reapplied on the way out. That is what lets a branch `check.int64(i) < n`
 //! refine the tagged `i` that a later `check.index` reads.
 //!
@@ -49,10 +49,10 @@ use std::collections::{HashMap, HashSet};
 
 use cranelift_entity::SecondaryMap;
 
-use super::PassOutcome;
 use super::forward::def_inst;
-use super::loops::inst_blocks;
+use super::loops::{inst_blocks, narrows_fixnum};
 use super::simplify::insert_before;
+use super::{PassOutcome, Subst};
 use crate::runtime::codegen::opt::ir::func::{Block, DomTree, Func, Value, ValueDef};
 use crate::runtime::codegen::opt::ir::inst::{
     BitOp, Cmp, Constant, Edge, Inst, Op, Repr, ShiftKind, Terminator,
@@ -124,7 +124,7 @@ impl State {
     }
 }
 
-/// A per-query memo of interval results. .
+/// A per-query memo of interval results.
 type Memo = HashMap<(Block, Value), State>;
 
 /// The type's full integer range, for raw `Int32`/`Int64` values.
@@ -143,7 +143,7 @@ fn clamp_for_type(ty: Type, state: State) -> State {
         Type::Int32 => state.intersect(State::FIXNUM),
         Type::Int64 => state.intersect(State::I64),
         // For a tagged value a range already means "a fixnum", so only a
-        // range is clamped. `Top` must stay `Top`: an unknown Scheme value
+        // range is clamped. `Top` must stay `Top`. An unknown Scheme value
         // is not a fixnum just because it might be an integer.
         Type::Any => match state {
             State::Range { .. } => state.intersect(State::FIXNUM),
@@ -153,14 +153,20 @@ fn clamp_for_type(ty: Type, state: State) -> State {
     }
 }
 
-/// The canonical numeric value: guards and unboxing do not change the number.
+/// The canonical numeric value. Guards and unboxing do not change the number.
 fn canon(func: &Func, mut value: Value) -> Value {
     for _ in 0..4096 {
         let Some(inst) = def_inst(func, value) else {
             break;
         };
         match func.insts[inst].op {
-            Op::CheckInt32 | Op::CheckInt64 | Op::Unbox(Repr::Int32) | Op::Unbox(Repr::Int64) => {
+            Op::CheckInt32
+            | Op::CheckInt64
+            | Op::CheckFitsI32
+            | Op::Unbox(Repr::Int32)
+            | Op::Unbox(Repr::Int64)
+            | Op::Int32ToInt64 => value = func.args(inst)[0],
+            Op::Int64ToInt32 if narrows_fixnum(func, func.args(inst)[0]) => {
                 value = func.args(inst)[0]
             }
             _ => break,
@@ -176,7 +182,7 @@ fn object_of(func: &Func, mut value: Value) -> Value {
             break;
         };
         match func.insts[inst].op {
-            Op::CheckClass(_) => value = func.args(inst)[0],
+            Op::CheckClass(_) | Op::CheckBytevector => value = func.args(inst)[0],
             _ => break,
         }
     }
@@ -275,7 +281,7 @@ fn analyze_from<'a>(func: &'a Func<'a>, skip_osr: bool) -> Analysis<'a> {
 
     // Gauss-Seidel over reverse postorder: predecessors are usually updated
     // before their successors, so acyclic code converges in one sweep. Only
-    // parameters are widened
+    // parameters are widened.
     let mut iterations = 0;
     loop {
         let mut changed = false;
@@ -404,6 +410,7 @@ impl<'a> Analysis<'a> {
                     ))
                 .then_some(true)
             }
+            Op::TestFitsI32 => self.fits_i32(block, args[0]).then_some(true),
             _ => None,
         }
     }
@@ -448,6 +455,7 @@ impl<'a> Analysis<'a> {
             match self.func.insts[inst].op {
                 Op::CheckInt32
                 | Op::CheckInt64
+                | Op::CheckFitsI32
                 | Op::Unbox(Repr::Int32)
                 | Op::Unbox(Repr::Int64) => {
                     state = state.intersect(State::FIXNUM);
@@ -546,9 +554,11 @@ impl<'a> Analysis<'a> {
                 }
                 _ => State::Top,
             },
-            Op::CheckInt32 | Op::CheckInt64 | Op::Unbox(Repr::Int32) | Op::Unbox(Repr::Int64) => {
-                raw(memo, 0).intersect(State::FIXNUM)
-            }
+            Op::CheckInt32
+            | Op::CheckInt64
+            | Op::CheckFitsI32
+            | Op::Unbox(Repr::Int32)
+            | Op::Unbox(Repr::Int64) => raw(memo, 0).intersect(State::FIXNUM),
             // A checked character is a Unicode scalar value.
             Op::CheckChar => State::range(0, 0x10FFFF),
             Op::VectorLength => State::range(0, i32::MAX as i64),
@@ -579,6 +589,10 @@ impl<'a> Analysis<'a> {
                     _ => State::range(0, top),
                 }
             }
+            Op::Int32ToInt64 => match raw(memo, 0) {
+                State::Top => State::FIXNUM,
+                state => state.intersect(State::FIXNUM),
+            },
             // The low word keeps the number when it fits `i32`; otherwise the
             // result is anywhere in the type.
             Op::Int64ToInt32 => match raw(memo, 0) {
@@ -725,8 +739,8 @@ impl<'a> Analysis<'a> {
         }
         let keys: Vec<Value> = keys.into_iter().collect();
 
-        // One memo per edge: its `refs` are fixed for all the queries made
-        // in that edge's context.
+        // One memo per edge, because its `refs` are fixed for all the queries
+        // made in that edge's context.
         let mut param_states: Vec<Vec<State>> = Vec::with_capacity(edges.len());
         let mut key_states: Vec<Vec<State>> = Vec::with_capacity(edges.len());
         for (pred, edge, refs) in &edges {
@@ -753,7 +767,7 @@ impl<'a> Analysis<'a> {
                 .iter()
                 .map(|states| states[index])
                 .fold(State::Bottom, State::join);
-            // `Top` is kept: an absent fact would let the merge keep an
+            // `Top` is kept, because an absent fact would let the merge keep an
             // older, narrower one.
             if state != State::Bottom {
                 out.insert(param, clamp_for_type(self.func.value_type(param), state));
@@ -862,8 +876,13 @@ impl<'a> Analysis<'a> {
                     insert_refinement(&mut out, self.func, arg, State::Bottom);
                 }
             }
+            Op::TestFitsI32 if positive => {
+                let current = self.interval_ctx(pred, args[0], None, &mut memo);
+                let state = current.intersect(State::FIXNUM);
+                insert_refinement(&mut out, self.func, args[0], state);
+            }
             Op::EqBits => {
-                // `eq?` against a fixnum constant: the taken arm holds the
+                // `eq?` against a fixnum constant. The taken arm holds the
                 // constant itself, so the other operand is that fixnum.
                 let (value, constant) = if let Some(n) = fixnum_constant(self.func, args[1]) {
                     (args[0], n)
@@ -902,7 +921,7 @@ fn fixnum_constant(func: &Func, value: Value) -> Option<i64> {
     }
 }
 
-/// Widens a parameter that grew: either bound that moved goes to infinity.
+/// Widens a parameter that grew. Either bound that moved goes to infinity.
 fn widen(previous: State, new: State) -> State {
     match (previous, new) {
         (State::Range { lo: plo, hi: phi }, State::Range { lo: nlo, hi: nhi }) => {
@@ -910,8 +929,8 @@ fn widen(previous: State, new: State) -> State {
                 return previous;
             }
             State::range(
-                if nlo < plo { i64::MIN } else { plo },
-                if nhi > phi { i64::MAX } else { phi },
+                if nlo < plo { widen_lo(nlo) } else { plo },
+                if nhi > phi { widen_hi(nhi) } else { phi },
             )
         }
         (State::Top, _) | (_, State::Top) => State::Top,
@@ -919,7 +938,25 @@ fn widen(previous: State, new: State) -> State {
     }
 }
 
-/// The vector whose length `value` is, when the analysis can name it.
+/// The threshold a falling lower bound jumps to. Stopping at the int32 limit
+/// lets a branch bound a raw int64 loop counter to the fixnum range.
+fn widen_lo(lo: i64) -> i64 {
+    [0, i32::MIN as i64]
+        .into_iter()
+        .find(|&limit| lo >= limit)
+        .unwrap_or(i64::MIN)
+}
+
+/// The threshold a growing upper bound jumps to.
+fn widen_hi(hi: i64) -> i64 {
+    if hi <= i32::MAX as i64 {
+        i32::MAX as i64
+    } else {
+        i64::MAX
+    }
+}
+
+/// The length range of the vector that `vector` names, when the analysis can name it.
 fn vector_length(
     analysis: &Analysis<'_>,
     block: Block,
@@ -975,8 +1012,8 @@ fn refine(cmp: Cmp, a: State, b: State) -> (State, State) {
             (a, b)
         }
         Cmp::Lt => {
-            // a < b, with `bhi - 1` and `alo + 1` computed carefully: a
-            // boundary that cannot be represented makes the arm impossible.
+            // a < b, with `bhi - 1` and `alo + 1` computed with checked
+            // arithmetic. A boundary that cannot be represented makes the arm impossible.
             let Some(other) = bhi.checked_sub(1) else {
                 return (State::Bottom, State::Bottom);
             };
@@ -1259,9 +1296,9 @@ fn cannot_overflow(op: Op, a: (i64, i64), b: (i64, i64)) -> bool {
     let (alo, ahi) = (a.0 as i128, a.1 as i128);
     let (blo, bhi) = (b.0 as i128, b.1 as i128);
     let (lo, hi) = match op {
-        Op::AddI64Ovf => (alo + blo, ahi + bhi),
-        Op::SubI64Ovf => (alo - bhi, ahi - blo),
-        Op::MulI64Ovf => {
+        Op::AddI64Ovf | Op::AddI32 | Op::AddI32Ovf => (alo + blo, ahi + bhi),
+        Op::SubI64Ovf | Op::SubI32 | Op::SubI32Ovf => (alo - bhi, ahi - blo),
+        Op::MulI64Ovf | Op::MulI32 | Op::MulI32Ovf => {
             let values = [alo * blo, alo * bhi, ahi * blo, ahi * bhi];
             (
                 values.iter().copied().min().unwrap(),
@@ -1270,7 +1307,56 @@ fn cannot_overflow(op: Op, a: (i64, i64), b: (i64, i64)) -> bool {
         }
         _ => return false,
     };
-    lo >= i64::MIN as i128 && hi <= i64::MAX as i128
+    let ty = match op {
+        Op::AddI64Ovf | Op::SubI64Ovf | Op::MulI64Ovf => Type::Int64,
+        _ => Type::Int32,
+    };
+    type_span(ty).is_some_and(|(min, max)| lo >= min && hi <= max)
+}
+
+/// An `int32.to.int64` whose operand can be computed on the int64 lane.
+enum Widen {
+    /// The operand truncates this int64, which fits `i32`.
+    Same(Value),
+    /// The operand is int32 arithmetic that does not overflow. It holds the int64
+    /// operation and, for each side, the int64 it truncates, if any.
+    Arith(Op, [Option<Value>; 2]),
+}
+
+/// The int64 that `value` truncates, when it fits `i32` at `block`.
+fn truncated(func: &Func, analysis: &Analysis, block: Block, value: Value) -> Option<Value> {
+    let inst = def_inst(func, value)?;
+    if func.insts[inst].op != Op::Int64ToInt32 {
+        return None;
+    }
+    let source = func.args(inst)[0];
+    analysis.fits_i32(block, source).then_some(source)
+}
+
+fn widening(func: &Func, analysis: &Analysis, block: Block, value: Value) -> Option<Widen> {
+    if let Some(source) = truncated(func, analysis, block, value) {
+        return Some(Widen::Same(source));
+    }
+    let inst = def_inst(func, value)?;
+    let op = func.insts[inst].op;
+    let wide = match op {
+        Op::AddI32 | Op::AddI32Ovf => Op::AddI64,
+        Op::SubI32 | Op::SubI32Ovf => Op::SubI64,
+        Op::MulI32 | Op::MulI32Ovf => Op::MulI64,
+        _ => return None,
+    };
+    let &[a, b] = func.args(inst) else {
+        return None;
+    };
+    cannot_overflow(
+        op,
+        analysis.range_of(block, a)?,
+        analysis.range_of(block, b)?,
+    )
+    .then(|| {
+        let sides = [a, b].map(|side| truncated(func, analysis, block, side));
+        Widen::Arith(wide, sides)
+    })
 }
 
 fn wide_uses(func: &Func) -> HashSet<Value> {
@@ -1297,9 +1383,12 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
     let analysis = analyze(func);
     let mut guards: Vec<(Inst, Repr, usize)> = Vec::new();
     let mut totals: Vec<(Inst, Op)> = Vec::new();
+    // `CheckFitsI32` instructions whose operand is proven in range.
+    let mut in_range: Vec<(Block, Inst)> = Vec::new();
     let mut bools: Vec<(Inst, bool)> = Vec::new();
     let mut jumps: Vec<(Block, Edge)> = Vec::new();
     let mut narrows: Vec<(Block, Inst)> = Vec::new();
+    let mut widens: Vec<(Block, Inst, Widen)> = Vec::new();
     let mut work = 0;
 
     for &block in analysis.rpo() {
@@ -1322,6 +1411,14 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
                         guards.push((inst, repr, 0));
                     }
                 }
+                Op::CheckFitsI32 => {
+                    let Some(&source) = args.first() else {
+                        continue;
+                    };
+                    if analysis.fits_i32(block, source) {
+                        in_range.push((block, inst));
+                    }
+                }
                 Op::CheckIndex => {
                     let (Some(&vector), Some(&index)) = (args.first(), args.get(1)) else {
                         continue;
@@ -1341,7 +1438,19 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
                         guards.push((inst, Repr::Int32, 0));
                     }
                 }
-                Op::AddI64Ovf | Op::SubI64Ovf | Op::MulI64Ovf => {
+                Op::Int32ToInt64 => {
+                    if let Some(&source) = args.first()
+                        && let Some(widen) = widening(func, &analysis, block, source)
+                    {
+                        widens.push((block, inst, widen));
+                    }
+                }
+                Op::AddI64Ovf
+                | Op::SubI64Ovf
+                | Op::MulI64Ovf
+                | Op::AddI32Ovf
+                | Op::SubI32Ovf
+                | Op::MulI32Ovf => {
                     let (Some(a), Some(b)) = (args.first(), args.get(1)) else {
                         continue;
                     };
@@ -1354,7 +1463,10 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
                         let total = match data.op {
                             Op::AddI64Ovf => Op::AddI64,
                             Op::SubI64Ovf => Op::SubI64,
-                            _ => Op::MulI64,
+                            Op::MulI64Ovf => Op::MulI64,
+                            Op::AddI32Ovf => Op::AddI32,
+                            Op::SubI32Ovf => Op::SubI32,
+                            _ => Op::MulI32,
                         };
                         totals.push((inst, total));
                     }
@@ -1432,6 +1544,61 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
     for (block, edge) in jumps {
         func.set_terminator(block, Terminator::Jump(edge));
         changed = true;
+    }
+    // Before the checks below are removed, so the new operands are rewritten
+    // along with the other uses.
+    let mut forwarded = Subst::default();
+    for (block, inst, widen) in widens {
+        match widen {
+            Widen::Same(source) => {
+                let Some(result) = func.insts[inst].result else {
+                    continue;
+                };
+                forwarded.add(result, source);
+                func.blocks[block].insts.retain(|&other| other != inst);
+            }
+            Widen::Arith(op, sides) => {
+                let narrow = func.args(inst)[0];
+                let Some(arith) = def_inst(func, narrow) else {
+                    continue;
+                };
+                let operands = [func.args(arith)[0], func.args(arith)[1]];
+                let wide: Vec<Value> = operands
+                    .into_iter()
+                    .zip(sides)
+                    .map(|(operand, side)| {
+                        side.unwrap_or_else(|| {
+                            insert_before(
+                                func,
+                                block,
+                                inst,
+                                Op::Int32ToInt64,
+                                &[operand],
+                                Type::Int64,
+                            )
+                        })
+                    })
+                    .collect();
+                let data = &mut func.insts[inst];
+                data.op = op;
+                data.args = cranelift_entity::EntityList::from_slice(&wide, &mut func.pool);
+            }
+        }
+        changed = true;
+    }
+    super::replace_uses(func, &forwarded);
+    if !in_range.is_empty() {
+        // The check yields its operand, so its uses read the operand.
+        let mut subst = Subst::default();
+        for (block, inst) in in_range {
+            let Some(result) = func.insts[inst].result else {
+                continue;
+            };
+            subst.add(result, func.args(inst)[0]);
+            func.blocks[block].insts.retain(|&other| other != inst);
+            changed = true;
+        }
+        super::replace_uses(func, &subst);
     }
     if !narrows.is_empty() {
         let wide = wide_uses(func);

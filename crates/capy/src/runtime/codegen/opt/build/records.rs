@@ -4,6 +4,7 @@ use crate::heap::Gc;
 use crate::runtime::codegen::opt::ir::frame_state::FrameState;
 use crate::runtime::codegen::opt::ir::func::Value as IrValue;
 use crate::runtime::codegen::opt::ir::func::ValueDef;
+use crate::runtime::codegen::opt::ir::func::{ClassDep, ClassDepKind};
 use crate::runtime::codegen::opt::ir::inst::{Cmp, Constant, MemoryRegion, Op, Terminator};
 use crate::runtime::codegen::opt::ir::types::{ClassRef, Type};
 use crate::runtime::objectmodel::proc::Closure;
@@ -60,8 +61,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     }
 
     /// Lowers the call at `pc` to a record accessor, mutator, predicate or
-    /// constructor when the callee is recognized. `None` leaves the ordinary
-    /// call path in charge.
+    /// constructor when the callee is recognized. Otherwise it returns `None`
+    /// and the ordinary call path handles the call.
     pub(super) fn try_record_call(
         &mut self,
         pc: usize,
@@ -81,7 +82,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(Some(Flow::Next))
     }
 
-    /// The same lowering for a tail call: the specialized value is returned
+    /// The same lowering for a tail call. The specialized value is returned
     /// from the frame. Returns whether the call was lowered.
     pub(super) fn try_record_tail_call(&mut self, pc: usize, argc: u32) -> Result<bool, String> {
         let Some(value) = self.record_value(pc, 1, 2, argc)? else {
@@ -141,6 +142,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             )));
         }
         let descriptor = op.rtd.is::<Rtd>().then(|| op.rtd.downcast::<Rtd>());
+        self.depend_on_record(op.rtd);
         // No type extends a sealed one, so its instances are exactly the
         // tuples whose type slot is `rtd`: the predicate is one compare, with
         // no ancestry lookup.
@@ -168,6 +170,26 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             _ => unreachable!("the kind was checked above"),
         };
         Ok(Some(value))
+    }
+
+    /// Records that the unit relies on the layout of the records of `rtd`.
+    pub(super) fn depend_on_record(&mut self, rtd: SchemeValue<'gc>) {
+        if !rtd.is::<Rtd>() {
+            return;
+        }
+        if !self.record_tracking {
+            rtd.downcast::<Rtd>().mark_unwatched_speculation();
+            return;
+        }
+        let dep = ClassDep {
+            class: rtd,
+            id: 0,
+            stamp: 0,
+            kind: ClassDepKind::Record,
+        };
+        if !self.func.class_deps.contains(&dep) {
+            self.func.class_deps.push(dep);
+        }
     }
 
     fn record_access(
@@ -201,7 +223,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     ) {
         let tuple = self.check_class(obj, ClassRef::TUPLE, frame);
         self.guard_rtd_exact(tuple, rtd, frame);
-        // Before the store: the SATB barrier must see the old field value.
+        // Before the store, because the SATB barrier must see the old field value.
         self.write_barrier(tuple, value);
         self.effect_op(
             Op::Store {

@@ -19,7 +19,7 @@ use crate::{
     },
 };
 
-const GC_LOG_FILTER: &str = "capy::gc=trace";
+const GC_LOG_FILTER: &str = "capy::gc=debug";
 const GC_TRACE_LOG_FILTER: &str = "mmtk=trace,capy::gc=trace";
 /// Target of the JIT decision log (`CAPY_JIT_LOG*`).
 pub(crate) const JIT_LOG_TARGET: &str = "capy::jit";
@@ -34,7 +34,7 @@ pub(crate) const SHARE_LOG_TARGET: &str = "capy::share";
 pub(crate) const DUMP_LOG_TARGET: &str = "capy::dump";
 /// Target of fatal boot errors; always on at `Error`.
 pub(crate) const BOOT_LOG_TARGET: &str = "capy::boot";
-/// Target of the GC narrative lines (summaries, trigger decisions).
+/// Target of the GC log lines (summaries, trigger decisions).
 pub(crate) const GC_LOG_TARGET: &str = "capy::gc";
 /// Target of the `*_STATS` exit reporters, which span several modules.
 pub(crate) const STATS_LOG_TARGET: &str = "capy::stats";
@@ -75,7 +75,7 @@ fn stats_logging_requested() -> bool {
 
 /// Raise the global max level to at least `level` (never lower it).
 /// Emitters whose gate is known only when they fire (dump confirmations,
-/// fatal boot errors) call this before logging: the logger's static
+/// fatal boot errors) call this before logging, because the logger's static
 /// filters were built before their gate could be evaluated.
 pub(crate) fn ensure_max_level(level: log::LevelFilter) {
     if log::max_level() < level {
@@ -123,11 +123,11 @@ fn rust_log_mentions_mmtk() -> bool {
 }
 
 fn parse_log_filters(builder: &mut env_logger::Builder) {
-    // Static scaffolding first: unmatched targets are denied, so every
+    // Static directives first: unmatched targets are denied, so every
     // module that logs behind a runtime gate needs a directive. These run
     // before the user filters below, so an explicit `RUST_LOG` directive
     // for the same module wins; a blanket level never overrides them.
-    builder.filter_module(GC_LOG_TARGET, log::LevelFilter::Trace);
+    builder.filter_module(GC_LOG_TARGET, log::LevelFilter::Debug);
     builder.filter_module("capy::heap::logging", log::LevelFilter::Info);
     builder.filter_module(DUMP_LOG_TARGET, log::LevelFilter::Info);
     builder.filter_module(BOOT_LOG_TARGET, log::LevelFilter::Error);
@@ -250,7 +250,7 @@ pub(crate) fn set_gc_logging_enabled(enabled: bool) {
     GC_LOGGING_ENABLED.store(enabled, Ordering::Relaxed);
 
     if enabled {
-        log::set_max_level(log::LevelFilter::Trace);
+        ensure_max_level(log::LevelFilter::Debug);
     } else if !flags::is_set(FlagId::rust_log) {
         log::set_max_level(log::LevelFilter::Off);
     }

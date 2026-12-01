@@ -1,7 +1,7 @@
-//! Heap, precise garbage collection for Capy.
+//! The heap and precise garbage collector for Capy.
 //!
 //! Safe mutator-facing APIs sit on top of MMTk. Prefer [`crate::runtime::MutationContext`] for
-//! allocation and rooting, this module owns the GC engine, tracing, and storage.
+//! allocation and rooting. This module owns the GC engine, tracing, and storage.
 
 use constraints::add_core_constraints;
 use finalizer::Finalizers;
@@ -27,6 +27,7 @@ pub mod global;
 pub(crate) mod heuristics;
 pub(crate) mod lab;
 pub(crate) mod logging;
+pub(crate) mod migrate;
 pub(crate) mod mm;
 pub(crate) mod mutator;
 pub(crate) mod object;

@@ -25,11 +25,11 @@ use super::profile::{self, CallShape};
 
 use super::{Builder, Flow};
 
-/// Max method-cache shapes lowered without helper.
+/// Maximum number of method-cache shapes lowered without a helper.
 const MAX_CLASS_TESTS: usize = 4;
-/// Max method-cache shapes lowered as class-test chain.
+/// Maximum number of method-cache shapes lowered as a class-test chain.
 const MAX_CHAIN_TESTS: usize = 8;
-/// Max slot readers inlined.
+/// Maximum number of slot readers inlined.
 const MAX_SLOT_TESTS: usize = 8;
 
 /// One inlined slot reader: class, class id, layout stamp/len, slot index.
@@ -108,7 +108,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let Some((block, generic)) = self.generic_callee(callee, pc) else {
             return Ok(None);
         };
-        // Multi-value call nodes carry values in callee frame.
+        // Multi-value call nodes carry their values in the callee frame.
         let taking = !matches!(
             values,
             ReturnValues::Forward | ReturnValues::Ignore | ReturnValues::Error
@@ -151,7 +151,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             self.note_cold_generic(generic);
             return Ok(None);
         };
-        // Chains serve one-value taking sites.
+        // Chains serve only sites that take one value.
         let rest_list = matches!(
             site,
             super::ResultSite::Taken {
@@ -204,7 +204,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             return Ok(Some(Flow::Next));
         }
         let result = if helper {
-            // Helper resolves body.
+            // The helper resolves the body.
             let generic_value = self.value_const(generic.into());
             let argc_raw = self.bits(argc as u64);
             let arg1 = *args.get(1).unwrap_or(&args[0]);
@@ -299,7 +299,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let Some(body_block) = closure_block(method.body()) else {
             return Ok(None);
         };
-        // The epoch is read before the method list: a method added since
+        // The epoch is read before the method list. A method added since
         // makes the install fail.
         if generic.epoch() != epoch || !self.depend_on_generic(generic, epoch) {
             return Ok(None);
@@ -320,7 +320,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(Some(Flow::Next))
     }
 
-    /// Fold constant-argument generic call.
+    /// Fold a generic call with constant arguments.
     #[allow(clippy::too_many_arguments)]
     fn fold_constant_call(
         &mut self,
@@ -334,7 +334,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         values: ReturnValues,
         site: super::ResultSite,
     ) -> Result<Option<Flow>, String> {
-        // Custom dfun handles call.
+        // A custom dfun handles the call.
         if generic.flags().custom_dfun() {
             return Ok(None);
         }
@@ -389,7 +389,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(Some(Flow::Next))
     }
 
-    /// Combined-generic call via cached effective method.
+    /// A call of a combined generic through its cached effective method.
     #[allow(clippy::too_many_arguments)]
     fn combined_call(
         &mut self,
@@ -409,7 +409,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             return Ok(None);
         }
         let argc_usize = argc as usize;
-        // Use cached EMF or sole bucket.
+        // Use the cached effective method or the sole bucket.
         let (epoch, key_len, class_ids, emf) = match profile::generic_emf_at(self.buffer, pc) {
             Some(cached)
                 if cached.generic.as_ptr() == generic.as_ptr()
@@ -435,7 +435,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 (epoch, key_len, class_ids, emf)
             }
         };
-        // Inline before/primary/after when taking one value.
+        // Inline the before, primary and after methods when the site takes one value.
         if matches!(
             site,
             super::ResultSite::Taken {
@@ -512,7 +512,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             };
             ids.push(id);
         }
-        // Pad key to full argc with top class.
+        // Pad the key to the full argument count with the top class.
         let Some(&first_id) = ids.first() else {
             return Ok(None);
         };
@@ -582,8 +582,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
         }
 
-        // The befores, the primary and the afters are not the site's result:
-        // baseline cannot resume after one of them, so their frames are the
+        // The befores, the primary and the afters are not the site's result.
+        // Baseline cannot resume after one of them, so their frames are the
         // return point's without returned values, and the check after the
         // dispatch stays.
         let inner = self.frame(next, next)?;
@@ -650,7 +650,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             )?;
         }
 
-        // Deliver via spread if not one value.
+        // Deliver the values by spreading them if there is not exactly one.
         let one_after = self.value_op(Op::Const(Constant::Int32(1)), &[], Type::Int32, None);
         let ok = self.value_op(
             Op::CmpI32(Cmp::Eq),
@@ -658,7 +658,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             Type::Bool,
             None,
         );
-        // Extra count for rest.
+        // Count of extra values for the rest argument.
         let deliver = self.func.new_block();
         let respread = self.func.new_block();
         let done = self.func.new_block();
@@ -790,7 +790,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         true
     }
 
-    /// Call body with `#f` next.
+    /// Call the body with `#f` as the next method.
     fn call_body(
         &mut self,
         body: IrValue,
@@ -803,7 +803,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.call_body_led(body, block, args, argc, values, frame, None)
     }
 
-    /// Call body with lead next.
+    /// Call the body with a lead next-method.
     #[allow(clippy::too_many_arguments)]
     fn call_body_led(
         &mut self,
@@ -943,7 +943,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             return Ok(None);
         }
 
-        // Validate before emit.
+        // Validate before emitting.
         let mut arms = Vec::new();
         if argc == 1 {
             let epoch = generic.epoch();
@@ -961,7 +961,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                     let Some(class) = class_table(self.ctx).lookup(id) else {
                         return Ok(None);
                     };
-                    // Only scheme classes.
+                    // Only Scheme classes.
                     let slot_count = class.slot_count();
                     if class.category() != ClassCategory::Scheme
                         || class.layout_stamp() != stamp
@@ -1309,7 +1309,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         if count != 1 || wants_list {
             return Err("a taken value is one value without a list".to_string());
         }
-        self.set(first_value, value)?;
+        self.set_taken(first_value, value)?;
         if rest {
             let extra = match extra {
                 Some(extra) => extra,
@@ -1329,7 +1329,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     }
 }
 
-/// Block of closure constant.
+/// Block of a closure constant.
 fn closure_block<'gc>(value: SchemeValue<'gc>) -> Option<Gc<'gc, CodeBlock<'gc>>> {
     value
         .is::<Closure>()

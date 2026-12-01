@@ -1,9 +1,12 @@
 //! Record type descriptors and record constructor descriptors.
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::heap::object::{ClassId, builtin_class_ids, class_header_word};
-use crate::heap::{Gc, Trace, cell::Lock};
+use crate::heap::{Gc, Trace, barrier, cell::Lock};
+use crate::runtime::root::RootScope;
+use crate::runtime::watchpoint::WatchpointSet;
 
 use crate::runtime::{
     MutationContext,
@@ -36,6 +39,13 @@ pub struct Rtd<'gc> {
     pub uid: Value<'gc>,
     /// Printer procedure, or `#f` for the default printer.
     pub printer: Lock<Value<'gc>>,
+    /// Set while optimized code may rely on the layout of this type's records,
+    /// created by the first that does. A migration fires it.
+    watch: Lock<Option<Gc<'gc, WatchpointSet<'gc>>>>,
+    /// Set once optimized code relied on the layout without watching it, having
+    /// been compiled before migration was enabled. Such a type keeps its
+    /// records.
+    unwatched_speculation: AtomicBool,
 }
 
 fn rtd_header_word() -> u64 {
@@ -52,6 +62,7 @@ unsafe impl<'gc> Trace for Rtd<'gc> {
             self.fields.trace(visitor);
             self.uid.trace(visitor);
             self.printer.trace(visitor);
+            self.watch.trace(visitor);
         }
     }
 
@@ -121,6 +132,8 @@ impl<'gc> Rtd<'gc> {
                 flags: Cell::new(flags),
                 uid,
                 printer: Lock::new(Value::new(false)),
+                watch: Lock::new(None),
+                unwatched_speculation: AtomicBool::new(false),
             },
             rtd_header_word(),
         );
@@ -129,6 +142,56 @@ impl<'gc> Rtd<'gc> {
         let tuple = Gc::write(ctx, ancestry);
         tuple[depth].unlock().set(rtd.into());
         rtd
+    }
+
+    /// The watchpoint set of this type, created on first use.
+    pub(crate) fn watch_set(
+        this: Gc<'gc, Self>,
+        ctx: MutationContext<'gc>,
+    ) -> Gc<'gc, WatchpointSet<'gc>> {
+        if let Some(set) = this.watch.get() {
+            return set;
+        }
+        let scope = RootScope::new(ctx);
+        let this = scope.root(this.into());
+        let fresh = WatchpointSet::new(ctx);
+        // the allocation may have moved the descriptor
+        let this = this.get().downcast::<Rtd<'gc>>();
+        Gc::write(ctx, this);
+        match this
+            .watch
+            .compare_exchange(None, Some(fresh), Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => fresh,
+            Err(current) => current.expect("a failed exchange from None names a set"),
+        }
+    }
+
+    /// Invalidates the optimized code that relies on this type.
+    pub(crate) fn fire_watch(this: Gc<'gc, Self>, ctx: MutationContext<'gc>) {
+        WatchpointSet::fire(Self::watch_set(this, ctx), ctx);
+    }
+
+    /// Lets optimized code rely on this type again.
+    pub(crate) fn renew_watch(this: Gc<'gc, Self>, ctx: MutationContext<'gc>) {
+        if !this.watch.get().is_some_and(|set| set.is_invalid()) {
+            return;
+        }
+        let scope = RootScope::new(ctx);
+        let this = scope.root(this.into());
+        let fresh = WatchpointSet::new(ctx);
+        let this = this.get().downcast::<Rtd<'gc>>();
+        barrier::field!(Gc::write(ctx, this), Rtd, watch)
+            .unlock()
+            .set(Some(fresh));
+    }
+
+    pub(crate) fn mark_unwatched_speculation(&self) {
+        self.unwatched_speculation.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn has_unwatched_speculation(&self) -> bool {
+        self.unwatched_speculation.load(Ordering::Relaxed)
     }
 
     /// Depth of this type in its hierarchy; a root type has depth 0.

@@ -81,7 +81,7 @@ const DEFAULT_ALLOC_OPTIONS: AllocationOptions = AllocationOptions {
     allow_oom_call: false,
     allow_overcommit: true,
     // Safe `#[scheme]` leaves and compiled alloc sites must not collect inline.
-    // MMTk may schedule GC, the mutator pauses only at compiled yieldpoints or
+    // MMTk may schedule a GC. The mutator pauses only at compiled yieldpoints or
     // while `InNative` or in a nested Scheme call.
     at_safepoint: false,
 };
@@ -312,19 +312,27 @@ pub(crate) fn run_pending_stress_collection() {
     Thread::leave_native();
 }
 
+/// Like [`user_collect_garbage`], but the collection requested traces the whole
+/// heap, also under a generational plan.
+pub(crate) fn user_collect_full_heap() {
+    collect_on_request(true);
+}
+
 /// Run a user-requested GC collection while the thread is in native code.
 ///
 /// The caller must have already transitioned the thread out of the mutating world
 /// (for example via [`Thread::enter_native`](crate::heap::sync::thread::Thread::enter_native)).
 pub fn user_collect_garbage() -> bool {
+    collect_on_request(false)
+}
+
+fn collect_on_request(exhaustive: bool) -> bool {
     static COLLECT_LOCK: Mutex<()> = Mutex::new(());
     let guard = COLLECT_LOCK.lock();
     Thread::leave_native();
-    let did_run = mmtk::memory_manager::handle_user_collection_request(
-        &crate::heap::GarbageCollector::get().mmtk,
-        current_thread().to_mutator_thread(),
-        true,
-    );
+    let did_run = crate::heap::GarbageCollector::get()
+        .mmtk
+        .handle_user_collection_request(current_thread().to_mutator_thread(), true, exhaustive);
 
     crate::runtime::codegen::reclaim::drain_if_needed();
     drop(guard);
@@ -532,13 +540,12 @@ impl<'gc> Mutation<'gc> {
         self.nd().thread()
     }
 
-    /// Returns a value of `take_yieldpoint` for current thread. This value
-    /// indicates whether thread should yield or no. Non-zero value indicates
-    /// that yield is required, and zero indicates that there is no yield required.
+    /// Returns the `take_yieldpoint` value of the current thread. A non-zero
+    /// value means the thread must yield, and zero means it need not.
     ///
-    /// Usually values greater than zero correspond to "yield always", and lower than zero
-    /// "yield on function epilogue". Our GC simply returns `1` when GC is required. Additional
-    /// meaning to the value can be assigned by implementing your own blocking adapters.
+    /// Values greater than zero usually mean "yield always", and values lower than zero
+    /// mean "yield on function epilogue". Our GC returns `1` when GC is required. A
+    /// blocking adapter you implement may give the value further meanings.
     #[must_use]
     pub fn take_yieldpoint(&self) -> i32 {
         self.g()
@@ -624,6 +631,42 @@ impl<'gc> Mutation<'gc> {
             let allocation = self.allocate_raw_unpublished(size, alignment, header_word, space);
             let object = allocation.object();
             self.publish(allocation);
+            object
+        }
+    }
+
+    /// Allocates an object that already has an identity hash.
+    ///
+    /// # Safety
+    ///
+    /// As [`allocate_raw`](Self::allocate_raw), and `size` is a multiple of the
+    /// word size.
+    pub(crate) unsafe fn allocate_raw_hashed(
+        &self,
+        size: usize,
+        header_word: u64,
+        hashcode: u64,
+    ) -> GcObject {
+        debug_assert!(size.is_multiple_of(size_of::<u64>()));
+        let with_hash = size + size_of::<u64>();
+        unsafe {
+            let allocation = self.allocate_raw_unpublished(
+                with_hash,
+                size_of::<u64>(),
+                header_word,
+                Space::Default,
+            );
+
+            let start = allocation.object().to_address() + (-OBJECT_REF_OFFSET);
+            start.store::<u64>(hashcode);
+            (start + size_of::<u64>()).store(HeapObjectHeader::from_word(header_word));
+            let object = GcObject::from(start + size_of::<u64>() + OBJECT_REF_OFFSET as usize);
+            object.mark_hash_stored();
+            self.post_alloc(
+                object,
+                with_hash + size_of::<HeapObjectHeader>(),
+                allocation.semantics,
+            );
             object
         }
     }
@@ -720,7 +763,7 @@ impl<'gc> Mutation<'gc> {
 
         unsafe {
             self.flush_tlab();
-            // MMTk exclusivity: a worker touches its mutator for one thread at a
+            // MMTk exclusivity. A worker touches its mutator for one thread at a
             // time, and a thread runs on one worker at a time, so this borrow is the
             // only live one.
             let mutator = self.nd().mutator_unchecked();
@@ -748,7 +791,7 @@ impl<'gc> Mutation<'gc> {
             self.refill_tlab();
 
             let object_start = if object_start.is_zero() {
-                // Collect and try once more: the failure may be fragmentation or a limit that
+                // Collect and try once more, since the failure may be fragmentation or a limit that
                 // a full collection relieves.
                 Thread::enter_native();
                 let _ = user_collect_garbage();
@@ -841,7 +884,7 @@ impl<'gc> Mutation<'gc> {
     ///
     /// # Safety
     ///
-    /// This function is safe only if TLAB is refilled *after* call into MMTKA API such as
+    /// This function is safe only if TLAB is refilled *after* call into MMTk API such as
     /// [`allocate_out_of_line`](Self::allocate_out_of_line).
     pub unsafe fn refill_tlab(&self) {
         // Stress mode keeps the window inside MMTk, so every allocation reaches

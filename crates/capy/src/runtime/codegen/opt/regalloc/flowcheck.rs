@@ -145,6 +145,11 @@ fn simulate(
                 }
                 continue;
             }
+            // A constant reload reads no location.
+            if let Some(k) = m.konst {
+                state.insert(m.dst, alloc.canon(k.vreg));
+                continue;
+            }
             match state.get(&m.src).copied() {
                 Some(v) => {
                     state.insert(m.dst, v);

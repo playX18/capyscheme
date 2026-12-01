@@ -57,8 +57,8 @@ pub(super) mod load_ops {
 
     /// `(%compile-seed expanded destination [load-thunk? [dump-selections [preprocessed]]])`:
     /// compiles the expanded Scheme EXPANDED (the output of psyntax) to the artifact
-    /// DESTINATION with the seed emitter and returns its load thunk. Bootstrap builds only:
-    /// the installed runtime has no compiler here, `(core compiler)` does this in Scheme.
+    /// DESTINATION with the seed emitter and returns its load thunk. Bootstrap builds only.
+    /// The installed runtime has no compiler here, and `(core compiler)` does this in Scheme.
     /// The trailing arguments are accepted for the callers of `%compile` and ignored.
     #[scheme(name = "%compile-seed")]
     pub fn compile_seed(
@@ -302,6 +302,18 @@ pub(super) mod load_ops {
         Str::new(ctx, path.to_string_lossy(), true).into()
     }
 
+    /// `(%compile-cache-use-live-reload!)`: moves the compile cache to its `live-reload`
+    /// subdirectory. Libraries compiled to be reloaded are slower than optimized ones, and
+    /// the two must not replace each other.
+    #[scheme(name = "%compile-cache-use-live-reload!")]
+    pub fn compile_cache_use_live_reload() -> Value<'gc> {
+        let location = ctx.globals().loc_compile_fallback_path();
+        let path = location.get().downcast::<Str>().to_string();
+        let path = Str::new(ctx, format!("{path}/live-reload"), true);
+        location.set(ctx, path.into());
+        Value::undefined()
+    }
+
     #[scheme(name = "load-thunk-in-vicinity")]
     pub fn scm_load_thunk_in_vicinity(
         filename: StringRef<'gc>,
@@ -390,8 +402,8 @@ pub(super) mod load_ops {
                     let after_call =
                         make_closure_continue_loading_k(ctx, [thunk, Value::current_k()]);
                     let program = Value::list_from_slice(ctx, program);
-                    // `k` also gets the path of the file, to hash its source: the decl of a
-                    // library in it is the same as when the file is compiled the usual way.
+                    // `k` also gets the path of the file, to hash its source. The decl of a
+                    // library in it is then the same as when the file is compiled the usual way.
                     let source = Value::from(Str::new(ctx, &file, true));
                     call.call_with(k, &[program, env, source], after_call.into());
                     return Ok(Value::undefined());

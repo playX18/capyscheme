@@ -66,7 +66,7 @@ pub fn fire_slot_protocol<'gc>(ctx: MutationContext<'gc>) {
     log::info!(target: crate::heap::logging::IC_LOG_TARGET, "slot protocol fired: {cleared} dependents cleared");
 }
 
-/// A method was added to (or replaced on) a slot protocol generic: fire the
+/// A method was added to (or replaced on) a slot protocol generic. Fire the
 /// slot-protocol set of every class it may apply to, and no other.
 pub fn fire_slot_protocol_for_method<'gc>(
     ctx: MutationContext<'gc>,
@@ -109,7 +109,7 @@ impl<'gc> GenericInvocation<'gc> {
         self.body
     }
 
-    /// The next-method argument, first in the call: `None` for fallback
+    /// The next-method argument, first in the call. It is `None` for fallback
     /// calls, whose body takes the plain call args.
     pub fn next_arg(&self) -> Option<Value<'gc>> {
         self.next
@@ -219,8 +219,8 @@ const EMPTY_SLOT_ENTRY: SlotAccessEntry = SlotAccessEntry {
     writer: false,
 };
 
-/// The shape of a slot cache: how it is laid out and whether every entry
-/// reads the same slot index with the same accessor kind (ONE-INDEX).
+/// The shape of a slot cache: its layout, and whether every entry reads the
+/// same slot index with the same accessor kind (ONE-INDEX).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SlotCacheShape {
     Empty,
@@ -309,7 +309,7 @@ fn slot_cache_with<'gc>(
 }
 
 /// A dispatch resolved to a chain cursor body () for arguments that are all
-/// cells of these classes: the body and the cursor for its chain.
+/// cells of these classes. It holds the body and the cursor for its chain.
 #[derive(Clone, Copy, Trace)]
 #[repr(C)]
 pub struct CursorEntry<'gc> {
@@ -402,7 +402,7 @@ pub(crate) const MAX_DISPATCH_ENTRIES: usize = 4096;
 const MIN_DISPATCH_CAPACITY: usize = 8;
 
 /// Calls that reached `generic_closure_proc` (the Rust entry) while
-/// [`DISPATCH_STATS`] was on: those the `generic_call` stub did not serve.
+/// [`DISPATCH_STATS`] was on. These are the calls the `generic_call` stub did not serve.
 pub(crate) static RUST_ENTRIES: AtomicU64 = AtomicU64::new(0);
 pub(crate) static DISPATCH_STATS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -564,7 +564,7 @@ impl GenericFlags {
     /// The boot `initialize` generic.
     const INITIALIZE: u8 = 1 << 6;
     /// One of the boot instance lifecycle generics (`allocate-instance`, `initialize-instance`,
-    /// `shared-initialize`): a method added to one disables the native `make` fast path.
+    /// `shared-initialize`). A method added to one disables the native `make` fast path.
     const LIFECYCLE: u8 = 1 << 7;
 
     pub const fn empty() -> Self {
@@ -837,7 +837,7 @@ extern "C" fn generic_closure_proc<'gc>(ctx: MutationContext<'gc>, sfp: Slot<'gc
                 Err(error) => dispatch_failure(ctx, call, generic, error),
             };
         }
-        // Read before any lookup: fills below publish only if no cache clear
+        // Read before any lookup. Fills below publish only if no cache clear
         // ran since, so a result computed against old methods is never stored.
         let epoch = generic.epoch();
         if let Some(body) = generic.default_body_at(epoch, call.args.len()) {
@@ -941,7 +941,7 @@ fn dispatch_failure<'gc>(
             Value::new(call.args.len() as i32),
         ),
         GenericDispatchError::NoApplicableMethod => {
-            // `(no-applicable-method gf . args)`: its stock method raises the error below, and a
+            // `(no-applicable-method gf . args)`. Its stock method raises the error below, and a
             // method of a user metaclass may return a value instead.
             match ctx.try_hook(crate::runtime::hooks::Hook::NoApplicableMethod) {
                 Some(hook) => {
@@ -1080,8 +1080,8 @@ pub fn generic_procedure<'gc>(
 #[repr(C)]
 pub struct MethodDescriptor<'gc> {
     generic: Gc<'gc, GenericDescriptor<'gc>>,
-    /// The class part of each specializer: for an `eql` position, the class
-    /// of the eql object.
+    /// The class part of each specializer. For an `eql` position, it is the
+    /// class of the eql object.
     specializers: ArrayRef<'gc, ClassId>,
     /// Per specializer position, the eql object or `Value::empty()`. `None`
     /// when no position is eql (the common case).
@@ -1133,6 +1133,10 @@ impl MethodFlags {
 
     pub const fn with_locked(self) -> Self {
         Self(self.0 | Self::LOCKED)
+    }
+
+    pub const fn without_locked(self) -> Self {
+        Self(self.0 & !Self::LOCKED)
     }
 
     pub const fn with_no_next(self) -> Self {
@@ -1266,8 +1270,8 @@ pub(crate) fn same_qualifiers<'gc>(left: Value<'gc>, right: Value<'gc>) -> bool 
     }
 }
 
-/// Why the method set of a generic changed: the single reason
-/// [`GenericDescriptor::invalidate`] takes (AMOP's four triggers).
+/// Why the method set of a generic changed. [`GenericDescriptor::invalidate`]
+/// takes exactly one reason (AMOP's four triggers).
 pub(crate) enum Reason<'gc> {
     AddMethod(Gc<'gc, MethodDescriptor<'gc>>),
     RemoveMethod(Gc<'gc, MethodDescriptor<'gc>>),
@@ -1285,7 +1289,7 @@ pub struct NextMethodDescriptor<'gc> {
     index: usize,
     /// The procedure an exhausted chain tail-calls with the args, instead of
     tail: Value<'gc>,
-    /// A cursor: `args` is empty and only the chain position is meaningful.
+    /// Set for a cursor. Then `args` is empty and only the chain position is meaningful.
     cursor: bool,
 }
 
@@ -1413,7 +1417,7 @@ impl<'gc> GenericDescriptor<'gc> {
             .set(dependents);
     }
 
-    /// Fire the change watchpoint and install a fresh set: the method set
+    /// Fire the change watchpoint and install a fresh set, since the method set
     /// may hold again. Returns the dependents cleared. The caller owes grace.
     fn renew_change_wp(ctx: MutationContext<'gc>, generic: Gc<'gc, Self>) -> usize {
         let old = generic.change_wp.get();
@@ -1514,7 +1518,7 @@ impl<'gc> GenericDescriptor<'gc> {
         Self::invalidate(ctx, generic, Reason::Reinitialize);
     }
 
-    /// Give `generic` its protocol role: `initialize` when `initialize` is true, else one of the
+    /// Give `generic` its protocol role, `initialize` when `initialize` is true, else one of the
     /// slot protocol generics. Called once for each boot generic; the flags, not the name, tell
     /// the runtime which generics get the special slot-cache treatment.
     pub fn mark_protocol_role(
@@ -1989,7 +1993,7 @@ impl<'gc> GenericDescriptor<'gc> {
         let mut candidates = Vec::new();
         let mut plain = Vec::new();
         for method in generic.methods().iter().copied() {
-            // Class parts only: an eql position is not checked here.
+            // Class parts only. An eql position is not checked here.
             if method.score(ctx, args, plain_key, false).is_none() {
                 continue;
             }
@@ -2129,8 +2133,9 @@ impl<'gc> GenericDescriptor<'gc> {
         (argc as u32).min(cap)
     }
 
-    /// The (width, arity) a method needs from the dispatch key: the highest
-    /// specialized position plus one, and the argument count it requires.
+    /// The (width, arity) a method needs from the dispatch key. Width is the
+    /// highest specialized position plus one. Arity is the argument count it
+    /// requires.
     fn method_shape(method: &MethodDescriptor<'_>) -> (u32, u32) {
         let top = ClassId::new(builtin_class_ids::TOP);
         let specialized = method
@@ -2380,7 +2385,7 @@ impl<'gc> GenericDescriptor<'gc> {
                 writer,
             };
             let Some(appended) = slot_cache_with(ctx, current, entry) else {
-                // More classes than a table holds: this generic dispatches
+                // More classes than a table holds. This generic dispatches
                 // each call until the next change.
                 if generic.epoch_is_current(epoch) {
                     barrier::field!(Gc::write(ctx, generic), GenericDescriptor, dfun_state)
@@ -2396,8 +2401,8 @@ impl<'gc> GenericDescriptor<'gc> {
                 .is_ok()
             {
                 let _ = owner;
-                // Fired between registering and publishing: the sweep may
-                // have missed this entry.
+                // The set fired between registering and publishing, so the
+                // sweep may have missed this entry.
                 if hit.wp.is_invalid() {
                     Self::clear_slot_cache(ctx, generic);
                 }
@@ -2523,7 +2528,7 @@ impl<'gc> GenericDescriptor<'gc> {
             return None;
         }
         let (key, rest) = Self::lookup_key(generic, args)?;
-        // An eql bucket's `methods` are the class-level part only: its
+        // An eql bucket's `methods` are the class-level part only. Its
         // answer depends on the eql matches (see `eql_applicable_methods_at`).
         Self::probe(table, key, &rest)
             .filter(|bucket| bucket.eql.is_none())
@@ -2850,13 +2855,13 @@ impl<'gc> GenericDescriptor<'gc> {
         ctx: MutationContext<'gc>,
         generic: Gc<'gc, GenericDescriptor<'gc>>,
     ) {
-        // Bump first: a filler that read the old epoch is refused from here
+        // Bump first. A filler that read the old epoch is refused from here
         let step = if generic.epoch() & 1 == 1 { 1 } else { 2 };
         generic.epoch_atomic().fetch_add(step, Ordering::AcqRel);
         Self::wipe_caches(ctx, generic);
     }
 
-    /// Open a method change: the epoch turns odd, which refuses every filler,
+    /// Open a method change. The epoch turns odd, which refuses every filler,
     fn begin_change(ctx: MutationContext<'gc>, generic: Gc<'gc, GenericDescriptor<'gc>>) {
         generic.epoch_atomic().fetch_add(1, Ordering::AcqRel);
         Self::wipe_caches(ctx, generic);
@@ -2880,7 +2885,7 @@ impl<'gc> GenericDescriptor<'gc> {
         Self::clear_method_cache(ctx, generic);
     }
 
-    /// Empty the slot-access cache: a watchpoint the cache depended on fired.
+    /// Empty the slot-access cache after a watchpoint it depended on fired.
     pub(crate) fn clear_slot_cache(
         ctx: MutationContext<'gc>,
         generic: Gc<'gc, GenericDescriptor<'gc>>,
@@ -3114,7 +3119,7 @@ impl<'gc> GenericDescriptor<'gc> {
         }
     }
 
-    /// I1: the one primitive every change that can alter dispatch results
+    /// I1: the one function every change that can alter dispatch results
     pub(crate) fn invalidate(
         ctx: MutationContext<'gc>,
         generic: Gc<'gc, GenericDescriptor<'gc>>,
@@ -3151,7 +3156,7 @@ impl<'gc> GenericDescriptor<'gc> {
         }
     }
 
-    /// Remove `method` from `generic`: the method set shrinks, the dispatch
+    /// Remove `method` from `generic`. The method set shrinks, the dispatch
     pub fn remove_method(
         ctx: MutationContext<'gc>,
         generic: Gc<'gc, GenericDescriptor<'gc>>,

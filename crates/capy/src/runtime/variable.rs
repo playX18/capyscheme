@@ -26,8 +26,8 @@ pub const FIRE_WRITE_WEIGHT: u32 = HOT_WRITE_THRESHOLD / 4;
 #[repr(C)]
 pub struct Variable<'gc> {
     pub value: Lock<Value<'gc>>,
-    /// Tier 2 JIT folds global variables, and installs watchpoint on any folded variable.
-    /// If the variable is modified, watchpoint fires and invalidates code.
+    /// The Tier 2 JIT folds global variables and installs a watchpoint on any folded variable.
+    /// If the variable is modified, the watchpoint fires and invalidates the code.
     pub watch: Lock<Option<Gc<'gc, WatchpointSet<'gc>>>>,
     #[collect(require_static)]
     writes: AtomicU32,
@@ -55,15 +55,21 @@ impl<'gc> Variable<'gc> {
     }
 
     /// True once the cell has been written often enough that folding its
-    /// value is hopeless: Tier 2 must keep live loads instead.
+    /// value no longer pays off, so Tier 2 must keep live loads instead.
     pub fn is_hot(&self) -> bool {
         self.writes.load(Relaxed) >= HOT_WRITE_THRESHOLD
     }
 
-    /// Marks the cell hot outright, for a variable observed changing under
+    /// Marks the cell hot, for a variable observed changing under
     /// an optimizing build: folding it can only refuse the install.
     pub fn mark_hot(&self) {
         self.writes.store(HOT_WRITE_THRESHOLD, Relaxed);
+    }
+
+    /// Forgets the writes counted, so Tier 2 may fold the cell again. A
+    /// reload wrote it, which does not make it a variable the program mutates.
+    pub fn reset_heat(&self) {
+        self.writes.store(0, Relaxed);
     }
 
     /// Is the variable bound?
@@ -177,5 +183,32 @@ pub mod variable_ops {
     #[scheme(name = "variable-bound?")]
     pub fn variable_bound(var: Gc<'gc, Variable<'gc>>) -> bool {
         var.is_bound()
+    }
+
+    /// Lets the compiler fold a variable that a reload wrote.
+    #[scheme(name = "%variable-reset-heat!")]
+    pub fn variable_reset_heat(var: Gc<'gc, Variable<'gc>>) -> Value<'gc> {
+        var.reset_heat();
+        Value::undefined()
+    }
+
+    /// Tells the compiler that a reload replaced `value` by `replacement`.
+    #[scheme(name = "%retire-code!")]
+    pub fn retire_code(value: Value<'gc>, replacement: Value<'gc>) -> Value<'gc> {
+        crate::runtime::codegen::reload::retire_code(value, replacement);
+        Value::undefined()
+    }
+
+    /// The number of megamorphic call sites of a procedure.
+    #[scheme(name = "%megamorphic-site-count")]
+    pub fn megamorphic_site_count(value: Value<'gc>) -> usize {
+        crate::runtime::codegen::reload::megamorphic_sites(value)
+    }
+
+    /// Ends a reload. What the compiler learnt before it is out of date.
+    #[scheme(name = "%reload-advance-epoch!")]
+    pub fn reload_advance_epoch() -> Value<'gc> {
+        crate::runtime::codegen::reload::advance();
+        Value::undefined()
     }
 }

@@ -70,7 +70,7 @@ pub(crate) enum TriggerPolicy {
     Proportional,
     /// Minimum-free floor plus a guaranteed interval only.
     Floor,
-    /// Every opportunity.
+    /// Start a collection at every opportunity.
     Eager,
     /// Never proactively; only the MMTk plan can require a GC.
     Deferred,
@@ -814,7 +814,7 @@ impl HeuristicState {
         }
     }
 
-    /// Concurrent marking begins: remember the occupancy to measure cons/mark from.
+    /// Concurrent marking begins. Record the occupancy that cons/mark is measured from.
     pub(crate) fn on_initial_mark(&mut self, used_bytes: usize, live_bytes: usize) {
         self.goal.record_initial_mark(used_bytes, live_bytes);
     }
@@ -858,8 +858,8 @@ impl HeuristicState {
         let allocated = allocated_since_gc.saturating_sub(last_allocated);
         let rate = allocated as f64 / elapsed.as_secs_f64();
         self.allocation_rate_history.add(rate);
-        // The acceleration detector intentionally samples less often than
-        // trigger evaluation, tiny intervals produce noisy rates and poor slopes.
+        // The acceleration detector samples less often than trigger evaluation,
+        // because tiny intervals produce noisy rates and poor slopes.
         if self.last_acceleration_sample.is_none_or(|last_sample| {
             now.saturating_duration_since(last_sample) >= self.config.acceleration_sample_period
         }) {
@@ -870,8 +870,8 @@ impl HeuristicState {
     }
 
     fn floor_should_start(&mut self, snapshot: HeapSnapshot, now: Instant) -> bool {
-        // Floor is the baseline: trigger only when free memory crosses the
-        // configured floor, otherwise rely on shared interval and plan fallback.
+        // Floor is the baseline. Trigger only when free memory crosses the
+        // configured floor, otherwise rely on the shared interval and the plan fallback.
         if self.trigger_if_below_min_free(snapshot) {
             return true;
         }
@@ -1277,10 +1277,6 @@ impl GCTriggerPolicy<MemoryManager> for CapyTriggerPolicy {
                 self.lock_state().on_stw_pause();
             }
         }
-        crate::runtime::gc_stats::mark_pause_start(
-            crate::runtime::vm::base::real_time_ms(),
-            crate::runtime::vm::base::cpu_time_ms(),
-        );
     }
 
     fn on_pause_end(&self, mmtk: &'static MMTK<MemoryManager>) {
@@ -1412,8 +1408,8 @@ impl GCTriggerPolicy<MemoryManager> for CapyTriggerPolicy {
             return true;
         }
 
-        // Allocation hit a full space while the pacer was holding mutators back:
-        // pacing was not enough, so start earlier next time.
+        // Allocation hit a full space while the pacer was holding mutators back.
+        // Pacing was not enough, so start earlier next time.
         if space_full && pacer::PACER.note_exhaustion() {
             self.lock_state().record_pacing_failure();
         }
@@ -1478,8 +1474,8 @@ pub(crate) fn configured_max_heap_bytes() -> usize {
 }
 
 /// Maximum heap used when neither `--gc-max-heap` nor `MMTK_GC_TRIGGER` is
-/// given: a quarter of physical memory, or `fallback` when the machine figures
-/// cannot be read.
+/// given. It is a quarter of physical memory, or `fallback` when the machine
+/// figures cannot be read.
 pub(crate) fn auto_max_heap_bytes(fallback: usize) -> usize {
     match sysmem::system_memory() {
         Some(memory) => max_heap_from_total(memory.total),
@@ -1574,7 +1570,7 @@ mod tests {
 
     #[test]
     fn balanced_floor_keeps_twice_the_minimum_free_share() {
-        // 10% minimum free -> at least 20% of the heap free -> heap >= live / 0.8.
+        // 10% minimum free means at least 20% of the heap free, so heap >= live / 0.8.
         assert_eq!(balanced_floor_pages(800, 10), 1000);
         assert_eq!(balanced_floor_pages(0, 10), 0);
         // A huge minimum-free setting cannot make the floor unbounded.

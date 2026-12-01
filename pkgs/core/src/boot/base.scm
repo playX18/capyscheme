@@ -765,7 +765,7 @@
 ;;; <feature-identifier>
 ;;;   --> <a symbol which is the name or alias of a SRFI>
 ;;;
-;;; Additionally, this implementation provides the
+;;; This implementation provides the
 ;;; <feature-identifier>s `guile' and `r5rs', so that programs can
 ;;; determine the implementation type and the supported standard.
 ;;;
@@ -2067,7 +2067,10 @@
         (expand-setter-generic #'name #'1 #'(option value ...))]
       [(_ name required-dispatch-args)
         (identifier? #'name)
-        #'(define name (%remember-generic! (expansion-env) 'name (make-generic 'name required-dispatch-args)))]
+        #'(define name
+            (%remember-generic! (expansion-env) 'name
+              (%define-generic-object 'name '(name required-dispatch-args)
+                (lambda () (make-generic 'name required-dispatch-args)))))]
       [(_ name required-dispatch-args option value ...)
         (identifier? #'name)
         (expand-generic #'name #'required-dispatch-args #'(option value ...))]
@@ -2497,9 +2500,17 @@
         dependents))))
 
 (define (add-method! generic . args)
-  (let ([method (apply %add-method! generic args)])
-    (%notify-dependents generic 'add-method method)
-    method))
+  (define (add)
+    (let ([method (apply %add-method! generic args)])
+      (%notify-dependents generic 'add-method method)
+      method))
+  (if %definition-observer
+    (%definition-observer 'method generic
+      ; the argument after the specializers, the count and the procedure
+      (and (pair? args) (pair? (cdr args)) (pair? (cddr args)) (pair? (cdddr args))
+        (car (cdddr args)))
+      add)
+    (add)))
 
 (define (remove-method! generic method)
   (let ([removed (%remove-method! generic method)])
@@ -2672,10 +2683,19 @@
 
 ;; ensure-class entry point.
 (define (ensure-class name . initargs)
-  (let ([old (%ensure-class-old-class name initargs)])
+  (define (default-old)
+    (%ensure-class-old-class name initargs))
+  (define (make old)
     (if (and old (eq? (class-of old) <forward-referenced-class>))
       (%resolve-forward-reference! old (apply ensure-class-using-class #f name initargs))
-      (apply ensure-class-using-class old name initargs))))
+      (apply ensure-class-using-class old name initargs)))
+  (if %definition-observer
+    (%definition-observer 'class name
+      (and (%initarg-ref initargs #:applicable #f) #t)
+      (%initarg-ref initargs #:metaclass #f)
+      default-old
+      make)
+    (make (default-old))))
 
 ;; The class-finalization protocol.
 ;;
@@ -2962,9 +2982,9 @@
         initargs)
       obj)))
 
-;; The stock method is a native body: while `initialize` keeps only its
-;; default method it allocates straight from the frame (no rest list, no
-;; `apply`, no `initialize` dispatch), else it runs `%make-slow`.
+;; The stock method is a native body. While `initialize` keeps only its
+;; default method, the body allocates straight from the frame (no rest list, no
+;; `apply`, no `initialize` dispatch). Otherwise it runs `%make-slow`.
 (add-method! make
   (list <class>)
   1
@@ -3475,7 +3495,7 @@
 ;; Reached on a cache miss with the methods the runtime ranked. When the generic's class has a
 ;; method of its own (not the boot library's stock one) on `compute-applicable-methods`,
 ;; `compute-applicable-methods-using-classes` or `compute-effective-method`, the protocol
-;; decides instead: see `%dispatch-with-protocol`. The check reads the methods at the time of the
+;; decides instead (see `%dispatch-with-protocol`). The check reads the methods at the time of the
 ;; miss. A generic that already holds a cache entry consults the protocol again at its next
 ;; refill: when a method of its own is added or removed, or on `generic-flush-cache!`.
 (define (%generic-dispatch-emf gf epoch methods . args)

@@ -22,7 +22,7 @@ pub trait FinalizationNotify: 'static {
 /// # Safety
 ///
 /// Types implementing this queue must not violate rooting rules. When `object` comes into the queue,
-/// you should ensure that is reachable by GC.
+/// ensure that it is reachable by GC.
 pub unsafe trait FinalizerQueue: 'static {
     /// Mark object finalizer as ready to run.
     fn mark_ready_to_run(&self, object: ObjectReference);
@@ -36,6 +36,35 @@ pub unsafe trait FinalizerQueue: 'static {
     /// stays alive until the queue releases it. The slots must stay at a
     /// stable address for the duration of the collection.
     fn ready_slots(&self, _slots: &mut Vec<ObjectSlot>) {}
+}
+
+/// A queue of objects that own something outside the heap and give it back
+/// when they die, without being resurrected.
+///
+/// A [`FinalizerQueue`] gets its object back alive, so the collector has to
+/// mark everything the object refers to, inside the pause, and keep it for
+/// as long as the queue holds the object. A reclaim queue is told that the
+/// object is dead instead. Nothing is marked, the object's memory goes back
+/// to the collector at the end of this collection, and every weak reference
+/// to it is cleared by this collection like a weak reference to any other
+/// dead object.
+///
+/// # Safety
+///
+/// [`reclaim`](Self::reclaim) runs on a collector thread inside the pause.
+/// It may read the non-reference fields of the dead object and must not
+/// read through its references (their targets may be dead or moved), keep
+/// the object's address, or take a lock a stopped mutator can hold.
+pub unsafe trait ReclaimQueue: 'static {
+    /// `object` is unreachable and this collection frees it. Called once,
+    /// after all marking of this collection, resurrection by finalizer
+    /// queues included.
+    ///
+    /// # Safety
+    ///
+    /// Only the collector calls this, with an object registered on this
+    /// queue that it found unreachable.
+    unsafe fn reclaim(&self, object: ObjectReference);
 }
 
 struct Key(Arc<dyn FinalizerQueue>);
@@ -60,6 +89,8 @@ struct State {
     free_indexes: Vec<usize>,
     queues: Vec<Option<Arc<dyn FinalizerQueue>>>,
     notifiers: Vec<Arc<dyn FinalizationNotify>>,
+    reclaim_candidates: Vec<(ObjectReference, usize)>,
+    reclaim_queues: Vec<Arc<dyn ReclaimQueue>>,
 }
 
 impl State {
@@ -70,6 +101,8 @@ impl State {
             free_indexes: Vec::new(),
             queues: Vec::new(),
             notifiers: Vec::new(),
+            reclaim_candidates: Vec::new(),
+            reclaim_queues: Vec::new(),
         }
     }
 
@@ -130,6 +163,44 @@ impl Finalizers {
             .push_back((object.to_object_reference(), index));
         index
     }
+
+    /// Register `object` on `queue`. The queue is told when the collector
+    /// finds the object dead, and the object is not resurrected.
+    pub fn register_reclaim<'gc, T, RQ>(&self, queue: &Arc<RQ>, object: Gc<'gc, T>)
+    where
+        T: Trace + Send,
+        RQ: ReclaimQueue,
+    {
+        let mut state = self.0.lock();
+        let position = state
+            .reclaim_queues
+            .iter()
+            .position(|known| std::ptr::addr_eq(Arc::as_ptr(known), Arc::as_ptr(queue)));
+        let index = position.unwrap_or_else(|| {
+            state.reclaim_queues.push(queue.clone());
+            state.reclaim_queues.len() - 1
+        });
+        state
+            .reclaim_candidates
+            .push((object.to_object_reference(), index));
+    }
+
+    /// Hand every dead reclaim candidate to its queue.
+    pub(crate) fn process_reclaims(&self) {
+        let mut state = self.0.lock();
+        let state = &mut *state;
+        let queues = &state.reclaim_queues;
+        state.reclaim_candidates.retain_mut(|(object, queue)| {
+            if crate::heap::weak::is_reachable_in_this_gc(*object) {
+                *object = object.get_forwarded_object().unwrap_or(*object);
+                return true;
+            }
+            // SAFETY: registered on this queue, and unreachable.
+            unsafe { queues[*queue].reclaim(*object) };
+            false
+        });
+    }
+
     /// Get finalizer queue at a specified index.
     ///
     /// # Panics
@@ -162,7 +233,8 @@ impl Finalizers {
                 let mut new_candidates = VecDeque::new();
 
                 while let Some((object, queue_index)) = state.candidates.pop_front() {
-                    // object is reachable? Add it to new cadidates.
+                    let object = crate::heap::migrate::replacement(object).unwrap_or(object);
+                    // A reachable object stays a candidate.
                     if object.is_reachable() {
                         new_candidates.push_back((
                             object.get_forwarded_object().unwrap_or(object),
@@ -171,7 +243,7 @@ impl Finalizers {
                         continue;
                     }
                     had_some = true;
-                    // Object is not reachable, resurrect it and mark as ready to run.
+                    // Resurrect the unreachable object and mark it ready to run.
                     let newobject = tracer.trace_object(object);
                     state.queues[queue_index]
                         .as_mut()

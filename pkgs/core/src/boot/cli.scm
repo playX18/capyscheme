@@ -58,6 +58,13 @@
       (list view-spec output-directory-spec
         (option "load" "Load specified file before entering REPL or running script" "FILE" 'abbr "l"))
       (list load-path-spec append-load-path-spec compiled-load-path-spec extensions-spec
+        (flag "reload"
+          "Let (reload) redefine the libraries and the script whose sources changed; the REPL does so by itself")
+        (flag "no-reload"
+          "In the REPL, optimize across libraries instead of letting them be reloaded")
+        (flag "watch"
+          "Watch the sources under the load path and the directory of the script, and reload what changes; implies --reload")
+        (multi-option "watch-root" "Watch the sources under DIR too" "DIR")
         (option "entrypoint" "Specify the entrypoint function to call" "EXPR" 'abbr "e")
         (flag "fresh-auto-compile" "Enable fresh auto compilation of loaded files")
         (flag "runtime-stats" "Enable runtime timing/counter statistics")
@@ -227,6 +234,14 @@
   (define (canonicalize-paths paths)
     (map canonicalize-path-string paths))
 
+  ;; The directory of the file PATH, canonical.
+  (define (directory-of path)
+    (let ([full (canonicalize-path-string path)])
+      (let loop ([i (- (string-length full) 1)])
+        (if (char=? (string-ref full i) #\/)
+          (substring full 0 i)
+          (loop (- i 1))))))
+
   (define (parse-entrypoint str)
     (read (open-input-string str)))
 
@@ -332,12 +347,35 @@
           (when (flag-ref res "runtime-stats")
             (set! out (cons `(,runtime-stats-enable! #t) out)))
 
+          (define watch? (flag-ref res "watch"))
+          (define reload? (or watch? (flag-ref res "reload")))
+          (when (and reload? (flag-ref res "no-reload"))
+            (cli-error "error: --no-reload cannot be used with --reload or --watch~%"))
+          ;; The directories whose sources `--watch` looks at, with the one of SCRIPT.
+          (define (watch-roots script)
+            (append
+              (if script (list (directory-of script)) '())
+              (canonicalize-paths
+                (append (flag-ref res "load-path") (flag-ref res "append-load-path")
+                  (flag-ref res "watch-root")))))
+          ;; The form that runs the script FILE.
+          (define (script-form file)
+            (if reload?
+              `(,(lib-ref '(core reload watch) 'run-program-reloading) ,file ,watch?
+                 (,list ,@(watch-roots file)))
+              `(,load-program ,file)))
+          (when reload?
+            (%record-migration-enable!)
+            (unit-live-reload!)
+            ; it watches definitions from the first library the program loads
+            (lib-ref '(core reload) 'reload))
+
           (when (flag-ref res "load")
             (set! out (cons `(,load ,(flag-ref res "load")) out)))
           (when (flag-ref res "script")
             (set! arg0 (flag-ref res "script"))
             (set! interactive? #f)
-            (set! out (cons `(,load-program ,(flag-ref res "script")) out)))
+            (set! out (cons (script-form (flag-ref res "script")) out)))
           (when (flag-ref res "command")
             (set! interactive? #f)
             (set! out (cons `(,eval-string ,(flag-ref res "command")) out)))
@@ -350,7 +388,15 @@
           (let ([files (flags-rest res)])
             (when (and interactive? (pair? files))
               (set! interactive? #f)
-              (set! out (cons `(,load-program ,(car files)) out))))
+              (set! out (cons (script-form (car files)) out))))
+          (when (and interactive? (not entrypoint) (not (flag-ref res "no-reload")))
+            (%record-migration-enable!)
+            (unit-track-reloads! #t)
+            (lib-ref '(core reload) 'reload))
+          (when (and interactive? (not entrypoint) watch?)
+            (set! out (cons `(,(lib-ref '(core reload watch) 'start-watching)
+                              ,@(watch-roots #f) ,(current-directory))
+                        out)))
           (when entrypoint
             (set! interactive? #f)
             (set! out (cons `(,entrypoint) out)))

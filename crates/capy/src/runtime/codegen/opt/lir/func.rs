@@ -191,6 +191,7 @@ impl LirFunc {
                 (Test::NotInvalid, Some(_)) => {
                     return Err("a not-invalid guard has no operand".into());
                 }
+                (Test::FitsI32, Some(src)) => self.require_repr(*src, VRepr::RawInt64)?,
                 (_, Some(src)) => self.require_repr(*src, Tagged)?,
                 (_, None) => return Err(format!("a {test} guard needs an operand")),
             },
@@ -202,8 +203,13 @@ impl LirFunc {
                 self.require(*index, raw, "a raw word")?;
                 self.require(*length, raw, "a raw word")?;
             }
-            LirInst::TestTag { dst, src, .. } => {
-                self.require_repr(*src, Tagged)?;
+            LirInst::TestTag { dst, src, test } => {
+                // The fixnum range test reads a raw int64, not a tagged value.
+                let want = match test {
+                    Test::FitsI32 => VRepr::RawInt64,
+                    _ => Tagged,
+                };
+                self.require_repr(*src, want)?;
                 self.require_repr(*dst, RawBits)?;
             }
             LirInst::IntArith { dst, lhs, rhs, .. } => {
@@ -294,6 +300,10 @@ impl LirFunc {
             LirInst::TruncateI64ToI32 { dst, src } => {
                 self.require_repr(*src, VRepr::RawInt64)?;
                 self.require_repr(*dst, VRepr::RawInt)?;
+            }
+            LirInst::SignExtendI32 { dst, src } => {
+                self.require_repr(*src, VRepr::RawInt)?;
+                self.require_repr(*dst, VRepr::RawInt64)?;
             }
             LirInst::Select { dst, cond, a, b } => {
                 self.require_repr(*cond, RawBits)?;

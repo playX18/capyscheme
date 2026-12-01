@@ -12,37 +12,34 @@ use crate::runtime::codegen::unit::{CodeUnit, PublishedCode};
 use crate::runtime::interp::profile::GcCell;
 use mmtk::util::Address;
 use std::cell::UnsafeCell;
-use std::mem::ManuallyDrop;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
-
-/// A [`CodeImage`] whose code may run.
-const IMAGE_LIVE: u8 = 0;
-/// Found dead by the collector; the native part is still allocated.
-const IMAGE_RETIRED: u8 = 1;
-/// The native part is dropped.
-const IMAGE_RELEASED: u8 = 2;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 
 /// The heap owner of one piece of native code. The machine code itself lives in executable memory
 /// outside the heap (`CodeMemory`). This object holds everything native that
 /// belongs to it ([`PublishedCode`]) and ties its lifetime to the collector: whatever
 /// refers to the code (a `CodeBlock`, a call site, a frame running it) refers
 /// to the image, and the collector finds the code dead when the image is
-/// unreachable. [`reclaim`](crate::runtime::codegen::reclaim) then drops
-/// the native part in place.
+/// unreachable. The image is not resurrected for that. The collector takes
+/// the native part out of the dead image
+/// ([`reclaim`](crate::runtime::codegen::reclaim)) and a mutator drops it, so
+/// dead code keeps none of its references alive.
 #[repr(C)]
 pub struct CodeImage<'gc> {
     /// The image itself, as a value. It sits at offset 0 so the address of the
-    /// image is also the address of this slot: the stack walker visits it to
+    /// image is also the address of this slot. The stack walker visits it to
     /// keep the image alive while a frame runs its code (the image start word
     /// of generated code holds that address).
     owner: UnsafeCell<Value<'gc>>,
-    /// [`IMAGE_LIVE`], [`IMAGE_RETIRED`] or [`IMAGE_RELEASED`]. One byte,
-    /// like the flag it replaced, so the layout is unchanged.
-    state: AtomicU8,
     /// Number of trailing references.
     nrefs: u32,
-    native: UnsafeCell<ManuallyDrop<PublishedCode>>,
+    /// The native part, in a `Box` so it has an address of its own, because the
+    /// unit's cells point into it ([`ResumeTable::bind`]), and it outlives
+    /// the image by the time between the collection that finds the image
+    /// dead and the drain that drops it. Null once the collector took it.
+    ///
+    /// [`ResumeTable::bind`]: crate::runtime::codegen::jit::registry::ResumeTable::bind
+    native: AtomicPtr<PublishedCode>,
     /// The references this image keeps alive, inline after the fixed part:
     /// index 0 is the baseline image of an optimized unit, the last one the
     /// previous optimized image, the ones between are its constants. Generated
@@ -52,7 +49,7 @@ pub struct CodeImage<'gc> {
 }
 
 // SAFETY: the native part is written once before the image is published and is
-// only read afterwards, apart from the single `release` after the collector
+// only read afterwards, apart from the single `detach` by the collector that
 // found the image dead. This is the one place the native code types
 // (`CodeUnit`, `CallIcStub`, ...) are asserted thread-safe.
 unsafe impl Send for CodeImage<'_> {}
@@ -132,10 +129,10 @@ impl<'gc> CodeImage<'gc> {
         let image = unsafe {
             let object = ctx.allocate_raw(size, 8, Self::header_word(), Space::Los);
             let this = object.to_address().as_mut_ref::<Self>();
-            std::ptr::addr_of_mut!(this.state).write(AtomicU8::new(IMAGE_LIVE));
             std::ptr::addr_of_mut!(this.nrefs)
                 .write(u32::try_from(refs.len()).expect("too many references in a code image"));
-            std::ptr::addr_of_mut!(this.native).write(UnsafeCell::new(ManuallyDrop::new(native)));
+            std::ptr::addr_of_mut!(this.native)
+                .write(AtomicPtr::new(Box::into_raw(Box::new(native))));
             let base = this.refs_base();
             for (index, value) in refs.iter().enumerate() {
                 base.add(index).write(*value);
@@ -148,7 +145,7 @@ impl<'gc> CodeImage<'gc> {
             image
         };
         ctx.finalizers()
-            .register_finalizer(&crate::runtime::codegen::reclaim::FINALIZERS, image);
+            .register_reclaim(&crate::runtime::codegen::reclaim::DEAD_IMAGES, image);
         image
     }
 
@@ -165,28 +162,18 @@ impl<'gc> CodeImage<'gc> {
         (index < self.nrefs as usize).then(|| unsafe { *self.refs_base().add(index) })
     }
 
-    /// The native part, or `None` once the image is retired.
+    /// The native part.
     ///
-    /// A live reference to the image does not prove the native part is
-    /// still there: a weak reference (a watchpoint dependent, say) can still
-    /// reach an image that the collector found dead and its finalizer
-    /// resurrected, because resurrection keeps the weak reference intact.
-    /// [`reclaim`](crate::runtime::codegen::reclaim) retires such an image
-    /// first and drops its native part only after a later collection, so a
-    /// reader that saw it live here has passed a safepoint before the drop.
+    /// A reference to the image proves the native part is there. The
+    /// collector takes it only out of an image it found unreachable, which
+    /// it does not resurrect. The same collection clears every weak
+    /// reference to the image and frees it, so no reference to an image
+    /// without its native part exists. `None` is for the collector's own
+    /// view of a dead image.
     fn native(&self) -> Option<&PublishedCode> {
-        if self.state.load(Ordering::Acquire) != IMAGE_LIVE {
-            return None;
-        }
-        // SAFETY: the native part is dropped only after the image was
-        // retired and a collection has run since (see above).
-        Some(unsafe { &*self.native.get() })
-    }
-
-    /// Whether [`retire`](Self::retire) ran: the image is dead and its code
-    /// is about to be released.
-    pub(crate) fn is_retired(&self) -> bool {
-        self.state.load(Ordering::Acquire) != IMAGE_LIVE
+        // SAFETY: a `Box` leaked by `alloc`, or null. It is freed only
+        // after `detach`, which a reachable image never sees.
+        unsafe { self.native.load(Ordering::Acquire).as_ref() }
     }
 
     /// The compiled procedure this image owns, if it is one.
@@ -210,30 +197,16 @@ impl<'gc> CodeImage<'gc> {
         self.nrefs as usize
     }
 
-    /// Marks the image dead: [`unit`](Self::unit) and [`stub`](Self::stub)
-    /// answer `None` from now on. The native part stays until
-    /// [`release`](Self::release).
-    pub(crate) fn retire(&self) {
-        let _ = self.state.compare_exchange(
-            IMAGE_LIVE,
-            IMAGE_RETIRED,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
-    }
-
-    /// Drops the native part, once.
+    /// Takes the native part out of a dead image, once.
     ///
     /// # Safety
     ///
-    /// The collector found the image dead, nothing refers to the code, and the
-    /// image was [retired](Self::retire) before a collection that has
-    /// completed since.
-    pub(crate) unsafe fn release(&self) {
-        if self.state.swap(IMAGE_RELEASED, Ordering::AcqRel) != IMAGE_RELEASED {
-            // SAFETY: by the contract, and dropped once by the swap above.
-            unsafe { ManuallyDrop::drop(&mut *self.native.get()) };
-        }
+    /// The collector found the image unreachable in the collection that is
+    /// running, and does not resurrect it.
+    pub(crate) unsafe fn detach(&self) -> Option<Box<PublishedCode>> {
+        let native = self.native.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        // SAFETY: leaked by `alloc`, and taken once by the swap above.
+        (!native.is_null()).then(|| unsafe { Box::from_raw(native) })
     }
 }
 
@@ -284,7 +257,7 @@ pub struct CodeBuffer<'gc> {
     pub npool: u32,
     /// Metadata area bytes.
     pub mdsize: u32,
-    /// Whether the background compile of this code failed: the block is
+    /// Whether the background compile of this code failed. The block is
     /// then never compiled. Set by the worker, read by the installer.
     pub build_failed: AtomicBool,
     /// The machine code a compile built for this code and no code block
@@ -620,6 +593,13 @@ pub struct CodeBlock<'gc> {
     /// folded through a free slot, mutated by every call) is rebuilt
     /// without free-variable folds instead of recompiling on every call.
     pub watch_invalidations: AtomicU32,
+    /// Whether a reload replaced this code. Old closures still run it.
+    retired: AtomicBool,
+    /// The reload epoch the penalties above belong to, see
+    /// [`refresh_for_reload`](Self::refresh_for_reload).
+    reload_epoch: AtomicU32,
+    /// The reload epoch the last Tier 2 compile was claimed under.
+    opt_epoch: AtomicU32,
 }
 
 fn code_block_header_word() -> u64 {
@@ -680,16 +660,19 @@ impl<'gc> CodeBlock<'gc> {
                 optimized: Lock::new(None),
                 exits: Mutex::new(ExitProfile::default()),
                 watch_invalidations: AtomicU32::new(0),
+                retired: AtomicBool::new(false),
+                reload_epoch: AtomicU32::new(0),
+                opt_epoch: AtomicU32::new(0),
             },
             code_block_header_word(),
         )
     }
 
     /// The shared buffer behind every native code block. Natives run on a Rust
-    /// path chosen by closure kind, so the entry address is never executed by
-    /// the Rust engine, the template interpreter's `interpreter_enter` still dispatches through it on
-    /// its way to the bail handler, so it holds one `nop` rather than no
-    /// bytes at all.
+    /// path chosen by closure kind, so the Rust engine never executes the entry
+    /// address. The template interpreter's `interpreter_enter` still dispatches
+    /// through it on its way to the bail handler, so the buffer holds one `nop`
+    /// rather than no bytes at all.
     fn native_buffer(ctx: MutationContext<'gc>) -> Gc<'gc, CodeBuffer<'gc>> {
         NATIVE_BUFFER
             .get_or_init(|| {
@@ -733,6 +716,9 @@ impl<'gc> CodeBlock<'gc> {
                 optimized: Lock::new(None),
                 exits: Mutex::new(ExitProfile::default()),
                 watch_invalidations: AtomicU32::new(0),
+                retired: AtomicBool::new(false),
+                reload_epoch: AtomicU32::new(0),
+                opt_epoch: AtomicU32::new(0),
             },
             code_block_header_word(),
         )
@@ -795,7 +781,36 @@ impl<'gc> CodeBlock<'gc> {
     /// queued phase. Returns the install generation the caller owns, so the
     /// finished unit can only commit its own generation.
     pub(crate) fn claim_opt_compile(&self) -> Option<Generation> {
-        self.install.claim_opt()
+        let generation = self.install.claim_opt()?;
+        self.opt_epoch
+            .store(crate::runtime::codegen::reload::epoch(), Ordering::Relaxed);
+        Some(generation)
+    }
+
+    /// Whether a reload replaced this code.
+    pub(crate) fn is_retired(&self) -> bool {
+        self.retired.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn retire(&self) -> bool {
+        self.retired.swap(true, Ordering::Relaxed)
+    }
+
+    pub(crate) fn optimized_before_reload(&self) -> bool {
+        self.opt_epoch.load(Ordering::Relaxed) != crate::runtime::codegen::reload::epoch()
+    }
+
+    pub(crate) fn refresh_for_reload(&self) {
+        let epoch = crate::runtime::codegen::reload::epoch();
+        if self.reload_epoch.load(Ordering::Relaxed) == epoch
+            || self.reload_epoch.swap(epoch, Ordering::Relaxed) == epoch
+        {
+            return;
+        }
+        self.install.forgive();
+        self.cold_retries.store(0, Ordering::Relaxed);
+        self.watch_invalidations.store(0, Ordering::Relaxed);
+        *self.exits.lock().unwrap_or_else(|err| err.into_inner()) = ExitProfile::default();
     }
 
     /// Publish a completed Tier 2 install. False when the generation was
@@ -1030,7 +1045,7 @@ pub(crate) fn procedure_span<'gc>(code_block: Gc<'gc, CodeBlock<'gc>>) -> Option
 /// The human-readable identity of a procedure for JIT logs and dump names:
 /// `name at file:line:col` when both are known, whichever half exists
 /// otherwise, and a fixed placeholder when neither does. Never a raw
-/// address: the address of a procedure changes between runs and says
+/// address, because the address of a procedure changes between runs and says
 /// nothing about which procedure it is.
 pub(crate) fn procedure_label<'gc>(code_block: Gc<'gc, CodeBlock<'gc>>) -> String {
     match (procedure_name(code_block), procedure_span(code_block)) {
@@ -1092,7 +1107,7 @@ unsafe impl<'gc> Trace for CodeBlock<'gc> {
 pub struct CodeArity(i32);
 
 impl CodeArity {
-    /// A multi-entry `case-lambda`: the clause table is the source of truth.
+    /// A multi-entry `case-lambda`. Its arities come from the clause table.
     pub const MULTI: i32 = i32::MIN;
 
     pub fn new(arity: i32) -> Self {
@@ -1154,6 +1169,6 @@ pub(crate) enum OptState {
     Installed = 2,
     /// The optimized code was invalidated and waits for a recompile.
     Invalidated = 3,
-    /// Tier 2 gave up on this block: it runs baseline code only.
+    /// Tier 2 gave up on this block. It runs baseline code only.
     Failed = 4,
 }

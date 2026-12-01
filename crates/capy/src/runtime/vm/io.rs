@@ -652,12 +652,13 @@ pub mod io_ops {
         }
     }
 
+    /// The modification time of `path`, in nanoseconds since the Unix epoch, or -1.
     #[scheme(name = "file-stat-mtime")]
     pub fn file_stat_mtime(path: Gc<'gc, Str<'gc>>) -> Value<'gc> {
         match std::fs::metadata(path.to_string()) {
             Ok(metadata) => match metadata.modified() {
                 Ok(time) => match time.duration_since(std::time::UNIX_EPOCH) {
-                    Ok(dur) => (dur.as_secs() as i64).into_value(ctx),
+                    Ok(dur) => (dur.as_nanos() as i64).into_value(ctx),
                     Err(_) => (-1i64).into_value(ctx),
                 },
                 Err(_) => (-1i64).into_value(ctx),
@@ -1975,8 +1976,8 @@ pub mod io_ops {
 
     /// `(%process-exec program argv)`: replaces this process with `program` (a path, not searched
     /// for in the `PATH`), run with the strings of the vector `argv`, the first of which is the
-    /// name it is to know itself by. Returns only when the program cannot be run: it raises the
-    /// I/O error.
+    /// name it is to know itself by. Returns only when the program cannot be run, and then it
+    /// raises the I/O error.
     #[scheme(name = "%process-exec")]
     pub fn process_exec(program: Gc<'gc, Str<'gc>>, argv: Gc<'gc, Vector<'gc>>) -> Value<'gc> {
         use std::os::unix::process::CommandExt;
@@ -2137,8 +2138,7 @@ pub mod io_ops {
 
     /* polling primitives */
     #[scheme(name = "make-poller")]
-    /// Create a new poller object instance. This can be used
-    /// to perform non-blocking I/O operations.
+    /// Create a poller for non-blocking I/O.
     pub fn make_poller() -> Value<'gc> {
         let inner = match polling::Poller::new() {
             Ok(poller) => poller,
@@ -2412,7 +2412,7 @@ pub mod io_ops {
     }
 
     #[scheme(name = "poller-notify")]
-    /// Wakes up current or future `poller-wait` invocation.
+    /// Wakes a current or future `poller-wait` call.
     pub fn poller_notify(poller: Gc<'gc, Poller>) -> Value<'gc> {
         match poller.inner.notify() {
             Ok(()) => Value::new(true),

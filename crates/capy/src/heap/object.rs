@@ -108,9 +108,9 @@ pub mod builtin_class_ids {
     pub const CODE_IMAGE: u32 = 71;
     /// A linklet: immutable code plus its import/export signature.
     pub const LINKLET: u32 = 72;
-    /// A linklet instance: a symbol -> variable namespace.
+    /// A linklet instance: a namespace mapping symbols to variables.
     pub const INSTANCE: u32 = 73;
-    /// A library registry: library key -> instance, plus the expander's per-registry tables.
+    /// A library registry: library keys to instances, plus the expander's per-registry tables.
     pub const REGISTRY: u32 = 74;
     /// A record type descriptor (`rtd`).
     pub const RTD: u32 = 75;
@@ -590,6 +590,11 @@ impl GcObject {
 
     pub fn header_address(self) -> Address {
         self.0.offset(-OBJECT_REF_OFFSET)
+    }
+
+    /// Marks the object's identity hash as stored in front of its header.
+    pub(crate) fn mark_hash_stored(self) {
+        self.header().set_hash_state(HASH_HASHED_AND_MOVED);
     }
 
     #[cold]

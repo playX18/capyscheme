@@ -21,7 +21,7 @@
 //! - When the test failing leads only to cold code (an error or slow-path
 //!   call, see [`Builder::note_cold_call`]), the compare becomes a guard that
 //!   deopts, and so do the `tuple?` and `tuple-size` tests before it. The
-//!   length test becomes `len == size`: the descriptor fixes the size of its
+//!   length test becomes `len == size`. The descriptor fixes the size of its
 //!   records, so `range` proves every later length test and index check of
 //!   the same object. A deopt resumes at the test that failed, and baseline
 //!   takes the slow path, which also serves the instances of a subtype.
@@ -67,9 +67,9 @@ const NORETURN_CALLEES: &[&str] = &["assertion-violation", "error", "raise", "sy
 const FOLLOW_STEPS: usize = 12;
 
 /// A region where an object is known to be a record of exactly the
-/// descriptor `shape` holds (a key of [`RecordCx::shapes`]): the blocks
-/// `region` dominates. `sized` when a guard on the object's exact
-/// length dominates it too.
+/// descriptor `shape` holds (a key of [`RecordCx::shapes`]). The region is the
+/// blocks `region` dominates. `sized` is set when a guard on the object's
+/// exact length dominates it too.
 #[derive(Clone, Copy)]
 struct Proven {
     obj: Value,
@@ -132,9 +132,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     }
 
     /// Marks the current block cold when the call at `pc` through
-    /// `callee_reg` is an error or slow path: the site never called a
-    /// procedure in a function hot enough to reach this tier, or it calls
-    /// one of [`COLD_CALLEES`].
+    /// `callee_reg` is an error or slow path. That is the case when the site
+    /// never called a procedure in a function hot enough to reach this tier,
+    /// or when it calls one of [`COLD_CALLEES`].
     ///
     /// A call to one of [`NORETURN_CALLEES`] through a constant callee also
     /// ends its path: the return point after it deopts, so the code that
@@ -201,6 +201,13 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
         if shapes.is_empty() {
             return;
+        }
+        let descriptors: Vec<SchemeValue<'gc>> = shapes
+            .keys()
+            .filter_map(|&value| self.constant_value(value))
+            .collect();
+        for rtd in descriptors {
+            self.depend_on_record(rtd);
         }
         let cx = RecordCx {
             cond_frames: &self.cond_frames,
@@ -293,7 +300,7 @@ impl Rewrite<'_, '_, '_> {
         let flag = self.func.insts[inst].result?;
         let block = block_of(self.func, inst)?;
 
-        // The type slot is a fixed word: the load itself becomes one, so
+        // The type slot is a fixed word. The load itself becomes one, so
         // every reader of the slot (a frame, an ancestry test) reads the
         // hoistable word. The descriptor is a fresh constant next to the
         // compare (it may have been a join of constants).
@@ -1007,8 +1014,8 @@ fn fixnum_constant(func: &Func<'_>, value: Value) -> Option<i32> {
     }
 }
 
-/// The blocks a value set of cold blocks covers: every reachable block that
-/// a cold block dominates.
+/// The blocks that a set of cold blocks covers, which is every reachable block
+/// that a cold block dominates.
 pub(super) fn cold_region(func: &Func<'_>, cold: &HashSet<Block>) -> HashSet<Block> {
     let dom = func.dom_tree();
     let mut region = HashSet::new();
@@ -1234,7 +1241,7 @@ mod tests {
     }
 
     /// A mutable field is read with an ordinary load and written with a heap
-    /// store: a store writes no fixed word.
+    /// store, because a store writes no fixed word.
     #[test]
     fn mutable_field_store_is_a_heap_store() {
         let mut func: Func<'static> = Func::new();
@@ -1338,7 +1345,7 @@ mod tests {
     }
 
     /// The predicate inlined as a boolean, then tested by
-    /// `(unless (is? v) (error ...))`: the boolean is `#f` on every miss, the
+    /// `(unless (is? v) (error ...))`. The boolean is `#f` on every miss and the
     /// join's test sends `#f` to the error, so the compare becomes a guard
     /// and the boolean `#t`.
     #[test]

@@ -6,11 +6,11 @@
 //! operands alone. A dominating instruction with the same operation and
 //! operands already computed it, and SSA values never change, so its result
 //! replaces this one. The guards in the list (overflow, char, length) are
-//! numbered too: a dominating guard on the same operands either passed, so
+//! numbered too. A dominating guard on the same operands either passed, so
 //! this one passes, or deopted before anything here ran. The checks that
 //! typeprop already dedupes (`CheckInt32`, `CheckDouble`, `CheckClass`,
 //! `CheckCode`, `CheckIndex`) are left to it. Immediate constants are
-//! numbered too: lowering rebuilds each one in the block that uses it, so
+//! numbered too. Lowering rebuilds each one in the block that uses it, so
 //! sharing one does not lengthen a live range.
 //!
 //! Constant operands are compared by their constant, not by the instruction
@@ -28,15 +28,15 @@
 //!
 //! A load ([`is_load`]) reuses an earlier load of the same operation
 //! and operands when nothing in between may write its region. The scope is an
-//! extended basic block: a block whose only incoming edge comes from block
+//! extended basic block. A block whose only incoming edge comes from block
 //! `p` inherits the loads of the end of `p`. Every path to such a block passes
 //! through `p`, so the path between the two loads is unique and its writes can
 //! be checked exactly. A block with several predecessors starts with no loads.
 //!
 //! Inside a scope, an instruction that clobbers memory drops
-//! the loads whose region it overlaps. A call or a safepoint clobbers every
-//! region. Allocations are never merged, and neither are instructions with
-//! other effects.
+//! the loads whose region it overlaps. A call clobbers every region; a
+//! safepoint clobbers none. Allocations are never merged, and neither
+//! are instructions with other effects.
 
 use std::collections::{HashMap, HashSet};
 
@@ -73,6 +73,7 @@ fn numbered(op: Op) -> bool {
             | Op::Unbox(Repr::Int64)
             | Op::Unbox(Repr::Int128)
             | Op::Int64ToInt32
+            | Op::Int32ToInt64
             | Op::Int32ToDouble
             // `Box(Repr::Int64)` allocates a one-limb bignum for a value
             // wider than i32, so it stays out of value numbering. The total
@@ -93,6 +94,7 @@ fn numbered(op: Op) -> bool {
             | Op::CharFromCode
             | Op::CmpI64(_)
             | Op::TestInt64
+            | Op::TestFitsI32
             | Op::Int64ToDouble
             | Op::FloorF64
             | Op::CeilingF64
@@ -276,7 +278,9 @@ fn checked_object(func: &Func, subst: &Subst, value: Value) -> Value {
     let mut value = subst.resolve(value);
     while let ValueDef::Inst(def) = func.value_def(value) {
         match func.insts[def].op {
-            Op::CheckClass(_) | Op::CheckCode(_) => value = subst.resolve(func.args(def)[0]),
+            Op::CheckClass(_) | Op::CheckCode(_) | Op::CheckBytevector => {
+                value = subst.resolve(func.args(def)[0])
+            }
             _ => break,
         }
     }
@@ -390,9 +394,9 @@ fn number_pure(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> usiz
 
 /// A change to the load table, undone when its block is left.
 enum Undo {
-    /// A load was added: remove it.
+    /// A load was added, so undoing removes it.
     Insert(LoadKey),
-    /// A load was dropped by a clobber: put it back.
+    /// A load was dropped by a clobber, so undoing puts it back.
     Restore(LoadKey, Value, MemoryRanges),
 }
 
@@ -591,7 +595,7 @@ mod tests {
         use crate::runtime::codegen::opt::ir::inst::Repr;
         use crate::runtime::codegen::opt::passes::testutil::const_i32;
         // Two identical pure raw-int conversions of the same operand must
-        // collapse to one: the second is dead and its uses forward.
+        // collapse to one. The second is dead and its uses forward.
         let mut func: Func<'static> = Func::new();
         let entry = func.entry;
         let tagged = const_any(&mut func, entry, SchemeValue::from_i32(7).bits());

@@ -307,6 +307,18 @@ fn process(
             {
                 return remove(scope, inst, result, raw);
             }
+            // A boxed int32 is a fixnum, so its int64 payload is the sign
+            // extension of the raw value.
+            if repr == Repr::Int64
+                && let Some(raw) = boxed_from(func, scope, source, Op::Box(Repr::Int32))
+            {
+                let data = &mut func.insts[inst];
+                data.op = Op::Int32ToInt64;
+                data.args = EntityList::from_slice(&[raw], &mut func.pool);
+                data.frame = None;
+                scope.unboxed += 1;
+                return;
+            }
             // A check and an unbox of one representation share a key.
             let key = (Op::Unbox(repr), canonical, None);
             if let Some(&prev) = scope.avail.get(&key) {
@@ -366,6 +378,15 @@ fn process(
             }
         }
 
+        // The range check yields its operand, so only an identical operand
+        // makes a dominated one redundant.
+        Op::CheckFitsI32 => {
+            let key = (op, args[0], None);
+            if let Some(&prev) = scope.avail.get(&key) {
+                return remove(scope, inst, result, prev);
+            }
+            record(scope, key, result, added);
+        }
         Op::CheckBigIntFits64 => {
             if let Some(raw) = boxed_from(func, scope, args[0], Op::Box(Repr::Int64)) {
                 remove(scope, inst, result, raw);
@@ -402,6 +423,28 @@ fn process(
             }
             record(scope, key, result, added);
         }
+        Op::CheckBytevector => {
+            let source = args[0];
+            let canonical = scope.object(func, source);
+            let tested = scope
+                .class_known
+                .get(&canonical)
+                .is_some_and(|&class| Type::Heap(class).is_subtype_of(Type::Bytevector));
+            if tested && !scope.passed[result] {
+                return remove(scope, inst, result, source);
+            }
+            let key = (op, canonical, None);
+            if let Some(&prev) = scope.avail.get(&key) {
+                return remove(scope, inst, result, prev);
+            }
+            if func
+                .value_type(source)
+                .is_subtype_of(func.value_type(result))
+            {
+                return remove(scope, inst, result, source);
+            }
+            record(scope, key, result, added);
+        }
         Op::CheckCode(code) => {
             let source = args[0];
             let canonical = scope.object(func, source);
@@ -423,8 +466,8 @@ fn process(
             record(scope, key, result, added);
         }
         Op::CheckIndex | Op::CheckStringIndex => {
-            // The canonical object and index: a class-check alias names the
-            // same object, and a boxed/checked index names the same number.
+            // The canonical object and index. A class-check alias names the
+            // same object, and a boxed or checked index names the same number.
             let key = (
                 op,
                 scope.object(func, args[0]),
@@ -471,7 +514,7 @@ fn static_fact(func: &Func, value: Value) -> Option<Fact> {
 
 /// Facts that hold for a block parameter on every incoming path.
 fn param_facts(func: &Func, rpo: &[Block], osr_blocks: &HashSet<Block>) -> HashMap<Value, Fact> {
-    // Optimistic pass: a parameter argument with no fact yet is ignored, so
+    // Optimistic pass. A parameter argument with no fact yet is ignored, so
     // two loops whose parameters flow into each other can both inherit the
     // fact their shared preheader argument proves.
     // The arguments of the edges into each block from the non-OSR blocks, in
@@ -532,7 +575,7 @@ fn param_facts(func: &Func, rpo: &[Block], osr_blocks: &HashSet<Block>) -> HashM
             break;
         }
     }
-    // Strict pass: a fact is only real if every incoming argument states it
+    // Strict pass. A fact is only real if every incoming argument states it
     // or carries the same verified fact (including through the other loop).
     loop {
         let snapshot = facts.clone();
@@ -678,7 +721,7 @@ mod tests {
     ///        check.class VECTOR x          ; redundant
     /// ```
     ///
-    /// The walk visits `q` (and `r`) before `p`: `r`'s fact must not leak.
+    /// The walk visits `q` (and `r`) before `p`, so `r`'s fact must not leak.
     #[test]
     fn an_overwritten_class_fact_is_restored_on_exit() {
         let mut func: Func<'static> = Func::new();

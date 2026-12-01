@@ -171,11 +171,11 @@ pub struct Func<'gc> {
     pub unrolled: HashSet<Block>,
     pub spec_blocked: HashSet<u32>,
     /// The allocations whose object has no other reference before an OSR
-    /// entry: computed on the builder's output, where every bytecode branch
+    /// entry. It is computed on the builder's output, where every bytecode branch
     /// is still in the graph (`passes::osralias`). Passes never add to it; an
     /// instruction a pass copies is a new instruction and is not in it.
     pub osr_unaliased: HashSet<Inst>,
-    /// The builder's cold blocks: those that call an error or slow-path
+    /// The builder's cold blocks, the ones that call an error or slow-path
     /// procedure. Read by the inliner to size a callee by its hot path; not
     /// kept up to date by the passes.
     pub cold_blocks: HashSet<Block>,
@@ -224,17 +224,22 @@ pub struct ClassDep<'gc> {
 /// the installed unit registers with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClassDepKind {
-    /// The descriptor stays the current one for its id, with this layout:
-    /// its redefinition set.
+    /// The descriptor stays the current one for its id, with this layout.
+    /// The unit registers with the redefinition set.
     Layout,
-    /// The unit knows every descendant of the class: its subclass set.
+    /// The unit knows every descendant of the class, so it registers with
+    /// the subclass set.
     Subtree,
     /// The stock method alone answers slot protocol operation `op` (`OP_REF`
     /// or `OP_SET`) for instances of the class, so a slot access may read or
-    /// write the storage directly: its slot-protocol set. The protocol has
+    /// write the storage directly. The unit registers with the slot-protocol
+    /// set. The protocol has
     /// no stamp, so the installer decides the question again under the
     /// current set before registering on it.
     Protocol(usize),
+    /// The descriptor is a record type whose records keep their layout. The
+    /// unit registers with its watchpoint set, which a migration fires. `id` and `stamp` are unused.
+    Record,
 }
 
 impl<'gc> Func<'gc> {
@@ -244,6 +249,14 @@ impl<'gc> Func<'gc> {
     /// unit is invalidated.
     pub fn may_invalidate(&self) -> bool {
         !self.deps.is_empty() || !self.class_deps.is_empty() || !self.generic_deps.is_empty()
+    }
+
+    /// Whether the unit relies on the layout of a record type that may be
+    /// migrated.
+    pub fn depends_on_records(&self) -> bool {
+        self.class_deps
+            .iter()
+            .any(|dep| dep.kind == ClassDepKind::Record)
     }
 
     /// The table constant of heap `value`, interned.
@@ -491,7 +504,7 @@ impl<'gc> Func<'gc> {
     /// The dominator tree of the current control-flow graph. It is cached
     /// and reused while the graph's signature is unchanged, so passes that
     /// ask several times per round build it once. Passes may edit the graph
-    /// freely: a changed graph is detected by comparing signatures, never
+    /// freely. A changed graph is detected by comparing signatures, never
     /// trusted from a flag, so a stale tree cannot be returned.
     pub fn dom_tree(&self) -> Rc<DomTree> {
         let mut sig = self.dom_scratch.take();

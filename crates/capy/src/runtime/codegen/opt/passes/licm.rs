@@ -20,10 +20,11 @@
 //!    block of the loop. Running them early is harmless because they cannot
 //!    fail or write.
 //! 2. A load (see [`is_load`]) moves from any block when nothing in the loop
-//!    clobbers its region and the loop has no call or safepoint, since
-//!    [`clobbers`] reports a barrier as the whole memory. Its object was
-//!    checked before the loop, because the load reads a checked value, so the
-//!    early read is memory-safe. The read has no other effect.
+//!    clobbers its region and the loop has no call, since [`clobbers`]
+//!    reports a barrier as the whole memory. A `Safepoint` clobbers
+//!    nothing. The loaded object was checked before the loop, because the
+//!    load reads a checked value, so the early read is memory-safe. The
+//!    read has no other effect.
 //! 3. A deopting guard moves only from a block that runs on every path
 //!    through the loop, under the guard rule below. That is the header, or a
 //!    block that dominates every latch and every block with an edge leaving
@@ -130,6 +131,7 @@ fn load_base_is_object(func: &Func, inst: Inst) -> bool {
                 | Type::Cell
                 | Type::Pair
                 | Type::Rational
+                | Type::Bytevector
         )
     })
 }
@@ -334,7 +336,7 @@ fn plan(
 
     // What the loop may write to *existing* objects. An allocation only
     // creates a fresh object, so it cannot invalidate a load of one that
-    // already exists; a call or safepoint still writes everything.
+    // already exists; a call still writes everything.
     let mut clobber = MemoryRanges::NONE;
     for &block in &lp.blocks {
         for &inst in &func.blocks[block].insts {

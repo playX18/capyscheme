@@ -174,14 +174,23 @@ pub struct Move {
     pub class: RegClass,
     pub src: Loc,
     pub dst: Loc,
-    /// A reload of a constant: the emitter rebuilds the constant
-    /// `Allocation::consts[i]` in `dst` instead of reading `src`. The slot
-    /// still holds the value, so the move keeps its meaning for the checkers.
-    pub konst: Option<u32>,
+    /// A reload of a constant: the emitter rebuilds it in `dst` instead of
+    /// reading `src`. The slot may never have been written, so nothing may read
+    /// it other than through such a reload.
+    pub konst: Option<Konst>,
     /// A reload of an untagged int: the emitter reads the tagged source from
     /// `Untag::from` and untags it into `dst` instead of reading `src`. The
     /// raw value is never stored to `src`, so nothing else may read that slot.
     pub untag: Option<Untag>,
+}
+
+/// The recipe of a rematerialized constant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Konst {
+    /// The entry of `Allocation::consts` to rebuild.
+    pub index: u32,
+    /// The vreg whose value the constant is.
+    pub vreg: VReg,
 }
 
 /// The recipe of a rematerialized untag (`UntagInt` or `UntagInt64`).
@@ -206,8 +215,8 @@ impl Move {
 
 impl Display for Move {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        if let Some(i) = self.konst {
-            return write!(f, "{} <- #const{i}", self.dst);
+        if let Some(k) = self.konst {
+            return write!(f, "{} <- #const{}", self.dst, k.index);
         }
 
         if let Some(u) = self.untag {

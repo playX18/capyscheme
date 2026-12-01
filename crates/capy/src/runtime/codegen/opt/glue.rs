@@ -387,14 +387,14 @@ pub(crate) unsafe extern "C" fn capy_opt_rest_list(
 }
 
 /// Stores `value` in the variable `var` and fires its watchpoint set when it
-/// has one
+/// has one.
 ///
 /// # Safety
 ///
 /// `th` is the current mutator's context, and `var` a variable.
 ///
 /// A write that breaks an assumption of the calling unit itself (`owner` is
-/// its image's owner word) deopts: the unit must not continue. The exit
+/// its image's owner word) deopts, since the unit must not continue. The exit
 /// resumes baseline at the `variable-set`, which stores the same value again
 /// and fires nothing, since the variable already holds it.
 pub(crate) unsafe extern "C" fn capy_opt_variable_set(
@@ -477,96 +477,6 @@ pub(crate) unsafe extern "C" fn capy_opt_length(_th: *const (), list: u64) -> Op
         Some(len) if len <= i32::MAX as usize => OptReturn::ok(Value::from_i32(len as i32).bits()),
         _ => OptReturn::DEOPT,
     }
-}
-
-/// `(append a b)` for a proper list `a`: a fresh copy of `a` whose tail is
-/// `b`. The copy is built from the back, so no store into a fresh pair (and no
-/// barrier) is needed. An improper or circular `a` deopts, and baseline
-/// raises the error.
-///
-/// The common short case validates and collects in one walk; a list longer
-/// than [`APPEND_SINGLE_PASS_CAP`] falls back to the validating walk plus a
-/// copy walk below, exactly as before.
-///
-/// # Safety
-///
-/// `th` is the current mutator's context, called from Tier 2 code. It
-/// allocates without collecting
-pub(crate) unsafe extern "C" fn capy_opt_append(th: *const (), a: u64, b: u64) -> OptReturn {
-    // SAFETY: `th` is the mutator context the emitter passes.
-    let ctx: MutationContext<'_> = unsafe { MutationContext::from_ptr(th) };
-    let (list, tail) = (Value::from_raw(a), Value::from_raw(b));
-    if list.is_null() {
-        return OptReturn::ok(b);
-    }
-    const INLINE: usize = 32;
-    const APPEND_SINGLE_PASS_CAP: usize = 4096;
-
-    let mut small = [Value::null(); INLINE];
-    let mut big: Vec<Value<'_>> = Vec::new();
-    let mut cursor = list;
-    let mut len = 0usize;
-    let items: &[Value<'_>] = loop {
-        if !cursor.is_pair() {
-            if cursor.is_null() {
-                break if len <= INLINE {
-                    &small[..len]
-                } else {
-                    &big[..]
-                };
-            }
-            return OptReturn::DEOPT;
-        }
-        if len == APPEND_SINGLE_PASS_CAP {
-            return append_two_phase(ctx, list, tail);
-        }
-        let car = cursor.car();
-        cursor = cursor.cdr();
-        if len < INLINE {
-            small[len] = car;
-        } else {
-            if len == INLINE {
-                big.reserve(APPEND_SINGLE_PASS_CAP);
-                big.extend_from_slice(&small);
-            }
-            big.push(car);
-        }
-        len += 1;
-    };
-    let mut result = tail;
-    for &item in items.iter().rev() {
-        result = Value::cons(ctx, item, result);
-    }
-    OptReturn::ok(result.bits())
-}
-
-fn append_two_phase<'gc>(
-    ctx: MutationContext<'gc>,
-    list: Value<'gc>,
-    tail: Value<'gc>,
-) -> OptReturn {
-    let Some(len) = proper_length(list) else {
-        return OptReturn::DEOPT;
-    };
-    const INLINE: usize = 32;
-    let mut small = [Value::null(); INLINE];
-    let mut big: Vec<Value<'_>>;
-    let items: &mut [Value<'_>] = if len <= INLINE {
-        &mut small[..len]
-    } else {
-        big = vec![Value::null(); len];
-        &mut big[..]
-    };
-    let mut cursor = list;
-    for slot in items.iter_mut() {
-        *slot = cursor.car();
-        cursor = cursor.cdr();
-    }
-    let mut result = tail;
-    for &item in items.iter().rev() {
-        result = Value::cons(ctx, item, result);
-    }
-    OptReturn::ok(result.bits())
 }
 
 /// # Safety

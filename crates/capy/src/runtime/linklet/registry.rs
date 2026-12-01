@@ -13,12 +13,12 @@ pub struct LibraryRegistry<'gc> {
     /// Placeholder instances for keys that are referenced before their linklet
     /// is instantiated.
     pending: Gc<'gc, HashTable<'gc>>,
-    /// Eq-hash table of [`Variable`] -> `(key . sym)`, recording the library
+    /// Eq-hash table mapping [`Variable`] to `(key . sym)`, recording the library
     /// instance and symbol each registered variable was exported under.
     origins: Gc<'gc, HashTable<'gc>>,
-    /// Library key -> environment, owned by environments.scm.
+    /// Maps library key to environment, owned by environments.scm.
     envs: Gc<'gc, HashTable<'gc>>,
-    /// Library key -> `(meta . instance)` for libraries that have no environment yet,
+    /// Maps library key to `(meta . instance)` for libraries that have no environment yet,
     /// owned by environments.scm.
     lazy_envs: Gc<'gc, HashTable<'gc>>,
     /// The in-progress/done load state, owned by library-manager.scm.
@@ -106,7 +106,7 @@ impl<'gc> LibraryRegistry<'gc> {
     }
 
     /// Allocates an empty registry. With a `parent`, it starts out with `(#%capy)` and every
-    /// `(boot ...)` instance of the parent registered, these being immutable core instances
+    /// `(boot ...)` instance of the parent registered. These are immutable core instances
     /// that every registry shares. `resolver` is `#f` for a sealed registry.
     pub fn new(
         ctx: MutationContext<'gc>,
@@ -146,12 +146,12 @@ impl<'gc> LibraryRegistry<'gc> {
         self.name.get()
     }
 
-    /// Eq-hash table of library key -> environment.
+    /// Eq-hash table mapping library key to environment.
     pub fn envs(&self) -> Gc<'gc, HashTable<'gc>> {
         self.envs
     }
 
-    /// Table of library key -> `(meta . instance)` for libraries without an environment yet.
+    /// Table mapping library key to `(meta . instance)` for libraries without an environment yet.
     pub fn lazy_envs(&self) -> Gc<'gc, HashTable<'gc>> {
         self.lazy_envs
     }
@@ -226,7 +226,7 @@ pub fn registry_is_pending<'gc>(
 
 /// Why [`registry_register`] refused an instance.
 pub enum RegisterError {
-    /// An instance is registered under the key already.
+    /// Another instance is registered under the key already.
     Registered,
     /// A different instance is the pending placeholder of the key: importers hold its variables,
     /// so replacing it would orphan them.
@@ -235,19 +235,22 @@ pub enum RegisterError {
 
 /// Registers `inst` as the library instance for `key`.
 ///
-/// A key is registered once: it is an error when an instance is registered under it already
-/// (a library that is defined again must be unregistered first, explicitly). The one thing
-/// `inst` may replace is its own pending placeholder.
+/// A key has one instance, so it is an error when another instance is registered under it
+/// already. Registering the same instance again records the variables it gained since, which
+/// is what a reload of the library does after running its new body in the instance. The one
+/// thing `inst` may replace is its own pending placeholder.
 ///
 /// Every variable of `inst` is also recorded with its origin, see [`variable_origin`].
-/// Variables are only recorded once, the first registration of a variable wins.
+/// Each variable is recorded once, and its first registration wins.
 pub fn registry_register<'gc>(
     ctx: MutationContext<'gc>,
     reg: Gc<'gc, LibraryRegistry<'gc>>,
     key: Value<'gc>,
     inst: Gc<'gc, LibraryInstance<'gc>>,
 ) -> Result<(), RegisterError> {
-    if reg.instances.get(ctx, key).is_some() {
+    if let Some(current) = reg.instances.get(ctx, key)
+        && !Gc::ptr_eq(current.downcast::<LibraryInstance>(), inst)
+    {
         return Err(RegisterError::Registered);
     }
     if let Some(pending) = reg.pending.get(ctx, key) {
@@ -347,7 +350,7 @@ pub fn instantiate_linklet<'gc>(
             return Err(linklet.name);
         };
 
-        // A placeholder creates the variables its importers ask for, the linklet
+        // A placeholder creates the variables its importers ask for. The linklet
         // that defines them fills them in later.
         let placeholder = registry_is_pending(ctx, reg, *inst);
         let mut syms = groups.car().cdr();
@@ -690,13 +693,13 @@ pub mod linklet_ops {
         reg.name()
     }
 
-    /// The table of library key -> environment, owned by environments.scm.
+    /// The table mapping library key to environment, owned by environments.scm.
     #[scheme(name = "registry-envs")]
     pub fn registry_envs(reg: Gc<'gc, LibraryRegistry<'gc>>) -> Gc<'gc, HashTable<'gc>> {
         reg.envs()
     }
 
-    /// The table of library key -> `(meta . instance)` of libraries without an environment.
+    /// The table mapping library key to `(meta . instance)` of libraries without an environment.
     #[scheme(name = "registry-lazy-envs")]
     pub fn registry_lazy_envs(reg: Gc<'gc, LibraryRegistry<'gc>>) -> Gc<'gc, HashTable<'gc>> {
         reg.lazy_envs()

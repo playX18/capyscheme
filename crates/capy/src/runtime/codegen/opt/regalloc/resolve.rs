@@ -7,7 +7,7 @@ use cranelift_entity::{EntityRef, SecondaryMap};
 use super::assign::Assignment;
 use super::liveness::{Liveness, Numbering};
 use super::pos;
-use super::{Loc, Move, Scratch, Untag};
+use super::{Konst, Loc, Move, Scratch, Untag};
 use crate::runtime::codegen::opt::ir::inst::Constant;
 use crate::runtime::codegen::opt::lir::{LBlock, LirFunc, LirInst, RegClass, Role, VReg};
 
@@ -153,8 +153,8 @@ pub(crate) fn resolve(
                 if src == dst {
                     continue;
                 }
-                // The slot already holds the value: no store. A raw int that
-                // is only rebuilt from its tagged source is never stored.
+                // The slot already holds the value: no store. A value that
+                // every reload rebuilds is never stored.
                 if matches!(src, Loc::Reg(_))
                     && matches!(dst, Loc::Slot(_))
                     && (asg.coherence.skip.contains(&(v, p)) || remat.slot_free[v])
@@ -259,9 +259,10 @@ pub(crate) fn resolve(
 ///
 /// Constants: a vreg with one definition,
 /// a constant, is rebuilt from its immediate where it would be reloaded from
-/// its slot. The store stays, so the slot is still valid for operands that
-/// read it directly. Only integer immediates in a GPR qualify; the others
-/// need a scratch register or the constant table.
+/// its slot. Only integer immediates in a GPR qualify; the others need a
+/// scratch register or the constant table. If every access to the slot is such
+/// a reload, the spill stores are dropped too (`slot_free`). Otherwise they
+/// stay, so the slot is valid for the operands that read it directly.
 ///
 /// Untags: a raw int defined once by `UntagInt`/`UntagInt64` of a tagged
 /// fixnum is rebuilt as `untag(load source slot)` where it would be reloaded
@@ -276,7 +277,7 @@ struct Remat<'a> {
     /// The tagged source of each raw int with one `UntagInt`/`UntagInt64`
     /// definition.
     untag_of: SecondaryMap<VReg, Option<VReg>>,
-    /// Raw ints whose slot is only ever reloaded by an untag remat.
+    /// Constants and raw ints whose slot is only ever reloaded by a remat.
     slot_free: SecondaryMap<VReg, bool>,
 }
 
@@ -343,7 +344,7 @@ impl<'a> Remat<'a> {
             for (k, inst) in data.insts.iter().enumerate() {
                 let g = base + k as u32;
                 for op in super::intervals::inst_ops(func, inst) {
-                    if self.untag_of[op.vreg].is_some() {
+                    if self.rebuilds(op.vreg) {
                         operand_at[op.vreg].push(op_pos(op.role, g));
                     }
                 }
@@ -351,17 +352,34 @@ impl<'a> Remat<'a> {
             if let Some(term) = &data.term {
                 let g = num.term[b];
                 for op in super::intervals::term_ops(func, term) {
-                    if self.untag_of[op.vreg].is_some() {
+                    if self.rebuilds(op.vreg) {
                         operand_at[op.vreg].push(op_pos(op.role, g));
                     }
                 }
             }
         }
+        // A stack piece of a tagged value is in the stack map of every
+        // safepoint it covers, so its slot must then hold a value.
+        let safepoints: Vec<u32> = num
+            .order
+            .iter()
+            .flat_map(|&b| {
+                let base = num.base[b];
+                func.blocks[b]
+                    .insts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, inst)| inst.safepoint().is_some())
+                    .map(move |(k, _)| base + k as u32)
+            })
+            .collect();
         for v in func.vregs.keys() {
-            let Some(src) = self.untag_of[v] else {
-                continue;
+            // A constant reload wins over an untag, so it needs no source.
+            let src = match self.of[v] {
+                Some(_) => None,
+                None => self.untag_of[v],
             };
-            if func.class(v) != RegClass::Gpr {
+            if !self.rebuilds(v) || func.class(v) != RegClass::Gpr {
                 continue;
             }
             let ids = &asg.vreg_children[v];
@@ -371,7 +389,8 @@ impl<'a> Remat<'a> {
                 .filter(|c| c.assign == Some(super::intervals::Assign::Stack))
                 .map(|c| &c.ranges)
                 .collect();
-            if stacks.is_empty() {
+            // A coalesced group shares one slot, which another member may read.
+            if stacks.is_empty() || (self.of[v].is_some() && asg.groups[v].is_some()) {
                 continue;
             }
             let mut free = true;
@@ -380,6 +399,10 @@ impl<'a> Remat<'a> {
                 if lo <= num.from(b)
                     || hi > num.term_pos(b)
                     || operand_at[v].iter().any(|&q| lo <= q && q < hi)
+                    || (func.is_gc_root(v)
+                        && safepoints
+                            .iter()
+                            .any(|&g| lo <= pos::late(g) && pos::early(g) < hi))
                 {
                     free = false;
                     break 'ranges;
@@ -389,13 +412,18 @@ impl<'a> Remat<'a> {
                     c.ranges.iter().any(|r| r.0 == hi)
                         && c.assign != Some(super::intervals::Assign::Stack)
                 });
-                if next.is_some() && self.source_slot(src, hi).is_none() {
+                if next.is_some() && src.is_some_and(|src| self.source_slot(src, hi).is_none()) {
                     free = false;
                     break 'ranges;
                 }
             }
             self.slot_free[v] = free;
         }
+    }
+
+    /// Whether a reload of `v` can rebuild it without reading its slot.
+    fn rebuilds(&self, v: VReg) -> bool {
+        self.of[v].is_some() || self.untag_of[v].is_some()
     }
 
     fn source_slot(&self, src: VReg, p: u32) -> Option<Loc> {
@@ -418,7 +446,10 @@ impl<'a> Remat<'a> {
     }
 
     fn untag_reload(&self, v: VReg, src: Loc, dst: Loc, p: u32) -> Result<Option<Untag>, String> {
-        if !self.slot_free[v] || !matches!((src, dst), (Loc::Slot(_), Loc::Reg(_))) {
+        if !self.slot_free[v]
+            || self.of[v].is_some()
+            || !matches!((src, dst), (Loc::Slot(_), Loc::Reg(_)))
+        {
             return Ok(None);
         }
         let source = self.untag_of[v].ok_or_else(|| format!("{v} is not an untag"))?;
@@ -432,17 +463,18 @@ impl<'a> Remat<'a> {
         }))
     }
 
-    /// The constant index when moving `v` from `src` to `dst` is a reload.
-    fn reload(&mut self, v: VReg, src: Loc, dst: Loc) -> Option<u32> {
+    /// The constant to rebuild when moving `v` from `src` to `dst` is a reload.
+    fn reload(&mut self, v: VReg, src: Loc, dst: Loc) -> Option<Konst> {
         if !matches!((src, dst), (Loc::Slot(_), Loc::Reg(_))) {
             return None;
         }
         let value = self.of[v]?;
         let consts = &mut self.consts;
-        Some(*self.index.entry(v).or_insert_with(|| {
+        let index = *self.index.entry(v).or_insert_with(|| {
             consts.push(value);
             consts.len() as u32 - 1
-        }))
+        });
+        Some(Konst { index, vreg: v })
     }
 }
 

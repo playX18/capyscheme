@@ -323,13 +323,13 @@ impl ByteVector {
 
     /// True if this owned bytevector was allocated in the NonMoving space.
     ///
-    /// Mapped bytevectors are not NonMoving shells, their `contents` address is
+    /// Mapped bytevectors are not NonMoving shells. Their `contents` address is
     /// external and must not be treated as an owned payload interior.
     pub fn is_nonmoving<'gc>(self: Gc<'gc, Self>, mc: &Mutation<'gc>) -> bool {
         if self.is_mapping() {
             return false;
         }
-        // `Mutation::is_in_nonmoving_space`, object lives in NonMoving allocator space.
+        // Ask `Mutation::is_in_nonmoving_space` whether the object lives in the NonMoving allocator space.
         mc.is_in_nonmoving_space(self)
     }
 
@@ -375,8 +375,8 @@ impl ByteVector {
         }
     }
 
-    /// Allocates a memory-mapped bytevector. This can be used to represent
-    /// memory from FFI calls or memory-mapped files.
+    /// Allocates a memory-mapped bytevector. It represents memory from FFI
+    /// calls or memory-mapped files.
     pub fn new_mapping<'gc>(
         mc: MutationContext<'gc>,
         addr: Address,
@@ -606,6 +606,34 @@ impl<'gc> Tuple<'gc> {
                 align_of::<Self>(),
                 tuple_header_word(),
                 Space::Default,
+            );
+
+            let tuple = alloc.to_address().as_mut_ref::<Self>();
+            tuple.length = length;
+
+            for i in 0..length {
+                tuple.data.as_mut_ptr().add(i).write(Lock::new(init));
+            }
+
+            Gc::from_gc_object(alloc)
+        }
+    }
+
+    /// Like [`Self::new`], for a tuple that is to answer `eq?` hashing with
+    /// `hashcode`.
+    pub(crate) fn with_hashcode(
+        mc: MutationContext<'gc>,
+        length: usize,
+        init: Value<'gc>,
+        hashcode: u64,
+    ) -> Gc<'gc, Self> {
+        // SAFETY: the header names a tuple, whose length and slots are written
+        // before the next safepoint.
+        unsafe {
+            let alloc = mc.allocate_raw_hashed(
+                size_of::<Self>() + size_of::<Value>() * length,
+                tuple_header_word(),
+                hashcode,
             );
 
             let tuple = alloc.to_address().as_mut_ref::<Self>();

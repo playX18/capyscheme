@@ -29,7 +29,9 @@
     opaque
     nongenerative
     parent-rtd
-    %record-field-offset)
+    %record-field-offset
+    %define-record-type-descriptor
+    %set-record-type-resolver!)
 
   (import (core primitives)
     (core lists)
@@ -43,10 +45,22 @@
   ;; slow path is the native `%record-ref-slow` / `%record-set-slow!` (record_ops.rs), which
   ;; keep the behaviour and error conditions of the native `record-accessor` and `record-mutator`.
   ;;
-  ;; The type and the field indices live in variables named "%rec rtd NAME" and
-  ;; "%rec off NAME K": a library exports them from its linklet although its export spec does
+  ;; The type and the field indices live in variables named "%rec rtd NAME LAYOUT" and
+  ;; "%rec off NAME K LAYOUT": a library exports them from its linklet although its export spec does
   ;; not list them (`inline-exposed-name?` in boot/units.scm), so that the inline body of an
   ;; accessor can refer to them in the libraries that import the accessor.
+
+  ;; #f, or a procedure that gives the type to use for a definition in place of a new one, or
+  ;; #f. `(core reload)` keeps the type a library had when its definition did not change.
+  (define record-type-resolver #f)
+  (define (%set-record-type-resolver! proc) (set! record-type-resolver proc))
+
+  ;; The type `define-record-type` defines. The arguments are those of
+  ;; `make-record-type-descriptor`, and whether UID was made up for the definition.
+  (define (%define-record-type-descriptor name parent uid made-up-uid? sealed opaque fields)
+    (or (and record-type-resolver
+          (record-type-resolver name parent uid made-up-uid? sealed opaque fields))
+      (make-record-type-descriptor name parent uid sealed opaque fields)))
 
   ;; The flat tuple index of the K-th own field of RTD.
   (define (%record-field-offset rtd k)
@@ -105,6 +119,7 @@
                     (identifier? #'e1)
                     (stash-set! 'nongenerative #'e1))
                   ((nongenerative)
+                    (stash-set! 'made-up-uid #t)
                     (stash-set! 'nongenerative (datum->syntax #'k (string->symbol (format #f "<~a>" (default-uid name-stx))))))
                   ((fields specs ...)
                     (stash-set!
@@ -156,12 +171,14 @@
                                                  ((stash-ref 'parent #f) #'(record-type-rcd parent))
                                                  (else #f)))
                                     (uid (stash-ref 'nongenerative #f))
+                                    (made-up-uid? (stash-ref 'made-up-uid #f))
                                     (sealed (stash-ref 'sealed #f))
                                     (opaque (stash-ref 'opaque #f))
                                     (protocol (stash-ref 'protocol #f))
                                     (((fields _ _) ...) (datum->syntax #'k (stash-ref 'fields '()))))
                         #'(define record-name
-                           (let* ((rtd (make-record-type-descriptor 'record-name rtd-parent 'uid sealed opaque '#(fields ...)))
+                           (let* ((rtd (%define-record-type-descriptor 'record-name rtd-parent 'uid made-up-uid? sealed
+                                          opaque '#(fields ...)))
                                   (rcd (make-record-constructor-descriptor rtd rcd-parent protocol)))
                             (make-record-type 'record-name rtd rcd))))))
                   )
@@ -170,14 +187,26 @@
                        (sealed? (let ((s (stash-ref 'sealed #f))) (and s (syntax->datum s) #t)))
                        (fields (stash-ref 'fields '()))
                        (base-name (symbol->string (syntax->datum #'record-name)))
-                       (rtd-id (datum->syntax #'record-name (string->symbol (string-append "%rec rtd " base-name))))
+                       ;; The names of the variables below tell the layout: code that outlives
+                       ;; a reload which changed it keeps the variables, and so the type, it
+                       ;; was compiled for.
+                       (layout (format #f "~s"
+                                 (list (let ((p (stash-ref 'parent #f))) (and p (syntax->datum p)))
+                                   sealed?
+                                   (map (lambda (spec)
+                                          (syntax-case spec ()
+                                            ((field _ _) (syntax->datum #'field))))
+                                     fields))))
+                       (rtd-id (datum->syntax #'record-name
+                                 (string->symbol (string-append "%rec rtd " base-name " " layout))))
                        ;; With a parent the number of inherited fields is known only at run time,
                        ;; so the tuple index of a field is a variable; otherwise it is a literal.
                        (offset-ids
                          (let loop ((fs fields) (n 0))
                            (if (null? fs) '()
                              (cons (datum->syntax #'record-name
-                                     (string->symbol (string-append "%rec off " base-name " " (number->string n))))
+                                     (string->symbol (string-append "%rec off " base-name " " (number->string n)
+                                                 " " layout)))
                                (loop (cdr fs) (+ n 1)))))))
                   (define (offset-def id n)
                     (with-syntax ((id id) (n n) (rtd-id rtd-id))
@@ -211,7 +240,7 @@
                       (constructor
                         (if (or has-parent has-protocol)
                           #'(define constructor-name (record-constructor (record-type-rcd record-name)))
-                          ;; No parent and no protocol: a plain procedure that allocates, which the
+                          ;; No parent and no protocol. This is a plain procedure that allocates, which the
                           ;; compiler can inline. A wrong argument count is an ordinary arity error.
                           (with-syntax (((arg ...) (generate-temporaries (map (lambda (f) 'a) fields))))
                             #'(define (constructor-name arg ...) (tuple rtd-id arg ...)))))

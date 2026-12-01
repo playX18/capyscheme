@@ -966,7 +966,6 @@
     interaction-environment
     resolve-library
     load-library
-    invalidate-library!
     current-exception-printer
 
     %builtin-class
@@ -1149,6 +1148,8 @@
     next-method-next
     next-method-option
     next-method-options
+    %set-definition-observer!
+    %unlock-method!
     redefine-class!
     redefine-invocable-class!
     ref
