@@ -161,7 +161,7 @@
                     (emit! acc (make-insn-assign (car ds) (make-operand-local src)))))
                 (loop (cdr ds) (+ i 1)))))))
 
-      (define (emit-parallel-assign! acc formals variadic args)
+      (define (emit-parallel-assign! acc formals variadic args source)
         (let ([fixed-count (length formals)])
           (emit-parallel-moves! acc formals (list-head args fixed-count))
           (when variadic
@@ -171,7 +171,7 @@
               (if (null? rest-args)
                 (emit! acc (make-insn-assign variadic lst))
                 (let ([dst (fresh-temp)])
-                  (emit! acc (make-insn-prim-call dst 'cons (list (car rest-args) lst) #f))
+                  (emit! acc (make-insn-prim-call dst 'cons (list (car rest-args) lst) source))
                   (loop (cdr rest-args) (make-operand-local dst))))))))
 
       (define (emit-closure-sets! acc closure free-vars)
@@ -199,7 +199,7 @@
           (push-block! block insns (make-term-jump target) #f)
           (make-return-point block (length formals) (and variadic #t))))
 
-      (define (continuation-target continuation-var args)
+      (define (continuation-target continuation-var args source)
         (let* ([continuation (free-binder g continuation-var)]
                [block (hashtable-ref local-blocks continuation #f)])
           (if block
@@ -209,25 +209,25 @@
                    [variadic (cdr fm)])
               (if (not (contified-arity-ok? formals variadic args))
                 (push-block! helper '()
-                  (make-term-raise 'AssertionViolation '() #f) #f)
+                  (make-term-raise 'AssertionViolation '() source) source)
                 (let ([acc (make-acc '())])
-                  (emit-parallel-assign! acc formals variadic args)
-                  (push-block! helper (acc->list acc) (make-term-jump block) #f)))
+                  (emit-parallel-assign! acc formals variadic args source)
+                  (push-block! helper (acc->list acc) (make-term-jump block) source)))
               (make-target-local helper '()))
             (begin
               (assert-return-cont continuation)
               (make-target-return args)))))
 
-      (define (branch-target link)
+      (define (branch-target link source)
         (let ([dc (direct-continue g link)])
           (if dc
             (let ([args (atoms (cdr dc))])
-              (continuation-target (car dc) args))
+              (continuation-target (car dc) args source))
             (let ([block (alloc-block)])
-              (convert-block block '() link)
+              (convert-block block '() link source)
               (make-target-local block '())))))
 
-      (define (convert-expr! binding expr acc)
+      (define (convert-expr! binding expr acc outer)
         (let* ([e (graph-expr g expr)]
                [kind (expr-kind e)])
           (if (k-literal? kind)
@@ -249,20 +249,23 @@
                                   => (lambda (c) c)]
                                 [else (loop (cdr as))]))])
                   (emit! acc (make-insn-make-case-closure dst code args)))
-                (emit! acc (make-insn-prim-call dst prim args (expr-source e))))))))
+                (emit! acc
+                  (make-insn-prim-call dst prim args (or (expr-source e) outer))))))))
 
-      (define (convert-block id instructions link)
+      ;; OUTER is the source of the enclosing term: what the graph passes
+      ;; build without a source of its own is attributed to it.
+      (define (convert-block id instructions link outer)
         (let ([term (or (read-term-link g link)
                       (error 'lower-graph "dead graph term link while lowering to CFG" link))])
-          (let* ([source (term-source (graph-term g term))]
+          (let* ([source (or (term-source (graph-term g term)) outer)]
                  [acc (make-acc instructions)]
-                 [terminator (convert-term term acc)])
+                 [terminator (convert-term term acc outer)])
             (push-block! id (acc->list acc) terminator source))))
 
-      (define (convert-term-link link acc)
+      (define (convert-term-link link acc outer)
         (let ([term (or (read-term-link g link)
                       (error 'lower-graph "dead graph term link while lowering to CFG" link))])
-          (convert-term term acc)))
+          (convert-term term acc outer)))
 
       ;; Emit the closure creations of the live functions FUNCTIONS paired with
       ;; code ids (list of (function . code)).
@@ -285,16 +288,16 @@
                   (entity-set->list (reify-free-vars-function fv function))))))
           plan))
 
-      (define (convert-term term acc)
+      (define (convert-term term acc outer)
         (let* ([data (graph-term g term)]
                [kind (term-kind data)]
-               [source (term-source data)])
+               [source (or (term-source data) outer)])
           (cond
             [(k-let-val? kind)
               (let ([expr (or (read-expr-link g (k-let-val-expr kind))
                             (error 'lower-graph "dead graph expression link while lowering to CFG"))])
-                (convert-expr! (k-let-val-binder kind) expr acc)
-                (convert-term-link (k-let-val-body kind) acc))]
+                (convert-expr! (k-let-val-binder kind) expr acc source)
+                (convert-term-link (k-let-val-body kind) acc source))]
 
             [(k-fix? kind)
               (let* ([functions (live-functions g (function-links-slice g (k-fix-functions kind)))]
@@ -333,7 +336,7 @@
                           (set! plan (cons (cons f (graph-code-id-of g f)) plan))))
                       functions)
                     (emit-closures! acc (reverse plan))))
-                (convert-term-link (k-fix-body kind) acc))]
+                (convert-term-link (k-fix-body kind) acc source))]
 
             [(k-letk? kind)
               ;; Every continuation is a block of this function.
@@ -353,9 +356,9 @@
                   (lambda (continuation)
                     (let ([cdata (graph-function g continuation)])
                       (convert-block (hashtable-ref local-blocks (function-var cdata) #f)
-                        '() (function-body cdata))))
+                        '() (function-body cdata) source)))
                   local-conts)
-                (convert-term-link (k-letk-body kind) acc))]
+                (convert-term-link (k-letk-body kind) acc source))]
 
             [(k-continue? kind)
               (let* ([target (free-binder g (k-continue-cont kind))]
@@ -368,7 +371,7 @@
                     (if (not (contified-arity-ok? formals variadic args))
                       (make-term-raise 'AssertionViolation '() source)
                       (begin
-                        (emit-parallel-assign! acc formals variadic args)
+                        (emit-parallel-assign! acc formals variadic args source)
                         (make-term-jump block))))
                   (begin
                     (assert-return-cont target)
@@ -394,10 +397,11 @@
 
             [(k-if? kind)
               (let* ([test (atom (k-if-test kind))]
-                     [consequent (branch-target (k-if-then kind))]
-                     [alternative (branch-target (k-if-else kind))]
+                     [consequent (branch-target (k-if-then kind) source)]
+                     [alternative (branch-target (k-if-else kind) source)]
                      [hints (k-if-hints kind)])
-                (make-term-branch test consequent alternative (list (car hints) (cadr hints))))]
+                (make-term-branch test consequent alternative (list (car hints) (cadr hints))
+                  source))]
 
             [else                       ; branch-prim
               (let ([op (k-branch-prim-op kind)])
@@ -406,10 +410,12 @@
                   (let* ([args (map-ordered atom args)]
                          [true-args (map-ordered atom true-args)]
                          [false-args (map-ordered atom false-args)]
-                         [consequent (continuation-target (k-branch-prim-consequent kind) true-args)]
-                         [alternative (continuation-target (k-branch-prim-alternative kind) false-args)])
+                         [consequent (continuation-target (k-branch-prim-consequent kind)
+                                       true-args source)]
+                         [alternative (continuation-target (k-branch-prim-alternative kind)
+                                        false-args source)])
                     (make-term-branch-prim (branch-op-prim op) args consequent alternative
-                      (branch-op-hints op)))))])))
+                      (branch-op-hints op) source))))])))
 
       ;; Materialize a flat closure's captures at function entry.  The self
       ;; reference is materialized last through a dummy slot index (codegen
@@ -444,7 +450,8 @@
                               insns)]
                      [physical (if self-uvar (cons self-uvar physical) physical)]
                      [entry 0])
-                (convert-block entry (reverse insns) (function-body data))
+                (convert-block entry (reverse insns) (function-body data)
+                  (function-source data))
                 (make-cfg-proc (graph-code-id-of g function)
                   binding
                   (function-name data)

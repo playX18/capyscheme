@@ -2,10 +2,14 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, RwLock};
 
+use crate::heap::Gc;
+use crate::runtime::codegen;
 use crate::runtime::interp::markers;
-use crate::runtime::objectmodel::proc::{SRC_FLAG_SYNTHETIC, span_short};
+use crate::runtime::objectmodel::CodeBlock;
+use crate::runtime::objectmodel::proc::{
+    SRC_FLAG_SYNTHETIC, metadata_field, procedure_name, span_short,
+};
 use crate::runtime::objectmodel::{Str, Symbol, Value, Vector};
-use crate::runtime::{MutationContext, codegen};
 
 /// One srcmap run: `[start, start + len)` carries span id `span` with
 /// `flags` (`SRC_FLAG_*`).
@@ -131,6 +135,9 @@ pub struct JitEntry {
     pub name: String,
     pub reverse: Vec<(u32, u32)>,
     pub table: Arc<SpanTable>,
+    /// For optimized code, the labels of the frames at each return address, as
+    /// `(machine offset, innermost first)` sorted by offset.
+    pub sites: Vec<(u32, Vec<String>)>,
 }
 
 /// Bytecode `pc` for a machine offset in sorted `reverse` rows, or
@@ -188,17 +195,13 @@ fn evict_overlapping<T>(
 }
 
 /// Procedure name from block metadata, best effort.
-fn block_name<'gc>(ctx: MutationContext<'gc>, info: Value<'gc>) -> String {
-    if info.is_pair() {
-        let name = info.assq(ctx.intern("name"));
-        if let Some(pair) = name {
-            let value = pair.cdr();
-            if value.is::<Symbol>() {
-                return value.downcast::<Symbol>().as_str().into_owned();
-            }
-            if value.is::<Str>() {
-                return value.downcast::<Str>().to_string();
-            }
+fn block_name(info: Value<'_>) -> String {
+    if let Some(value) = metadata_field(info, "name") {
+        if value.is::<Symbol>() {
+            return value.downcast::<Symbol>().as_str().into_owned();
+        }
+        if value.is::<Str>() {
+            return value.downcast::<Str>().to_string();
         }
     }
     String::from("anonymous")
@@ -206,15 +209,9 @@ fn block_name<'gc>(ctx: MutationContext<'gc>, info: Value<'gc>) -> String {
 
 /// Publish an interpreted procedure's debug info. Called from
 /// [`CodeBlock::new_bytecode`](crate::runtime::objectmodel::proc::CodeBlock)
-pub(crate) fn publish_interp<'gc>(
-    ctx: MutationContext<'gc>,
-    entry: u64,
-    code: &[u8],
-    srcmap: Value<'gc>,
-    info: Value<'gc>,
-) {
+pub(crate) fn publish_interp<'gc>(entry: u64, code: &[u8], srcmap: Value<'gc>, info: Value<'gc>) {
     let table = Arc::new(parse_srcmap(srcmap));
-    let name = block_name(ctx, info);
+    let name = block_name(info);
     let end = entry.wrapping_add(code.len() as u64);
     let mut map = INTERP.write().unwrap();
     evict_overlapping(&mut map, entry, end, |entry| {
@@ -263,7 +260,6 @@ pub(crate) fn reap_interp() {
 /// Publish a compiled procedure's debug info
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn publish_jit<'gc>(
-    ctx: MutationContext<'gc>,
     base: u64,
     end: u64,
     code_end: u32,
@@ -276,7 +272,7 @@ pub(crate) fn publish_jit<'gc>(
     reverse.dedup_by_key(|row| row.0);
     let (name, table) = match lookup_interp(bytecode_entry) {
         Some(entry) => (entry.name.clone(), Arc::clone(&entry.table)),
-        None => (block_name(ctx, info), Arc::new(parse_srcmap(srcmap))),
+        None => (block_name(info), Arc::new(parse_srcmap(srcmap))),
     };
     let mut map = JIT.write().unwrap();
     evict_overlapping(&mut map, base, end, |entry| (entry.base, entry.end));
@@ -289,6 +285,63 @@ pub(crate) fn publish_jit<'gc>(
             name,
             reverse,
             table,
+            sites: Vec::new(),
+        }),
+    );
+}
+
+/// The frames of each of `sites` as `name file:line:col` labels, innermost
+/// first, by machine offset. `code_block_at` reads a code block of the unit's
+/// constant table.
+#[cfg(all(not(windows), any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub(crate) fn return_site_labels<'gc>(
+    sites: &[crate::runtime::codegen::unit::ReturnSite],
+    code_block_at: impl Fn(u32) -> Option<Gc<'gc, CodeBlock<'gc>>>,
+) -> Vec<(u32, Vec<String>)> {
+    let mut tables: HashMap<u32, (String, SpanTable)> = HashMap::new();
+    sites
+        .iter()
+        .map(|site| {
+            let labels = site
+                .frames
+                .iter()
+                .map(|frame| {
+                    let Some(block) = code_block_at(frame.code_slot) else {
+                        return String::from("???");
+                    };
+                    let (name, table) = tables.entry(frame.code_slot).or_insert_with(|| {
+                        (
+                            procedure_name(block).unwrap_or_else(|| String::from("<anonymous>")),
+                            parse_srcmap(block.srcmap.get()),
+                        )
+                    });
+                    sanitize(&match table.span_at(frame.pc) {
+                        Some(Some(span)) => format!("{name} {span}"),
+                        Some(None) => format!("{name} <generated>"),
+                        None => format!("{name} ?:?:?"),
+                    })
+                })
+                .collect();
+            (site.offset, labels)
+        })
+        .collect()
+}
+
+/// Publish an optimized unit: its return addresses, each with the frames,
+/// inlined ones included, that it returns into.
+pub(crate) fn publish_optimized(base: u64, end: u64, name: String, sites: Vec<(u32, Vec<String>)>) {
+    let mut map = JIT.write().unwrap();
+    evict_overlapping(&mut map, base, end, |entry| (entry.base, entry.end));
+    map.insert(
+        base,
+        Arc::new(JitEntry {
+            base,
+            end,
+            code_end: (end - base) as u32,
+            name,
+            reverse: Vec::new(),
+            table: Arc::new(parse_srcmap(Value::new(false))),
+            sites,
         }),
     );
 }
@@ -389,8 +442,19 @@ fn span_label(name: &str, table: &SpanTable, pc: u64, base: u64) -> String {
     }
 }
 
-/// Symbolize a caller frame
-pub fn symbolize_caller(ra: u64, resume: u64, closure: u64) -> String {
+/// Symbolize a caller frame. One physical frame of optimized code is several
+/// labels, innermost first.
+pub fn symbolize_caller(ra: u64, resume: u64, closure: u64) -> Vec<String> {
+    if let Some(entry) = lookup_jit(ra) {
+        let offset = ra.wrapping_sub(entry.base) as u32;
+        if let Ok(at) = entry.sites.binary_search_by_key(&offset, |site| site.0) {
+            return entry.sites[at].1.clone();
+        }
+    }
+    vec![symbolize_physical_caller(ra, resume, closure)]
+}
+
+fn symbolize_physical_caller(ra: u64, resume: u64, closure: u64) -> String {
     if let Some(name) = native_name(closure) {
         return sanitize(&name);
     }

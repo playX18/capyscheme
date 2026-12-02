@@ -62,6 +62,9 @@ pub(crate) struct CompiledSnapshot {
     pub(crate) annotations: Vec<Annotation>,
     pub(crate) slows_start: usize,
     pub(crate) code_end: usize,
+    /// For optimized code, the frames at each return address, by machine
+    /// offset.
+    pub(crate) returns: Vec<(u32, Vec<String>)>,
 }
 
 /// Bytecode offsets without an instruction (mid-instruction bytes) map
@@ -194,7 +197,20 @@ pub(crate) fn snapshot_of<'gc>(code_block: Gc<'gc, CodeBlock<'gc>>) -> Option<Co
     let bytes =
         unsafe { std::slice::from_raw_parts(unit.image.base().to_ptr(), unit.image.code_size()) }
             .to_vec();
+    let returns = unit
+        .opt
+        .as_ref()
+        .zip(code_block.optimized.load(Acquire))
+        .map(|(opt, owner)| {
+            crate::runtime::profile::maps::return_site_labels(&opt.return_sites, |slot| {
+                owner
+                    .ref_value(slot as usize)
+                    .and_then(|value| value.try_as::<CodeBlock>())
+            })
+        })
+        .unwrap_or_default();
     Some(CompiledSnapshot {
+        returns,
         id: unit.id,
         label: crate::runtime::objectmodel::proc::procedure_label(code_block),
         base: unit.image.base(),

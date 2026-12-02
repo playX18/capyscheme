@@ -830,43 +830,6 @@ pub unsafe fn frame_top<'gc>(ctx: MutationContext<'gc>, fp: Slot<'gc>) -> Slot<'
     }
 }
 
-/// Procedures on the stack, innermost first, with the bytecode address each
-/// will resume at (null for stub frames, and for the running frame when no
-/// slow-path exit staged one). For backtraces.
-///
-/// # Safety
-///
-/// Called by the thread that owns the stack, with the stack state's `fp`
-/// either null or a live frame whose return-address chain is intact.
-pub unsafe fn backtrace<'gc>(ctx: MutationContext<'gc>, limit: usize) -> Vec<(Value<'gc>, Ip)> {
-    let mut frames = Vec::new();
-    unsafe {
-        let tc = ctx.tc();
-        let stack = &tc.stack;
-        let mut fp = stack.fp.get();
-        if fp.is_null() {
-            return frames;
-        }
-        frames.push((*fp.add(1), tc.ip.get()));
-        let mut ret = return_address(fp);
-        while frames.len() < limit {
-            let Some(size) = caller_frame_size(fp, ret) else {
-                break;
-            };
-            let resume = if ret == markers::raise_ret() || ret == markers::subr_ret() {
-                std::ptr::null()
-            } else {
-                resume_ip(fp)
-            };
-            fp = fp.sub(size);
-            let closure = *fp.add(1);
-            frames.push((closure, resume));
-            ret = return_address(fp);
-        }
-    }
-    frames
-}
-
 #[cfg(test)]
 mod pool_tests {
     use super::*;

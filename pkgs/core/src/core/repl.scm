@@ -22,10 +22,10 @@
 
   (define (default-exception-printer c . maybe-out)
     (define out (if (null? maybe-out) (current-error-port) (car maybe-out)))
-    (if (marks-condition? c)
-      (stack-trace (condition-marks c) out))
     (parameterize ([print-condition-verbose? (dump-condition)])
-      (print-condition c out)))
+      (print-condition c out))
+    (unless (warning? c)
+      (print-backtrace out)))
   (current-exception-printer default-exception-printer)
 
   (define (module-name->string name)

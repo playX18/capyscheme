@@ -273,7 +273,7 @@ pub(crate) fn stack_labels(sample: &Sample) -> Vec<String> {
         if index == 0 {
             labels.push(symbolize_running(sample.rip, sample.pcreg, frame.closure));
         } else {
-            labels.push(symbolize_caller(frame.ra, frame.resume, frame.closure));
+            labels.extend(symbolize_caller(frame.ra, frame.resume, frame.closure));
         }
     }
 

@@ -105,8 +105,8 @@
     (case-lambda
       [(thread) (thread-backtrace thread 1.0)]
       [(thread timeout)
-        "The call stack of `thread`, as a list of `#(source procedure
-        arguments)` frames, innermost first, or #f when it does not answer
+        "The call stack of `thread`, as a list of the frames `shadow-stack`
+        returns, innermost first, or #f when it does not answer
         within `timeout` seconds (it has finished, or it never reaches an
         interrupt point). The thread is interrupted to read its own stack, so
         a blocked thread wakes briefly and then goes back to waiting."

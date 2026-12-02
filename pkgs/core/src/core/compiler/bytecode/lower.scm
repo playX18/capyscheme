@@ -181,10 +181,14 @@
                     [else #f])])
             (and fused
               (let ([fused-at (- n 1)])
-                (let loop ([ss sources])
-                  (when (and (pair? ss) (> (car (car ss)) fused-at))
-                    (set-car! (car ss) fused-at)
-                    (loop (cdr ss))))
+                ;; A fused instruction has one source: that of the half that
+                ;; can raise. `move' cannot, so only `vector-ref-mul' takes the
+                ;; source of its second half, the expression around the first.
+                (when (eq? (car fused) 'vector-ref-mul)
+                  (let loop ([ss sources])
+                    (when (and (pair? ss) (> (car (car ss)) fused-at))
+                      (set-car! (car ss) fused-at)
+                      (loop (cdr ss)))))
                 (gvec-set! atoms fused-at fused)
                 #t))))))
 
@@ -199,6 +203,14 @@
 
     (define (note-source! source)
       (set! sources (cons (cons (gvec-length atoms) source) sources)))
+
+    ;; The instructions from here on come from SOURCE; with #f they stay with
+    ;; the source they follow.
+    (define (note-known-source! source)
+      (when source (note-source! source)))
+
+    (define (current-source)
+      (and (pair? sources) (cdr (car sources))))
 
     (define (bump-extent! e) (set! extent (max extent e)))
 
@@ -490,7 +502,8 @@
                  [base (call-base live)]
                  [mask (mask-ref live)])
             (set! slot-stubs
-              (cons (vector label-slow label-next #t dst-var dst obj name 0 base mask)
+              (cons (vector label-slow label-next #t dst-var dst obj name 0 base mask
+                      (current-source))
                 slot-stubs))))))
 
     (define (emit-slot-set id index dst-var args)
@@ -510,7 +523,8 @@
                  [base (call-base live)]
                  [mask (mask-ref live)])
             (set! slot-stubs
-              (cons (vector label-slow label-next #f dst-var 0 obj name src base mask)
+              (cons (vector label-slow label-next #f dst-var 0 obj name src base mask
+                      (current-source))
                 slot-stubs))))))
 
     ;; The cold section.
@@ -524,6 +538,7 @@
                 [name (vector-ref stub 6)] [src (vector-ref stub 7)]
                 [base (vector-ref stub 8)] [mask (vector-ref stub 9)])
             (push-label! label-slow)
+            (note-source! (vector-ref stub 10))
             (if get?
               (let-values ([(mv d) (if (used? dst-var)
                                      (values mv-error dst)
@@ -686,7 +701,6 @@
                 [value (operand (insn-closure-set-value insn) 1)])
            (ins (list 'closure-set closure (insn-closure-set-index insn) value)))]
         [(insn-cache-ref? insn)
-         (note-source! (insn-cache-ref-source insn))
          (let ([key (insn-cache-ref-cache-key insn)])
            (unless (operand-constant? key)
              (assertion-violation 'lower "cache-ref expects a constant key" key))
@@ -694,7 +708,6 @@
                   [dst (reg (insn-cache-ref-dst insn))])
              (ins (list 'cell-ref dst idx))))]
         [(insn-cache-set? insn)
-         (note-source! (insn-cache-set-source insn))
          (let ([key (insn-cache-set-cache-key insn)])
            (unless (operand-constant? key)
              (assertion-violation 'lower "cache-set! expects a constant key" key))
@@ -703,28 +716,23 @@
              (ins (list 'cell-set idx value))
              (set-undefined! (insn-cache-set-dst insn))))]
         [(insn-prim-call? insn)
-         (note-source! (insn-prim-call-source insn))
          (emit-prim id index (insn-prim-call-dst insn) (insn-prim-call-prim insn)
            (insn-prim-call-args insn))]
         [(insn-rest-to-list? insn)
-         (note-source! (insn-rest-to-list-source insn))
          (let* ([c (cnt)]
                 [dst (reg (insn-rest-to-list-dst insn))])
            (set! rest-fixups (cons (gvec-length atoms) rest-fixups))
            (ins (list 'rest-list dst c 0 0)))]
         [(insn-rest-ref? insn)
-         (note-source! (insn-rest-ref-source insn))
          (let* ([c (cnt)]
                 [dst (reg (insn-rest-ref-dst insn))])
            (set! rest-fixups (cons (gvec-length atoms) rest-fixups))
            (ins (list 'rest-ref dst c 0 (insn-rest-ref-index insn))))]
         [(insn-rest-length? insn)
-         (note-source! (insn-rest-length-source insn))
          (let* ([c (cnt)]
                 [dst (reg (insn-rest-length-dst insn))])
            (ins (list 'rest-len dst c (insn-rest-length-skip insn))))]
         [(insn-rest-predicate? insn)
-         (note-source! (insn-rest-predicate-source insn))
          (let ([dst (reg (insn-rest-predicate-dst insn))]
                [predicate (insn-rest-predicate-predicate insn)]
                [skip (insn-rest-predicate-skip insn)])
@@ -998,7 +1006,8 @@
                                               args))
                                        (rebound (+ j 1))))))
                           #f]
-                         [else (list prim args csense (reverse (cons (cons pos var) links)))]))]
+                         [else (list prim args csense (reverse (cons (cons pos var) links))
+                                 (insn-prim-call-source insn))]))]
                     [(and (insn-assign? insn) (operand-local? (insn-assign-src insn)))
                      (loop (insn-assign-src insn) csense pos (cons (cons pos var) links))]
                     [else #f]))))))))
@@ -1044,7 +1053,18 @@
                         (set! elided (cons (car link) elided))
                         (set! reader-gone #f))))
                   links)
-                (vector prim args sense (reverse elided))))))))
+                (vector prim args sense (reverse elided) (list-ref r 4))))))))
+
+    (define (instruction-source insn)
+      (cond
+        [(insn-prim-call? insn) (insn-prim-call-source insn)]
+        [(insn-cache-ref? insn) (insn-cache-ref-source insn)]
+        [(insn-cache-set? insn) (insn-cache-set-source insn)]
+        [(insn-rest-to-list? insn) (insn-rest-to-list-source insn)]
+        [(insn-rest-ref? insn) (insn-rest-ref-source insn)]
+        [(insn-rest-length? insn) (insn-rest-length-source insn)]
+        [(insn-rest-predicate? insn) (insn-rest-predicate-source insn)]
+        [else #f]))
 
     ;; Label of a branch target; a `Return' target gets a stub, queued in
     ;; `stubs' (a box: list newest first) and emitted by the caller.
@@ -1154,19 +1174,18 @@
           (reverse (car stubs)))))
 
     (define (emit-terminator term fusion next)
+      ;; A branch fused with the test computed before it is that test.
+      (note-known-source!
+        (or (and fusion (vector-ref fusion 4)) (terminator-source term)))
       (cond
         [(term-jump? term) (goto-block (term-jump-target term) next)]
         [(term-return? term)
-         (note-source! (term-return-source term))
          (emit-return (term-return-args term))]
         [(term-tail-call? term)
-         (note-source! (term-tail-call-source term))
          (emit-tail-call (term-tail-call-callee term) (term-tail-call-args term))]
         [(term-call? term)
-         (note-source! (term-call-source term))
          (emit-call (term-call-callee term) (term-call-args term) (term-call-ret term) next)]
         [(term-raise? term)
-         (note-source! (term-raise-source term))
          (let* ([args (term-raise-args term)]
                 [moves (let loop ([as args] [i 0] [acc '()])
                          (if (null? as)
@@ -1221,6 +1240,10 @@
               (let iloop ([is (block-instructions block)] [index 0])
                 (unless (null? is)
                   (unless (memv index elided)
+                    ;; An instruction without a source of its own belongs to
+                    ;; its block.
+                    (note-known-source!
+                      (or (instruction-source (car is)) (block-source block)))
                     (emit-instruction id index (car is)))
                   (iloop (cdr is) (+ index 1))))
               (emit-terminator term fusion next)))

@@ -473,7 +473,8 @@
              (block-instructions-set! b (take-list is keep))
              (block-terminator-set! b
                (make-term-switch (candidate-kind cand) (candidate-scrutinee cand)
-                 (candidate-cases cand) (candidate-default cand))))]
+                 (candidate-cases cand) (candidate-default cand)
+                 (terminator-source (block-terminator b)))))]
           [else (find (cdr bs))]))
       (cfg-proc-blocks-set! procedure
         (filter (lambda (b) (not (hashtable-contains? removed (block-id b))))

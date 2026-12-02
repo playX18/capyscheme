@@ -634,7 +634,6 @@ impl<'gc> CodeBlock<'gc> {
         let buffer = CodeBuffer::new(ctx, init.code, init.pool, init.constants, &init.metadata);
         if crate::runtime::profile::armed() {
             crate::runtime::profile::maps::publish_interp(
-                ctx,
                 buffer.entry() as u64,
                 init.code,
                 init.srcmap,
@@ -1005,10 +1004,12 @@ pub(crate) fn procedure_field<'gc>(
     code_block: Gc<'gc, CodeBlock<'gc>>,
     field: &str,
 ) -> Option<Value<'gc>> {
-    let metadata = code_block.metadata.get();
-    if !metadata.is_pair() {
-        return None;
-    }
+    metadata_field(code_block.metadata.get(), field)
+}
+
+/// The field named `field` of a procedure's metadata. Entries that are not
+/// pairs are skipped.
+pub(crate) fn metadata_field<'gc>(metadata: Value<'gc>, field: &str) -> Option<Value<'gc>> {
     let mut rest = metadata;
     while rest.is_pair() {
         let entry = rest.car();

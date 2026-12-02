@@ -329,6 +329,10 @@
       (receive (left right) (split lst)
         (merge (merge-sort-fixnums left) (merge-sort-fixnums right)))))
 
+  ;; The source of the binding with init INIT, or SRC, that of the whole form.
+  (define (init-src init src)
+    (or (term-src init) src))
+
   ;; Rewrite one SCC of bindings.  Binds is a list of
   ;; (display-name . (sym . init)) pairs, sorted by binding index.
   (define (fix-scc src binds body referenced assigned sym-id fv-computer)
@@ -337,7 +341,7 @@
         (cond
           ;; unreferenced: evaluate the init for its side effects
           [(not (hashtable-ref referenced sym #f))
-            (make-sequence src init body)]
+            (make-sequence (init-src init src) init body)]
           ;; single lambda, never assigned: a plain fix
           [(and (proc? init) (not (hashtable-ref assigned sym #f)))
             (make-fix src (list name) (list sym) (list init) body)]
@@ -350,7 +354,9 @@
               (list name)
               (list sym)
               (list (make-void src))
-              (make-sequence src (make-lset src name sym init) body))]
+              (make-sequence (init-src init src)
+                (make-lset (init-src init src) name sym init)
+                body))]
           ;; ordinary binding
           [else
             (make-let src 'let (list name) (list sym) (list init) body)])]
@@ -364,9 +370,10 @@
           (let ([body
                   (fold-right
                     (lambda (b body)
-                      (make-sequence src
-                        (make-lset src (car b) (cadr b) (caddr b))
-                        body))
+                      (let ([own (init-src (caddr b) src)])
+                        (make-sequence own
+                          (make-lset own (car b) (cadr b) (caddr b))
+                          body)))
                     body
                     complex)])
             (let ([body
@@ -439,7 +446,7 @@
         (match x
           [(~lset src name sym val)
             (if (not (hashtable-ref referenced sym #f))
-              (make-sequence #f val (make-constant #f #f))
+              (make-sequence src val (make-constant src #f))
               x)]
           [(~let src style ids lhs rhs body)
             (cond

@@ -292,11 +292,59 @@
     [else
       (format p "A non-condition object was raised:~%~s" exn)]))
 
+;;; Backtraces
+
+;; Frames printed by `print-backtrace` before it only counts the rest.
+(define backtrace-frames-shown 20)
+
+;; Whether FILE belongs to the runtime: the boot libraries, which sit next to this file,
+;; or a native procedure.
+(define (runtime-source-file? file)
+  (define (suffix? suffix)
+    (let ([n (string-length file)] [m (string-length suffix)])
+      (and (>= n m) (string=? (substring file (- n m) n) suffix))))
+  (define (directory path)
+    (let loop ([i (- (string-length path) 1)])
+      (cond
+        [(< i 0) ""]
+        [(char=? (string-ref path i) #\/) (substring path 0 i)]
+        [else (loop (- i 1))])))
+  (or (suffix? ".rs")
+    (let ([own (procedure-sourcev print-condition)])
+      (and own (string=? (directory file) (directory (vector-ref own 0)))))))
+
+;; Print to PORT the frames of program code in FRAMES, a list as `shadow-stack` returns it, by
+;; default the current stack. Prints nothing when there are none.
+(define (print-backtrace p . maybe-frames)
+  (define frames (if (null? maybe-frames) (shadow-stack) (car maybe-frames)))
+  (define (program-frame? frame)
+    (let ([source (vector-ref frame 0)])
+      (and (vector? source) (not (runtime-source-file? (vector-ref source 0))))))
+  (define (print-frame frame index)
+    (let ([source (vector-ref frame 0)]
+          [name (vector-ref frame 3)])
+      (format p "  ~a. ~a at ~a:~a:~a~%" index (or name "<anonymous>")
+        (vector-ref source 0) (vector-ref source 1) (vector-ref source 2))))
+  (let ([frames (filter program-frame? frames)])
+    (unless (null? frames)
+      (format p "Backtrace (innermost first):~%")
+      (let loop ([frames frames] [index 0])
+        (cond
+          [(null? frames) #f]
+          [(= index backtrace-frames-shown)
+            (format p "  ... ~a more frames~%" (length frames))]
+          [else
+            (print-frame (car frames) index)
+            (loop (cdr frames) (+ index 1))])))))
+
 ;; The printer `current-exception-printer` starts with: the condition goes to PORT, by default
-;; the current error port.
+;; the current error port. A handler calls it in the dynamic context of the raise, so the stack
+;; it prints is the one that raised. Warnings have no backtrace.
 (define (default-exception-printer exn . port)
   (define p (if (null? port) (current-error-port) (car port)))
-  (print-condition exn p))
+  (print-condition exn p)
+  (unless (warning? exn)
+    (print-backtrace p)))
 
 ;; What the default uncaught exception handler does to report EXN.
 (define (report-uncaught-exception exn)

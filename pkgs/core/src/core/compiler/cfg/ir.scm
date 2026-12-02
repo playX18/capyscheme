@@ -69,11 +69,12 @@
     make-term-raise term-raise? term-raise-kind term-raise-args term-raise-source
     make-term-jump term-jump? term-jump-target
     make-term-branch term-branch? term-branch-test term-branch-consequent
-    term-branch-alternative term-branch-hints
+    term-branch-alternative term-branch-hints term-branch-source
     make-term-branch-prim term-branch-prim? term-branch-prim-prim term-branch-prim-args
     term-branch-prim-consequent term-branch-prim-alternative term-branch-prim-hints
+    term-branch-prim-source
     make-term-switch term-switch? term-switch-kind term-switch-scrutinee term-switch-cases
-    term-switch-default
+    term-switch-default term-switch-source terminator-source
     term-terminal? term-uses term-successors)
   (import (core) (capy) (only (core compiler cps graph) apply-call-marker))
 
@@ -167,9 +168,21 @@
   (define-record-type term-return (fields args source))
   (define-record-type term-raise (fields kind args source))
   (define-record-type term-jump (fields target))
-  (define-record-type term-branch (fields test consequent alternative hints))
-  (define-record-type term-branch-prim (fields prim args consequent alternative hints))
-  (define-record-type term-switch (fields kind scrutinee cases default))
+  (define-record-type term-branch (fields test consequent alternative hints source))
+  (define-record-type term-branch-prim (fields prim args consequent alternative hints source))
+  (define-record-type term-switch (fields kind scrutinee cases default source))
+
+  ;; The source of the terminator T, or #f: a jump has none.
+  (define (terminator-source t)
+    (cond
+      [(term-call? t) (term-call-source t)]
+      [(term-tail-call? t) (term-tail-call-source t)]
+      [(term-return? t) (term-return-source t)]
+      [(term-raise? t) (term-raise-source t)]
+      [(term-branch? t) (term-branch-source t)]
+      [(term-branch-prim? t) (term-branch-prim-source t)]
+      [(term-switch? t) (term-switch-source t)]
+      [else #f]))
 
   (define (insn-def i)
     (cond

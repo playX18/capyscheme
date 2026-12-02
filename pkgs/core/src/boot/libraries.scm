@@ -1415,6 +1415,7 @@
 
     load-debug-enable!
     shadow-stack
+    print-backtrace
     disassembly
     resolve-address-name
 

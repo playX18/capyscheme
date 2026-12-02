@@ -2002,6 +2002,12 @@ pub mod io_ops {
             command.arg0(name);
             command.args(args);
         }
+        // The profiling timer survives `exec` but its handler does not, so
+        // the next tick would kill the new program. It arms its own profiler
+        // from the environment.
+        if crate::runtime::profile::armed() {
+            crate::runtime::profile::disarm();
+        }
         // `exec` returns only when it failed.
         let err = command.exec();
         let error = err.to_string();

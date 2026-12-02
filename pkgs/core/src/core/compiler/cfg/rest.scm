@@ -207,7 +207,8 @@
                     (make-term-branch (make-operand-local dst)
                       (term-branch-prim-consequent term)
                       (term-branch-prim-alternative term)
-                      (term-branch-prim-hints term)))))))))
+                      (term-branch-prim-hints term)
+                      (term-branch-prim-source term)))))))))
       (cfg-proc-blocks procedure)))
 
   (define (lower-rest-arguments procedure)

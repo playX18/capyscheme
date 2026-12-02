@@ -195,9 +195,43 @@ pub(crate) struct OptInfo {
     /// which carries the same header and deopts to baseline at the call's
     /// return point. Empty when the unit has no dependency to break.
     pub(crate) lazy_returns: Box<[(u32, u32)]>,
+    /// The frames suspended at each return address of a frame call, sorted by
+    /// offset.
+    pub(crate) return_sites: Box<[ReturnSite]>,
+}
+
+/// The bytecode frames that one return address of an optimized unit stands
+/// for.
+#[derive(Clone, Debug)]
+pub(crate) struct ReturnSite {
+    /// The return address, as an offset from the image's base.
+    pub(crate) offset: u32,
+    /// The frames, innermost first. The last one is the unit's own physical
+    /// frame, the ones before it are inlined.
+    pub(crate) frames: Box<[ReturnFrame]>,
+}
+
+/// One bytecode frame of a [`ReturnSite`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ReturnFrame {
+    /// The constant table slot of the frame's code block.
+    pub(crate) code_slot: u32,
+    /// The bytecode pc the frame resumes at.
+    pub(crate) pc: u32,
 }
 
 impl OptInfo {
+    /// The frames suspended at the return address `ra` in the unit whose
+    /// image starts at `base`.
+    pub(crate) fn frames_at(&self, base: Address, ra: usize) -> Option<&[ReturnFrame]> {
+        let offset = u32::try_from(ra.checked_sub(base.as_usize())?).ok()?;
+        let index = self
+            .return_sites
+            .binary_search_by_key(&offset, |site| site.offset)
+            .ok()?;
+        Some(&self.return_sites[index].frames)
+    }
+
     /// The shadow return address for the return address `ra` of a call site
     /// in the unit whose image starts at `base`, if the site has one.
     pub(crate) fn shadow_for(&self, base: Address, ra: usize) -> Option<usize> {

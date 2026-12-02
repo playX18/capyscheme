@@ -35,10 +35,12 @@ pub(crate) fn compile_allowed<'gc>(
     code_block: Gc<'gc, CodeBlock<'gc>>,
     partition: super::super::cache::Partition,
 ) -> bool {
-    let label = crate::runtime::objectmodel::proc::procedure_label(code_block);
+    // Promotion asks this on every hot call, so the label is built only for a
+    // refusal that is logged.
+    let label = || crate::runtime::objectmodel::proc::procedure_label(code_block);
 
     if !super::super::cache::admit(partition, 0) {
-        log::info!(target: crate::heap::logging::JIT_LOG_TARGET, "skip {label} (over the code budget)");
+        log::info!(target: crate::heap::logging::JIT_LOG_TARGET, "skip {} (over the code budget)", label());
 
         return false;
     }
@@ -49,13 +51,14 @@ pub(crate) fn compile_allowed<'gc>(
         Bisect::PastLimit(limit) => {
             log::info!(
                 target: crate::heap::logging::JIT_LOG_TARGET,
-                "skip {label} (past CAPY_JIT_LIMIT={limit})"
+                "skip {} (past CAPY_JIT_LIMIT={limit})",
+                label()
             );
 
             false
         }
         Bisect::FilteredOut => {
-            log::info!(target: crate::heap::logging::JIT_LOG_TARGET, "jit: skip {label} (filtered out)");
+            log::info!(target: crate::heap::logging::JIT_LOG_TARGET, "jit: skip {} (filtered out)", label());
 
             false
         }
@@ -506,6 +509,23 @@ fn install_optimized<'gc>(
         perf_start,
         perf_end,
     );
+    if crate::runtime::profile::armed()
+        && let Some(opt) = unit.opt.as_ref()
+    {
+        let base = unit.image.base().as_usize() as u64;
+        let sites = crate::runtime::profile::maps::return_site_labels(&opt.return_sites, |slot| {
+            owner
+                .ref_value(slot as usize)
+                .and_then(|value| value.try_as::<CodeBlock>())
+        });
+        crate::runtime::profile::maps::publish_optimized(
+            base,
+            perf_end as u64,
+            crate::runtime::objectmodel::proc::procedure_name(code_block)
+                .unwrap_or_else(|| String::from("<anonymous>")),
+            sites,
+        );
+    }
     if flags::jit_stats() {
         COMPILES.fetch_add(1, Relaxed);
         OPT_INSTALLS.fetch_add(1, Relaxed);
@@ -712,7 +732,6 @@ fn publish<'gc>(mutator: MutationContext<'gc>, code_block: Gc<'gc, CodeBlock<'gc
     if crate::runtime::profile::armed() {
         let base = unit.image.base().as_usize() as u64;
         crate::runtime::profile::maps::publish_jit(
-            mutator,
             base,
             base.wrapping_add(unit.listing.code_end as u64),
             unit.listing.slows_start as u32,

@@ -67,6 +67,7 @@ use crate::runtime::sabi::regs::{self, AC, CP, RV, SFP, TC};
 
 use super::deopt::exits::stress_deopt_due;
 use super::deopt::metadata::SAVE_TEMPS;
+use super::ir::frame_state::FrameState;
 use super::ir::func::{CaseClause, RestInfo};
 use super::ir::inst::{Cmp, Constant, HelperRef, PrimRef, ReturnValues, SwitchDensity};
 use super::ir::types::{ClassRef, CodeRef};
@@ -208,6 +209,9 @@ pub(crate) struct Emitted {
     pub(crate) annotations: Vec<(Label, u32)>,
     /// Each frame call's return address and its shadow return address.
     pub(crate) lazy_returns: Vec<(Label, Label)>,
+    /// Each return address of a frame call, shadow ones included, with the
+    /// state of the frames suspended there, for backtraces.
+    pub(crate) return_sites: Vec<(Label, FrameState)>,
 }
 
 /// The register file of this host, for the allocator.
@@ -235,6 +239,7 @@ fn emit_image(masm: &mut Masm, input: Input<'_>) -> Result<Emitted, String> {
     let osr = std::mem::take(&mut emitter.osr);
     let annotations = std::mem::take(&mut emitter.annotations);
     let lazy_returns = std::mem::take(&mut emitter.lazy_returns);
+    let return_sites = std::mem::take(&mut emitter.return_sites);
     let entry = emitter.entry;
     let owner = emitter.owner;
     Ok(Emitted {
@@ -246,6 +251,7 @@ fn emit_image(masm: &mut Masm, input: Input<'_>) -> Result<Emitted, String> {
         data,
         annotations,
         lazy_returns,
+        return_sites,
     })
 }
 
@@ -495,6 +501,8 @@ struct Emitter<'a> {
     annotations: Vec<(Label, u32)>,
     /// Each frame call's return address and its shadow return address.
     lazy_returns: Vec<(Label, Label)>,
+    /// See [`Emitted::return_sites`].
+    return_sites: Vec<(Label, FrameState)>,
 }
 
 /// The GPR temporary that holds a spilled operand or an instruction result.
@@ -558,6 +566,7 @@ impl<'a> Emitter<'a> {
             annotate: input.annotate,
             annotations: Vec::new(),
             lazy_returns: Vec::new(),
+            return_sites: Vec::new(),
         }
     }
 
@@ -3790,6 +3799,8 @@ impl<'a> Emitter<'a> {
             }
         };
         self.rp_header(ra, target, livemask);
+        let state = self.func.safepoints[safepoint].frame;
+        self.return_sites.push((ra, state));
         if let Some(exit) = lazy {
             // The shadow return point: a copy of this header, so that every
             // stack walker reads the same frame, before a deopt to the
@@ -3810,6 +3821,9 @@ impl<'a> Emitter<'a> {
                 callee,
             });
             self.lazy_returns.push((ra, shadow));
+            if matches!(shadow_target, HeaderTarget::Label(_)) {
+                self.return_sites.push((shadow, state));
+            }
         }
         let join = self.masm.label();
         if let (ReturnValues::Take(count) | ReturnValues::TakeRest(count), Some((taken, wrong))) =

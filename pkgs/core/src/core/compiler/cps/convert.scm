@@ -238,8 +238,8 @@
               [(il:values? t)
                 (make-cterm 'values source (conv-list (il:values-values t)) #f #f #f)]
               [(il:sequence? t)
-                ;; Flattened and rebuilt right-nested, like seq_from_slice: only
-                ;; the outermost node keeps the source.
+                ;; Flattened and rebuilt right-nested, like seq_from_slice: the
+                ;; outermost node keeps the source, the others take their head's.
                 (let loop ([cur t] [acc '()])
                   (if (il:sequence? cur)
                     (let ([h (conv (il:sequence-head cur))])
@@ -249,8 +249,9 @@
                            [built
                              (let build ([heads heads])
                                (if (null? (cdr heads))
-                                 (make-cterm 'seq #f (car heads) last #f #f)
-                                 (make-cterm 'seq #f (car heads) (build (cdr heads)) #f #f)))])
+                                 (make-cterm 'seq (cterm-src (car heads)) (car heads) last #f #f)
+                                 (make-cterm 'seq (cterm-src (car heads)) (car heads)
+                                   (build (cdr heads)) #f #f)))])
                       (make-cterm 'seq source (cterm-a built) (cterm-b built) #f #f))))]
               [(il:wcm? t)
                 (let* ([key (conv (il:wcm-key t))]

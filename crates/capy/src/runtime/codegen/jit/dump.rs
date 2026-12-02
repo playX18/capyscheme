@@ -140,13 +140,16 @@ fn render(snapshot: &CompiledSnapshot, bytecode: &[u8], pool: &[u32]) -> String 
     }
     let capstone = native_disassembler();
     if optimized {
-        render_span(
-            &mut out,
-            &capstone,
-            snapshot,
-            snapshot.code_start,
-            snapshot.code_end,
-        );
+        // Each return address names the source frames it returns into,
+        // inlined ones included.
+        let mut at = snapshot.code_start;
+        for (offset, frames) in &snapshot.returns {
+            let offset = *offset as usize;
+            render_span(&mut out, &capstone, snapshot, at, offset);
+            let _ = writeln!(out, "  ; return into {}", frames.join(" < "));
+            at = offset;
+        }
+        render_span(&mut out, &capstone, snapshot, at, snapshot.code_end);
         return out;
     }
     for range in &snapshot.ranges {

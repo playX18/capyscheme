@@ -176,6 +176,7 @@ impl OptimizingCompiler {
             frame_words,
             annotations: annotation_labels,
             lazy_returns: lazy_labels,
+            return_sites,
             ..
         } = emit::emit(
             masm,
@@ -288,6 +289,28 @@ impl OptimizingCompiler {
             })
             .collect();
         lazy_returns.sort_unstable_by_key(|&(ra, _)| ra);
+        let mut sites = Vec::with_capacity(return_sites.len());
+        for (label, state) in return_sites {
+            let offset = image.finished.offset(label).expect("bound label");
+            let mut frames = Vec::new();
+            let mut next = Some(state);
+            while let Some(state) = next {
+                let data = &func.frames[state];
+                let code_slot = *code_slots
+                    .get(data.code.index())
+                    .ok_or_else(|| io::Error::other("a frame has no code-block slot"))?;
+                frames.push(super::unit::ReturnFrame {
+                    code_slot,
+                    pc: data.pc,
+                });
+                next = data.parent;
+            }
+            sites.push(super::unit::ReturnSite {
+                offset,
+                frames: frames.into_boxed_slice(),
+            });
+        }
+        sites.sort_unstable_by_key(|site| site.offset);
         let reheal_off = image.finished.offset(reheal).expect("bound label") as usize;
 
         let mut osr = Vec::with_capacity(osr_labels.len());
@@ -370,6 +393,7 @@ impl OptimizingCompiler {
             entry_jump: CodeOffset(jump_at as u32),
             reheal: CodeOffset(reheal_off as u32),
             lazy_returns: lazy_returns.into_boxed_slice(),
+            return_sites: sites.into_boxed_slice(),
         };
         Ok(Some(BuiltUnit {
             tier: Tier::Optimizing,

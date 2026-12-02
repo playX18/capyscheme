@@ -10,36 +10,55 @@ use crate::{
     runtime::{
         MutationContext,
         interp::stack,
-        objectmodel::{Closure, Str, Symbol, Value, Vector, proc::lookup_srcmap},
+        objectmodel::{
+            Closure, Str, Symbol, Value, Vector,
+            proc::{lookup_srcmap, procedure_field},
+        },
         vm::{control, thunks::make_io_error},
     },
-    static_symbols,
 };
-/// Frames reported by a backtrace at most.
-const BACKTRACE_LIMIT: usize = 64;
+/// Frames reported by a backtrace when the caller names no limit.
+const BACKTRACE_LIMIT: usize = 1024;
 
-/// One frame of a backtrace: `#(source procedure arguments)`, the shape the
-/// Scheme stack-trace printer expects. Arguments are not recoverable from a
-/// frame, so the list is empty.
-fn backtrace_frames<'gc>(ctx: MutationContext<'gc>) -> Vec<Value<'gc>> {
+/// The innermost `limit` frames, each
+/// `#(source procedure arguments name definition-source)`. `procedure` is
+/// `#f` for a procedure inlined into its caller. Arguments are not recoverable
+/// from a frame, so the list is empty.
+fn backtrace_frames<'gc>(ctx: MutationContext<'gc>, limit: usize) -> Vec<Value<'gc>> {
     // SAFETY: the stack state is current whenever native code runs.
-    let frames = unsafe { stack::backtrace(ctx, BACKTRACE_LIMIT) };
+    let frames = unsafe { stack::backtrace(ctx, limit) };
     frames
         .into_iter()
-        .map(|(procedure, resume)| {
-            let source = match procedure.try_as::<Closure>() {
-                Some(closure) => {
-                    let code_block = closure.code_block;
-                    code_block
-                        .pc_of(resume)
-                        .and_then(|pc| code_block.source_at_exact(pc))
-                        .map(|hit| hit.span)
-                        .filter(|source| valid_stacktrace_source(*source))
-                        .unwrap_or_else(|| stacktrace_source_for_closure(ctx, closure))
-                }
-                None => Value::new(false),
-            };
-            Vector::from_slice(ctx, &[source, procedure, Value::null()]).into()
+        .map(|frame| {
+            let no = Value::new(false);
+            let closure = frame.procedure.try_as::<Closure>();
+            let definition = frame
+                .code_block
+                .and_then(|block| metadata_source(ctx, block.metadata.get()))
+                .or_else(|| closure.and_then(|closure| metadata_source(ctx, closure.meta.get())))
+                .unwrap_or(no);
+            let source = frame
+                .code_block
+                .and_then(|block| {
+                    let pc = block.pc_of(frame.resume)?;
+                    block.source_at_exact(pc)
+                })
+                .map(|hit| hit.span)
+                .filter(|source| valid_stacktrace_source(*source))
+                .unwrap_or(definition);
+            let name = closure
+                .and_then(|closure| closure.name(ctx))
+                .or_else(|| {
+                    frame
+                        .code_block
+                        .and_then(|block| procedure_field(block, "name"))
+                })
+                .unwrap_or(no);
+            Vector::from_slice(
+                ctx,
+                &[source, frame.procedure, Value::null(), name, definition],
+            )
+            .into()
         })
         .collect()
 }
@@ -192,11 +211,12 @@ pub mod debug_ops {
         proc.into()
     }
 
-    /// The current stack as a list of `#(source procedure arguments)`
-    /// frames, innermost first.
+    /// The current stack as a list of frames, innermost first, at most `limit`
+    /// of them: `#(source procedure arguments name definition-source)`, where
+    /// `procedure` is `#f` for a procedure inlined into its caller.
     #[scheme(name = "shadow-stack")]
-    pub fn shadow_stack() -> Value<'gc> {
-        backtrace_frames(ctx)
+    pub fn shadow_stack(limit: Option<usize>) -> Value<'gc> {
+        backtrace_frames(ctx, limit.unwrap_or(BACKTRACE_LIMIT))
             .into_iter()
             .rev()
             .fold(Value::null(), |acc, frame| Value::cons(ctx, frame, acc))
@@ -235,16 +255,6 @@ pub mod debug_ops {
     }
 }
 
-pub(crate) fn stacktrace_source_for_closure<'gc>(
-    ctx: MutationContext<'gc>,
-    closure: Gc<'gc, Closure<'gc>>,
-) -> Value<'gc> {
-    let code_metadata = closure.code_block.metadata.get();
-    metadata_source(ctx, code_metadata)
-        .or_else(|| metadata_source(ctx, closure.meta.get()))
-        .unwrap_or_else(|| Value::new(false))
-}
-
 fn metadata_source<'gc>(ctx: MutationContext<'gc>, metadata: Value<'gc>) -> Option<Value<'gc>> {
     if !metadata.is_pair() {
         return None;
@@ -266,15 +276,11 @@ fn valid_stacktrace_source<'gc>(source: Value<'gc>) -> bool {
     source[0].get().is::<Str>() && source[1].get().is_int32() && source[2].get().is_int32()
 }
 
-pub const DEBUG_STACKTRACE_KEY: &str = "stacktrace-key b8bec3ca-8174-4219-a964-b1aa2aa53ed5";
-
-static_symbols!(SYM_STACKTRACE_KEY = DEBUG_STACKTRACE_KEY);
-
 pub fn print_stacktraces_impl<'gc>(ctx: MutationContext<'gc>) {
     if !log::log_enabled!(log::Level::Trace) {
         return;
     }
-    for frame in backtrace_frames(ctx) {
+    for frame in backtrace_frames(ctx, BACKTRACE_LIMIT) {
         let frame = frame.downcast::<Vector>();
         let source = frame[0].get();
         let location = if valid_stacktrace_source(source) {
@@ -288,12 +294,11 @@ pub fn print_stacktraces_impl<'gc>(ctx: MutationContext<'gc>) {
         } else {
             "<unknown>".to_string()
         };
-        let procedure = frame[1].get();
-        let name = match procedure.try_as::<Closure>() {
-            Some(closure) => closure
-                .name(ctx)
-                .map_or("<anonymous>".to_string(), |name| name.to_string()),
-            None => procedure.to_string(),
+        let name = frame[3].get();
+        let name = if name == Value::new(false) {
+            "<anonymous>".to_string()
+        } else {
+            name.to_string()
         };
         log::trace!(" at {location}: {name}(...)");
     }

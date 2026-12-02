@@ -38,14 +38,14 @@
       (lambda (node) (values)))
     mutated)
 
-  (define (box-ref display sym)
-    (make-primcall #f 'variable-ref (list (make-lref #f display sym))))
+  (define (box-ref src display sym)
+    (make-primcall src 'variable-ref (list (make-lref src display sym))))
 
-  (define (box-set display sym value)
-    (make-primcall #f 'variable-set! (list (make-lref #f display sym) value)))
+  (define (box-set src display sym value)
+    (make-primcall src 'variable-set! (list (make-lref src display sym) value)))
 
-  (define (pbox display sym)
-    (make-primcall #f 'make-variable (list (make-lref #f display sym))))
+  (define (pbox src display sym)
+    (make-primcall src 'make-variable (list (make-lref src display sym))))
 
   ;; let* -> nested plain lets (first binding outermost).
   (define (nest-let* src ids lhs rhs body)
@@ -88,7 +88,7 @@
             'let
             (map car mutated-binders)
             new-syms
-            (map (lambda (b) (pbox (car b) (cdr b))) mutated-binders)
+            (map (lambda (b) (pbox (term-src body) (car b) (cdr b))) mutated-binders)
             body)))))
 
   (define (rec term subst mutated)
@@ -99,7 +99,7 @@
       [(~lref src name sym)
         (cond
           [(hashtable-ref subst sym #f)
-            => (lambda (new-sym) (box-ref name new-sym))]
+            => (lambda (new-sym) (box-ref src name new-sym))]
           [else
             (when (hashtable-ref mutated sym #f)
               (assertion-violation 'eliminate-assignments
@@ -112,7 +112,7 @@
             (assertion-violation 'eliminate-assignments
               "lset without substitution"
               term))
-          (box-set name new-sym (rec val subst mutated)))]
+          (box-set src name new-sym (rec val subst mutated)))]
       [(~application src operator operands)
         (make-application src
           (rec operator subst mutated)

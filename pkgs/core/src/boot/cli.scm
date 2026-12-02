@@ -548,9 +548,7 @@
               (lambda (exn)
                 (unless (render-compile-error exn file (current-error-port) json-errors?)
                   (print-condition exn (current-error-port))
-                  (format (current-error-port) ";; Compilation of file ~a failed.~%" file)
-                  (when (marks-condition? exn)
-                    (stack-trace (condition-marks exn) (current-error-port))))
+                  (format (current-error-port) ";; Compilation of file ~a failed.~%" file))
                 (exit 1))
               (lambda ()
                 (when verbose

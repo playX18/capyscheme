@@ -591,8 +591,10 @@ pub unsafe fn trace_stack<'gc>(stack: &mut StackState<'gc>, visitor: &mut Visito
     }
 }
 
+mod backtrace;
 mod continuation;
 mod pool;
 
+pub use backtrace::*;
 pub use continuation::*;
 pub use pool::*;
