@@ -120,7 +120,7 @@
         (make-primcall src prim
           (map (lambda (x) (rec x subst mutated)) args))]
       [(~global-set src key name slot val)
-        (make-global-set src key name slot (rec val subst mutated))]
+        (make-global-set src key name slot (rec val subst mutated) (global-set-id term))]
       [(~linklet src name imports exports slots body meta)
         (make-linklet-term src name imports exports slots
           (rec body subst mutated)

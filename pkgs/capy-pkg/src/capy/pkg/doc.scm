@@ -7,6 +7,7 @@
     (rnrs hashtables)
     (only (capy) file-exists? file-directory? create-directory* delete-directory* canonicalize-path-string string-prefix? string-split)
     (capy libmap)
+    (capy headers)
     (capy path)
     (capy pkg graph)
     (capy pkg manifest)
@@ -19,21 +20,6 @@
 
     ;; Each field is a string or #f, except SIGNATURES, a list of strings.
   (define-record-type entry (fields comment signatures docstring))
-
-  (define definers
-    '("define" "define-syntax" "define-record-type" "define-condition-type" "define-values"
-      "define-integrable" "define-inline" "define-constant" "define-generic" "define-class"
-      "define-method"))
-
-  (define (definer-of line)
-    (let ([line (string-trim-left line)])
-      (and (> (string-length line) 1) (char=? (string-ref line 0) #\()
-        (let loop ([i 1])
-          (if (and (< i (string-length line))
-                (let ([c (string-ref line i)]) (or (char-alphabetic? c) (char=? c #\-))))
-            (loop (+ i 1))
-            (let ([word (substring line 1 i)])
-              (and (member word definers) word)))))))
 
   (define (comment-text line)
     (let loop ([i 0])
@@ -63,107 +49,36 @@
           (loop (+ j 1) out)]
         [else (and (pair? out) (string-trim (string-join (reverse out) "\n")))])))
 
-  (define (defined-name form)
-    (and (pair? form) (pair? (cdr form))
-      (let ([target (cadr form)])
-        (cond
-          [(symbol? target) target]
-          [(and (pair? target) (symbol? (car target))) (car target)]
-          [(and (pair? target) (pair? (car target)) (symbol? (car (car target)))) (car (car target))]
-          [else #f]))))
+  (define (definition-entry definition comment)
+    (let ([name (definition-name definition)])
+      (make-entry comment
+        (if (eq? (definition-kind definition) 'macro)
+          (map (lambda (pattern) (written (cons name pattern))) (definition-patterns definition))
+          (map (lambda (formals) (written (cons name formals))) (definition-signatures definition)))
+        (definition-docstring definition))))
 
-  (define (lambda-formals value)
-    (and (pair? value) (memq (car value) '(lambda case-lambda)) (eq? (car value) 'lambda)
-      (pair? (cdr value)) (cadr value)))
-
-  (define (docstring-of body)
-    (and (pair? body) (string? (car body)) (pair? (cdr body)) (car body)))
-
-  (define (syntax-patterns name transformer)
-    (and (pair? transformer) (memq (car transformer) '(syntax-rules))
-      (pair? (cdr transformer))
-      (let* ([rest (cdr transformer)]
-             [clauses (if (symbol? (car rest)) (if (pair? (cdr rest)) (cddr rest) '()) (cdr rest))])
-        (filter values
-          (map (lambda (clause)
-                (and (pair? clause) (pair? (car clause))
-                  (written (cons name (cdr (car clause))))))
-            clauses)))))
-
-  (define (form-entry form kind comment)
-    (let ([name (defined-name form)])
-      (cond
-        [(not name) #f]
-        [(string=? kind "define")
-          (cond
-            [(pair? (cadr form))
-              (make-entry comment (list (written (cadr form)))
-                (and (pair? (cddr form)) (docstring-of (cddr form))))]
-            [(and (pair? (cddr form)) (lambda-formals (caddr form)))
-              => (lambda (formals)
-                  (make-entry comment (list (written (cons name formals)))
-                    (and (pair? (cdddr form)) (docstring-of (cddr (caddr form))))))]
-            [else (make-entry comment '() #f)])]
-        [(string=? kind "define-syntax")
-          (make-entry comment
-            (or (and (pair? (cddr form)) (syntax-patterns name (caddr form))) '())
-            #f)]
-        [else (make-entry comment '() #f)])))
-
-    ;; The first definition of a name wins, unless it has no comment and a later one has.
-  (define (scan-definitions text)
-    (let* ([lines (list->vector (string-split text #\newline))]
-           [table (make-eq-hashtable)]
-           ;; the offset of each line
-           [offsets (let loop ([i 0] [offset 0] [out '()])
-                      (if (= i (vector-length lines))
-                        (list->vector (reverse out))
-                        (loop (+ i 1) (+ offset (string-length (vector-ref lines i)) 1) (cons offset out))))])
-      (let loop ([i 0])
-        (when (< i (vector-length lines))
-          (let ([kind (definer-of (vector-ref lines i))])
-            (when kind
-              (let* ([line (vector-ref lines i)]
-                     [indent (- (string-length line) (string-length (string-trim-left line)))]
-                     [form (guard (e [#t #f])
-                            (read (open-string-input-port
-                                    (substring text (+ (vector-ref offsets i) indent) (string-length text)))))]
-                     [entry (and form (pair? form) (form-entry form kind (comment-above lines i)))]
-                     [name (and entry (defined-name form))])
-                (when entry
-                  (let ([old (hashtable-ref table name #f)])
-                    (when (or (not old) (and (not (entry-comment old)) (entry-comment entry)))
-                      (hashtable-set! table name entry)))))))
-          (loop (+ i 1))))
+    ;; The comment above a form is about the first name it defines that its code wrote. The first
+    ;; definition of a name wins, unless it has no comment and a later one has.
+  (define (definition-table definitions lines)
+    (let ([table (make-eq-hashtable)] [commented (make-eqv-hashtable)])
+      (for-each
+        (lambda (definition)
+          (let* ([line (definition-line definition)]
+                 [comment (and line (not (definition-introduced? definition))
+                            (not (hashtable-ref commented line #f))
+                            (begin (hashtable-set! commented line #t) #t)
+                            (comment-above lines (- line 1)))]
+                 [entry (definition-entry definition comment)]
+                 [old (hashtable-ref table (definition-name definition) #f)])
+            (when (or (not old) (and (not (entry-comment old)) (entry-comment entry)))
+              (hashtable-set! table (definition-name definition) entry))))
+        definitions)
       table))
 
-  (define (scan-libraries text)
-    (let* ([lines (list->vector (string-split text #\newline))]
-           [out '()])
-      (let loop ([i 0])
-        (when (< i (vector-length lines))
-          (let ([line (vector-ref lines i)])
-            (when (or (string-prefix? "(library " line) (string-prefix? "(define-library " line))
-              (let ([form (guard (e [#t #f])
-                           (read (open-string-input-port
-                                   (let offset ([j 0] [pos 0])
-                                     (if (= j i)
-                                       (substring text pos (string-length text))
-                                       (offset (+ j 1) (+ pos (string-length (vector-ref lines j)) 1)))))))])
-                (when (and form (pair? form) (pair? (cdr form)) (pair? (cadr form)))
-                  (let ([name (strip-version (cadr form))]
-                        [comment (or (comment-above lines i)
-                                   (and (null? out) (head-comment lines)))])
-                    (set! out (cons (cons name comment) out)))))))
-          (loop (+ i 1))))
-      out))
-
-  (define (strip-version name)
-    (if (and (pair? (cdr name)) (list? (car (last-pair* name))))
-      (reverse (cdr (reverse name)))
-      name))
-
-  (define (last-pair* x) (if (pair? (cdr x)) (last-pair* (cdr x)) x))
+    ;; A library the file starts with is described by the comment at the head of the file too.
+  (define (library-comment header lines first?)
+    (or (comment-above lines (- (library-header-line header) 1))
+      (and first? (head-comment lines))))
 
   (define-record-type doc-library (fields name key exports comment))
 
@@ -203,17 +118,23 @@
         (if (key-package key) (string-append " (package " (symbol->string (key-package key)) ")") ""))))
 
     ;; ENTRIES are libmap `(key source fasl ...)` entries with absolute paths. Package builds key
-    ;; libraries `(#%pkg NAME . lib)`; toolchain keys are plain, told apart by source path.
-  (define (package-libraries manifest entries)
+    ;; libraries `(#%pkg NAME . lib)`; toolchain keys are plain, told apart by source path. LIBMAP is
+    ;; the path of the libmap of the package build, or #f for the toolchain's.
+  (define (package-libraries manifest entries libmap)
     (let* ([name (manifest-name manifest)]
            [source-root (string-append (canonicalize-path-string (manifest-source-directory manifest)) "/")]
-           [texts (make-hashtable equal-hash equal?)]
            [mine (filter
                   (lambda (e)
                     (and (memq (key-package (car e)) (list name #f))
                       (cadr e) (caddr e)
                       (string-prefix? source-root (cadr e))))
-                  entries)])
+                  entries)]
+           [sources (list-sort string<? (fold-left (lambda (seen source) (if (member source seen) seen (cons source seen)))
+                                          '() (map cadr mine)))]
+           [files (map (lambda (source headers definitions)
+                        (list source (list->vector (string-split (read-text source) #\newline))
+                          (file-header-libraries headers) (file-definitions-definitions definitions)))
+                    sources (read-file-headers sources) (read-file-definitions sources libmap name))])
       (list-sort
         (lambda (a b) (string<? (written (doc-library-name a)) (written (doc-library-name b))))
         (filter values
@@ -222,11 +143,15 @@
               (let* ([lib (find (lambda (lib) (equal? (car lib) (car e))) (fasl-libraries (caddr e)))]
                      [decl (and lib (caddr lib))])
                 (and decl
-                  (let* ([text (or (hashtable-ref texts (cadr e) #f)
-                                 (let ([t (read-text (cadr e))]) (hashtable-set! texts (cadr e) t) t))]
-                         [definitions (scan-definitions text)]
-                         [knowns (decl-knowns decl)]
-                         [name (key-name (car e))])
+                  (let* ([file (assoc (cadr e) files)]
+                         [lines (cadr file)]
+                         [headers (caddr file)]
+                         [name (key-name (car e))]
+                         [header (find (lambda (h) (equal? (library-header-name h) name)) headers)]
+                         [definitions (definition-table
+                                       (filter (lambda (d) (equal? (definition-key d) (car e))) (cadddr file))
+                                       lines)]
+                         [knowns (decl-knowns decl)])
                     (make-doc-library name (car e)
                       (list-sort (lambda (a b) (string<? (symbol->string (car a)) (symbol->string (car b))))
                         (map
@@ -238,8 +163,7 @@
                               (let ([known (assq (car export) knowns)])
                                 (and known (eq? (cadr known) 'procedure) (caddr known)))))
                           (decl-exports decl)))
-                      (let ([found (assoc name (scan-libraries text))])
-                        (and found (cdr found))))))))
+                      (and header (library-comment header lines (eq? header (car headers)))))))))
             mine)))))
 
   (define (html-escape s)
@@ -378,11 +302,11 @@
     (call-with-output-file path (lambda (port) (put-string port text))))
 
     ;; Returns how many libraries it documented.
-  (define (generate-docs! manifest entries directory format)
+  (define (generate-docs! manifest entries directory format libmap)
     (let* ([pkg-name (symbol->string (manifest-name manifest))]
            [pkg-version (string-append "v" (manifest-version manifest))]
            [pkg-text (string-append pkg-name " " pkg-version)]
-           [libs (package-libraries manifest entries)]
+           [libs (package-libraries manifest entries libmap)]
            [html? (string=? format "html")]
            [extension (if html? ".html" ".md")])
       (when (null? libs)

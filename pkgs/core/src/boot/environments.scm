@@ -478,6 +478,10 @@
     (or (linker-view-key view name)
       (error-without-irritants ($library-not-found-message-hook name)))))
 
+;; The source file the linker chose for the library KEY, or #f.
+(define (library-source-path key)
+  (linker-find-library-file (linker-canonical-key key)))
+
 ;; SELECT lists symbols or (orig . seen); VERSION-REFERENCE is the import's R6RS reference,
 ;; checked against the library. KEY is canonicalized (see `linker-canonical-key`).
 (define (resolve-env-interface key select hide prefix . version-reference)

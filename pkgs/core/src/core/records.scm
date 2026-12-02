@@ -80,6 +80,10 @@
         ;; The uid of a record type that asks for a nongenerative type without naming it. It is
         ;; made of where the type is defined, not drawn at random, so that compiling a library
         ;; twice gives the same bytes (./bootstrap.sh compares two builds).
+        (define field-name
+          (lambda (spec)
+            (syntax-case spec () (((_ name) _ _) #'name))))
+
         (define default-uid
           (lambda (name)
             (let ((sv (syntax-sourcev name)))
@@ -118,6 +122,14 @@
                     (stash-set! 'made-up-uid #t)
                     (stash-set! 'nongenerative (datum->syntax #'k (string->symbol (format #f "<~a>" (default-uid name-stx))))))
                   ((fields specs ...)
+                    (stash-set!
+                      'derived-fields
+                      (map (lambda (spec)
+                            (syntax-case spec (immutable mutable)
+                              ((immutable name accessor) #f)
+                              ((mutable name accessor mutator) #f)
+                              (_ #t)))
+                        #'(specs ...)))
                     (stash-set!
                       'fields
                       (map (lambda (spec)
@@ -182,6 +194,33 @@
                        (has-protocol (and (stash-ref 'protocol #f) #t))
                        (sealed? (let ((s (stash-ref 'sealed #f))) (and s (syntax->datum s) #t)))
                        (fields (stash-ref 'fields '()))
+                       (role-forms
+                         (append
+                           (list #`(declare-role record-name record
+                                    (fields #,@(map (lambda (spec) #`(quote #,(field-name spec))) fields))
+                                    #,@(cond ((stash-ref 'parent #f) => (lambda (p) (list #`(parent #,p))))
+                                         (else '())))
+                             #'(declare-role constructor-name constructor (record record-name))
+                             #'(declare-role predicate-name predicate (record record-name)))
+                           (apply append
+                             (map (lambda (spec derived?)
+                                    (syntax-case spec ()
+                                      (((_ name) acc mut)
+                                        (append
+                                          (list #`(declare-role acc accessor (record record-name)
+                                                   (field (quote name))
+                                                   #,@(if derived?
+                                                       (list #'(derivation record-name "-" name))
+                                                       '())))
+                                          (if (identifier? #'mut)
+                                            (list #`(declare-role mut mutator (record record-name)
+                                                     (field (quote name))
+                                                     #,@(if derived?
+                                                         (list #'(derivation record-name "-" name "-set!"))
+                                                         '())))
+                                            '())))))
+                               fields
+                               (stash-ref 'derived-fields (map (lambda (f) #f) fields))))))
                        (base-name (symbol->string (syntax->datum #'record-name)))
                        ;; The names of the variables below tell the layout: code that outlives
                        ;; a reload which changed it keeps the variables, and so the type, it
@@ -225,7 +264,7 @@
                                   (eq? (tuple-ref obj 0) rtd-id))
                               (tuple-set! obj off value)
                               (%record-set-slow! obj value rtd-id off))))))
-                  (with-syntax ((rtd-id rtd-id))
+                  (with-syntax ((rtd-id rtd-id) ((role ...) role-forms))
                   (with-syntax
                     ((rtd-def #'(define rtd-id (record-type-rtd record-name)))
                       ((offset-def ...)
@@ -260,14 +299,20 @@
                             (let ((d (mutator-def (car specs) (car ids) n)))
                               (if d (cons d (loop (cdr specs) (cdr ids) (+ n 1)))
                                 (loop (cdr specs) (cdr ids) (+ n 1))))))))
-                    #'(begin record-type rtd-def offset-def ... constructor predicate accessors ... mutators ...)))))))
+                    #'(begin record-type rtd-def offset-def ... constructor predicate accessors ... mutators ...
+                       role ...)))))))
           ((_ record-name record-clauses ...)
             (identifier? #'record-name)
             (let ((base-name (symbol->string (syntax->datum #'record-name))))
               (with-syntax
                 ((constructor-name (datum->syntax #'record-name (string->symbol (string-append "make-" base-name))))
                   (predicate-name (datum->syntax #'record-name (string->symbol (string-append base-name "?")))))
-                #'(define-record-type (record-name constructor-name predicate-name) record-clauses ...))))))))
+                #'(begin
+                   (define-record-type (record-name constructor-name predicate-name) record-clauses ...)
+                   (declare-role constructor-name constructor (record record-name)
+                     (derivation "make-" record-name))
+                   (declare-role predicate-name predicate (record record-name)
+                     (derivation record-name "?"))))))))))
 
   (define-syntax record-type-descriptor
     (lambda (x)

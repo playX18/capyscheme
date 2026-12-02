@@ -107,7 +107,8 @@
                     (global-set-key node)
                     (global-set-name node)
                     (global-set-slot node)
-                    value*)
+                    value*
+                    (global-set-id node))
                   node))]
             [(if? node)
               (let* ([test* (walk (if-test node))]

@@ -39,6 +39,7 @@
     (rnrs hashtables)
     (rnrs sorting)
     (only (capy path) path-relative)
+    (capy headers)
     (capy))
 
   (define (string-suffix? s suffix)
@@ -99,34 +100,29 @@
   (define (relative-path path directory)
     (path-relative (canonicalize-path-string path) (canonicalize-path-string directory)))
 
-  ;; Sources are found by reading only the library form headers: nothing is run or expanded.
+  ;; Sources are found by reading only the headers of the files: nothing is run or expanded.
 
-  ;; `(a b (1 2))` -> `(a b)`.
-  (define (library-name-without-version name)
-    (if (and (pair? name) (pair? (cdr name)) (let last? ([l name]) (if (null? (cdr l)) (list? (car l)) (last? (cdr l)))))
-      (let drop-last ([l name])
-        (if (null? (cdr l)) '() (cons (car l) (drop-last (cdr l)))))
-      name))
-
-  ;; Top-level `library` and `define-library` forms.
-  (define (source-library-names path)
-    (call-with-input-file path
-      (lambda (port)
-        (let loop ([out '()])
-          (let ([form (read port)])
-            (if (and (pair? form) (memq (car form) '(library define-library)) (pair? (cdr form)) (pair? (cadr form)))
-              (loop (cons (library-name-without-version (cadr form)) out))
-              (reverse out)))))))
+  ;; The names of the libraries each of FILES defines, in the order of FILES.
+  (define (source-library-names files)
+    (map (lambda (file header)
+           (let ([failure (file-header-failure header)])
+             (when failure (error 'build-libmap failure file))
+             (if (eq? (file-header-kind header) 'libraries)
+               (map library-header-name (file-header-libraries header))
+               '())))
+      files (read-file-headers files)))
 
   ;; `(key . source-path)` pairs of the libraries under SRC-DIR; EDITION picks between `.sld` and
   ;; `.sls`. A key in two other files is an error.
   (define (source-entries src-dir key-id edition)
-    (let loop ([files (prefer-edition-sources (files-under src-dir '(".scm" ".sld" ".sls")) edition)]
+    (let* ([all (prefer-edition-sources (files-under src-dir '(".scm" ".sld" ".sls")) edition)])
+     (let loop ([files all]
+               [names (source-library-names all)]
                [out '()])
       (if (null? files)
         (reverse out)
-        (loop (cdr files)
-          (let inner ([names (source-library-names (car files))] [out out])
+        (loop (cdr files) (cdr names)
+          (let inner ([names (car names)] [out out])
             (if (null? names)
               out
               (let ([key (linker-package-key key-id (car names))])
@@ -135,7 +131,7 @@
                     => (lambda (other)
                         (error 'build-libmap "library is defined in two source files"
                           key (cdr other) (car files)))]
-                  [else (inner (cdr names) (cons (cons key (car files)) out))]))))))))
+                  [else (inner (cdr names) (cons (cons key (car files)) out))])))))))))
 
   ;; `(key index decl wpo)`. DECL is #f for boot files; WPO is the `.wpo` file only if from the
   ;; same compilation.

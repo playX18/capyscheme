@@ -7,6 +7,7 @@
     loaded-modules
     levenshtein)
   (import (capy)
+    (core expander)
     (core files)
     (core exceptions))
 
@@ -85,18 +86,15 @@
   ;;; of packages, and views" in boot/linker.scm), so a suggestion is a name the view maps to a
   ;;; library, never a key. Without a view the names are the keys.
 
-  (define (boot-ref key name)
-    (instance-ref (library-instance (root-library-registry) key) name))
-
   (define (current-view)
-    ((boot-ref '(boot environments) 'current-library-view)))
+    (current-library-view))
 
   ;; The names VIEW shows the library KEY under.
   (define (view-names view key)
-    ((boot-ref '(boot linker) 'linker-view-names) view key))
+    (linker-view-names view key))
 
   (define (libmap-keys)
-    ((boot-ref '(boot linker) 'linker-libmap-keys)))
+    (linker-libmap-keys))
 
   (define (loaded-module-names)
     (let ([view (current-view)])
@@ -111,7 +109,7 @@
         (map (lambda (key)
               (if view
                 (view-names view key)
-                (if ((boot-ref '(boot linker) 'linker-package-key?) key) '() (list (module-name-of key)))))
+                (if (linker-package-key? key) '() (list (module-name-of key)))))
           (libmap-keys)))))
 
   ;; Cache: (load-path-copy . (module-names . exports-hashtable))
@@ -128,41 +126,15 @@
                '(".scm" ".sls" ".sld" ".sps" ".sch" ".ss"))]
             [else (find-dot (+ i 1))])))))
 
-  (define (export-spec-name spec)
-    ;; (export (rename internal external) ...): the visible name is the last.
-    (if (pair? spec)
-      (let lp ([x spec])
-        (if (pair? (cdr x)) (lp (cdr x)) (car x)))
-      spec))
-
-  (define (extract-exports clauses)
-    (let lp ([clauses clauses] [out '()])
-      (cond
-        [(null? clauses) (reverse out)]
-        [(and (pair? (car clauses)) (eq? (caar clauses) 'export))
-         (lp (cdr clauses)
-           (append (map export-spec-name (cdar clauses)) out))]
-        [else (lp (cdr clauses) out)])))
-
+  ;; The first library the file declares as (name exports), or #f.
   (define (read-library-declaration path)
-    ;; Reads the leading (library (name) ...) or (define-library (name) ...)
-    ;; form of a library file; returns (name exports) or #f.
     (guard (e [else #f])
-      (call-with-input-file
-        path
+      (call-with-input-file path
         (lambda (in)
-          (let lp ([n 0])
-            (if (> n 8)
-              #f
-              (let ([form (read in)])
-                (cond
-                  [(eof-object? form) #f]
-                  [(and (pair? form)
-                     (memq (car form) '(library define-library))
-                     (pair? (cdr form))
-                     (list? (cadr form)))
-                   (list (cadr form) (extract-exports (cddr form)))]
-                  [else (lp (+ n 1))]))))))))
+          (let ([header (read-unit-header (lambda () (read-syntax in)))])
+            (and (eq? (unit-header-kind header) 'libraries)
+              (let ([library (car (unit-header-libraries header))])
+                (list (library-header-name library) (library-header-exports library)))))))))
 
   (define (scan-directory dir names exports)
     ;; Returns the accumulated module names; exports is extended in place.
@@ -217,7 +189,7 @@
   ;; The names the interface MOD binds.
   (define (interface-names mod)
     (let ([out '()])
-      ((boot-ref '(boot environments) 'env-for-each) (lambda (sym var) (set! out (cons sym out))) mod)
+      (env-for-each (lambda (sym var) (set! out (cons sym out))) mod)
       out))
 
   ;; The hint for the name SYM that the library interface MOD does not export: the libraries
@@ -225,9 +197,8 @@
   (define (suggest-binding sym mod)
     (let ([found (find-modules-exporting sym)])
       (if (null? found)
-        (let ([similar (take-up-to (similar-names (symbol->string sym)
-                                     (guard (e [else '()]) (interface-names mod)))
-                         3)])
+        (let ([similar (similar-names (symbol->string sym)
+                         (index-names (guard (e [else '()]) (interface-names mod))))])
           (cond
             [(null? similar) #f]
             [(null? (cdr similar)) (format #f "did you mean `~a`?" (car similar))]
@@ -242,25 +213,82 @@
   (define (typo-distance len)
     (max 1 (quotient len 3)))
 
-  ;; The names of CANDIDATES that look like a typo of the name NAME, closest first.
-  (define (similar-names name candidates)
+  ;; The distance between the strings A and B when it is at most LIMIT, and #f when it is more. The
+  ;; table is kept two rows at a time and the work stops once a whole row exceeds LIMIT.
+  (define (levenshtein-within a b limit)
+    (let ([m (string-length a)] [n (string-length b)])
+      (and (<= (abs (- m n)) limit)
+        (let ([first (make-vector (+ n 1) 0)] [second (make-vector (+ n 1) 0)])
+          (do ([j 0 (+ j 1)]) ((> j n))
+            (vector-set! first j j))
+          (let row ([i 1] [prev first] [cur second])
+            (if (> i m)
+              (let ([d (vector-ref prev n)]) (and (<= d limit) d))
+              (begin
+                (vector-set! cur 0 i)
+                (let col ([j 1] [low i])
+                  (if (> j n)
+                    (and (<= low limit) (row (+ i 1) cur prev))
+                    (let ([v (min (+ (vector-ref prev j) 1)
+                               (+ (vector-ref cur (- j 1)) 1)
+                               (+ (vector-ref prev (- j 1))
+                                 (if (char=? (string-ref a (- i 1)) (string-ref b (- j 1))) 0 1)))])
+                      (vector-set! cur j v)
+                      (col (+ j 1) (min low v))))))))))))
+
+  ;; The names of the symbols of VISIBLE by length.
+  (define (index-names visible)
+    (let ([by-length (make-core-hashtable 'eqv?)])
+      (for-each
+        (lambda (sym)
+          (let* ([name (symbol->string sym)] [len (string-length name)])
+            (core-hash-set! by-length len (cons name (or (core-hash-ref by-length len) '())))))
+        visible)
+      by-length))
+
+  ;; Whether the typo (D . NAME) is closer than (E . OTHER): by distance, then by name.
+  (define (closer? x y)
+    (or (< (car x) (car y)) (and (= (car x) (car y)) (string<? (cdr x) (cdr y)))))
+
+  (define (insert-closest found item)
+    (let ([merged (let lp ([l found])
+                    (cond
+                      [(null? l) (list item)]
+                      [(closer? item (car l)) (cons item l)]
+                      [else (cons (car l) (lp (cdr l)))]))])
+      (take-up-to merged 3)))
+
+  ;; The three names of BY-LENGTH (see `index-names`) that look most like a typo of the name NAME,
+  ;; closest first, ties by name. Once three are known, only a name at most as far as the third
+  ;; is looked at.
+  (define (similar-names name by-length)
     (let* ([len (string-length name)]
-           [limit (typo-distance len)])
-      (let lp ([cands candidates] [found '()])
-        (cond
-          [(null? cands)
-           (map cdr
-             (list-sort (lambda (a b)
-                         (or (< (car a) (car b))
-                           (and (= (car a) (car b)) (string<? (cdr a) (cdr b)))))
-               found))]
-          [else
-           (let ([cand (symbol->string (car cands))])
-             (if (and (<= (abs (- (string-length cand) len)) limit)
-                  (not (string=? cand name)))
-               (let ([d (levenshtein name cand)])
-                 (lp (cdr cands) (if (<= d limit) (cons (cons d cand) found) found)))
-               (lp (cdr cands) found)))]))))
+           [limit (typo-distance len)]
+           [lengths (let up ([n (+ len limit)] [out '()])
+                      (if (< n (max 0 (- len limit))) out (up (- n 1) (cons n out))))])
+      (let lp ([lengths lengths] [found '()] [bound limit])
+        (if (null? lengths)
+          (map cdr found)
+          (let scan ([cands (or (core-hash-ref by-length (car lengths)) '())] [found found] [bound bound])
+            (if (null? cands)
+              (lp (cdr lengths) found bound)
+              (let ([d (and (not (string=? (car cands) name))
+                         (levenshtein-within name (car cands) bound))])
+                (if d
+                  (let ([found (insert-closest found (cons d (car cands)))])
+                    (scan (cdr cands) found (if (= (length found) 3) (car (list-ref found 2)) bound)))
+                  (scan (cdr cands) found bound)))))))))
+
+  ;; The visible names of the unit being reported, indexed, and the helps given for them: the
+  ;; symbols of one unit share one list, so it is indexed once and each name is answered once.
+  (define %unbound-state #f)
+
+  (define (unbound-state visible)
+    (if (and %unbound-state (eq? (car %unbound-state) visible))
+      (cdr %unbound-state)
+      (let ([state (cons (index-names visible) (make-core-hashtable 'eq?))])
+        (set! %unbound-state (cons visible state))
+        state)))
 
   (define (take-up-to l n)
     (if (or (null? l) (= n 0)) '() (cons (car l) (take-up-to (cdr l) (- n 1)))))
@@ -300,7 +328,14 @@
 
   ;; The help lines for the unbound variable SYM, VISIBLE being the symbols bound where it is used.
   (define (suggest-unbound sym visible)
-    (let ([similar (take-up-to (similar-names (symbol->string sym) visible) 3)]
+    (let* ([state (unbound-state visible)] [known (core-hash-ref (cdr state) sym)])
+      (or known
+        (let ([helps (unbound-helps sym (car state))])
+          (core-hash-set! (cdr state) sym helps)
+          helps))))
+
+  (define (unbound-helps sym by-length)
+    (let ([similar (similar-names (symbol->string sym) by-length)]
           [libraries (take-up-to (exporting-library-names sym) 3)])
       (append
         (cond

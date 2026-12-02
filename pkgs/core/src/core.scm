@@ -403,6 +403,7 @@
     define-method
     define-method-combination
     define-property
+    declare-role
     define-values
     let-values
     let*-values

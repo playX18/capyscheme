@@ -46,6 +46,7 @@
                       (map (lambda (field-name)
                             (datum->syntax #'?_ (string->symbol (format #f "~a-~a-set!" struct-name field-name))))
                         field-names))
+                    ((?field ...) #'?field-names)
                     ((?getter-rules ...)
                       (map (lambda (field-ref)
                             (datum->syntax #'k `(syntax-rules () ((_ obj) (tuple-ref obj ,field-ref)))))
@@ -60,4 +61,14 @@
                            (define-syntax ?getter-name ?getter-rules)
                            ...
                            (define-syntax ?setter-name ?setter-rules)
+                           ...
+                           (declare-role ?make-name constructor (record '?struct-name)
+                             (derivation "make-" ?struct-name))
+                           (declare-role ?pred-name predicate (record '?struct-name)
+                             (derivation ?struct-name "?"))
+                           (declare-role ?getter-name accessor (record '?struct-name) (field '?field)
+                             (derivation ?struct-name "-" ?field))
+                           ...
+                           (declare-role ?setter-name mutator (record '?struct-name) (field '?field)
+                             (derivation ?struct-name "-" ?field "-set!"))
                            ...)))))))))))

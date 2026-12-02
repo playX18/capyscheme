@@ -112,6 +112,7 @@
     global-set-name
     global-set-slot
     global-set-value
+    global-set-id
     make-global-set
 
     &linklet

@@ -45,6 +45,10 @@
             [(and (identifier? (car ids)) (bound-identifier=? id (car ids))) i]
             [else (loop (cdr ids) (+ i 1))])))
 
+      (define (key name) (datum->syntax #'here name))
+      (define (role id kind . details) #`(declare-role #,id #,(key kind) #,@details))
+      (define (detail name . values) #`(#,(key name) #,@values))
+
       (syntax-case x ()
         [(_ (type-name parent) ctor-spec pred-spec field ... parent-rcd parent-arity)
          (let* ([has-parent? (identifier? #'parent)]
@@ -158,7 +162,30 @@
                                         #,(if has-parent? #'((pnew pa ...) v ...) #'(pnew v ...))))))
                               (length args)))))]
                      [_ (syntax-violation 'define-record-type "malformed constructor spec" x #'ctor-spec)])])
-                 (with-syntax ([ctor-def ctor-def] [rcd-def rcd-def] [arity arity])
+                 (with-syntax ([ctor-def ctor-def] [rcd-def rcd-def] [arity arity]
+                                [(declaration ...)
+                                  (let ([of-type (detail 'record #'type-name)]
+                                        [ctor-id (syntax-case #'ctor-spec ()
+                                                   [name (identifier? #'name) #'name]
+                                                   [(name arg ...) (identifier? #'name) #'name]
+                                                   [_ #f])])
+                                    (append
+                                      (list (apply role #'type-name 'record
+                                              (apply detail 'fields
+                                                (map (lambda (n) #`(quote #,n)) (filter (lambda (n) n) names)))
+                                              (if has-parent? (list (detail 'parent #'parent)) '())))
+                                      (if ctor-id (list (role ctor-id 'constructor of-type)) '())
+                                      (if (identifier? #'pred-spec) (list (role #'pred-spec 'predicate of-type)) '())
+                                      (apply append
+                                        (map (lambda (p)
+                                               (let ([named (if (identifier? (car p))
+                                                              (list (detail 'field #`(quote #,(car p))))
+                                                              '())])
+                                                 (cons (apply role (cadr p) 'accessor of-type named)
+                                                   (if (caddr p)
+                                                     (list (apply role (caddr p) 'mutator of-type named))
+                                                     '()))))
+                                          parsed))))])
                    #'(begin
                        (r6:define-record-type (hidden new pred)
                          parent-clause ...
@@ -171,7 +198,8 @@
                              [id (identifier? #'id) #'hidden]
                              [(_) #'(r6:record-type-descriptor hidden)]
                              [(_ %info (kw datum (... ...))) #'(kw datum (... ...) rcd arity)]
-                             [(_ (kw datum (... ...))) #'(kw datum (... ...) parent field ...)])))))))))])))
+                             [(_ (kw datum (... ...))) #'(kw datum (... ...) parent field ...)])))
+                       declaration ...))))))])))
 
   (define (record? obj) (r6:record? obj))
 

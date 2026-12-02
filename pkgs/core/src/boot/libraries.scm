@@ -1496,6 +1496,7 @@
     capture-lookup
     datum
     define-property
+    declare-role
     unsyntax
     unsyntax-splicing)
   (import (capy))

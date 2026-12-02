@@ -713,7 +713,7 @@
                 (if tg
                   (target-set t tg value)
                   (make-global-set (term-src t) (global-set-key t) (global-set-name t)
-                    (global-set-slot t) value)))]
+                    (global-set-slot t) value (global-set-id t))))]
             [else (term-map-children t rw)])))
 
       (define (origin-term name)
@@ -997,7 +997,7 @@
                                  (hashtable-ref interesting s #f)))
                              (lambda (s) (hashtable-ref library s #f)))]
                    [stale (filter (lambda (s) (not (known? s))) (unique-keys (cdr entry)))])
-              (unless (or (null? stale) (and (eq? (car entry) 'library) (not library-check?)))
+              (unless (or (null? stale) (and (eq? (car entry) 'exported) (not library-check?)))
                 (format (current-error-port) ";; static: ~a names in the effect tables that nothing defines: ~s~%"
                   (car entry) stale))))
           (effect-table-names))))

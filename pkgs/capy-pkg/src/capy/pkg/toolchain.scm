@@ -16,8 +16,9 @@
     native-libraries)
   (import (rnrs)
     (rnrs hashtables)
-    (only (capy) getenv executable-path %libmap-path file-exists?)
+    (only (capy) %libmap-path)
     (capy libmap)
+    (only (capy headers) runtime-executable)
     (capy path)
     (capy pkg ui))
 
@@ -35,11 +36,8 @@
   (define (toolchain-bootstrap? tc) (not (toolchain-libmap tc)))
 
   (define (locate-runtime)
-    (let ([runtime (or (let ([env (getenv "CAPY_RT")]) (and env (not (string=? env "")) env))
-                     (path-join (path-directory (executable-path)) "capy-rt"))])
-      (unless (file-exists? runtime)
-        (fail "cannot find the runtime executable" runtime "(set CAPY_RT)"))
-      runtime))
+    (or (runtime-executable)
+      (fail "cannot find the runtime executable (set CAPY_RT)")))
 
   (define (locate-toolchain)
     (let ([libmap-path %libmap-path])

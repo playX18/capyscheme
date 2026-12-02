@@ -382,7 +382,7 @@
             (print (vector->list x) p slashify (- level 1))])]
       [(syntax? x)
         (display "#<syntax " p)
-        (display (syntax-expression x))
+        (display (syntax-expression x) p)
         (display " at " p)
         (display (syntax-sourcev x) p)
         (display " in " p)

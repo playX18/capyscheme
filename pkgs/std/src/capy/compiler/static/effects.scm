@@ -120,6 +120,6 @@
     (list
       (cons 'primitive
         (append (keys pure-prims) (keys mutator-prims) (keys fresh-prims) expander-state-prims))
-      (cons 'library
+      (cons 'exported
         (append (keys library-mutators) (keys constructor-procs) (keys raising-procs)
           formatter-procs parameter-makers (keys record-factories))))))

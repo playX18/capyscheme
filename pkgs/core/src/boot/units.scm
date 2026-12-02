@@ -250,7 +250,7 @@
       (make-lset src (lset-name t) (lset-sym t) (f (lset-value t)))]
     [(global-set? t)
       (let ([value (f (global-set-value t))])
-        (make-global-set src (global-set-key t) (global-set-name t) (global-set-slot t) value))]
+        (make-global-set src (global-set-key t) (global-set-name t) (global-set-slot t) value (global-set-id t)))]
     [(if? t)
       (let* ([test (f (if-test t))]
              [then (f (if-then t))]
@@ -333,7 +333,7 @@
     (list 'global-ref global-ref? make-global-ref
       (list global-ref-key global-ref-name global-ref-slot) '(v v v))
     (list 'global-set global-set? make-global-set
-      (list global-set-key global-set-name global-set-slot global-set-value) '(v v v t))
+      (list global-set-key global-set-name global-set-slot global-set-value global-set-id) '(v v v t v))
     (list 'linklet linklet-term? make-linklet-term
       (list linklet-term-name linklet-term-imports linklet-term-exports linklet-term-slots
         linklet-term-body linklet-term-meta)
@@ -472,7 +472,8 @@
                               (set! rhs (cons value rhs))
                               (make-global-set (term-src t) (global-set-key t) (global-set-name t)
                                 (global-set-slot t)
-                                (make-lref (term-src t) (global-set-name t) (cdr entry)))))]
+                                (make-lref (term-src t) (global-set-name t) (cdr entry))
+                                (global-set-id t))))]
                      [else (term-map-children t rewrite)]))])
         (let ([body (rewrite body)])
           (make-fix #f (reverse ids) (reverse lhs) (reverse rhs) body))))))
@@ -872,7 +873,7 @@
 ;; BODY with imported constants substituted and inline bodies spliced (to `inline-known-depth`
 ;; levels). A splice needs all its globals' libraries to be imported by U already, so it never
 ;; changes instantiation order. A call with a wrong arity is logged and left to raise.
-(define inline-known-depth 4)
+(define inline-known-depth (make-parameter 4))
 
 (define (fold-imported-knowns u body)
   (let* ([tables (imported-knowns-tables u)])
@@ -913,7 +914,7 @@
         [else (term-map-children t (lambda (x) (rewrite x depth)))]))
     (if (null? tables)
       body
-      (rewrite body inline-known-depth))))
+      (rewrite body (inline-known-depth)))))
 
 ;;; `expansion-error-mode`: `raise` raises a recoverable error at once (`eval`, the REPL),
 ;;; `collect` records `(diagnostic . condition)` in the sink and goes on (the file compiler),
@@ -934,6 +935,20 @@
       (lambda ()
         (expansion-error-mode saved-mode)
         (current-diagnostic-sink saved-sink)))))
+
+;;; `current-expansion-observer`: #f, or the procedure the expander calls with the events it
+;;; reports. Each event site reads it once and does nothing when it is #f.
+
+(define current-expansion-observer (make-parameter #f))
+
+(define (call-with-expansion-observer observer thunk)
+  (let ([saved #f])
+    (dynamic-wind
+      (lambda ()
+        (set! saved (current-expansion-observer))
+        (current-expansion-observer observer))
+      thunk
+      (lambda () (current-expansion-observer saved)))))
 
 ;;; The fuel and facts about the definition being expanded, in `current-expansion-state`. An
 ;;; expansion that nobody opened a state for gets one per thread when first needed.
@@ -1220,7 +1235,7 @@
         (raise
           (condition
             (or (cdr (car errors)) (make-error))
-            (make-compilation-errors-condition (map-in-order car entries))))]
+            (make-compilation-errors-condition (sink-diagnostics sink))))]
       [(let loop ([ts (il-terms il)])
          (and (pair? ts) (or (term-contains-errors? (car ts)) (loop (cdr ts)))))
         (error 'compile "internal error: the compiled code has an error term without a diagnostic")])))
@@ -1231,6 +1246,15 @@
   (map-in-order car
     (sort-diagnostic-entries
       (filter (lambda (e) (not (eq? (vector-ref (car e) 1) 'error))) (sink-entries sink)))))
+
+;; The diagnostics a compilation reports: when one of them is an error, every diagnostic of SINK as
+;; it was collected (what `raise-collected-errors` raises), otherwise its warnings in the order of
+;; their spans (what the warning handler is given).
+(define (sink-diagnostics sink)
+  (let ([entries (sink-entries sink)])
+    (if (pair? (filter (lambda (e) (eq? (vector-ref (car e) 1) 'error)) entries))
+      (map-in-order car entries)
+      (sink-warnings sink))))
 
 ;;; Lints: warnings for code that compiles and is probably wrong, when `lint-calls?` is on. A
 ;;; call with the wrong number of arguments to a known procedure is `call/arity`, a warning
@@ -1429,41 +1453,6 @@
     [(null? terms) (make-void #f)]
     [(null? (cdr terms)) (car terms)]
     [else (make-sequence #f (car terms) (join-terms (cdr terms)))]))
-
-(define (unit-predeclare! u forms strip)
-  (define (id x) (and (symbol? x) x))
-  (define (declare! sym)
-    (if sym (env-own-variable! (unit-env u) sym (unit-key u))))
-  (define (formals! f)
-    (cond
-      [(pair? f) (declare! (id (car f))) (formals! (cdr f))]
-      [else (declare! (id f))]))
-  (define (head x)
-    (and (pair? x) (id (car x))))
-  (define (target! t)
-    (cond
-      [(pair? t) (target! (car t))]
-      [else (declare! (id t))]))
-  (define (scan form)
-    (let ([h (head form)])
-      (cond
-        [(not h) #f]
-        [(and (eq? h 'define) (pair? (cdr form)))
-          (target! (cadr form))]
-        [(and (eq? h 'define-values) (pair? (cdr form)))
-          (formals! (cadr form))]
-        [(eq? h 'begin)
-          (let loop ([rest (cdr form)])
-            (if (pair? rest)
-              (begin (scan (car rest)) (loop (cdr rest)))))])))
-  (if (unit-namespace? u)
-    (let loop ([forms forms])
-      (if (pair? forms)
-        (let ([form (strip (car forms))])
-          (if (not (memq (head form) '(library define-library)))
-            (begin
-              (scan form)
-              (loop (cdr forms)))))))))
 
 (define (unit-add-body! t)
   (let ([u (current-unit)])
