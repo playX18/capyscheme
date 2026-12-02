@@ -83,7 +83,7 @@ pub(crate) fn dump_to_dir(
         address: snapshot.base.as_usize() + entry,
         size: snapshot.bytes.len() - entry,
     }];
-    let elf = build_symfile(snapshot.base.as_usize(), &snapshot.bytes, &symbols, None);
+    let elf = build_symfile(snapshot.base.as_usize(), &snapshot.bytes, &symbols, None, &[]);
     std::fs::write(dir.join(format!("{stem}.elf")), elf)?;
 
     crate::heap::logging::ensure_max_level(log::LevelFilter::Info);

@@ -3,13 +3,24 @@
 //! GDB discovers JITed code by watching `__jit_debug_register_code` and reading
 //! `__jit_debug_descriptor`. This module owns the process-global registration
 //! list and entry lifetime, plus the in-memory ELF symfile builder used for
-//! generated code with `object::write`. Registration is opt-in per image
-//! (`CAPY_JIT_GDB=1`).
+//! generated code with `object::write`, with DWARF line tables that map it to
+//! Scheme sources. Registration is opt-in (`CAPY_JIT_GDB=1`). lldb reads these
+//! files on macOS too, with `plugin.jit-loader.gdb.enable` on.
 
 use std::{
+    collections::HashMap,
+    path::Path,
     ptr,
     sync::{LazyLock, Mutex},
 };
+
+use gimli::write::{
+    Address, AttributeValue, DwarfUnit, EndianVec, FileId, LineProgram, LineString, Sections,
+};
+
+use crate::heap::Gc;
+use crate::runtime::objectmodel::proc::{procedure_field, procedure_name};
+use crate::runtime::objectmodel::{CodeBlock, Str, Value, Vector};
 
 const JIT_NOACTION: u32 = 0;
 const JIT_REGISTER_FN: u32 = 1;
@@ -177,8 +188,169 @@ pub struct JitSymbol<'a> {
     pub size: usize,
 }
 
+/// A place in a source file. Lines and columns count from one.
+pub struct SourceLine {
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+}
+
+impl SourceLine {
+    /// The source of the instruction at `pc` of `code_block`.
+    pub fn of<'gc>(code_block: Gc<'gc, CodeBlock<'gc>>, pc: usize) -> Option<Self> {
+        Self::of_span(code_block.source_at_exact(pc)?.span)
+    }
+
+    /// Where `code_block`'s procedure is defined.
+    pub fn definition<'gc>(code_block: Gc<'gc, CodeBlock<'gc>>) -> Option<Self> {
+        Self::of_span(procedure_field(code_block, "source")?)
+    }
+
+    fn of_span(span: Value<'_>) -> Option<Self> {
+        let span = span.try_as::<Vector>()?;
+        if span.len() < 3 {
+            return None;
+        }
+        Some(Self {
+            file: span[0].get().try_as::<Str>()?.to_string(),
+            line: u32::try_from(span[1].get().int32()?).ok()?,
+            column: u32::try_from(span[2].get().int32()?).ok()? + 1,
+        })
+    }
+}
+
+/// The name debuggers know the compiled code of `code_block` by.
+pub fn symbol_name<'gc>(code_block: Gc<'gc, CodeBlock<'gc>>) -> String {
+    match procedure_name(code_block) {
+        Some(name) => format!("scm_{name}"),
+        None => match SourceLine::definition(code_block) {
+            Some(source) => format!("scm_lambda@{}_{}", source.file, source.line),
+            None => String::from("scm_lambda"),
+        },
+    }
+}
+
+/// The machine code from `address` on comes from `source`, `None` for code no
+/// source line stands for.
+pub struct LineRow {
+    pub address: usize,
+    pub source: Option<SourceLine>,
+}
+
+/// The DWARF sections that name the functions of the code at `base` and map it
+/// to sources. `rows` are in address order.
+fn debug_sections(
+    base: usize,
+    code_len: usize,
+    symbols: &[JitSymbol],
+    rows: &[LineRow],
+) -> gimli::write::Result<Sections<EndianVec<gimli::LittleEndian>>> {
+    let encoding = gimli::Encoding {
+        format: gimli::Format::Dwarf32,
+        version: 4,
+        address_size: 8,
+    };
+    // Relative source paths are relative to the directory the runtime is in.
+    let directory = std::env::current_dir()
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| String::from("."));
+    let string = |text: &str| LineString::String(text.as_bytes().to_vec());
+    let main_file = rows
+        .iter()
+        .find_map(|row| row.source.as_ref())
+        .map_or("?", |source| source.file.as_str());
+
+    let mut dwarf = DwarfUnit::new(encoding);
+    let mut program = LineProgram::new(
+        encoding,
+        gimli::LineEncoding::default(),
+        string(&directory),
+        None,
+        string(main_file),
+        None,
+    );
+    let mut files: HashMap<&str, FileId> = HashMap::new();
+    if let Some(first) = rows.first() {
+        program.begin_sequence(Some(Address::Constant(first.address as u64)));
+        let mut file_id = None;
+        for (index, row) in rows.iter().enumerate() {
+            // The last row of an address wins.
+            if rows.get(index + 1).is_some_and(|next| next.address == row.address) {
+                continue;
+            }
+            if let Some(source) = &row.source {
+                file_id = Some(*files.entry(&source.file).or_insert_with(|| {
+                    let path = Path::new(&source.file);
+                    let name = path
+                        .file_name()
+                        .map_or(source.file.clone(), |name| name.to_string_lossy().into_owned());
+                    let parent = path
+                        .parent()
+                        .map(|parent| parent.to_string_lossy().into_owned())
+                        .filter(|parent| !parent.is_empty());
+                    let directory = match parent {
+                        Some(parent) => program.add_directory(string(&parent)),
+                        None => program.default_directory(),
+                    };
+                    program.add_file(string(&name), directory, None)
+                }));
+            }
+            let line = program.row();
+            line.address_offset = (row.address - first.address) as u64;
+            if let Some(file) = file_id {
+                line.file = file;
+            }
+            line.line = row.source.as_ref().map_or(0, |source| source.line.into());
+            line.column = row.source.as_ref().map_or(0, |source| source.column.into());
+            program.generate_row();
+        }
+        program.end_sequence((base + code_len - first.address) as u64);
+    }
+    dwarf.unit.line_program = program;
+
+    let name = AttributeValue::String(main_file.as_bytes().to_vec());
+    let root = dwarf.unit.root();
+    let entry = dwarf.unit.get_mut(root);
+    entry.set(gimli::DW_AT_name, name);
+    entry.set(
+        gimli::DW_AT_comp_dir,
+        AttributeValue::String(directory.into_bytes()),
+    );
+    // Debuggers evaluate expressions in a frame of this unit as C.
+    entry.set(
+        gimli::DW_AT_language,
+        AttributeValue::Language(gimli::DW_LANG_C99),
+    );
+    entry.set(
+        gimli::DW_AT_low_pc,
+        AttributeValue::Address(Address::Constant(base as u64)),
+    );
+    entry.set(gimli::DW_AT_high_pc, AttributeValue::Udata(code_len as u64));
+    if !rows.is_empty() {
+        entry.set(gimli::DW_AT_stmt_list, AttributeValue::LineProgramRef);
+    }
+    for symbol in symbols {
+        let id = dwarf.unit.add(root, gimli::DW_TAG_subprogram);
+        let function = dwarf.unit.get_mut(id);
+        function.set(
+            gimli::DW_AT_name,
+            AttributeValue::String(symbol.name.as_bytes().to_vec()),
+        );
+        function.set(
+            gimli::DW_AT_low_pc,
+            AttributeValue::Address(Address::Constant(symbol.address as u64)),
+        );
+        function.set(gimli::DW_AT_high_pc, AttributeValue::Udata(symbol.size as u64));
+    }
+
+    let mut sections = Sections::new(EndianVec::new(gimli::LittleEndian));
+    dwarf.write(&mut sections)?;
+    Ok(sections)
+}
+
 /// Builds an in-memory ELF symfile for generated code: one `.text` section
-/// holding a copy of `code` plus one function symbol per entry in `symbols`.
+/// holding a copy of `code` plus one function symbol per entry in `symbols`,
+/// and the debug sections for `rows`.
 ///
 /// `base` is the address `code[0]` runs at. The file is `ET_EXEC` with
 /// `.text` at its real load address and absolute `st_value`s, the way LLVM's
@@ -190,6 +362,7 @@ pub fn build_symfile(
     code: &[u8],
     symbols: &[JitSymbol],
     eh_frame: Option<&[u8]>,
+    rows: &[LineRow],
 ) -> Vec<u8> {
     let arch = {
         #[cfg(target_arch = "x86_64")]
@@ -214,6 +387,28 @@ pub fn build_symfile(
             object::SectionKind::Other,
         );
         object.section_mut(unwind).set_data(eh_frame, 8);
+    }
+    match debug_sections(base, code.len(), symbols, rows) {
+        Ok(sections) => {
+            let added: Result<(), std::convert::Infallible> = sections.for_each(|id, data| {
+                if !data.slice().is_empty() {
+                    let section = object.add_section(
+                        Vec::new(),
+                        id.name().as_bytes().to_vec(),
+                        object::SectionKind::Debug,
+                    );
+                    object
+                        .section_mut(section)
+                        .set_data(data.slice().to_vec(), 1);
+                }
+                Ok(())
+            });
+            let Ok(()) = added;
+        }
+        Err(err) => log::warn!(
+            target: crate::heap::logging::JIT_LOG_TARGET,
+            "CAPY_JIT_GDB: cannot write debug information: {err}"
+        ),
     }
     for symbol in symbols {
         object.add_symbol(object::write::Symbol {

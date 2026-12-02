@@ -10,11 +10,13 @@ use std::sync::atomic::AtomicU32;
 
 use super::addr::{BytecodePc, CodeOffset};
 use super::emission::{Emission, Layout, Linked};
+use super::masm::SymbolKind;
 use super::jit::compile::{BuiltUnit, CompileRequest, TierCompiler};
 use super::masm::Masm;
 use super::template::tmp;
 use super::unit::{Annotation, CodeUnit, DeoptPoint, InlinedSite, OptInfo, ReturnedExit, Tier};
 use crate::bytecode::def::{self, Instruction};
+use crate::runtime::gdb_jit::{self, SourceLine};
 use crate::runtime::objectmodel::CodeBlock;
 use crate::runtime::sabi::{self, regs};
 use crate::utils::flags;
@@ -177,6 +179,7 @@ impl OptimizingCompiler {
             annotations: annotation_labels,
             lazy_returns: lazy_labels,
             return_sites,
+            positions,
             ..
         } = emit::emit(
             masm,
@@ -247,6 +250,30 @@ impl OptimizingCompiler {
         let end = masm.label();
         masm.bind(end);
 
+        if flags::jit_gdb() {
+            for (label, state) in positions {
+                let source = state.and_then(|state| {
+                    let data = &func.frames[state];
+                    let block = match func.codes[data.code] {
+                        ir::types::CodeSource::Root => req.code_block,
+                        ir::types::CodeSource::Heap(value) => value.downcast::<CodeBlock>(),
+                        ir::types::CodeSource::Pool(index) => req
+                            .code_block
+                            .buffer
+                            .constant(index as usize)
+                            .downcast::<CodeBlock>(),
+                    };
+                    SourceLine::of(block, data.pc as usize)
+                });
+                masm.map_source(label, source);
+            }
+            masm.define_symbol(
+                gdb_jit::symbol_name(req.code_block),
+                entry,
+                end,
+                SymbolKind::Function,
+            );
+        }
         let image = masm.finish().map_err(io::Error::other)?;
 
         let annotations = if annotation_labels.is_empty() {

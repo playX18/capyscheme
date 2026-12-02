@@ -19,6 +19,7 @@ env_logger.workspace = true
 libm.workspace = true
 num-bigint = { workspace = true, optional = true }
 num = { workspace = true }
+gimli = { version = "0.34", default-features = false, features = ["std", "write"] }
 object = { version = "0.37.3", default-features = false, features = [
     "read",
     "write",

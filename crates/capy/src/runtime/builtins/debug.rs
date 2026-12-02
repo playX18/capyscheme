@@ -105,9 +105,13 @@ fn describe_frames<'gc>(
                     .and_then(|block| procedure_field(block, "name"))
             })
             .unwrap_or(no);
+        let pc = frame
+            .code_block
+            .and_then(|block| block.pc_of(frame.resume))
+            .map_or(no, |pc| Value::new(pc as i32));
         // SAFETY: the frames are live, and nothing has run since the walk.
         let variables = unsafe { frame_variables(ctx, &frame) };
-        let mut push = |source, procedure, name, definition| {
+        let mut push = |source, procedure, name, definition, pc| {
             if out.len() < limit {
                 let fields = [
                     source,
@@ -116,6 +120,7 @@ fn describe_frames<'gc>(
                     name,
                     definition,
                     variables,
+                    pc,
                 ];
                 out.push(Vector::from_slice(ctx, &fields).into());
             }
@@ -123,42 +128,41 @@ fn describe_frames<'gc>(
         // A procedure the compiler inlined has a frame of its own, with the
         // call it was inlined at as the source of the next one.
         while let Some(link) = inlining_of(source) {
-            push(source, no, link.name, link.definition);
+            push(source, no, link.name, link.definition, no);
             source = if valid_stacktrace_source(link.call) {
                 link.call
             } else {
                 definition
             };
         }
-        push(source, frame.procedure, name, definition);
+        push(source, frame.procedure, name, definition, pc);
     }
     out
 }
 
-/// The variables of `frame` as a list of `#(name value box)`, where `box` is the
-/// variable object of an assigned variable and `#f` otherwise. `#f` when they
-/// are not known: the code has no debug information or the frame no readable
-/// registers.
+/// Calls `visit` with the name, the value and the box of each variable of
+/// `frame`, where the box is the variable object of an assigned variable and
+/// `#f` otherwise. `false` when the variables are not known: the code has no
+/// debug information or the frame no readable registers.
 ///
 /// # Safety
 ///
 /// The slots of the frame are live.
-unsafe fn frame_variables<'gc>(
-    ctx: MutationContext<'gc>,
+pub(crate) unsafe fn visit_variables<'gc>(
     frame: &stack::BacktraceFrame<'gc>,
-) -> Value<'gc> {
+    mut visit: impl FnMut(Value<'gc>, Value<'gc>, Value<'gc>),
+) -> bool {
     let no = Value::new(false);
     let Some((block, slots)) = frame.code_block.zip(frame.slots) else {
-        return no;
+        return false;
     };
     let Some(visible) = DebugInfo::of(block)
         .zip(block.pc_of(frame.resume))
         .and_then(|(info, pc)| info.variables_at(pc as u32))
     else {
-        return no;
+        return false;
     };
-    let mut out = Value::null();
-    for index in (0..visible.len()).rev() {
+    for index in 0..visible.len() {
         let Some(binding) = visible[index].get().try_as::<Vector>() else {
             continue;
         };
@@ -178,25 +182,51 @@ unsafe fn frame_variables<'gc>(
             Some(variable) if binding[2].get() != no => (variable.get(), slot),
             _ => (slot, no),
         };
-        let fields = [binding[0].get(), value, boxed];
-        let entry = Vector::from_slice(ctx, &fields).into();
-        out = Value::cons(ctx, entry, out);
+        visit(binding[0].get(), value, boxed);
     }
-    out
+    true
+}
+
+/// The variables of `frame` as a list of `#(name value box)`, or `#f`.
+///
+/// # Safety
+///
+/// The slots of the frame are live.
+pub(crate) unsafe fn frame_variables<'gc>(
+    ctx: MutationContext<'gc>,
+    frame: &stack::BacktraceFrame<'gc>,
+) -> Value<'gc> {
+    let mut variables = Vec::new();
+    // SAFETY: the caller's contract.
+    let known = unsafe {
+        visit_variables(frame, |name, value, boxed| {
+            variables.push([name, value, boxed]);
+        })
+    };
+    if !known {
+        return Value::new(false);
+    }
+    variables
+        .into_iter()
+        .rev()
+        .fold(Value::null(), |list, fields| {
+            let entry = Vector::from_slice(ctx, &fields).into();
+            Value::cons(ctx, entry, list)
+        })
 }
 
 /// Where the code at a source was inlined from, see
 /// `(core compiler cps inline-chain)`.
-struct Inlining<'gc> {
-    name: Value<'gc>,
-    call: Value<'gc>,
+pub(crate) struct Inlining<'gc> {
+    pub(crate) name: Value<'gc>,
+    pub(crate) call: Value<'gc>,
     definition: Value<'gc>,
 }
 
 /// The field of a source vector holding its inlining link.
 const SOURCE_INLINING: usize = 9;
 
-fn inlining_of<'gc>(source: Value<'gc>) -> Option<Inlining<'gc>> {
+pub(crate) fn inlining_of<'gc>(source: Value<'gc>) -> Option<Inlining<'gc>> {
     let source = source.try_as::<Vector>()?;
     if source.len() <= SOURCE_INLINING {
         return None;
@@ -431,15 +461,24 @@ pub mod debug_ops {
     }
 
     /// Stop at every stop point, or only at breakpoints.
+    /// Sets the procedure `(expression variables)` that evaluates for a native
+    /// debugger and returns the text to show.
+    #[scheme(name = "%native-debug-evaluator!")]
+    pub fn native_debug_evaluator(evaluator: Value<'gc>) -> () {
+        crate::runtime::native_debug::set_evaluator(ctx, evaluator);
+    }
+
     #[scheme(name = "%debug-step!")]
     pub fn debug_step(stepping: bool) -> () {
         debugger::set_stepping(ctx, stepping);
     }
 
     /// The current stack as a list of frames, innermost first, at most `limit`
-    /// of them: `#(source procedure arguments name definition-source variables)`,
-    /// where `procedure` is `#f` for a procedure inlined into its caller, and
-    /// `variables` is a list of `#(name value box)` or `#f`.
+    /// of them:
+    /// `#(source procedure arguments name definition-source variables pc)`, where
+    /// `procedure` is `#f` for a procedure inlined into its caller, `variables`
+    /// is a list of `#(name value box)` or `#f`, and `pc` is the offset in the
+    /// bytecode the frame is at, or `#f`.
     #[scheme(name = "shadow-stack")]
     pub fn shadow_stack(limit: Option<usize>) -> Value<'gc> {
         backtrace_list(ctx, limit.unwrap_or(BACKTRACE_LIMIT))
@@ -457,9 +496,14 @@ pub mod debug_ops {
         result
     }
 
-    /// Bytecode listing of a procedure.
+    /// Bytecode listing of a procedure. When `current`, an offset in its code, is
+    /// given or a breakpoint is set in it, the lines have a margin: `->` marks
+    /// `current` and `*` a breakpoint.
     #[scheme(name = "disassembly")]
-    pub fn disassembly(proc: Gc<'gc, Closure<'gc>>) -> Result<Value<'gc>, Value<'gc>> {
+    pub fn disassembly(
+        proc: Gc<'gc, Closure<'gc>>,
+        current: Option<usize>,
+    ) -> Result<Value<'gc>, Value<'gc>> {
         if proc.code_block.is_native() {
             return Err(make_io_error(
                 ctx,
@@ -470,10 +514,20 @@ pub mod debug_ops {
         }
         let code_block = proc.code_block;
         let srcmap = code_block.srcmap.get();
-        let rendered =
-            disasm::disassemble_with_spans(code_block.code(), code_block.buffer.pool(), &|pc| {
-                lookup_srcmap(srcmap, pc)
-            });
+        let (code, breakpoints) = debugger::unpatched_code(code_block);
+        let marked = current.is_some() || !breakpoints.is_empty();
+        let rendered = disasm::disassemble_with_spans(
+            &code,
+            code_block.buffer.pool(),
+            &|pc| lookup_srcmap(srcmap, pc),
+            &|pc| match (current == Some(pc), breakpoints.contains(&pc)) {
+                _ if !marked => "",
+                (true, true) => "*> ",
+                (true, false) => "-> ",
+                (false, true) => "*  ",
+                (false, false) => "   ",
+            },
+        );
         Ok(Str::new(ctx, rendered, true).into())
     }
 }

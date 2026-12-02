@@ -251,6 +251,20 @@ impl<'gc> Frames<'gc> {
 /// Called by the thread that owns the stack, with the stack state's `fp`
 /// either null or a live frame whose return-address chain is intact.
 pub unsafe fn backtrace<'gc>(ctx: MutationContext<'gc>, limit: usize) -> Vec<BacktraceFrame<'gc>> {
+    unsafe { backtrace_from(ctx, None, limit) }
+}
+
+/// [`backtrace`], starting at `top`, a frame and where it is, when given instead
+/// of at the frame the thread has parked.
+///
+/// # Safety
+///
+/// As for [`backtrace`], and `top` is the running frame.
+pub unsafe fn backtrace_from<'gc>(
+    ctx: MutationContext<'gc>,
+    top: Option<(Slot<'gc>, Ip)>,
+    limit: usize,
+) -> Vec<BacktraceFrame<'gc>> {
     let mut out = Frames {
         frames: Vec::new(),
         limit,
@@ -258,11 +272,11 @@ pub unsafe fn backtrace<'gc>(ctx: MutationContext<'gc>, limit: usize) -> Vec<Bac
     unsafe {
         let tc = ctx.tc();
         let stack = &tc.stack;
-        let mut fp = stack.fp.get();
+        let (mut fp, ip) = top.unwrap_or((stack.fp.get(), tc.ip.get()));
         let mut link = stack.stack_link.get();
         let mut activation = stack.activation.get();
         if !fp.is_null() {
-            out.push(fp, tc.ip.get());
+            out.push(fp, ip);
         }
         loop {
             if !fp.is_null() {

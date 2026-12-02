@@ -10,6 +10,7 @@ pub fn yieldpoint_block<'gc>(ctx: MutationContext<'gc>) {
     crate::heap::sync::thread::Thread::yieldpoint();
     unsafe { crate::runtime::sched::scheduler::kill_at_yieldpoint(ctx) };
     crate::runtime::vm::interrupts::deliver_pending_interrupts(ctx);
+    crate::runtime::native_debug::run_requested(ctx);
     crate::runtime::sched::scheduler::preempt_at_yieldpoint();
     unsafe { crate::runtime::sched::scheduler::kill_at_yieldpoint(ctx) };
 }

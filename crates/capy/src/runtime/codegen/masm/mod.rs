@@ -1,5 +1,6 @@
 //! `Masm` (macro assembler): `onlineasm::Assembler` plus SABI helpers.
 
+use crate::runtime::gdb_jit::SourceLine;
 use onlineasm::{Assembler, Extern, ExternalName, Label, Target, VReg, onlineasm};
 
 use super::image::UnloadedImage;
@@ -233,6 +234,8 @@ pub struct PendingHeader {
 pub struct Masm {
     asm: Assembler,
     symbols: Vec<SymbolRecord>,
+    /// The sources of the code from each label on.
+    lines: Vec<(Label, Option<SourceLine>)>,
     cfi: Vec<CfiRecord>,
     headers: Vec<PendingHeader>,
     /// Mask blocks embedded by [`Masm::embed_mask`]: label and byte length.
@@ -258,6 +261,7 @@ impl Masm {
     /// Finalizes the emitted image.
     pub fn finish(&mut self) -> Result<UnloadedImage, onlineasm::asmkit::AsmError> {
         let symbols = std::mem::take(&mut self.symbols);
+        let lines = std::mem::take(&mut self.lines);
         let cfi = std::mem::take(&mut self.cfi);
         let headers = std::mem::take(&mut self.headers);
         let mask_blocks = std::mem::take(&mut self.mask_blocks);
@@ -274,6 +278,7 @@ impl Masm {
         Ok(UnloadedImage {
             finished,
             symbols,
+            lines,
             cfi,
             headers,
             mask_blocks,

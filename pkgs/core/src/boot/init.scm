@@ -112,4 +112,26 @@
     (current-namespace ns)
     (current-expansion-env ns))
 
+  (%native-debug-evaluator!
+    (lambda (text variables)
+      (call-with-string-output-port
+        (lambda (port)
+          (call/cc
+            (lambda (return)
+              (with-exception-handler
+                (lambda (c) (return (print-condition c port)))
+                (lambda ()
+                  (for-each (lambda (value) (write value port) (newline port))
+                    (%eval-in-frame
+                      ;; the innermost variable of each name
+                      (let loop ([vs (reverse (or variables '()))] [seen '()] [acc '()])
+                        (cond
+                          [(null? vs) acc]
+                          [(memq (vector-ref (car vs) 0) seen) (loop (cdr vs) seen acc)]
+                          [else
+                            (loop (cdr vs) (cons (vector-ref (car vs) 0) seen)
+                              (cons (car vs) acc))]))
+                      (read (open-string-input-port text))
+                      (current-namespace)))))))))))
+
   (boot-trace-report (current-error-port) 25))

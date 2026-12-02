@@ -143,6 +143,18 @@ impl Emission {
     /// template order. Runs after the last instruction, inside the
     /// function. Tables hold data, never executed: every preceding block
     /// jumps away.
+    /// The deferred blocks that stand for one instruction of the code at
+    /// `entry`, with its pc.
+    pub(crate) fn deferred_pcs(&self, entry: Ip) -> impl Iterator<Item = (Label, usize)> {
+        self.slows.iter().filter_map(move |(label, slow)| {
+            let ip = match slow {
+                Deferred::Control { ip, .. } | Deferred::LazyHit { ip } => *ip,
+                _ => return None,
+            };
+            Some((*label, ip as usize - entry as usize))
+        })
+    }
+
     pub(crate) fn emit_deferred(&mut self, masm: &mut Masm, paths: SlowPaths) {
         for (label, slow) in std::mem::take(&mut self.slows) {
             masm.bind(label);

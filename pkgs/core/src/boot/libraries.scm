@@ -1421,6 +1421,8 @@
     %debug-breakpoints!
     %raise-frames
     %debug-step!
+    %eval-in-frame
+    %native-debug-evaluator!
     shadow-stack
     print-backtrace
     disassembly

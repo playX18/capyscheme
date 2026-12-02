@@ -18,12 +18,14 @@ use super::masm::{
     TOPLINK_TO_IMAGE_START,
 };
 use crate::runtime::code_memory::{CodeMemory, UnpublishedSpan, code_memory};
-use crate::runtime::gdb_jit::{self, GdbJitRegistration, JitSymbol};
+use crate::runtime::gdb_jit::{self, GdbJitRegistration, JitSymbol, LineRow, SourceLine};
 use crate::utils::flags;
 
 pub struct UnloadedImage {
     pub finished: Finished,
     pub symbols: Vec<SymbolRecord>,
+    /// The sources of the code from each label on.
+    pub lines: Vec<(Label, Option<SourceLine>)>,
     pub cfi: Vec<CfiRecord>,
     pub headers: Vec<PendingHeader>,
     /// Embedded live-mask blocks (data, not code): label and byte length.
@@ -149,14 +151,6 @@ pub fn load_with(
         imports,
     )?;
 
-    if flags::jit_gdb() && cfg!(target_os = "macos") {
-        // The symbol file is always an ELF object, and the GDB JIT interface on macOS expects
-        // Mach-O, so the debugger would silently ignore it.
-        return Err(io::Error::other(
-            "CAPY_JIT_GDB registers ELF symbol files, which debuggers on macOS cannot load; \
-             use CAPY_PERF_MAP=1 (/tmp/perf-<pid>.map) with a sampler instead",
-        ));
-    }
     if flags::jit_gdb() && !symbols.is_empty() {
         let jit_symbols: Vec<JitSymbol> = symbols
             .iter()
@@ -168,8 +162,22 @@ pub fn load_with(
             .collect();
         // Absolute addresses: the symfile is read from the file, not relocated.
         let eh_frame = EhFrame::for_symfile(rx, &image.finished, &image.cfi)?;
-        let symfile =
-            gdb_jit::build_symfile(rx, image.finished.data(), &jit_symbols, eh_frame.as_deref());
+        let mut rows = Vec::with_capacity(image.lines.len());
+        for (label, source) in image.lines {
+            let offset = label_offset(&image.finished, label, "source line")?;
+            rows.push(LineRow {
+                address: rx + offset as usize,
+                source,
+            });
+        }
+        rows.sort_by_key(|row| row.address);
+        let symfile = gdb_jit::build_symfile(
+            rx,
+            image.finished.data(),
+            &jit_symbols,
+            eh_frame.as_deref(),
+            &rows,
+        );
         image_out.gdb = GdbJitRegistration::register(symfile);
     }
 

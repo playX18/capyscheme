@@ -10,6 +10,7 @@ pub(crate) mod codegen;
 pub(crate) mod compile_service;
 pub(crate) mod conditions;
 pub mod debugger;
+pub mod native_debug;
 pub(crate) mod fasl;
 pub(crate) mod fluids;
 #[cfg(all(not(windows), any(target_arch = "x86_64", target_arch = "aarch64")))]

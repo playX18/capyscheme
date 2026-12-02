@@ -200,6 +200,26 @@ pub(crate) fn original_byte(ip: *const u8) -> u8 {
         .expect("a trap instruction is a known stop point")
 }
 
+/// The bytecode of `code_block` as it was compiled, and the offsets in it that
+/// have a breakpoint.
+pub(crate) fn unpatched_code<'gc>(code_block: Gc<'gc, CodeBlock<'gc>>) -> (Vec<u8>, Vec<usize>) {
+    let mut code = code_block.code().to_vec();
+    let mut breakpoints = Vec::new();
+    if let Some(state) = STATE.lock().as_ref() {
+        let entry = code_block.buffer.entry() as usize;
+        for (&address, site) in &state.sites {
+            let pc = address.wrapping_sub(entry);
+            if pc < code.len() {
+                code[pc] = site.original;
+                if site.breakpoint {
+                    breakpoints.push(pc);
+                }
+            }
+        }
+    }
+    (code, breakpoints)
+}
+
 /// The pool index of the registers live at the trap instruction `ip`, for the
 /// stack scan of a frame parked there.
 pub(crate) fn trap_mask(ip: Ip) -> u32 {

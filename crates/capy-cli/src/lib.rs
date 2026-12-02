@@ -224,7 +224,16 @@ fn select_entrypoint(
 
 fn apply_flag_args(args: Vec<OsString>) -> Result<Vec<OsString>, String> {
     let table = flag_table();
-    let (sets, output) = translate(args, &table)?;
+    let (mut sets, output) = translate(args, &table)?;
+    // The debuggers need a debuggable runtime, which is chosen before it starts.
+    let debugging = output
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .filter_map(|arg| arg.to_str())
+        .any(|arg| arg == "--dap" || arg == "--debugger" || arg.starts_with("--debugger="));
+    if debugging {
+        sets.push(("CAPY_DEBUGGABLE", OsString::from("1")));
+    }
     for (env, value) in sets {
         Scm::flags_set(std::ffi::OsStr::new(env), &value)?;
     }

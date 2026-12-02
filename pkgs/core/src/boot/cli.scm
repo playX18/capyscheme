@@ -40,6 +40,8 @@
           [level (flag-ref res "optimize")])
       (cond
         [debug? (use-debug-level! (if level (string->number level) 1))]
+        ;; a debuggable program needs the stop points of level 0 or 1
+        [(%debuggable?) (use-debug-level! (if level (string->number level) 0))]
         [level (assertion-violation 'capy "-O needs -g" level)])))
 
   (define help-flags-spec
@@ -54,14 +56,23 @@
     (list (multi-option "doc-module"
            "Document a library module as JSON and exit (e.g. --doc-module '(core lists)'); repeatable"
            "MODULE")
-      (option "doc-output" "Write --doc-module JSON output to FILE instead of stdout" "FILE")))
+      (option "doc-output" "Write --doc-module JSON output to FILE instead of stdout" "FILE")
+      (option "debugger" "Run the program in FILE under the debugger, on the terminal" "FILE")
+      (flag "dap" "Serve the Debug Adapter Protocol on the standard input and output")))
 
   (define (driver-actions res)
-    (if (pair? (flag-ref res "doc-module"))
-      (list `(,(lib-ref '(capy docgen) 'docgen-main)
-              (list ,@(flag-ref res "doc-module"))
-              ,(flag-ref res "doc-output")))
-      '()))
+    (append
+      (if (pair? (flag-ref res "doc-module"))
+        (list `(,(lib-ref '(capy docgen) 'docgen-main)
+                (list ,@(flag-ref res "doc-module"))
+                ,(flag-ref res "doc-output")))
+        '())
+      (if (flag-ref res "debugger")
+        (list `(,(lib-ref '(capy debug) 'debug-program) ,(flag-ref res "debugger")))
+        '())
+      (if (flag-ref res "dap")
+        (list `(,(lib-ref '(capy debug dap) 'run-dap)))
+        '())))
 
   (define runtime-specs
     (append

@@ -207,6 +207,9 @@ pub(crate) struct Emitted {
     /// Sorted by the instruction's position in the block order; empty when
     /// annotation is off.
     pub(crate) annotations: Vec<(Label, u32)>,
+    /// Where the code of a frame state starts, and `None` where the code that
+    /// follows no longer belongs to one, for native debuggers.
+    pub(crate) positions: Vec<(Label, Option<FrameState>)>,
     /// Each frame call's return address and its shadow return address.
     pub(crate) lazy_returns: Vec<(Label, Label)>,
     /// Each return address of a frame call, shadow ones included, with the
@@ -231,6 +234,11 @@ fn emit_image(masm: &mut Masm, input: Input<'_>) -> Result<Emitted, String> {
     let mut emitter = Emitter::new(input, masm);
     emitter.prologue()?;
     emitter.blocks()?;
+    if crate::utils::flags::jit_gdb() {
+        let label = emitter.masm.label();
+        emitter.masm.bind(label);
+        emitter.positions.push((label, None));
+    }
     emitter.deferred()?;
     emitter.deopt_common()?;
     let frame_words = emitter.frame_words;
@@ -240,6 +248,7 @@ fn emit_image(masm: &mut Masm, input: Input<'_>) -> Result<Emitted, String> {
     let annotations = std::mem::take(&mut emitter.annotations);
     let lazy_returns = std::mem::take(&mut emitter.lazy_returns);
     let return_sites = std::mem::take(&mut emitter.return_sites);
+    let positions = std::mem::take(&mut emitter.positions);
     let entry = emitter.entry;
     let owner = emitter.owner;
     Ok(Emitted {
@@ -250,6 +259,7 @@ fn emit_image(masm: &mut Masm, input: Input<'_>) -> Result<Emitted, String> {
         relocs,
         data,
         annotations,
+        positions,
         lazy_returns,
         return_sites,
     })
@@ -498,6 +508,7 @@ struct Emitter<'a> {
     /// annotations.
     annotate: bool,
     /// A label bound before each LIR instruction, with its global index.
+    positions: Vec<(Label, Option<FrameState>)>,
     annotations: Vec<(Label, u32)>,
     /// Each frame call's return address and its shadow return address.
     lazy_returns: Vec<(Label, Label)>,
@@ -565,6 +576,7 @@ impl<'a> Emitter<'a> {
             rest_reg: input.rest_reg,
             annotate: input.annotate,
             annotations: Vec::new(),
+            positions: Vec::new(),
             lazy_returns: Vec::new(),
             return_sites: Vec::new(),
         }
@@ -577,6 +589,18 @@ impl<'a> Emitter<'a> {
             let label = self.masm.label();
             self.masm.bind(label);
             self.annotations.push((label, self.g));
+        }
+    }
+
+    /// Note that the code from here on belongs to `frame`, for native
+    /// debuggers.
+    fn position(&mut self, frame: Option<FrameState>) {
+        if let Some(frame) = frame
+            && crate::utils::flags::jit_gdb()
+        {
+            let label = self.masm.label();
+            self.masm.bind(label);
+            self.positions.push((label, Some(frame)));
         }
     }
 
@@ -1633,6 +1657,11 @@ impl<'a> Emitter<'a> {
             for (k, inst) in data.insts.iter().enumerate() {
                 self.g = alloc.index(b, k as u32);
                 self.mark();
+                self.position(
+                    inst.safepoint()
+                        .map(|at| self.func.safepoints[at].frame)
+                        .or_else(|| inst.deopt_exit().map(|exit| self.func.exits[exit].frame)),
+                );
                 let carried = self.t0_pending.take();
                 let moves = alloc.moves_before(b, k as u32);
                 self.sequence(moves, &alloc.consts)?;
@@ -1650,6 +1679,9 @@ impl<'a> Emitter<'a> {
                 .term
                 .as_ref()
                 .ok_or_else(|| format!("{b} has no terminator"))?;
+            if let LirTerm::Deopt { exit, .. } = term {
+                self.position(Some(self.func.exits[*exit].frame));
+            }
             self.sequence(alloc.moves_before(b, n as u32), &alloc.consts)?;
             self.term(term)?;
         }

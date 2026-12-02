@@ -26,6 +26,7 @@ use crate::bytecode::def::{self, MV_ERROR, OpcodeId};
 use crate::heap::{Gc, barrier};
 use crate::runtime::MutationContext;
 use crate::runtime::code_memory::code_memory;
+use crate::runtime::gdb_jit::{self, SourceLine};
 use crate::runtime::objectmodel::{CodeBlock, CodeBuffer, CodeImage, Value};
 use crate::runtime::sabi::{self, RpCompactHeader};
 use crate::utils::flags;
@@ -199,7 +200,14 @@ impl TierCompiler for BaselineCompiler {
         req: &CompileRequest<'a, 'gc>,
         masm: &mut Masm,
     ) -> io::Result<Option<BuiltUnit<'gc>>> {
-        build_image(masm, req.code, req.md, req.pool, req.label)
+        build_image(
+            masm,
+            req.code_block,
+            req.code,
+            req.md,
+            req.pool,
+            req.label,
+        )
     }
 }
 
@@ -735,7 +743,7 @@ fn publish<'gc>(mutator: MutationContext<'gc>, code_block: Gc<'gc, CodeBlock<'gc
         return false;
     };
     let unit = CodeUnit::of_image(owner).expect("a built owner holds a unit");
-    if crate::runtime::profile::armed() {
+    if crate::runtime::profile::armed() || flags::jit_gdb() {
         let base = unit.image.base().as_usize() as u64;
         crate::runtime::profile::maps::publish_jit(
             base,
@@ -867,6 +875,7 @@ pub(crate) fn compile_claimed<'gc>(
 /// Build (but do not publish) the image for live code
 fn build_image<'gc>(
     masm: &mut Masm,
+    code_block: Gc<'gc, CodeBlock<'gc>>,
     code: &[u8],
     md: Address,
     pool: &[u32],
@@ -903,6 +912,10 @@ fn build_image<'gc>(
     let redirect = masm.label();
     masm.bind(redirect);
     let mut emission = Emission::default();
+    if flags::jit_gdb() {
+        // Debuggers take the code up to the next row for the prologue.
+        masm.map_source(redirect, SourceLine::definition(code_block));
+    }
     emit_optimized_redirect(masm, redirect);
     let labels: HashMap<usize, Label> = instructions
         .iter()
@@ -1003,6 +1016,12 @@ fn build_image<'gc>(
             }
             None => masm.bind(label),
         }
+        // An instruction without a source goes on with the line before it.
+        if flags::jit_gdb()
+            && let Some(source) = SourceLine::of(code_block, pc)
+        {
+            masm.map_source(label, Some(source));
+        }
         // Reposition at every instruction so the body treats all of them the
         // same. The first reposition is a no-op, because the context starts there.
         context.set_instruction(
@@ -1024,13 +1043,25 @@ fn build_image<'gc>(
     // above falls through to the next instruction.
     let slows_start = masm.label();
     masm.bind(slows_start);
+    if flags::jit_gdb() {
+        // A deferred block belongs to the instruction it was deferred by.
+        masm.map_source(slows_start, None);
+        for (label, pc) in emission.deferred_pcs(entry) {
+            masm.map_source(label, SourceLine::of(code_block, pc));
+        }
+    }
     emission.emit_deferred(masm, paths);
     let end = masm.label();
     masm.bind(end);
     masm.cfi_region(start, end, sabi::SCHEME_ENTRY_CFA_OFFSET as u32);
 
-    let name = format!("jit:{}", display.replace(char::is_whitespace, "_"));
-    masm.define_symbol(&name, start, end, SymbolKind::Function);
+    let name = if flags::jit_gdb() {
+        gdb_jit::symbol_name(code_block)
+    } else {
+        format!("jit:{}", display.replace(char::is_whitespace, "_"))
+    };
+    // The chunk starts with data, which a debugger must not put a breakpoint on.
+    masm.define_symbol(&name, redirect, end, SymbolKind::Function);
 
     let image = masm.finish().map_err(std::io::Error::other)?;
     // Over the per-block limit: build nothing, the caller poisons the block

@@ -906,15 +906,17 @@ pub fn disassemble(code: &[u8], pool: &[u32]) -> String {
 /// Render `code` one instruction per line like [`disassemble`], with a
 /// trailing `; file:line:col` (or `; <generated>`) comment wherever
 /// `span_at` reports a run covering the instruction's pc. Gaps print
-/// no comment.
+/// no comment. Each line starts with what `margin` gives for its pc.
 pub fn disassemble_with_spans<'gc>(
     code: &[u8],
     pool: &[u32],
     span_at: &dyn Fn(usize) -> Option<SpanHit<'gc>>,
+    margin: &dyn Fn(usize) -> &'static str,
 ) -> String {
     let mut out = String::new();
     let mut pc = 0usize;
     while pc < code.len() {
+        out.push_str(margin(pc));
         let Some((ins, width, len)) = Instruction::decode_slice(code, pc) else {
             let _ = writeln!(out, "{pc:6}  .byte {:#04x}", code[pc]);
             pc += 1;

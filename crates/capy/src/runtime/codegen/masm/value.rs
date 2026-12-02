@@ -5,6 +5,7 @@ impl Masm {
         Self {
             asm: Assembler::native(),
             symbols: Vec::new(),
+            lines: Vec::new(),
             cfi: Vec::new(),
             headers: Vec::new(),
             mask_blocks: Vec::new(),
@@ -20,6 +21,7 @@ impl Masm {
     pub fn reset(&mut self) {
         self.asm.reset();
         self.symbols.clear();
+        self.lines.clear();
         self.cfi.clear();
         self.headers.clear();
         self.mask_blocks.clear();
@@ -104,6 +106,11 @@ impl Masm {
             end,
             kind,
         });
+    }
+
+    /// The code from `label` on comes from `source`, for native debuggers.
+    pub fn map_source(&mut self, label: Label, source: Option<SourceLine>) {
+        self.lines.push((label, source));
     }
 
     pub fn cfi_region(&mut self, start: Label, end: Label, cfa_offset: u32) {

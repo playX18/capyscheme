@@ -665,3 +665,32 @@
 
 ;; The library manager is defined before the ports and `load`, so they are handed to it here.
 ($set-library-services! open-input-file read-char close-port load)
+
+;; Evaluates EXPRESSION in ENVIRONMENT with VARIABLES, a list of #(name value box), bound,
+;; and returns the list of its values. A box is the variable object of a variable the program
+;; assigns: assigning that one changes it in the program.
+(define (%eval-in-frame variables expression environment)
+  (let* ([boxed (filter (lambda (v) (vector-ref v 2)) variables)]
+         [plain (filter (lambda (v) (not (vector-ref v 2))) variables)]
+         [boxes (let loop ([i 0] [bs boxed])
+                  (if (null? bs)
+                    '()
+                    (cons (string->symbol (string-append "%box" (number->string i)))
+                      (loop (+ i 1) (cdr bs)))))]
+         [accessor
+           (lambda (v box)
+             (list (vector-ref v 0)
+               (list 'identifier-syntax
+                 (list '_ (list '%ref box))
+                 (list (list 'set! '_ 'value) (list '%set box 'value)))))]
+         [procedure
+           (eval
+             (list 'lambda (append (list '%ref '%set) boxes (map (lambda (v) (vector-ref v 0)) plain))
+               (list 'let-syntax (map accessor boxed boxes) expression))
+             environment)])
+    (call-with-values
+      (lambda ()
+        (apply procedure variable-ref variable-set!
+          (append (map (lambda (v) (vector-ref v 2)) boxed)
+            (map (lambda (v) (vector-ref v 1)) plain))))
+      list)))

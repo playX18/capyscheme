@@ -357,6 +357,14 @@ fn lookup_jit(addr: u64) -> Option<Arc<JitEntry>> {
     Some(Arc::clone(entry))
 }
 
+/// The bytecode pc the machine instruction at `address` of a baseline unit was
+/// compiled from.
+pub(crate) fn bytecode_pc(address: u64) -> Option<u32> {
+    let entry = lookup_jit(address)?;
+    let offset = address.wrapping_sub(entry.base) as u32;
+    reverse_lookup(&entry.reverse, entry.code_end, offset)
+}
+
 /// Machine span containing `ra`
 pub(crate) fn handler_code_span(ra: u64) -> Option<(u64, u64)> {
     let map = JIT.try_read().ok()?;
