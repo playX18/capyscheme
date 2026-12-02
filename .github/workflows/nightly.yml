@@ -25,6 +25,10 @@ jobs:
       changed: ${{ steps.diff.outputs.changed }}
       sha: ${{ steps.diff.outputs.sha }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
       - id: diff
         env:
           GH_TOKEN: ${{ github.token }}
@@ -34,6 +38,13 @@ jobs:
           last=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY" "refs/tags/nightly^{}" "refs/tags/nightly" | awk 'END{print $1}')
           echo "HEAD=$sha last nightly=${last:-none}"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          # The changelog commit this workflow pushes must not trigger another nightly.
+          if [ -n "$last" ] && [ "$last" != "$sha" ]; then
+            git fetch --quiet --no-tags origin "$last" || true
+            if git diff --quiet "$last" "$sha" -- . ':!CHANGELOG.md' 2>/dev/null; then
+              last="$sha"
+            fi
+          fi
           if [ "$FORCE" = "true" ] || [ "$last" != "$sha" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
@@ -127,6 +138,16 @@ jobs:
         env:
           OUTPUT: RELEASE_NOTES.md
 
+      # The whole history, with the commits since the last tag under "Unreleased".
+      - name: Generate full CHANGELOG.md
+        uses: orhun/git-cliff-action@v4
+        with:
+          config: cliff.toml
+          args: 6899cb4^..HEAD
+        env:
+          OUTPUT: CHANGELOG.md
+          GITHUB_REPO: ${{ github.repository }}
+
       - uses: actions/download-artifact@v8
         with:
           path: assets
@@ -145,13 +166,30 @@ jobs:
             gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" || true
           done
           gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" || true
-          gh release create nightly assets/* \
+          gh release create nightly assets/* CHANGELOG.md \
             --repo "$GITHUB_REPOSITORY" \
             --target "$SHA" \
             --prerelease \
             --title "Nightly $(date -u +%Y-%m-%d)" \
             --notes "$(printf 'Automated nightly build of `%s`. Not a stable release.\n\n## Changes since the last release\n\n%s\n' "${SHA:0:12}" "$(cat RELEASE_NOTES.md)")"
           gh release edit nightly --repo "$GITHUB_REPOSITORY" --draft=false
+
+      - name: Push CHANGELOG.md to stage
+        run: |
+          cp CHANGELOG.md "$RUNNER_TEMP/CHANGELOG.md"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for i in 1 2 3; do
+            git fetch --quiet origin stage
+            git checkout --quiet -f -B stage origin/stage
+            cp "$RUNNER_TEMP/CHANGELOG.md" CHANGELOG.md
+            git add CHANGELOG.md
+            if git diff --cached --quiet; then echo "changelog unchanged"; exit 0; fi
+            git commit -q -m "docs: regenerate CHANGELOG.md [skip ci]"
+            git push origin stage && exit 0
+            sleep 5
+          done
+          exit 1
 
   tap:
     name: Update Homebrew tap
