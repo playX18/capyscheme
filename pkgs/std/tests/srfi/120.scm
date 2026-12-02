@@ -55,7 +55,7 @@
          [t (make-timer)])
     (timer-schedule! t (lambda () (set! ran #t) (error "boom")) 0)
     (test-assert (wait-until (lambda () ran)))
-    (sleep 0.02)
-    (test-error (timer-cancel! t))))
+    ; the error is saved a little after the task has started, so cancel until it shows up
+    (test-assert (wait-until (lambda () (guard (e [else #t]) (timer-cancel! t) #f))))))
 
 (test-end "srfi 120")

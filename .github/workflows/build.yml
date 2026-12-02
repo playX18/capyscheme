@@ -90,7 +90,7 @@ jobs:
 
       - name: Test
         if: inputs.run-tests
-        run: cd pkgs && ../stage-2/capy test --workspace --no-fail-fast --test-threads 2
+        run: cd pkgs && ../stage-2/capy test --workspace --no-fail-fast --test-threads "$(getconf _NPROCESSORS_ONLN)" --timeout 900
 
       - name: Test the packaged archive
         run: |

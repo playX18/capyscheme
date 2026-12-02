@@ -29,6 +29,16 @@
           (thread-sleep 0.05)
           (loop (- left 1)))))))
 
+;; Calls `reload-point` until it applies a change, for ten seconds at most. The watcher may
+;; not have seen the change yet when it is slow.
+(define (reload-point-eventually)
+  (let loop ([left 200] [keys (reload-point)])
+    (if (or (pair? keys) (zero? left))
+      keys
+      (begin
+        (thread-sleep 0.05)
+        (loop (- left 1) (reload-point))))))
+
 ;; Long enough for the watcher to have applied a change.
 (define (settle) (thread-sleep 1))
 
@@ -67,7 +77,7 @@
     (put! 66666)
     (settle)
     (test-equal "a change waits for the reload point" 5555 (value))
-    (test-equal "which applies it" '((rt-watch)) (reload-point))
+    (test-equal "which applies it" '((rt-watch)) (reload-point-eventually))
     (test-equal 66666 (value))
     (test-equal "and does nothing without a change" '() (reload-point))
     (stop-watching)))

@@ -115,7 +115,7 @@ jobs:
         run: ./bootstrap.sh --target "$TARGET" -j "$(getconf _NPROCESSORS_ONLN)" --no-fhs
 
       - name: Test (${{ matrix.name }})
-        run: (cd pkgs && env ${{ matrix.env }} ../stage-2/capy test --workspace --no-fail-fast --test-threads 2)
+        run: (cd pkgs && env ${{ matrix.env }} ../stage-2/capy test --workspace --no-fail-fast --test-threads "$(getconf _NPROCESSORS_ONLN)" --timeout 900)
 
   publish:
     name: Publish nightly
