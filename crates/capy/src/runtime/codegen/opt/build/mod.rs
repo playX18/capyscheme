@@ -1224,6 +1224,12 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             self.check_owed = owed.join(self.fire(ins));
             return Ok(flow);
         }
+        if flow == Flow::Next && self.pending_return == Some(pc + len) {
+            // Baseline runs a return point only in the callee frame it pops, so a frame
+            // resuming there would pop the caller's own; the check follows the return point.
+            self.check_owed = owed.join(self.fire(ins));
+            return Ok(flow);
+        }
         let fire = owed.join(self.fire(ins));
         if self.check_invalid && flow == Flow::Next && fire != Fire::No {
             // A loop hint resumes at itself, which only repeats a poll.
@@ -2457,7 +2463,11 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             ResultSite::Normal { base, .. } => self.return_point_frame(next, base),
             ResultSite::Forward { mv_pc, base, .. } | ResultSite::Taken { mv_pc, base, .. } => {
                 let frame = self.frame(mv_pc, next)?;
-                self.func.frames[frame].returned = Some(ReturnedValues { base, count: None });
+                self.func.frames[frame].returned = Some(ReturnedValues {
+                    base,
+                    point: next as u32,
+                    count: None,
+                });
                 Ok(frame)
             }
         }
@@ -2465,7 +2475,11 @@ impl<'s, 'gc> Builder<'s, 'gc> {
 
     fn return_point_frame(&mut self, point: usize, base: u32) -> Result<FrameState, String> {
         let frame = self.frame(point, point)?;
-        self.func.frames[frame].returned = Some(ReturnedValues { base, count: None });
+        self.func.frames[frame].returned = Some(ReturnedValues {
+            base,
+            point: point as u32,
+            count: None,
+        });
         Ok(frame)
     }
 
@@ -2609,7 +2623,11 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 return Ok(Flow::Next);
             }
             let call_frame = self.frame(mv_pc, next)?;
-            self.func.frames[call_frame].returned = Some(ReturnedValues { base, count: None });
+            self.func.frames[call_frame].returned = Some(ReturnedValues {
+                base,
+                point: next as u32,
+                count: None,
+            });
             let inlined = self.try_inline(
                 pc,
                 next,
@@ -2635,7 +2653,11 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
         if !self_call && !self.apply_opaque() && taking {
             let call_frame = self.frame(mv_pc, next)?;
-            self.func.frames[call_frame].returned = Some(ReturnedValues { base, count: None });
+            self.func.frames[call_frame].returned = Some(ReturnedValues {
+                base,
+                point: next as u32,
+                count: None,
+            });
             let inlined = self.try_inline(
                 pc,
                 next,
@@ -2712,7 +2734,11 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
 
         let frame = self.frame(mv_pc, next)?;
-        self.func.frames[frame].returned = Some(ReturnedValues { base, count: None });
+        self.func.frames[frame].returned = Some(ReturnedValues {
+            base,
+            point: next as u32,
+            count: None,
+        });
         let op = if self_call {
             Op::CallKnown(root(), mode)
         } else if let Some((code, checked)) = direct {
@@ -2780,6 +2806,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let data = &mut self.func.frames[frame];
         data.returned = Some(ReturnedValues {
             base: pending.base,
+            point: pc as u32,
             count: Some(1),
         });
         let slot = pending.base + 2;

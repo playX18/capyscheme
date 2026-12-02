@@ -214,6 +214,7 @@ impl OptimizingCompiler {
                     frames: deopt_frames(&func, lir.exits[exit].frame),
                     returned: frame.returned.map(|returned| ReturnedExit {
                         base: returned.base,
+                        point: returned.point,
                         count: returned.count,
                         callee_words: frame_words,
                     }),

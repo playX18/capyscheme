@@ -400,6 +400,19 @@ unsafe fn deoptimize<'gc>(
     }
 
     let ip = (innermost_block.entrypoint.as_usize() + point.pc as usize) as Ip;
+    if let Some(returned) = point.returned {
+        // The popped callee frame baseline resumes in still holds the optimized frame's
+        // spill words. A wrong value count raises in it, making it the handler's frame, so
+        // it must return into the innermost frame like any interpreted callee.
+        let point_ip = (innermost_block.entrypoint.as_usize() + returned.point as usize) as Ip;
+        // SAFETY: `resume_fp` is inside the frame's reserved room, and `resume_fp[-1]` is
+        // the innermost frame's register reserved for the return point.
+        unsafe {
+            stack::set_return_address(resume_fp, markers::interpreter_return());
+            stack::set_resume_ip(resume_fp, point_ip);
+            *resume_fp.add(1) = Value::undefined();
+        }
+    }
     // A multiple-value entry resumes in the callee frame it pops.
     tc.stack.fp.set(resume_fp);
     tc.cp.set(innermost);

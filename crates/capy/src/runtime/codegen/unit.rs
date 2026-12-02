@@ -112,6 +112,8 @@ pub(crate) struct DeoptFrame {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ReturnedExit {
     pub(crate) base: u32,
+    /// The pc of the call's return point in the innermost frame's code block.
+    pub(crate) point: u32,
     /// The value count when known at build time. `None` takes it from `AC` and moves the values
     /// from the callee frame (`callee_words` above the optimized fp) down to `r[base + 2..]`.
     pub(crate) count: Option<u32>,

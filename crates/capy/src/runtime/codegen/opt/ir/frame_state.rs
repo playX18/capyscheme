@@ -82,6 +82,9 @@ pub struct CallSite {
 pub struct ReturnedValues {
     /// The callee frame's base register in the caller's frame.
     pub base: u32,
+    /// The pc of the call's return point (`return-point` or `return-point-forward`):
+    /// the rebuilt callee frame returns there, and stack walks decode it.
+    pub point: u32,
     /// The value count: `Some` if known at build time (named by the frame's
     /// registers), `None` if it is in `AC` and the values sit in the callee frame.
     pub count: Option<u32>,
