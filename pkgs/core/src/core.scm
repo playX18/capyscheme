@@ -404,6 +404,8 @@
     define-method-combination
     define-property
     declare-role
+    declare-type
+    annotate-type
     define-values
     let-values
     let*-values
@@ -806,6 +808,7 @@
     make-undefined-violation
     make-uuid
     make-variable-transformer
+    make-type-alias-transformer
     make-vector
     make-violation
     make-warning

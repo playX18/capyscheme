@@ -232,6 +232,45 @@
     (record-type-rtd <auxiliary-transformer>)
     '0))
 
+(define <type-alias-transformer>
+  (let ((rtd (make-record-type-descriptor
+               '<type-alias-transformer>
+               '#f
+               '#f
+               '#f
+               '#f
+               '#((immutable name)
+                  (immutable params)
+                  (immutable body)))))
+    (let ((rcd (make-record-constructor-descriptor rtd '#f '#f)))
+      (make-record-type
+        '<type-alias-transformer>
+        rtd
+        rcd))))
+
+(define make-type-alias-transformer
+  (record-constructor
+    (record-type-rcd <type-alias-transformer>)))
+
+(define type-alias-transformer?
+  (record-predicate
+    (record-type-rtd <type-alias-transformer>)))
+
+(define type-alias-transformer-name
+  (record-accessor
+    (record-type-rtd <type-alias-transformer>)
+    '0))
+
+(define type-alias-transformer-params
+  (record-accessor
+    (record-type-rtd <type-alias-transformer>)
+    '1))
+
+(define type-alias-transformer-body
+  (record-accessor
+    (record-type-rtd <type-alias-transformer>)
+    '2))
+
 (define auxiliary-labels (make-core-hash-eq))
 
 (define note-auxiliary-label!
@@ -938,6 +977,7 @@
                              include-library-declarations
                              define-property
                              declare-role
+                             declare-type
                              define-syntax
                              define-syntax-parameter
                              define))
@@ -1201,6 +1241,606 @@
                                     (binding-value b)
                                     label))))))
              (lp labels bindings)))))
+     (type-library-procedure
+       (lambda (name)
+         (env-ref
+           (global-environment '(core types declarations))
+           name)))
+     (observe-name-ref!
+       (lambda (obs id mod keyword?)
+         (let ((span (if obs
+                         (written-span (source-annotation id))
+                         '#f)))
+           (cond (span
+                  (call-with-values
+                    (lambda () (observed-binding id empty-wrap mod))
+                    (lambda (kind target sym)
+                      (obs 'ref
+                           span
+                           kind
+                           target
+                           '#f
+                           (id-introduced? id empty-wrap)
+                           (observed-via obs sym)
+                           keyword?
+                           (if (eq? kind 'global) (current-scope obs) '#f)))))
+                 (#f #f)))))
+     (declaration-span
+       (lambda (whole s)
+         (let ((span (source-annotation whole)))
+           (let ((tmp (written-span span)))
+             (or tmp
+                 (let ((tmp.1 (if (vector? span)
+                                  (if (> (vector-length span) '8)
+                                      (if (pair? (vector-ref span '8))
+                                          (car (vector-ref span '8))
+                                          '#f)
+                                      '#f)
+                                  '#f)))
+                   (or tmp.1 s)))))))
+     (record-type-annotation!
+       (lambda (unit id kind type details span)
+         (cond (unit
+                (unit-add-type!
+                  unit
+                  (vector id kind type details span))
+                (let ((obs (current-expansion-observer)))
+                  (cond (obs
+                         (obs 'annotation
+                              (unit-key unit)
+                              id
+                              kind
+                              type
+                              details
+                              span))
+                        (#f #f))))
+               (#f #f))))
+     (type-name-bound?
+       (lambda (type value mod)
+         (case type
+           ((global)
+            (let ((sym (if (syntax? value)
+                           (syntax-expression value)
+                           value)))
+              (cond ((if (pair? mod) (eq? (car mod) 'primitive) '#f)
+                     '#t)
+                    ((env-binding
+                       (if (own-environment? mod)
+                           (expansion-env)
+                           (resolve-env (cdr mod) '#t '#t))
+                       sym)
+                     '#t)
+                    (else '#f))))
+           ((displaced-lexical) '#f)
+           (else '#t))))
+     (type-alias-parameters
+       (lambda (params)
+         (letrec ((lp (lambda (params.1 out)
+                        ((lambda (tmp)
+                           ((lambda (tmp.1)
+                              (if tmp.1
+                                  (apply (lambda () (reverse out)) tmp.1)
+                                  ((lambda (tmp.2)
+                                     (if (if tmp.2
+                                             (apply (lambda (q p rest)
+                                                      (if (id? q)
+                                                          (if (eq? (id-sym-name
+                                                                     q)
+                                                                   'quote)
+                                                              (id? p)
+                                                              '#f)
+                                                          '#f))
+                                                    tmp.2)
+                                             '#f)
+                                         (apply (lambda (q p rest)
+                                                  (lp rest
+                                                      (cons (id-sym-name p)
+                                                            out)))
+                                                tmp.2)
+                                         '#f))
+                                   ($sc-dispatch tmp '((any any) . any)))))
+                            ($sc-dispatch tmp '())))
+                         params.1))))
+           (lp params '()))))
+     (convert-type-forms
+       (lambda (forms r mod)
+         (let ((aliases '())
+               (bound '())
+               (origins '())
+               (obs (current-expansion-observer)))
+           (letrec*
+             ((note! (lambda (datum syntax)
+                       (begin
+                         (set! origins (cons (cons datum syntax) origins))
+                         datum)))
+              (alias-entry
+                (lambda (transformer)
+                  (let ((t (assq transformer aliases)))
+                    (if t
+                        (cdr t)
+                        (let ((entry (vector
+                                       (gensym '"alias")
+                                       (type-alias-transformer-name
+                                         transformer)
+                                       (type-alias-parameters
+                                         (type-alias-transformer-params
+                                           transformer))
+                                       '#f)))
+                          (begin
+                            (set! aliases
+                              (cons (cons transformer entry) aliases))
+                            (begin
+                              (vector-set!
+                                entry
+                                '3
+                                (convert
+                                  (type-alias-transformer-body transformer)))
+                              entry)))))))
+              (convert-id
+                (lambda (id)
+                  (call-with-values
+                    (lambda ()
+                      (resolve-identifier id empty-wrap r mod '#f))
+                    (lambda (type value id-mod)
+                      (if (if (eq? type 'macro)
+                              (type-alias-transformer? (car value))
+                              '#f)
+                          (begin
+                            (observe-name-ref! obs id mod '#t)
+                            (note! (vector-ref (alias-entry (car value)) '0)
+                                   id))
+                          (begin
+                            (cond ((type-name-bound? type value id-mod)
+                                   (observe-name-ref! obs id mod '#f)
+                                   (set! bound (cons (id-sym-name id) bound)))
+                                  (#f #f))
+                            (note! (id-sym-name id) id)))))))
+              (convert
+                (lambda (x)
+                  ((lambda (tmp)
+                     ((lambda (tmp.1)
+                        (if (if tmp.1
+                                (apply (lambda (head rest)
+                                         (if (id? head)
+                                             (memq (id-sym-name head)
+                                                   ''singleton)
+                                             '#f))
+                                       tmp.1)
+                                '#f)
+                            (apply (lambda (head rest) (note! (strip x) x))
+                                   tmp.1)
+                            ((lambda (tmp.2)
+                               (if tmp.2
+                                   (apply (lambda (a d)
+                                            (note! (cons (convert a)
+                                                         (convert d))
+                                                   x))
+                                          tmp.2)
+                                   ((lambda (tmp.3)
+                                      (if tmp.3
+                                          (apply (lambda () '()) tmp.3)
+                                          ((lambda (tmp.4)
+                                             (if (if tmp.4
+                                                     (apply (lambda (id)
+                                                              (id? id))
+                                                            tmp.4)
+                                                     '#f)
+                                                 (apply (lambda (id)
+                                                          (convert-id id))
+                                                        tmp.4)
+                                                 (note! (strip x) x)))
+                                           (list tmp))))
+                                    ($sc-dispatch tmp '()))))
+                             ($sc-dispatch tmp '(any . any)))))
+                      ($sc-dispatch tmp '(any . any))))
+                   x))))
+             (let ((datum (convert forms)))
+               (values
+                 datum
+                 (map cdr aliases)
+                 bound
+                 (reverse origins)))))))
+     (check-type-forms
+       (lambda (who whole forms r mod proc)
+         (call-with-values
+           (lambda () (convert-type-forms forms r mod))
+           (lambda (datum aliases bound origins)
+             (let ((result
+                     ((type-library-procedure proc)
+                      datum
+                      aliases
+                      bound)))
+               (if (eq? (car result) 'ok)
+                   (cdr result)
+                   (let ((at (letrec ((lp (lambda (origins.1)
+                                            (if (pair? origins.1)
+                                                (if (eqv? (caar origins.1)
+                                                          (cadddr result))
+                                                    (cdar origins.1)
+                                                    (lp (cdr origins.1)))
+                                                '#f))))
+                               (lp origins))))
+                     (let ((at.1 (if at
+                                     (if (written-span (source-annotation at))
+                                         at
+                                         '#f)
+                                     '#f)))
+                       (psyntax-violation
+                         (cadr result)
+                         who
+                         (caddr result)
+                         whole
+                         (let ((tmp at.1)) (or tmp whole)))))))))))
+     (check-type-declarations!
+       (lambda (pending defines? label->var top?)
+         (for-each
+           (lambda (d)
+             (recover-with
+               (lambda ()
+                 (check-type-declaration!
+                   d
+                   defines?
+                   label->var
+                   top?))
+               (lambda (diagnostic) '#f)
+               top?))
+           pending)))
+     (check-type-declaration!
+       (lambda (d defines? label->var top?)
+         (let ((e (vector-ref d '0)))
+           (let ((w (vector-ref d '1)))
+             (let ((s (vector-ref d '2)))
+               (let ((mod (vector-ref d '3)))
+                 (let ((r (vector-ref d '4)))
+                   (let ((unit (vector-ref d '5)))
+                     (let ((whole (source-wrap e w s mod)))
+                       (let ((span (declaration-span whole s)))
+                         (letrec*
+                           ((violation
+                              (lambda (code who message sub . options)
+                                (apply psyntax-violation
+                                       code
+                                       who
+                                       message
+                                       whole
+                                       sub
+                                       options)))
+                            (record!
+                              (lambda (id kind type details)
+                                (record-type-annotation!
+                                  unit
+                                  id
+                                  kind
+                                  type
+                                  details
+                                  span))))
+                           ((lambda (tmp)
+                              ((lambda (tmp.1)
+                                 (if (if tmp.1
+                                         (apply (lambda (kind operands)
+                                                  (id? kind))
+                                                tmp.1)
+                                         '#f)
+                                     (apply (lambda (kind operands)
+                                              (let ((atom-key
+                                                      (id-sym-name kind)))
+                                                (case atom-key
+                                                  ((declaration)
+                                                   ((lambda (tmp.2)
+                                                      ((lambda (tmp.3)
+                                                         (if (if tmp.3
+                                                                 (apply (lambda (id)
+                                                                          (id? id))
+                                                                        tmp.3)
+                                                                 '#f)
+                                                             (apply (lambda (id)
+                                                                      (violation
+                                                                        'type/malformed
+                                                                        ':
+                                                                        '"a declaration needs a type"
+                                                                        id))
+                                                                    tmp.3)
+                                                             ((lambda (tmp.4)
+                                                                (if (if tmp.4
+                                                                        (apply (lambda (id
+                                                                                        form)
+                                                                                 (id? id))
+                                                                               tmp.4)
+                                                                        '#f)
+                                                                    (apply (lambda (id
+                                                                                    form)
+                                                                             (let ((target
+                                                                                     (role-target
+                                                                                       id
+                                                                                       empty-wrap
+                                                                                       mod
+                                                                                       label->var)))
+                                                                               (begin
+                                                                                 (cond ((not (defines?
+                                                                                               id
+                                                                                               mod))
+                                                                                        (violation
+                                                                                          'type/orphan
+                                                                                          ':
+                                                                                          '"declaration of a name that is not defined here"
+                                                                                          id))
+                                                                                       (#f
+                                                                                        #f))
+                                                                                 (begin
+                                                                                   (let ((previous
+                                                                                           (if unit
+                                                                                               (unit-declaration
+                                                                                                 unit
+                                                                                                 target)
+                                                                                               '#f)))
+                                                                                     (cond (previous
+                                                                                            (violation
+                                                                                              'type/duplicate
+                                                                                              ':
+                                                                                              '"name declared twice"
+                                                                                              id
+                                                                                              'labels
+                                                                                              (list (list (vector-ref
+                                                                                                            previous
+                                                                                                            '4)
+                                                                                                          'secondary
+                                                                                                          '"first declared here"))))
+                                                                                           (#f
+                                                                                            #f)))
+                                                                                   (begin
+                                                                                     (observe-name-ref!
+                                                                                       (current-expansion-observer)
+                                                                                       id
+                                                                                       mod
+                                                                                       '#f)
+                                                                                     (let ((result
+                                                                                             (check-type-forms
+                                                                                               ':
+                                                                                               whole
+                                                                                               form
+                                                                                               r
+                                                                                               mod
+                                                                                               'check-declaration)))
+                                                                                       (record!
+                                                                                         target
+                                                                                         (car result)
+                                                                                         (cadr result)
+                                                                                         (caddr result))))))))
+                                                                           tmp.4)
+                                                                    (violation
+                                                                      'type/malformed
+                                                                      ':
+                                                                      '"a declaration needs a name"
+                                                                      whole)))
+                                                              ($sc-dispatch
+                                                                tmp.2
+                                                                '(any .
+                                                                      each-any)))))
+                                                       ($sc-dispatch
+                                                         tmp.2
+                                                         '(any))))
+                                                    operands))
+                                                  ((alias)
+                                                   ((lambda (tmp.2)
+                                                      ((lambda (tmp.3)
+                                                         (if tmp.3
+                                                             (apply (lambda (spec
+                                                                             body)
+                                                                      (call-with-values
+                                                                        (lambda ()
+                                                                          ((lambda (tmp.4)
+                                                                             ((lambda (tmp.5)
+                                                                                (if (if tmp.5
+                                                                                        (apply (lambda (id)
+                                                                                                 (id? id))
+                                                                                               tmp.5)
+                                                                                        '#f)
+                                                                                    (apply (lambda (id)
+                                                                                             (values
+                                                                                               id
+                                                                                               '()))
+                                                                                           tmp.5)
+                                                                                    ((lambda (tmp.6)
+                                                                                       (if (if tmp.6
+                                                                                               (apply (lambda (id
+                                                                                                               params)
+                                                                                                        (if (id? id)
+                                                                                                            (type-alias-parameters
+                                                                                                              params)
+                                                                                                            '#f))
+                                                                                                      tmp.6)
+                                                                                               '#f)
+                                                                                           (apply (lambda (id
+                                                                                                           params)
+                                                                                                    (values
+                                                                                                      id
+                                                                                                      (type-alias-parameters
+                                                                                                        params)))
+                                                                                                  tmp.6)
+                                                                                           (violation
+                                                                                             'type/malformed
+                                                                                             'define-type
+                                                                                             '"an alias is a name, or a name and parameters written 'a"
+                                                                                             spec)))
+                                                                                     ($sc-dispatch
+                                                                                       tmp.4
+                                                                                       '(any .
+                                                                                             any)))))
+                                                                              (list tmp.4)))
+                                                                           spec))
+                                                                        (lambda (id
+                                                                                 params)
+                                                                          (call-with-values
+                                                                            (lambda ()
+                                                                              (resolve-identifier
+                                                                                id
+                                                                                empty-wrap
+                                                                                r
+                                                                                mod
+                                                                                '#f))
+                                                                            (lambda (type
+                                                                                     value
+                                                                                     id-mod)
+                                                                              (cond ((if (eq? type
+                                                                                              'macro)
+                                                                                         (type-alias-transformer?
+                                                                                           (car value))
+                                                                                         '#f)
+                                                                                     (let ((result
+                                                                                             (check-type-forms
+                                                                                               'define-type
+                                                                                               whole
+                                                                                               id
+                                                                                               r
+                                                                                               mod
+                                                                                               'check-alias)))
+                                                                                       (record!
+                                                                                         (role-target
+                                                                                           id
+                                                                                           empty-wrap
+                                                                                           mod
+                                                                                           label->var)
+                                                                                         'alias
+                                                                                         (cadr result)
+                                                                                         (caddr result))))
+                                                                                    (#f
+                                                                                     #f)))))))
+                                                                    tmp.3)
+                                                             (violation
+                                                               'type/malformed
+                                                               'define-type
+                                                               '"an alias is a name and a type"
+                                                               whole)))
+                                                       ($sc-dispatch
+                                                         tmp.2
+                                                         '(any any))))
+                                                    operands))
+                                                  ((typing)
+                                                   ((lambda (tmp.2)
+                                                      ((lambda (tmp.3)
+                                                         (if (if tmp.3
+                                                                 (apply (lambda (level)
+                                                                          (id? level))
+                                                                        tmp.3)
+                                                                 '#f)
+                                                             (apply (lambda (level)
+                                                                      (begin
+                                                                        (cond ((not top?)
+                                                                               (violation
+                                                                                 'type/malformed
+                                                                                 'typing
+                                                                                 '"typing is declared for a library or program"
+                                                                                 whole))
+                                                                              (#f
+                                                                               #f))
+                                                                        (begin
+                                                                          (cond ((not (memq (id-sym-name
+                                                                                              level)
+                                                                                            '(off check
+                                                                                                  infer
+                                                                                                  strict)))
+                                                                                 (violation
+                                                                                   'type/malformed
+                                                                                   'typing
+                                                                                   '"the typing level is off, check, infer or strict"
+                                                                                   level))
+                                                                                (#f
+                                                                                 #f))
+                                                                          (begin
+                                                                            (cond ((if unit
+                                                                                       (unit-typing
+                                                                                         unit)
+                                                                                       '#f)
+                                                                                   (violation
+                                                                                     'type/duplicate
+                                                                                     'typing
+                                                                                     '"typing declared twice"
+                                                                                     whole))
+                                                                                  (#f
+                                                                                   #f))
+                                                                            (record!
+                                                                              '#f
+                                                                              'typing
+                                                                              (id-sym-name
+                                                                                level)
+                                                                              '())))))
+                                                                    tmp.3)
+                                                             (violation
+                                                               'type/malformed
+                                                               'typing
+                                                               '"typing takes a level"
+                                                               whole)))
+                                                       ($sc-dispatch
+                                                         tmp.2
+                                                         '(any))))
+                                                    operands))
+                                                  (else
+                                                   (violation
+                                                     'type/malformed
+                                                     'declare-type
+                                                     '"bad type declaration"
+                                                     whole)))))
+                                            tmp.1)
+                                     (violation
+                                       'type/malformed
+                                       'declare-type
+                                       '"bad type declaration"
+                                       whole)))
+                               ($sc-dispatch tmp '(_ any . any))))
+                            whole))))))))))))
+     (expand-annotate-type
+       (lambda (e r w s mod)
+         (let ((whole (source-wrap e w s mod)))
+           (let ((span (declaration-span whole s)))
+             ((lambda (tmp)
+                ((lambda (tmp.1)
+                   (if (if tmp.1
+                           (apply (lambda (kind expr form)
+                                    (if (id? kind)
+                                        (memq (id-sym-name kind) '(ann cast))
+                                        '#f))
+                                  tmp.1)
+                           '#f)
+                       (apply (lambda (kind expr form)
+                                (let ((result
+                                        (check-type-forms
+                                          (id-sym-name kind)
+                                          whole
+                                          (list form)
+                                          r
+                                          mod
+                                          'check-annotation)))
+                                  (begin
+                                    (record-type-annotation!
+                                      (current-unit)
+                                      '#f
+                                      (id-sym-name kind)
+                                      (cadr result)
+                                      '()
+                                      span)
+                                    (expand expr r empty-wrap mod))))
+                              tmp.1)
+                       (psyntax-violation
+                         'type/malformed
+                         'ann
+                         '"an annotation is an expression and a type"
+                         whole)))
+                 ($sc-dispatch tmp '(_ any any any))))
+              whole)))))
+     (ribcage-defines?
+       (lambda (ribcage id mod)
+         (let ((n (id-var-name id empty-wrap mod)))
+           (letrec ((lp (lambda (labels)
+                          (if (pair? labels)
+                              (let ((entry (label/pl->label (car labels))))
+                                (let ((tmp (eq? entry n)))
+                                  (or tmp
+                                      (let ((tmp.1 (if (pair? entry)
+                                                       (eq? (cdr entry) n)
+                                                       '#f)))
+                                        (or tmp.1 (lp (cdr labels)))))))
+                              '#f))))
+             (lp (ribcage-labels ribcage))))))
      (observe-inactive-clauses!
        (lambda (clauses reason)
          (let ((obs (current-expansion-observer)))
@@ -5548,6 +6188,7 @@
                             (number->string
                               (hash (syntax->datum orig-form))))))))
                   (origin '#f)
+                  (pending-types '())
                   (parse (lambda (body.1 r.2 w.2 s.1 m.1 esew mod.1)
                            (letrec ((loop (lambda (body.2)
                                             (if (null? body.2)
@@ -6121,6 +6762,17 @@
                                    mod.2
                                    (lambda (label) label))
                                  '())
+                                ((declare-type-form)
+                                 (set! pending-types
+                                   (cons (vector
+                                           e
+                                           w.3
+                                           s.2
+                                           mod.2
+                                           r.2
+                                           (current-unit))
+                                         pending-types))
+                                 '())
                                 ((define-property-form)
                                  (call-with-values
                                    (lambda ()
@@ -6295,7 +6947,10 @@
                                                                     w.3
                                                                     id
                                                                     '#t)))
-                                                         (if (memq 'load esew)
+                                                         (if (if e.1
+                                                                 (memq 'load
+                                                                       esew)
+                                                                 '#f)
                                                              (list (lambda ()
                                                                      e.1))
                                                              '())))
@@ -6321,7 +6976,9 @@
                                                              w.3
                                                              id
                                                              '#t)))
-                                                  (list (lambda () e.1))))
+                                                  (if e.1
+                                                      (list (lambda () e.1))
+                                                      '())))
                                                (else
                                                 (cond ((memq 'eval esew)
                                                        (expand-and-install-macro
@@ -6359,15 +7016,29 @@
                                                w.3
                                                s.2
                                                mod.2)))))))))))))
-                 (let ((res (letrec ((lp (lambda (thunks)
-                                           (if (null? thunks)
-                                               '()
-                                               (cons ((car thunks))
-                                                     (lp (cdr thunks)))))))
-                              (lp (parse body r.1 w.1 s m essew mod)))))
-                   (if (null? res)
-                       (build-void s)
-                       (build-sequence s res)))))))))
+                 (let ((thunks (parse body r.1 w.1 s m essew mod)))
+                   (let ((res (begin
+                                (check-type-declarations!
+                                  (reverse pending-types)
+                                  (lambda (id mod.1)
+                                    (let ((tmp (eq? (unit-kind (current-unit))
+                                                    'namespace)))
+                                      (or tmp
+                                          (ribcage-defines?
+                                            ribcage
+                                            id
+                                            mod.1))))
+                                  (lambda (label) label)
+                                  '#t)
+                                (letrec ((lp (lambda (thunks.1)
+                                               (if (null? thunks.1)
+                                                   '()
+                                                   (cons ((car thunks.1))
+                                                         (lp (cdr thunks.1)))))))
+                                  (lp thunks)))))
+                     (if (null? res)
+                         (build-void s)
+                         (build-sequence s res))))))))))
      (parse-define-property
        (lambda (e w s mod)
          ((lambda (tmp)
@@ -6679,6 +7350,12 @@
                           (auxiliary-transformer-name transformer)
                           '"invalid use of auxiliary syntax"
                           (source-wrap e w s mod)))
+                       ((type-alias-transformer? transformer)
+                        (psyntax-violation
+                          'type/alias-use
+                          'define-type
+                          '"a type alias is not an expression"
+                          (source-wrap e w s mod)))
                        (else
                         (psyntax-violation
                           'macro/invalid-transformer
@@ -6729,7 +7406,11 @@
                                   (or tmp
                                       (let ((tmp.1 (variable-transformer? p)))
                                         (or tmp.1
-                                            (auxiliary-transformer? p))))))
+                                            (let ((tmp.2 (auxiliary-transformer?
+                                                           p)))
+                                              (or tmp.2
+                                                  (type-alias-transformer?
+                                                    p))))))))
                            (psyntax-violation
                              'macro/nonprocedure-transformer
                              '#f
@@ -6748,9 +7429,15 @@
                     '#f))))))
      (eval-local-transformer/expand
        (lambda (x r w mod)
-         (eval-local-transformer
-           (expand/recover x r w mod '#f)
-           mod)))
+         (letrec*
+           ((expand-and-eval
+              (lambda ()
+                (eval-local-transformer
+                  (expand/recover x r w mod '#f)
+                  mod))))
+           (if (type-alias-form? x w mod)
+               (call-with-scratch-unit expand-and-eval)
+               (expand-and-eval)))))
      (expand-local-syntax
        (lambda (rec? e r w s mod k)
          ((lambda (tmp)
@@ -7005,6 +7692,8 @@
                            (values 'define-property-form '#f e e w s mod))
                           ((declare-role)
                            (values 'declare-role-form '#f e e w s mod))
+                          ((declare-type)
+                           (values 'declare-type-form '#f e e w s mod))
                           ((define-syntax)
                            ((lambda (tmp)
                               ((lambda (tmp.1)
@@ -7186,6 +7875,47 @@
                      '#f
                      'cons
                      (list e (make-constant '#f id))))))))
+     (type-alias-form?
+       (lambda (e w mod)
+         ((lambda (tmp)
+            ((lambda (tmp.1)
+               (if tmp.1
+                   (apply (lambda (operator)
+                            (if (id? operator)
+                                (eq? (id-sym-name operator)
+                                     'make-type-alias-transformer)
+                                '#f))
+                          tmp.1)
+                   '#f))
+             ($sc-dispatch tmp '(any . _))))
+          (wrap e w mod))))
+     (private-type-alias?
+       (lambda (name e w mod)
+         (if (type-alias-form? e w mod)
+             (not (memq name
+                        (env-export-internals (expansion-env))))
+             '#f)))
+     (install-private-type-alias!
+       (lambda (name e r w mod id eval?)
+         (letrec*
+           ((install
+              (lambda ()
+                (call-with-scratch-unit
+                  (lambda ()
+                    (let ((term (expand e r w mod)))
+                      (begin
+                        (env-note-variable! (expansion-env) name)
+                        (global-extend
+                          'macro
+                          name
+                          (cons (local-eval term mod) id)))))))))
+           (begin
+             (cond (eval?
+                    (if (collecting-sink)
+                        (recover-with install (lambda (d) '#f) '#f)
+                        (install)))
+                   (#f #f))
+             '#f))))
      (expand-and-install-macro
        (lambda (mod name type e r w id eval?)
          (letrec*
@@ -7200,30 +7930,41 @@
             (error-install
               (lambda ()
                 (install (make-constant '#f error-transformer)))))
-           (if (not (collecting-sink))
-               (let ((x (install (expand e r w mod))))
-                 (begin
-                   (cond (eval? (top-level-eval x mod)) (#f #f))
-                   x))
-               (let ((expanded
-                       (recover-with
-                         (lambda () (expand e r w mod))
-                         (lambda (d) (make-syntax-error-term '#f d '()))
-                         '#f)))
-                 (if (term-contains-errors? expanded)
-                     (let ((x (error-install)))
-                       (begin
-                         (cond (eval? (top-level-eval x mod)) (#f #f))
-                         x))
-                     (let ((x (install expanded)))
-                       (if eval?
-                           (recover-with
-                             (lambda () (begin (top-level-eval x mod) x))
-                             (lambda (d)
-                               (let ((x.1 (error-install)))
-                                 (begin (top-level-eval x.1 mod) x.1)))
-                             '#f)
-                           x))))))))
+           (cond ((private-type-alias? name e w mod)
+                  (install-private-type-alias!
+                    name
+                    e
+                    r
+                    w
+                    mod
+                    id
+                    eval?))
+                 ((not (collecting-sink))
+                  (let ((expanded (expand e r w mod)))
+                    (let ((x (install expanded)))
+                      (begin
+                        (cond (eval? (top-level-eval x mod)) (#f #f))
+                        x))))
+                 (else
+                  (let ((expanded
+                          (recover-with
+                            (lambda () (expand e r w mod))
+                            (lambda (d) (make-syntax-error-term '#f d '()))
+                            '#f)))
+                    (if (term-contains-errors? expanded)
+                        (let ((x (error-install)))
+                          (begin
+                            (cond (eval? (top-level-eval x mod)) (#f #f))
+                            x))
+                        (let ((x (install expanded)))
+                          (if eval?
+                              (recover-with
+                                (lambda () (begin (top-level-eval x mod) x))
+                                (lambda (d)
+                                  (let ((x.1 (error-install)))
+                                    (begin (top-level-eval x.1 mod) x.1)))
+                                '#f)
+                              x)))))))))
      (expand-install-property
        (lambda (id-label key-label origin e)
          (build-call
@@ -7325,6 +8066,15 @@
          (cond ((eq? type 'declare-role-form)
                 (observe-role! e w mod (label->var-in '() '() r))
                 (build-void s))
+               ((eq? type 'declare-type-form)
+                (syntax-error-term/report
+                  s
+                  no-children
+                  'type/misplaced
+                  '#f
+                  '"a type declaration is not an expression"
+                  (source-wrap e w s mod)
+                  '#f))
                ((eq? type 'define-property-form)
                 (parse-define-property e w s mod)
                 (syntax-error-term/report
@@ -7647,8 +8397,12 @@
                                                                               (let ((tmp.9 (eq? type
                                                                                                 'declare-role-form)))
                                                                                 (or tmp.9
-                                                                                    (eq? type
-                                                                                         'local-syntax-form)))))))))))))))))))))
+                                                                                    (let ((tmp.10
+                                                                                            (eq? type
+                                                                                                 'declare-type-form)))
+                                                                                      (or tmp.10
+                                                                                          (eq? type
+                                                                                               'local-syntax-form)))))))))))))))))))))))
                         (syntax-error-term/report
                           src
                           (lambda () (expand-children rands r w mod))
@@ -7681,448 +8435,247 @@
        (lambda (obs body outer-form r w mod)
          (let ((r.1 (cons '("placeholder" placeholder) r)))
            (let ((ribcage (make-empty-ribcage)))
-             (let ((w.1 (make-wrap
-                          (wrap-marks w)
-                          (cons ribcage (wrap-subst w)))))
-               (letrec ((parse (lambda (body.1
-                                        ids
-                                        labels
-                                        var-ids
-                                        vars
-                                        vals
-                                        bindings
-                                        expand-tail-expr)
-                                 (cond ((null? body.1)
-                                        (cond ((not (valid-bound-ids? ids))
-                                               (report-violation!
-                                                 'binding/duplicate-definition
-                                                 '#f
-                                                 '"invalid or duplicate identifier in definition"
-                                                 outer-form
-                                                 (duplicate-id (reverse ids))
-                                                 'helps
-                                                 '("the first definition is the one that is kept")))
-                                              (#f #f))
-                                        (begin
-                                          (set-cdr!
-                                            r.1
-                                            (extend-env
-                                              labels
-                                              bindings
-                                              (cdr r.1)))
-                                          (let ((src (source-annotation
-                                                       outer-form))
-                                                (expand-tail-expr.1
-                                                  (let ((tmp expand-tail-expr))
-                                                    (or tmp
-                                                        (begin
-                                                          (if (null? ids)
-                                                              (report-violation!
-                                                                'body/empty
-                                                                '#f
-                                                                '"empty body"
-                                                                outer-form
-                                                                '#f)
-                                                              (report-violation!
-                                                                'body/no-expression
-                                                                '#f
-                                                                '"body should end with an expression"
-                                                                outer-form
-                                                                '#f))
-                                                          (lambda ()
-                                                            (make-void
-                                                              '#f)))))))
-                                            (letrec ((lp (lambda (var-ids.1
-                                                                  vars.1
-                                                                  vals.1
-                                                                  tail)
-                                                           (cond ((null? var-ids.1)
-                                                                  tail)
-                                                                 ((not (car var-ids.1))
-                                                                  (lp (cdr var-ids.1)
-                                                                      (cdr vars.1)
-                                                                      (cdr vals.1)
-                                                                      (make-sequence
-                                                                        src
-                                                                        ((car vals.1))
-                                                                        tail)))
-                                                                 (else
-                                                                  (let ((var-ids.2
-                                                                          (map (lambda (id)
-                                                                                 (let ((tmp id))
-                                                                                   (or tmp
-                                                                                       '_)))
-                                                                               (reverse
-                                                                                 var-ids.1)))
-                                                                        (vars.2
-                                                                          (map (lambda (var)
-                                                                                 (let ((tmp var))
-                                                                                   (or tmp
-                                                                                       (gen-lexical
-                                                                                         '_))))
-                                                                               (reverse
-                                                                                 vars.1)))
-                                                                        (vals.2
-                                                                          (map (lambda (expand-expr.1
-                                                                                        id)
-                                                                                 (if id
-                                                                                     (expand-expr.1)
-                                                                                     (make-sequence
-                                                                                       src
-                                                                                       (expand-expr.1)
-                                                                                       (make-void
-                                                                                         '#f))))
-                                                                               (reverse
-                                                                                 vals.1)
-                                                                               (reverse
-                                                                                 var-ids.1))))
-                                                                    (build-letrec*
-                                                                      src
-                                                                      var-ids.2
-                                                                      vars.2
-                                                                      vals.2
-                                                                      tail)))))))
-                                              (lp var-ids
-                                                  vars
-                                                  vals
-                                                  (expand-tail-expr.1))))))
-                                       (expand-tail-expr
-                                        (parse body.1
-                                               ids
-                                               labels
-                                               (cons '#f var-ids)
-                                               (cons '#f vars)
-                                               (cons expand-tail-expr vals)
-                                               bindings
-                                               '#f))
-                                       (else
-                                        (let ((e (cdar body.1))
-                                              (er (caar body.1))
-                                              (body.2 (cdr body.1)))
-                                          (call-with-values
-                                            (lambda ()
-                                              (syntax-type/recover
-                                                e
-                                                er
-                                                empty-wrap
-                                                (source-annotation e)
-                                                ribcage
-                                                mod))
-                                            (lambda (type
-                                                     value
-                                                     form
-                                                     e.1
-                                                     w.2
-                                                     s
-                                                     mod.1)
-                                              (cond ((eq? type 'define-form)
-                                                     (letrec*
-                                                       ((id (wrap value
-                                                                  w.2
-                                                                  mod.1))
-                                                        (label (gen-label))
-                                                        (var (gen-var id)))
-                                                       (begin
-                                                         (cond (obs
-                                                                (observe-binder!
-                                                                  obs
-                                                                  id
-                                                                  var
-                                                                  s
-                                                                  empty-wrap))
-                                                               (#f #f))
-                                                         (begin
-                                                           (extend-ribcage!
-                                                             ribcage
-                                                             id
-                                                             label)
-                                                           (parse body.2
-                                                                  (cons id ids)
-                                                                  (cons label
-                                                                        labels)
-                                                                  (cons id
-                                                                        var-ids)
-                                                                  (cons var
-                                                                        vars)
-                                                                  (cons (let ((wrapped
-                                                                                (source-wrap
-                                                                                  e.1
-                                                                                  w.2
-                                                                                  s
-                                                                                  mod.1)))
-                                                                          (lambda ()
-                                                                            (expand/recover
-                                                                              wrapped
-                                                                              er
-                                                                              empty-wrap
-                                                                              mod.1
-                                                                              s)))
-                                                                        vals)
-                                                                  (cons (cons 'lexical
-                                                                              var)
-                                                                        bindings)
-                                                                  '#f)))))
-                                                    ((eq? type 'begin-form)
-                                                     ((lambda (tmp)
-                                                        ((lambda (tmp.1)
-                                                           (if tmp.1
-                                                               (apply (lambda (es)
-                                                                        (parse (letrec ((f (lambda (forms)
-                                                                                             (if (null? forms)
-                                                                                                 body.2
-                                                                                                 (cons (cons er
-                                                                                                             (wrap (car forms)
-                                                                                                                   w.2
-                                                                                                                   mod.1))
-                                                                                                       (f (cdr forms)))))))
-                                                                                 (f es))
-                                                                               ids
-                                                                               labels
-                                                                               var-ids
-                                                                               vars
-                                                                               vals
-                                                                               bindings
-                                                                               '#f))
-                                                                      tmp.1)
-                                                               (psyntax-violation
-                                                                 'syntax/no-match
-                                                                 '#f
-                                                                 '"source expression failed to match any pattern"
-                                                                 tmp)))
-                                                         ($sc-dispatch
-                                                           tmp
-                                                           '(_ . each-any))))
-                                                      e.1))
-                                                    ((eq? type
-                                                          'declare-role-form)
-                                                     (observe-role!
-                                                       e.1
-                                                       w.2
-                                                       mod.1
-                                                       (label->var-in
-                                                         labels
-                                                         bindings
-                                                         er))
-                                                     (parse body.2
-                                                            ids
-                                                            labels
-                                                            var-ids
-                                                            vars
-                                                            vals
-                                                            bindings
-                                                            expand-tail-expr))
-                                                    ((eq? type
-                                                          'define-syntax-form)
-                                                     (letrec*
-                                                       ((id (wrap value
-                                                                  w.2
-                                                                  mod.1))
-                                                        (label (gen-label))
-                                                        (trans-r
-                                                          (macros-only-env er))
-                                                        (transformer
-                                                          (eval-local-transformer/expand
-                                                            e.1
-                                                            trans-r
-                                                            w.2
-                                                            mod.1)))
-                                                       (begin
-                                                         (note-auxiliary-label!
-                                                           label
-                                                           transformer)
-                                                         (begin
-                                                           (cond (obs
-                                                                  (observe-macro-binder!
-                                                                    obs
-                                                                    id
-                                                                    label
-                                                                    s
-                                                                    empty-wrap))
-                                                                 (#f #f))
-                                                           (begin
-                                                             (extend-ribcage!
-                                                               ribcage
-                                                               id
-                                                               label)
-                                                             (begin
-                                                               (set-cdr!
-                                                                 r.1
-                                                                 (extend-env
-                                                                   (list label)
-                                                                   (list (cons 'macro
-                                                                               (cons transformer
-                                                                                     id)))
-                                                                   (cdr r.1)))
-                                                               (parse body.2
-                                                                      (cons id
-                                                                            ids)
-                                                                      labels
-                                                                      var-ids
-                                                                      vars
-                                                                      vals
-                                                                      bindings
-                                                                      '#f)))))))
-                                                    ((eq? type
-                                                          'define-syntax-parameter-form)
-                                                     (letrec*
-                                                       ((id (wrap value
-                                                                  w.2
-                                                                  mod.1))
-                                                        (label (gen-label))
-                                                        (trans-r
-                                                          (macros-only-env er))
-                                                        (transformer
-                                                          (eval-local-transformer/expand
-                                                            e.1
-                                                            trans-r
-                                                            w.2
-                                                            mod.1)))
-                                                       (begin
-                                                         (note-auxiliary-label!
-                                                           label
-                                                           transformer)
-                                                         (begin
-                                                           (cond (obs
-                                                                  (observe-macro-binder!
-                                                                    obs
-                                                                    id
-                                                                    label
-                                                                    s
-                                                                    empty-wrap))
-                                                                 (#f #f))
-                                                           (begin
-                                                             (extend-ribcage!
-                                                               ribcage
-                                                               id
-                                                               label)
-                                                             (begin
-                                                               (set-cdr!
-                                                                 r.1
-                                                                 (extend-env
-                                                                   (list label)
-                                                                   (list (cons 'syntax-parameter
-                                                                               (cons transformer
-                                                                                     id)))
-                                                                   (cdr r.1)))
-                                                               (parse body.2
-                                                                      (cons id
-                                                                            ids)
-                                                                      labels
-                                                                      var-ids
-                                                                      vars
-                                                                      vals
-                                                                      bindings
-                                                                      '#f)))))))
-                                                    ((eq? type
-                                                          'define-property-form)
-                                                     (call-with-values
-                                                       (lambda ()
-                                                         (parse-define-property
-                                                           e.1
-                                                           w.2
-                                                           s
-                                                           mod.1))
-                                                       (lambda (id
-                                                                key-id
-                                                                expr
-                                                                prop-w
-                                                                prop-mod)
-                                                         (let ((wrapped-id
-                                                                 (wrap id
-                                                                       prop-w
-                                                                       prop-mod)))
-                                                           (let ((wrapped-key-id
-                                                                   (wrap key-id
-                                                                         prop-w
-                                                                         prop-mod)))
-                                                             (let ((id-label/pl
-                                                                     (visible-bound-property-label/pl
-                                                                       wrapped-id
-                                                                       empty-wrap
-                                                                       prop-mod)))
-                                                               (let ((key-label
-                                                                       (visible-bound-property-label
-                                                                         wrapped-key-id
-                                                                         empty-wrap
-                                                                         prop-mod)))
-                                                                 (begin
-                                                                   (if id-label/pl
-                                                                       '#f
-                                                                       (psyntax-violation
-                                                                         'property/no-id
-                                                                         'define-property
-                                                                         '"no visible binding for define-property id"
-                                                                         wrapped-id))
-                                                                   (begin
-                                                                     (if key-label
-                                                                         '#f
-                                                                         (psyntax-violation
-                                                                           'property/no-key
-                                                                           'define-property
-                                                                           '"no visible binding for define-property key"
-                                                                           wrapped-key-id))
-                                                                     (let ((propval
-                                                                             (local-eval
-                                                                               (expand
-                                                                                 expr
-                                                                                 (macros-only-env
-                                                                                   er)
-                                                                                 prop-w
-                                                                                 prop-mod)
-                                                                               prop-mod)))
-                                                                       (begin
-                                                                         (extend-ribcage!
-                                                                           ribcage
-                                                                           wrapped-id
-                                                                           (label/pl-with-property
-                                                                             id-label/pl
-                                                                             key-label
-                                                                             propval))
-                                                                         (parse body.2
-                                                                                ids
-                                                                                labels
-                                                                                var-ids
-                                                                                vars
-                                                                                vals
-                                                                                bindings
-                                                                                '#f))))))))))))
-                                                    ((eq? type
-                                                          'local-syntax-form)
-                                                     (expand-local-syntax
+             (let ((pending-types (list '())))
+               (let ((w.1 (make-wrap
+                            (wrap-marks w)
+                            (cons ribcage (wrap-subst w)))))
+                 (letrec ((parse (lambda (body.1
+                                          ids
+                                          labels
+                                          var-ids
+                                          vars
+                                          vals
+                                          bindings
+                                          expand-tail-expr)
+                                   (cond ((null? body.1)
+                                          (cond ((not (valid-bound-ids? ids))
+                                                 (report-violation!
+                                                   'binding/duplicate-definition
+                                                   '#f
+                                                   '"invalid or duplicate identifier in definition"
+                                                   outer-form
+                                                   (duplicate-id (reverse ids))
+                                                   'helps
+                                                   '("the first definition is the one that is kept")))
+                                                (#f #f))
+                                          (begin
+                                            (set-cdr!
+                                              r.1
+                                              (extend-env
+                                                labels
+                                                bindings
+                                                (cdr r.1)))
+                                            (begin
+                                              (check-type-declarations!
+                                                (reverse (car pending-types))
+                                                (lambda (id mod.1)
+                                                  (call-with-values
+                                                    (lambda ()
+                                                      (observed-binding
+                                                        id
+                                                        empty-wrap
+                                                        mod.1))
+                                                    (lambda (kind target sym)
+                                                      (eq? kind 'lexical))))
+                                                (label->var-in
+                                                  labels
+                                                  bindings
+                                                  r.1)
+                                                '#f)
+                                              (let ((src (source-annotation
+                                                           outer-form))
+                                                    (expand-tail-expr.1
+                                                      (let ((tmp expand-tail-expr))
+                                                        (or tmp
+                                                            (begin
+                                                              (if (null? ids)
+                                                                  (report-violation!
+                                                                    'body/empty
+                                                                    '#f
+                                                                    '"empty body"
+                                                                    outer-form
+                                                                    '#f)
+                                                                  (report-violation!
+                                                                    'body/no-expression
+                                                                    '#f
+                                                                    '"body should end with an expression"
+                                                                    outer-form
+                                                                    '#f))
+                                                              (lambda ()
+                                                                (make-void
+                                                                  '#f)))))))
+                                                (letrec ((lp (lambda (var-ids.1
+                                                                      vars.1
+                                                                      vals.1
+                                                                      tail)
+                                                               (cond ((null? var-ids.1)
+                                                                      tail)
+                                                                     ((not (car var-ids.1))
+                                                                      (lp (cdr var-ids.1)
+                                                                          (cdr vars.1)
+                                                                          (cdr vals.1)
+                                                                          (make-sequence
+                                                                            src
+                                                                            ((car vals.1))
+                                                                            tail)))
+                                                                     (else
+                                                                      (let ((var-ids.2
+                                                                              (map (lambda (id)
+                                                                                     (let ((tmp id))
+                                                                                       (or tmp
+                                                                                           '_)))
+                                                                                   (reverse
+                                                                                     var-ids.1)))
+                                                                            (vars.2
+                                                                              (map (lambda (var)
+                                                                                     (let ((tmp var))
+                                                                                       (or tmp
+                                                                                           (gen-lexical
+                                                                                             '_))))
+                                                                                   (reverse
+                                                                                     vars.1)))
+                                                                            (vals.2
+                                                                              (map (lambda (expand-expr.1
+                                                                                            id)
+                                                                                     (if id
+                                                                                         (expand-expr.1)
+                                                                                         (make-sequence
+                                                                                           src
+                                                                                           (expand-expr.1)
+                                                                                           (make-void
+                                                                                             '#f))))
+                                                                                   (reverse
+                                                                                     vals.1)
+                                                                                   (reverse
+                                                                                     var-ids.1))))
+                                                                        (build-letrec*
+                                                                          src
+                                                                          var-ids.2
+                                                                          vars.2
+                                                                          vals.2
+                                                                          tail)))))))
+                                                  (lp var-ids
+                                                      vars
+                                                      vals
+                                                      (expand-tail-expr.1)))))))
+                                         (expand-tail-expr
+                                          (parse body.1
+                                                 ids
+                                                 labels
+                                                 (cons '#f var-ids)
+                                                 (cons '#f vars)
+                                                 (cons expand-tail-expr vals)
+                                                 bindings
+                                                 '#f))
+                                         (else
+                                          (let ((e (cdar body.1))
+                                                (er (caar body.1))
+                                                (body.2 (cdr body.1)))
+                                            (call-with-values
+                                              (lambda ()
+                                                (syntax-type/recover
+                                                  e
+                                                  er
+                                                  empty-wrap
+                                                  (source-annotation e)
+                                                  ribcage
+                                                  mod))
+                                              (lambda (type
                                                        value
+                                                       form
                                                        e.1
-                                                       er
                                                        w.2
                                                        s
-                                                       mod.1
-                                                       (lambda (forms
-                                                                er.1
-                                                                w.3
-                                                                s.1
-                                                                mod.2)
-                                                         (parse (letrec ((f (lambda (forms.1)
-                                                                              (if (null? forms.1)
-                                                                                  body.2
-                                                                                  (cons (cons er.1
-                                                                                              (wrap (car forms.1)
-                                                                                                    w.3
-                                                                                                    mod.2))
-                                                                                        (f (cdr forms.1)))))))
-                                                                  (f forms))
-                                                                ids
-                                                                labels
-                                                                var-ids
-                                                                vars
-                                                                vals
-                                                                bindings
-                                                                '#f))))
-                                                    (else
-                                                     (let ((wrapped
-                                                             (source-wrap
-                                                               e.1
-                                                               w.2
-                                                               s
-                                                               mod.1)))
+                                                       mod.1)
+                                                (cond ((eq? type 'define-form)
+                                                       (letrec*
+                                                         ((id (wrap value
+                                                                    w.2
+                                                                    mod.1))
+                                                          (label (gen-label))
+                                                          (var (gen-var id)))
+                                                         (begin
+                                                           (cond (obs
+                                                                  (observe-binder!
+                                                                    obs
+                                                                    id
+                                                                    var
+                                                                    s
+                                                                    empty-wrap))
+                                                                 (#f #f))
+                                                           (begin
+                                                             (extend-ribcage!
+                                                               ribcage
+                                                               id
+                                                               label)
+                                                             (parse body.2
+                                                                    (cons id
+                                                                          ids)
+                                                                    (cons label
+                                                                          labels)
+                                                                    (cons id
+                                                                          var-ids)
+                                                                    (cons var
+                                                                          vars)
+                                                                    (cons (let ((wrapped
+                                                                                  (source-wrap
+                                                                                    e.1
+                                                                                    w.2
+                                                                                    s
+                                                                                    mod.1)))
+                                                                            (lambda ()
+                                                                              (expand/recover
+                                                                                wrapped
+                                                                                er
+                                                                                empty-wrap
+                                                                                mod.1
+                                                                                s)))
+                                                                          vals)
+                                                                    (cons (cons 'lexical
+                                                                                var)
+                                                                          bindings)
+                                                                    '#f)))))
+                                                      ((eq? type 'begin-form)
+                                                       ((lambda (tmp)
+                                                          ((lambda (tmp.1)
+                                                             (if tmp.1
+                                                                 (apply (lambda (es)
+                                                                          (parse (letrec ((f (lambda (forms)
+                                                                                               (if (null? forms)
+                                                                                                   body.2
+                                                                                                   (cons (cons er
+                                                                                                               (wrap (car forms)
+                                                                                                                     w.2
+                                                                                                                     mod.1))
+                                                                                                         (f (cdr forms)))))))
+                                                                                   (f es))
+                                                                                 ids
+                                                                                 labels
+                                                                                 var-ids
+                                                                                 vars
+                                                                                 vals
+                                                                                 bindings
+                                                                                 '#f))
+                                                                        tmp.1)
+                                                                 (psyntax-violation
+                                                                   'syntax/no-match
+                                                                   '#f
+                                                                   '"source expression failed to match any pattern"
+                                                                   tmp)))
+                                                           ($sc-dispatch
+                                                             tmp
+                                                             '(_ . each-any))))
+                                                        e.1))
+                                                      ((eq? type
+                                                            'declare-role-form)
+                                                       (observe-role!
+                                                         e.1
+                                                         w.2
+                                                         mod.1
+                                                         (label->var-in
+                                                           labels
+                                                           bindings
+                                                           er))
                                                        (parse body.2
                                                               ids
                                                               labels
@@ -8130,22 +8683,264 @@
                                                               vars
                                                               vals
                                                               bindings
-                                                              (lambda ()
-                                                                (expand/recover
-                                                                  wrapped
-                                                                  er
-                                                                  empty-wrap
-                                                                  mod.1
-                                                                  s))))))))))))))
-                 (parse (map (lambda (x) (cons r.1 (wrap x w.1 mod)))
-                             body)
-                        '()
-                        '()
-                        '()
-                        '()
-                        '()
-                        '()
-                        '#f)))))))
+                                                              expand-tail-expr))
+                                                      ((eq? type
+                                                            'declare-type-form)
+                                                       (set-car!
+                                                         pending-types
+                                                         (cons (vector
+                                                                 e.1
+                                                                 w.2
+                                                                 s
+                                                                 mod.1
+                                                                 er
+                                                                 (current-unit))
+                                                               (car pending-types)))
+                                                       (parse body.2
+                                                              ids
+                                                              labels
+                                                              var-ids
+                                                              vars
+                                                              vals
+                                                              bindings
+                                                              expand-tail-expr))
+                                                      ((eq? type
+                                                            'define-syntax-form)
+                                                       (letrec*
+                                                         ((id (wrap value
+                                                                    w.2
+                                                                    mod.1))
+                                                          (label (gen-label))
+                                                          (trans-r
+                                                            (macros-only-env
+                                                              er))
+                                                          (transformer
+                                                            (eval-local-transformer/expand
+                                                              e.1
+                                                              trans-r
+                                                              w.2
+                                                              mod.1)))
+                                                         (begin
+                                                           (note-auxiliary-label!
+                                                             label
+                                                             transformer)
+                                                           (begin
+                                                             (cond (obs
+                                                                    (observe-macro-binder!
+                                                                      obs
+                                                                      id
+                                                                      label
+                                                                      s
+                                                                      empty-wrap))
+                                                                   (#f #f))
+                                                             (begin
+                                                               (extend-ribcage!
+                                                                 ribcage
+                                                                 id
+                                                                 label)
+                                                               (begin
+                                                                 (set-cdr!
+                                                                   r.1
+                                                                   (extend-env
+                                                                     (list label)
+                                                                     (list (cons 'macro
+                                                                                 (cons transformer
+                                                                                       id)))
+                                                                     (cdr r.1)))
+                                                                 (parse body.2
+                                                                        (cons id
+                                                                              ids)
+                                                                        labels
+                                                                        var-ids
+                                                                        vars
+                                                                        vals
+                                                                        bindings
+                                                                        '#f)))))))
+                                                      ((eq? type
+                                                            'define-syntax-parameter-form)
+                                                       (letrec*
+                                                         ((id (wrap value
+                                                                    w.2
+                                                                    mod.1))
+                                                          (label (gen-label))
+                                                          (trans-r
+                                                            (macros-only-env
+                                                              er))
+                                                          (transformer
+                                                            (eval-local-transformer/expand
+                                                              e.1
+                                                              trans-r
+                                                              w.2
+                                                              mod.1)))
+                                                         (begin
+                                                           (note-auxiliary-label!
+                                                             label
+                                                             transformer)
+                                                           (begin
+                                                             (cond (obs
+                                                                    (observe-macro-binder!
+                                                                      obs
+                                                                      id
+                                                                      label
+                                                                      s
+                                                                      empty-wrap))
+                                                                   (#f #f))
+                                                             (begin
+                                                               (extend-ribcage!
+                                                                 ribcage
+                                                                 id
+                                                                 label)
+                                                               (begin
+                                                                 (set-cdr!
+                                                                   r.1
+                                                                   (extend-env
+                                                                     (list label)
+                                                                     (list (cons 'syntax-parameter
+                                                                                 (cons transformer
+                                                                                       id)))
+                                                                     (cdr r.1)))
+                                                                 (parse body.2
+                                                                        (cons id
+                                                                              ids)
+                                                                        labels
+                                                                        var-ids
+                                                                        vars
+                                                                        vals
+                                                                        bindings
+                                                                        '#f)))))))
+                                                      ((eq? type
+                                                            'define-property-form)
+                                                       (call-with-values
+                                                         (lambda ()
+                                                           (parse-define-property
+                                                             e.1
+                                                             w.2
+                                                             s
+                                                             mod.1))
+                                                         (lambda (id
+                                                                  key-id
+                                                                  expr
+                                                                  prop-w
+                                                                  prop-mod)
+                                                           (let ((wrapped-id
+                                                                   (wrap id
+                                                                         prop-w
+                                                                         prop-mod)))
+                                                             (let ((wrapped-key-id
+                                                                     (wrap key-id
+                                                                           prop-w
+                                                                           prop-mod)))
+                                                               (let ((id-label/pl
+                                                                       (visible-bound-property-label/pl
+                                                                         wrapped-id
+                                                                         empty-wrap
+                                                                         prop-mod)))
+                                                                 (let ((key-label
+                                                                         (visible-bound-property-label
+                                                                           wrapped-key-id
+                                                                           empty-wrap
+                                                                           prop-mod)))
+                                                                   (begin
+                                                                     (if id-label/pl
+                                                                         '#f
+                                                                         (psyntax-violation
+                                                                           'property/no-id
+                                                                           'define-property
+                                                                           '"no visible binding for define-property id"
+                                                                           wrapped-id))
+                                                                     (begin
+                                                                       (if key-label
+                                                                           '#f
+                                                                           (psyntax-violation
+                                                                             'property/no-key
+                                                                             'define-property
+                                                                             '"no visible binding for define-property key"
+                                                                             wrapped-key-id))
+                                                                       (let ((propval
+                                                                               (local-eval
+                                                                                 (expand
+                                                                                   expr
+                                                                                   (macros-only-env
+                                                                                     er)
+                                                                                   prop-w
+                                                                                   prop-mod)
+                                                                                 prop-mod)))
+                                                                         (begin
+                                                                           (extend-ribcage!
+                                                                             ribcage
+                                                                             wrapped-id
+                                                                             (label/pl-with-property
+                                                                               id-label/pl
+                                                                               key-label
+                                                                               propval))
+                                                                           (parse body.2
+                                                                                  ids
+                                                                                  labels
+                                                                                  var-ids
+                                                                                  vars
+                                                                                  vals
+                                                                                  bindings
+                                                                                  '#f))))))))))))
+                                                      ((eq? type
+                                                            'local-syntax-form)
+                                                       (expand-local-syntax
+                                                         value
+                                                         e.1
+                                                         er
+                                                         w.2
+                                                         s
+                                                         mod.1
+                                                         (lambda (forms
+                                                                  er.1
+                                                                  w.3
+                                                                  s.1
+                                                                  mod.2)
+                                                           (parse (letrec ((f (lambda (forms.1)
+                                                                                (if (null? forms.1)
+                                                                                    body.2
+                                                                                    (cons (cons er.1
+                                                                                                (wrap (car forms.1)
+                                                                                                      w.3
+                                                                                                      mod.2))
+                                                                                          (f (cdr forms.1)))))))
+                                                                    (f forms))
+                                                                  ids
+                                                                  labels
+                                                                  var-ids
+                                                                  vars
+                                                                  vals
+                                                                  bindings
+                                                                  '#f))))
+                                                      (else
+                                                       (let ((wrapped
+                                                               (source-wrap
+                                                                 e.1
+                                                                 w.2
+                                                                 s
+                                                                 mod.1)))
+                                                         (parse body.2
+                                                                ids
+                                                                labels
+                                                                var-ids
+                                                                vars
+                                                                vals
+                                                                bindings
+                                                                (lambda ()
+                                                                  (expand/recover
+                                                                    wrapped
+                                                                    er
+                                                                    empty-wrap
+                                                                    mod.1
+                                                                    s))))))))))))))
+                   (parse (map (lambda (x) (cons r.1 (wrap x w.1 mod)))
+                               body)
+                          '()
+                          '()
+                          '()
+                          '()
+                          '()
+                          '()
+                          '#f))))))))
      (gen-var
        (lambda (id)
          (let ((id.1 (if (syntax? id) (syntax-expression id) id)))
@@ -10074,6 +10869,7 @@
                                            define-syntax-parameter-form
                                            define-property-form
                                            declare-role-form
+                                           declare-type-form
                                            import-form)
                                          '#t)
                                         ((begin-form)
@@ -11146,43 +11942,53 @@
                             (begin
                               (global-extend 'declare-role 'declare-role '())
                               (begin
-                                (global-extend
-                                  'library-body
-                                  '%library-body
-                                  expand-library-body)
+                                (global-extend 'declare-type 'declare-type '())
                                 (begin
                                   (global-extend
                                     'core
-                                    'syntax-parameterize
-                                    expand-syntax-parameterize)
-                                  (set! identifier-binding
-                                    (lambda (id)
-                                      (begin
-                                        (if (id? id)
-                                            '#f
-                                            (psyntax-violation
-                                              'macro-api/identifier-binding
-                                              'identifier-binding
-                                              '"not an identifier"
-                                              id))
-                                        (let ((name (syntax-expression id)))
-                                          (let ((wrap.1 (syntax-wrap id)))
-                                            (let ((mod (syntax-module id)))
-                                              (let ((result
-                                                      (id-var-name
-                                                        name
-                                                        wrap.1
-                                                        mod)))
-                                                (cond ((eq? result name) '#f)
-                                                      ((global-property-label?
-                                                         result)
-                                                       '#f)
-                                                      ((let ((tmp (pair? result)))
-                                                         (or tmp
-                                                             (vector? result)))
-                                                       'lexical)
-                                                      (else
-                                                       '#f))))))))))))))))))))))))))
+                                    'annotate-type
+                                    expand-annotate-type)
+                                  (begin
+                                    (global-extend
+                                      'library-body
+                                      '%library-body
+                                      expand-library-body)
+                                    (begin
+                                      (global-extend
+                                        'core
+                                        'syntax-parameterize
+                                        expand-syntax-parameterize)
+                                      (set! identifier-binding
+                                        (lambda (id)
+                                          (begin
+                                            (if (id? id)
+                                                '#f
+                                                (psyntax-violation
+                                                  'macro-api/identifier-binding
+                                                  'identifier-binding
+                                                  '"not an identifier"
+                                                  id))
+                                            (let ((name (syntax-expression
+                                                          id)))
+                                              (let ((wrap.1 (syntax-wrap id)))
+                                                (let ((mod (syntax-module id)))
+                                                  (let ((result
+                                                          (id-var-name
+                                                            name
+                                                            wrap.1
+                                                            mod)))
+                                                    (cond ((eq? result name)
+                                                           '#f)
+                                                          ((global-property-label?
+                                                             result)
+                                                           '#f)
+                                                          ((let ((tmp (pair? result)))
+                                                             (or tmp
+                                                                 (vector?
+                                                                   result)))
+                                                           'lexical)
+                                                          (else
+                                                           '#f))))))))))))))))))))))))))))
 
 (define with-syntax
   (let ((make-syntax make-syntax))

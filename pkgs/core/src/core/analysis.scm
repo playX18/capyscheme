@@ -1,27 +1,7 @@
-;;; Analysis: expanding code and keeping what the expander reports about it.
-;;;
-;;; `expand-for-analysis` expands the text of a library or a program the way the compiler does,
-;;; with errors collected, while an observer (see `current-expansion-observer` in (boot units))
-;;; listens to psyntax. The result is an `analysis`: the Tree-IL terms, the diagnostics, the
-;;; decls of the libraries the text defines, and the expansion record.
-;;;
-;;; The expansion record says what the expander resolved, so that no one has to resolve it again:
-;;;
-;;;   binding    an identifier that binds a variable: lexical (`lambda`, `let` family, internal
-;;;              `define`) or global (a definition of the unit)
-;;;   reference  an identifier that stands for a variable, with the binding it stands for
-;;;   scope      a part of the code a binding is visible in, with its parent
-;;;   region     code that is consumed as data and not expanded
-;;;   role       what a definition form says its binding is: a record type, an accessor, a class
-;;;   step       a use of a macro that was expanded, with the step that produced the use
-;;;
-;;; Spans are the source vectors the reader made, ids are the ones the expander made (the gensym
-;;; of a lexical variable, `(library-key . name)` for a global), and no syntax object is kept.
-;;; The record types are private to this library: the accessors below are the whole interface.
-;;;
-;;; The code is expanded in a registry of its own, so a library the text defines does not replace
-;;; the one the process has. The libraries the text imports are loaded once, in the namespace that
-;;; calls `expand-for-analysis`, and the registry of the expansion shares their instances.
+;;; Analysis: expands a library or program the way the compiler does, with errors collected,
+;;; and keeps what the expander reports as an expansion record: bindings, references, scopes,
+;;; data regions, roles, annotations and macro steps. Spans are reader source vectors; ids are
+;;; the expander's own. Libraries the text defines go to a private registry; imports are shared.
 
 (library (core analysis)
   (export expand-for-analysis
@@ -33,7 +13,7 @@
     expansion-record-scopes expansion-record-regions expansion-record-definitions
     expansion-record-steps expansion-record-libraries expansion-record-imports
     expansion-record-exports expansion-record-includes expansion-record-inactive
-    expansion-record-roles
+    expansion-record-roles expansion-record-annotations
     expand-for-trace
     step? step-id step-parent step-kind step-target step-head step-use step-transformer step-input
     step-output step-identifiers
@@ -56,6 +36,8 @@
     scope? scope-id scope-parent scope-extent scope-kind scope-unit
     region? region-span region-kind region-introduced? region-holes
     role? role-id role-kind role-details role-derivation role-span
+    annotation? annotation-unit annotation-id annotation-kind annotation-type annotation-details
+    annotation-span
     definition? definition-key definition-name definition-kind definition-signatures
     definition-patterns definition-docstring definition-line definition-introduced?)
   (import (capy)
@@ -192,6 +174,18 @@
       (immutable derivation role-derivation)
       (immutable span role-span)))
 
+  ;; ANNOTATION: what a type declaration of the unit UNIT says, in the order checked. KIND is
+  ;; `declaration`, `fields`, `slots`, `alias`, `ann`, `cast` or `typing`. TYPE is a value of
+  ;; `(core types lattice)`; ID is #f for an expression. SPAN is that of the declaration.
+  (define-record-type (annotation make-annotation annotation?)
+    (fields
+      (immutable unit annotation-unit)
+      (immutable id annotation-id)
+      (immutable kind annotation-kind)
+      (immutable type annotation-type)
+      (immutable details annotation-details)
+      (immutable span annotation-span)))
+
   ;; DEFINITION: what a definition of the unit KEY says. LINE is #f when the form comes from
   ;; another file. SIGNATURES, PATTERNS and DOCSTRING are set only for definitions the code
   ;; writes, not for ones a macro made; INTRODUCED? is true when a macro wrote the name.
@@ -242,7 +236,8 @@
       (immutable exports expansion-record-exports)
       (immutable includes expansion-record-includes)
       (immutable inactive expansion-record-inactive)
-      (immutable roles expansion-record-roles)))
+      (immutable roles expansion-record-roles)
+      (immutable annotations expansion-record-annotations)))
 
   (define-record-type (analysis make-analysis analysis?)
     (fields
@@ -277,7 +272,7 @@
   ;; Returns the observer for one expansion and a thunk that returns its record. TRACE is #f,
   ;; or the start and end byte of the form of PATH to trace; only its steps are kept.
   (define (make-recorder path trace)
-    (let ([bindings '()] [references '()] [scopes '()] [regions '()] [definitions '()] [roles '()]
+    (let ([bindings '()] [references '()] [scopes '()] [regions '()] [definitions '()] [roles '()] [annotations '()]
           [scope-count 0]
           [units '()] [steps '()] [step-count 0]
           [libraries '()] [imports '()] [exports '()] [includes '()] [inactive '()]
@@ -440,7 +435,8 @@
             (list->vector (reverse exports))
             (list->vector (reverse includes))
             (list->vector (reverse inactive))
-            (list->vector (reverse roles)))))
+            (list->vector (reverse roles))
+            (list->vector (reverse annotations)))))
       (values
         (lambda (event . arguments)
           (case event
@@ -491,6 +487,12 @@
                 (unless (hashtable-ref written key #f)
                   (hashtable-set! written key #t)
                   (set! roles (cons (apply make-role arguments) roles))))]
+            [(annotation)
+              (let ([key (list 'annotation (car arguments) (cadr arguments) (caddr arguments)
+                           (list-ref arguments 5))])
+                (unless (hashtable-ref written key #f)
+                  (hashtable-set! written key #t)
+                  (set! annotations (cons (apply make-annotation arguments) annotations))))]
             [(ref)
               (apply add-reference! arguments)]
             [(bind)
@@ -588,18 +590,24 @@
       (when (library-instance registry key)
         (namespace-attach-library! parent key child))))
 
-  ;; THUNK with the call-site lints on, as `capy check` runs the compiler, and no call of an
-  ;; imported procedure replaced by its body, so that the terms keep the calls the code wrote.
+  ;; THUNK with the call-site lints and the type checker on, as `capy check` runs the compiler,
+  ;; and no call of an imported procedure replaced by its body, so that the terms keep the
+  ;; calls the code wrote.
   (define (call-with-lints thunk)
-    (let ([saved #f] [saved-depth #f])
+    (let ([saved #f] [saved-depth #f] [saved-types #f])
       (dynamic-wind
         (lambda ()
           (set! saved (lint-calls?))
           (set! saved-depth (inline-known-depth))
+          (set! saved-types (check-types?))
           (lint-calls? #t)
+          (check-types? #t)
           (inline-known-depth 0))
         thunk
-        (lambda () (lint-calls? saved) (inline-known-depth saved-depth)))))
+        (lambda ()
+          (lint-calls? saved)
+          (check-types? saved-types)
+          (inline-known-depth saved-depth)))))
 
   ;; THUNK with no observer: the libraries a unit imports are expanded while it is, and their
   ;; events are not the unit's.

@@ -22,7 +22,7 @@
                 '#((immutable kind) (immutable key) (immutable env) (mutable groups)
                    (immutable own) (mutable own-order) (mutable assigned) (mutable counter)
                    (immutable parent) (mutable provide) (mutable provide-all?) (mutable body)
-                   (mutable forward-refs) (mutable unresolved)))]
+                   (mutable forward-refs) (mutable unresolved) (mutable types)))]
          [rcd (make-record-constructor-descriptor rtd #f #f)])
     (make-record-type '&unit rtd rcd)))
 
@@ -51,6 +51,31 @@
 (define %unit-set-forward-refs! (record-mutator (record-type-rtd &unit) 12))
 (define unit-unresolved (record-accessor (record-type-rtd &unit) 13))
 (define %unit-set-unresolved! (record-mutator (record-type-rtd &unit) 13))
+(define %unit-types (record-accessor (record-type-rtd &unit) 14))
+(define %unit-set-types! (record-mutator (record-type-rtd &unit) 14))
+
+;; The type table of U: what its type declarations say, as #(id kind type details span), oldest
+;; first. ID is the binding a declaration or an alias is of, or #f.
+(define (unit-types u) (reverse (%unit-types u)))
+
+(define (unit-add-type! u entry)
+  (%unit-set-types! u (cons entry (%unit-types u))))
+
+;; The entry of the declaration of the binding ID in U, or #f.
+(define (unit-declaration u id)
+  (let loop ([entries (%unit-types u)])
+    (cond
+      [(null? entries) #f]
+      [(and (memq (vector-ref (car entries) 1) '(declaration fields slots))
+         (equal? (vector-ref (car entries) 0) id))
+        (car entries)]
+      [else (loop (cdr entries))])))
+
+;; Whether U has a `typing` declaration.
+(define (unit-typing u)
+  (let loop ([entries (%unit-types u)])
+    (and (pair? entries)
+      (or (eq? (vector-ref (car entries) 1) 'typing) (loop (cdr entries))))))
 
 ;; Records that the empty interface IFACE stands for the library NAME (a string) that U
 ;; imports and that does not exist.
@@ -67,7 +92,7 @@
 ;; A new unit. Scratch units take a PARENT, whose counter they use.
 (define (make-unit kind key env . parent)
   (let ([u (%make-unit kind key env '() (make-core-hash-eq) '() '() 0
-             (if (pair? parent) (car parent) #f) '() #f '() '() '())])
+             (if (pair? parent) (car parent) #f) '() #f '() '() '() '())])
     ; The variables of a namespace are the first import group.
     (if (namespace? env)
       (unit-group! u key))
@@ -497,7 +522,8 @@
     [(program namespace)
       (let ([sink (collecting-sink)])
         (if (and sink (lint-calls?) (eq? (unit-kind u) 'program))
-          (lint-call-arities! u body (own-definitions u (top-level-forms body)) sink)))
+          (lint-call-arities! u body (own-definitions u (top-level-forms body)) sink))
+        (check-unit-types! u body sink))
       (make-linklet-term #f (unit-key u)
         (unit-import-groups u) '() (unit-import-slots u) body
         (namespace-meta (unit-env u)))]
@@ -1262,6 +1288,36 @@
 
 (define lint-calls? (make-parameter #f))
 
+;;; Types: when `check-types?` is on, a unit that declares types or uses `ann` or `cast` is checked by
+;;; `(core types check)`, loaded when the first such unit is closed. A call the checker finds has the
+;;; wrong number of arguments replaces the lint of the same call.
+
+(define check-types? (make-parameter #f))
+
+(define (check-unit-types! u body sink)
+  (when (and sink (check-types?)
+          (let loop ([entries (%unit-types u)])
+            (and (pair? entries)
+              (or (memq (vector-ref (car entries) 1) '(declaration ann cast))
+                (loop (cdr entries))))))
+    (let ([check (env-ref (global-environment '(core types check)) 'check-unit)])
+      (for-each
+        (lambda (d)
+          (if (eq? (vector-ref d 2) 'type/arity)
+            (sink-drop! sink 'call/arity (vector-ref d 4)))
+          (sink-add! sink d #f))
+        (check (unit-key u) (unit-types u) body sourcev->diagnostic-span)))))
+
+;; Takes the diagnostics of SINK with the code CODE and the primary span SPAN out of it.
+(define (sink-drop! sink code span)
+  (let* ([entries (car sink)]
+         [kept (filter (lambda (e)
+                         (not (and (eq? (vector-ref (car e) 2) code)
+                                (equal? (vector-ref (car e) 4) span))))
+                 entries)])
+    (set-car! (cdr sink) (- (cadr sink) (- (length entries) (length kept))))
+    (set-car! sink kept)))
+
 ;; What a procedure with the arity mask MASK takes, for a message: "2 arguments", "at least 1
 ;; argument", "1 or 3 arguments".
 (define (arity-mask-text mask)
@@ -1376,6 +1432,7 @@
            [sink (collecting-sink)])
       (if (and sink (lint-calls?))
         (lint-call-arities! u body defs sink))
+      (check-unit-types! u body0 sink)
       (if (pair? undefined)
         (if sink
           (let ([entries (sort-diagnostic-entries (unbound-entries u undefined))])

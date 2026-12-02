@@ -166,6 +166,21 @@
 (define auxiliary-transformer? (record-predicate (record-type-rtd <auxiliary-transformer>)))
 (define auxiliary-transformer-name (record-accessor (record-type-rtd <auxiliary-transformer>) 0))
 
+;; The transformer `define-type` binds the name of a type alias to. PARAMS is a syntax object that
+;; lists the `'a` forms of its parameters and BODY the syntax object of the type it stands for. Any use
+;; of the name as an expression is a syntax error.
+(define <type-alias-transformer>
+  (let* ((rtd (make-record-type-descriptor '<type-alias-transformer> #f #f #f #f
+                '#((immutable name) (immutable params) (immutable body))))
+         (rcd (make-record-constructor-descriptor rtd #f #f)))
+    (make-record-type '<type-alias-transformer> rtd rcd)))
+
+(define make-type-alias-transformer (record-constructor (record-type-rcd <type-alias-transformer>)))
+(define type-alias-transformer? (record-predicate (record-type-rtd <type-alias-transformer>)))
+(define type-alias-transformer-name (record-accessor (record-type-rtd <type-alias-transformer>) 0))
+(define type-alias-transformer-params (record-accessor (record-type-rtd <type-alias-transformer>) 1))
+(define type-alias-transformer-body (record-accessor (record-type-rtd <type-alias-transformer>) 2))
+
 ;; The labels of local auxiliary syntax keywords, mapped to their names. A label is a unique
 ;; vector, so a keyword is told apart by its label after the environment is gone.
 (define auxiliary-labels (make-core-hash-eq))
@@ -696,7 +711,7 @@
     (if (and (current-expansion-observer)
           (memq type '(local-syntax begin export re-export export! export-syntax re-export-syntax
                        import require provide library library-unit define-library
-                       include-library-declarations define-property declare-role define-syntax
+                       include-library-declarations define-property declare-role declare-type define-syntax
                        define-syntax-parameter define)))
       (observe-keyword-head! e w mod)))
   ;; SPAN when it is that of text the user wrote, else #f: a form a macro made has the span of the
@@ -808,6 +823,233 @@
           (else
             (let ((b (assq-ref r label)))
               (if (and b (eq? (binding-type b) 'lexical)) (binding-value b) label)))))))
+  ;;; Type declarations
+  ;;;
+;;; `(declare-type KIND operand ...)` is what the forms of `(capy types)` expand to; it expands to
+;;; nothing. The forms stay syntax objects until their body is parsed, then `(core types declarations)`
+;;; checks them. `(annotate-type KIND expr form)` is the same for `ann` and `cast`, and expands to EXPR.
+
+  (define (type-library-procedure name)
+    (env-ref (global-environment '(core types declarations)) name))
+
+  ;; Tells OBS the use of the name ID in a type declaration, as a keyword when KEYWORD?.
+  (define (observe-name-ref! obs id mod keyword?)
+    (let ((span (and obs (written-span (source-annotation id)))))
+      (if span
+        (call-with-values
+          (lambda () (observed-binding id empty-wrap mod))
+          (lambda (kind target sym)
+            (obs 'ref span kind target #f (id-introduced? id empty-wrap) (observed-via obs sym) keyword?
+              (and (eq? kind 'global) (current-scope obs))))))))
+
+  ;; The span of the declaration WHOLE, whose span is S: the text the user wrote when a macro made
+  ;; the form.
+  (define (declaration-span whole s)
+    (let ((span (source-annotation whole)))
+      (or (written-span span)
+        (and (vector? span) (> (vector-length span) 8) (pair? (vector-ref span 8))
+          (car (vector-ref span 8)))
+        s)))
+
+  ;; Adds the annotation of ID, of KIND, with the TYPE and DETAILS at SPAN, to the table of UNIT
+  ;; and tells the observer.
+  (define (record-type-annotation! unit id kind type details span)
+    (if unit
+      (begin
+        (unit-add-type! unit (vector id kind type details span))
+        (let ((obs (current-expansion-observer)))
+          (if obs (obs 'annotation (unit-key unit) id kind type details span))))))
+
+  ;; Whether a name that resolved to TYPE and VALUE in MOD is bound to something a type can be named
+  ;; after.
+  (define (type-name-bound? type value mod)
+    (case type
+      ((global)
+        (let ((sym (if (syntax? value) (syntax-expression value) value)))
+          (if (and (pair? mod) (eq? (car mod) 'primitive))
+            #t
+            (if (env-binding
+                  (if (own-environment? mod) (expansion-env) (resolve-env (cdr mod) #t #t))
+                  sym)
+              #t
+              #f))))
+      ((displaced-lexical) #f)
+      (else #t)))
+
+  ;; The symbols of the parameters of an alias, or #f when PARAMS is not a list of `'a` forms.
+  (define (type-alias-parameters params)
+    (let lp ((params params) (out '()))
+      (syntax-case params ()
+        (() (reverse out))
+        (((q p) . rest)
+          (and (id? #'q) (eq? (id-sym-name #'q) 'quote) (id? #'p))
+          (lp #'rest (cons (id-sym-name #'p) out)))
+        (_ #f))))
+
+  ;; The type syntax FORMS as the datum `(core types declarations)` takes, in the scope R and
+  ;; module MOD.
+  ;; A name that is a type alias is replaced by a symbol of its own that stands for an entry of the
+  ;; second value, a list of #(symbol name parameters body). The third value lists the names bound
+  ;; to something else, the fourth the pairs (datum . syntax) of the parts of the datum.
+  (define (convert-type-forms forms r mod)
+    (let ((aliases '()) (bound '()) (origins '()) (obs (current-expansion-observer)))
+      (define (note! datum syntax)
+        (set! origins (cons (cons datum syntax) origins))
+        datum)
+      (define (alias-entry transformer)
+        (cond
+          ((assq transformer aliases) => cdr)
+          (else
+            (let ((entry (vector (gensym "alias") (type-alias-transformer-name transformer)
+                          (type-alias-parameters (type-alias-transformer-params transformer)) #f)))
+              (set! aliases (cons (cons transformer entry) aliases))
+              (vector-set! entry 3 (convert (type-alias-transformer-body transformer)))
+              entry))))
+      (define (convert-id id)
+        (call-with-values
+          (lambda () (resolve-identifier id empty-wrap r mod #f))
+          (lambda (type value id-mod)
+            (cond
+              ((and (eq? type 'macro) (type-alias-transformer? (car value)))
+                (observe-name-ref! obs id mod #t)
+                (note! (vector-ref (alias-entry (car value)) 0) id))
+              (else
+                (if (type-name-bound? type value id-mod)
+                  (begin
+                    (observe-name-ref! obs id mod #f)
+                    (set! bound (cons (id-sym-name id) bound))))
+                (note! (id-sym-name id) id))))))
+      (define (convert x)
+        (syntax-case x ()
+          ((head . rest)
+            (and (id? #'head) (memq (id-sym-name #'head) '(quote singleton)))
+            (note! (strip x) x))
+          ((a . d) (note! (cons (convert #'a) (convert #'d)) x))
+          (() '())
+          (id (id? #'id) (convert-id #'id))
+          (_ (note! (strip x) x))))
+      (let ((datum (convert forms)))
+        (values datum (map cdr aliases) bound (reverse origins)))))
+
+  ;; What the checker says of the type syntax FORMS in the scope R and module MOD, from its procedure
+  ;; PROC: the list (kind type details) it returns, or a violation of the form WHOLE, at the part of
+  ;; FORMS that is wrong.
+  (define (check-type-forms who whole forms r mod proc)
+    (call-with-values
+      (lambda () (convert-type-forms forms r mod))
+      (lambda (datum aliases bound origins)
+        (let ((result ((type-library-procedure proc) datum aliases bound)))
+          (if (eq? (car result) 'ok)
+            (cdr result)
+            (let* ((at (let lp ((origins origins))
+                         (and (pair? origins)
+                           (if (eqv? (caar origins) (cadddr result)) (cdar origins) (lp (cdr origins))))))
+                   (at (and at (written-span (source-annotation at)) at)))
+              (psyntax-violation (cadr result) who (caddr result) whole (or at whole))))))))
+
+;; Checks the declarations PENDING, `declare-type` forms as #(form wrap span module env unit) in the
+;; order met, once their code is parsed. DEFINES? tells whether an identifier is defined by that
+;; code, LABEL->VAR gives the variable of a body binding, TOP? is true at the top level.
+  (define (check-type-declarations! pending defines? label->var top?)
+    (for-each
+      (lambda (d)
+        (recover-with
+          (lambda () (check-type-declaration! d defines? label->var top?))
+          (lambda (diagnostic) #f)
+          top?))
+      pending))
+
+  ;; Adds what the declaration D says to the table of its unit, or raises a violation for what is
+  ;; wrong with it.
+  (define (check-type-declaration! d defines? label->var top?)
+    (let* ((e (vector-ref d 0)) (w (vector-ref d 1)) (s (vector-ref d 2)) (mod (vector-ref d 3))
+           (r (vector-ref d 4)) (unit (vector-ref d 5))
+           (whole (source-wrap e w s mod))
+           (span (declaration-span whole s)))
+      (define (violation code who message sub . options)
+        (apply psyntax-violation code who message whole sub options))
+      (define (record! id kind type details)
+        (record-type-annotation! unit id kind type details span))
+      (syntax-case whole ()
+        ((_ kind . operands)
+          (id? #'kind)
+          (case (id-sym-name #'kind)
+            ((declaration)
+              (syntax-case #'operands ()
+                ((id)
+                  (id? #'id)
+                  (violation 'type/malformed ': "a declaration needs a type" #'id))
+                ((id form ...)
+                  (id? #'id)
+                  (let ((target (role-target #'id empty-wrap mod label->var)))
+                    (if (not (defines? #'id mod))
+                      (violation 'type/orphan ': "declaration of a name that is not defined here" #'id))
+                    (let ((previous (and unit (unit-declaration unit target))))
+                      (if previous
+                        (violation 'type/duplicate ': "name declared twice" #'id
+                          'labels (list (list (vector-ref previous 4) 'secondary "first declared here")))))
+                    (observe-name-ref! (current-expansion-observer) #'id mod #f)
+                    (let ((result (check-type-forms ': whole #'(form ...) r mod 'check-declaration)))
+                      (record! target (car result) (cadr result) (caddr result)))))
+                (_ (violation 'type/malformed ': "a declaration needs a name" whole))))
+            ((alias)
+              (syntax-case #'operands ()
+                ((spec body)
+                  (let-values (((id params)
+                                (syntax-case #'spec ()
+                                  (id (id? #'id) (values #'id '()))
+                                  ((id . params)
+                                    (and (id? #'id) (type-alias-parameters #'params))
+                                    (values #'id (type-alias-parameters #'params)))
+                                  (_ (violation 'type/malformed 'define-type
+                                       "an alias is a name, or a name and parameters written 'a" #'spec)))))
+                    (call-with-values
+                      (lambda () (resolve-identifier id empty-wrap r mod #f))
+                      (lambda (type value id-mod)
+                        (if (and (eq? type 'macro) (type-alias-transformer? (car value)))
+                          (let ((result (check-type-forms 'define-type whole id r mod 'check-alias)))
+                            (record! (role-target id empty-wrap mod label->var) 'alias (cadr result)
+                              (caddr result))))))))
+                (_ (violation 'type/malformed 'define-type "an alias is a name and a type" whole))))
+            ((typing)
+              (syntax-case #'operands ()
+                ((level)
+                  (id? #'level)
+                  (begin
+                    (if (not top?)
+                      (violation 'type/malformed 'typing "typing is declared for a library or program" whole))
+                    (if (not (memq (id-sym-name #'level) '(off check infer strict)))
+                      (violation 'type/malformed 'typing "the typing level is off, check, infer or strict"
+                        #'level))
+                    (if (and unit (unit-typing unit))
+                      (violation 'type/duplicate 'typing "typing declared twice" whole))
+                    (record! #f 'typing (id-sym-name #'level) '())))
+                (_ (violation 'type/malformed 'typing "typing takes a level" whole))))
+            (else (violation 'type/malformed 'declare-type "bad type declaration" whole))))
+        (_ (violation 'type/malformed 'declare-type "bad type declaration" whole)))))
+
+  ;; `(annotate-type KIND expr form)`: the static assertion `ann` or the checked `cast`. Both are
+  ;; the expression EXPR for the compiler.
+  (define (expand-annotate-type e r w s mod)
+    (let* ((whole (source-wrap e w s mod))
+           (span (declaration-span whole s)))
+      (syntax-case whole ()
+        ((_ kind expr form)
+          (and (id? #'kind) (memq (id-sym-name #'kind) '(ann cast)))
+          (let ((result (check-type-forms (id-sym-name #'kind) whole #'(form) r mod 'check-annotation)))
+            (record-type-annotation! (current-unit) #f (id-sym-name #'kind) (cadr result) '() span)
+            (expand #'expr r empty-wrap mod)))
+        (_ (psyntax-violation 'type/malformed 'ann "an annotation is an expression and a type" whole)))))
+
+  ;; Whether the identifier ID, in the module MOD, is defined by the top-level code whose ribcage is
+  ;; RIBCAGE.
+  (define (ribcage-defines? ribcage id mod)
+    (let ((n (id-var-name id empty-wrap mod)))
+      (let lp ((labels (ribcage-labels ribcage)))
+        (and (pair? labels)
+          (let ((entry (label/pl->label (car labels))))
+            (or (eq? entry n) (and (pair? entry) (eq? (cdr entry) n)) (lp (cdr labels))))))))
+
   ;; Tells OBS the `cond-expand` CLAUSES not taken; REASON is `condition` (requirement false) or
   ;; `unreached` (after the taken clause).
   (define (observe-inactive-clauses! clauses reason)
@@ -2734,6 +2976,7 @@
                 (hash (syntax->datum orig-form)))))))
 
       (define origin #f)
+      (define pending-types '())
 
       (define (parse body r w s m esew mod)
         (let loop ((body body))
@@ -2957,6 +3200,10 @@
                 (observe-role! e w mod (lambda (label) label))
                 '())
 
+              ((declare-type-form)
+                (set! pending-types (cons (vector e w s mod r (current-unit)) pending-types))
+                '())
+
               ((define-property-form)
                 (call-with-values
                   (lambda () (parse-define-property e w s mod))
@@ -3032,14 +3279,14 @@
                         (cond
                           ((memq 'compile esew)
                             (let ((e (expand-and-install-macro mod var type e r w id #t)))
-                              (if (memq 'load esew) (list (lambda () e)) '())))
+                              (if (and e (memq 'load esew)) (list (lambda () e)) '())))
                           ((memq 'load esew)
                             (list (lambda ()
                                    (expand-and-install-macro mod var type e r w id #f))))
                           (else '())))
                       ((memv key '(c&e))
                         (let ((e (expand-and-install-macro mod var type e r w id #t)))
-                          (list (lambda () e))))
+                          (if e (list (lambda () e)) '())))
                       (else (if (memq 'eval esew)
                              (expand-and-install-macro mod var type e r w id #t))
                         '())))))
@@ -3051,10 +3298,17 @@
                       (lambda () x))
                     (lambda ()
                       (expand-expr type value form e r w s mod)))))))))
-      (let ((res (let lp ((thunks (parse body r w s m essew mod)))
-                  (if (null? thunks)
-                    '()
-                    (cons ((car thunks)) (lp (cdr thunks)))))))
+      (let* ((thunks (parse body r w s m essew mod))
+             (res (begin
+                    (check-type-declarations! (reverse pending-types)
+                      (lambda (id mod)
+                        (or (eq? (unit-kind (current-unit)) 'namespace) (ribcage-defines? ribcage id mod)))
+                      (lambda (label) label)
+                      #t)
+                    (let lp ((thunks thunks))
+                      (if (null? thunks)
+                        '()
+                        (cons ((car thunks)) (lp (cdr thunks))))))))
         (if (null? res) (build-void s) (build-sequence s res)))))
 
   (define (parse-define-property e w s mod)
@@ -3225,6 +3479,9 @@
             ((auxiliary-transformer? transformer)
               (psyntax-violation 'syntax/auxiliary-syntax (auxiliary-transformer-name transformer)
                 "invalid use of auxiliary syntax" (source-wrap e w s mod)))
+            ((type-alias-transformer? transformer)
+              (psyntax-violation 'type/alias-use 'define-type "a type alias is not an expression"
+                (source-wrap e w s mod)))
             (else (psyntax-violation 'macro/invalid-transformer #f "invalid transformer" p #f))))
         (lambda () (fluid-set! transformer-environment old)))))
 
@@ -3254,7 +3511,8 @@
   (define (eval-local-transformer expanded mod)
     (define (eval-it)
       (let ((p (local-eval expanded mod)))
-        (if (not (or (procedure? p) (variable-transformer? p) (auxiliary-transformer? p)))
+        (if (not (or (procedure? p) (variable-transformer? p) (auxiliary-transformer? p)
+                   (type-alias-transformer? p)))
           (psyntax-violation 'macro/nonprocedure-transformer #f "nonprocedure transformer" p #f))
         p))
     (cond
@@ -3262,7 +3520,11 @@
       ((term-contains-errors? expanded) error-transformer)
       (else (recover-with eval-it (lambda (d) error-transformer) #f))))
   (define (eval-local-transformer/expand x r w mod)
-    (eval-local-transformer (expand/recover x r w mod #f) mod))
+    (define (expand-and-eval)
+      (eval-local-transformer (expand/recover x r w mod #f) mod))
+    (if (type-alias-form? x w mod)
+      (call-with-scratch-unit expand-and-eval)
+      (expand-and-eval)))
   (define (expand-local-syntax rec? e r w s mod k)
     (syntax-case e () 
       [(_ ((id val) ...) body ...)
@@ -3366,6 +3628,8 @@
               (values 'define-property-form #f e e w s mod))
             ((declare-role)
               (values 'declare-role-form #f e e w s mod))
+            ((declare-type)
+              (values 'declare-type-form #f e e w s mod))
             ((define-syntax)
               (syntax-case e () 
                 [(_ name val)
@@ -3444,13 +3708,37 @@
   ;; R5: the install expression of the macro NAME, whose transformer is the expression E. A
   ;; transformer that cannot be expanded or evaluated is bound to the error transformer, after
   ;; its error was reported. EVAL? is true when the macro is defined now, not only in the output.
+  ;; A type alias that the library does not export is for the expander only: it leaves nothing in the
+  ;; output, so a program is the same with its annotations and without. The value is #f then.
+  (define (type-alias-form? e w mod)
+    (syntax-case (wrap e w mod) ()
+      ((operator . _) (and (id? #'operator) (eq? (id-sym-name #'operator) 'make-type-alias-transformer)))
+      (_ #f)))
+  (define (private-type-alias? name e w mod)
+    (and (type-alias-form? e w mod)
+      (not (memq name (env-export-internals (expansion-env))))))
+  (define (install-private-type-alias! name e r w mod id eval?)
+    (define (install)
+      (call-with-scratch-unit
+        (lambda ()
+          (let ((term (expand e r w mod)))
+            (env-note-variable! (expansion-env) name)
+            (global-extend 'macro name (cons (local-eval term mod) id))))))
+    (when eval?
+      (if (collecting-sink)
+        (recover-with install (lambda (d) #f) #f)
+        (install)))
+    #f)
   (define (expand-and-install-macro mod name type e r w id eval?)
     (define (install transformer-term)
       (expand-install-global mod name type transformer-term id))
     (define (error-install) (install (make-constant #f error-transformer)))
     (cond
+      ((private-type-alias? name e w mod)
+        (install-private-type-alias! name e r w mod id eval?))
       ((not (collecting-sink))
-        (let ((x (install (expand e r w mod))))
+        (let* ((expanded (expand e r w mod))
+               (x (install expanded)))
           (if eval? (top-level-eval x mod))
           x))
       (else
@@ -3531,6 +3819,9 @@
       ((eq? type 'declare-role-form)
         (observe-role! e w mod (label->var-in '() '() r))
         (build-void s))
+      ((eq? type 'declare-type-form)
+        (syntax-error-term/report s no-children
+          'type/misplaced #f "a type declaration is not an expression" (source-wrap e w s mod) #f))
       ((eq? type 'define-property-form)
         (parse-define-property e w s mod)
         (syntax-error-term/report s no-children
@@ -3673,6 +3964,7 @@
                (eq? type 'define-syntax-parameter-form)
                (eq? type 'define-property-form)
                (eq? type 'declare-role-form)
+               (eq? type 'declare-type-form)
                (eq? type 'local-syntax-form))
             (syntax-error-term/report src
               (lambda () (expand-children rands r w mod))
@@ -3699,6 +3991,7 @@
 
     (let* ((r (cons '("placeholder" . (placeholder)) r))
            (ribcage (make-empty-ribcage))
+           (pending-types (list '()))
            (w (make-wrap (wrap-marks w) (cons ribcage (wrap-subst w)))))
       (let parse ((body (map (lambda (x) (cons r (wrap x w mod))) body))
                   (ids '())
@@ -3715,6 +4008,12 @@
                 "invalid or duplicate identifier in definition" outer-form (duplicate-id (reverse ids))
                 'helps '("the first definition is the one that is kept")))
             (set-cdr! r (extend-env labels bindings (cdr r)))
+            (check-type-declarations! (reverse (car pending-types))
+              (lambda (id mod)
+                (call-with-values (lambda () (observed-binding id empty-wrap mod))
+                  (lambda (kind target sym) (eq? kind 'lexical))))
+              (label->var-in labels bindings r)
+              #f)
             (let ((src (source-annotation outer-form))
                   (expand-tail-expr
                     (or expand-tail-expr
@@ -3785,6 +4084,10 @@
                                  #f)]))
                     ((eq? type 'declare-role-form)
                       (observe-role! e w mod (label->var-in labels bindings er))
+                      (parse body ids labels var-ids vars vals bindings expand-tail-expr))
+                    ((eq? type 'declare-type-form)
+                      (set-car! pending-types
+                        (cons (vector e w s mod er (current-unit)) (car pending-types)))
                       (parse body ids labels var-ids vars vals bindings expand-tail-expr))
                     ((eq? type 'define-syntax-form)
                       (define id (wrap value w mod))
@@ -4848,7 +5151,7 @@
               (lambda (type value form e w s mod)
                 (case type
                   ((define-form define-syntax-form define-syntax-parameter-form define-property-form
-                     declare-role-form import-form)
+                     declare-role-form declare-type-form import-form)
                     #t)
                   ((begin-form)
                     (syntax-case e ()
@@ -5194,6 +5497,8 @@
   (global-extend 'define-syntax-parameter 'define-syntax-parameter '())
   (global-extend 'define-property 'define-property '())
   (global-extend 'declare-role 'declare-role '())
+  (global-extend 'declare-type 'declare-type '())
+  (global-extend 'core 'annotate-type expand-annotate-type)
   (global-extend 'library-body '%library-body expand-library-body)
   (global-extend 'core 'syntax-parameterize expand-syntax-parameterize)
 

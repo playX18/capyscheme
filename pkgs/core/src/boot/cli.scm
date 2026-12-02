@@ -118,6 +118,8 @@
           'allowed '("human" "json"))
         (flag "lint"
           "Warn about code that is probably wrong: calls of known procedures with the wrong number of arguments")
+        (flag "types"
+          "Check the declared types of the code: the definitions that (: name type) declares against their bodies, and the calls of declared procedures")
         (flag "wpo"
           "Also write the .wpo file next to the output: the tree-IL of the libraries of the file, which --static merges instead of expanding the source again")
         (flag "static" "Link the program and everything it depends on into one boot-less fasl (needs --output)")
@@ -533,6 +535,8 @@
     (define json-errors? (equal? (flag-ref res "error-format") "json"))
     (when (flag-ref res "lint")
       ((lib-ref '(boot units) 'lint-calls?) #t))
+    (when (flag-ref res "types")
+      ((lib-ref '(boot units) 'check-types?) #t))
     (when (and wpo (or static boot-expander))
       (cli-error "--wpo cannot be combined with --static or --boot-expander"))
     (when wpo

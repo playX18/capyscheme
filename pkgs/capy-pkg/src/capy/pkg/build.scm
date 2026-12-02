@@ -34,14 +34,16 @@
 
 
   (define-record-type build-settings
-    (fields profile jobs static? verbose? ui toolchain stage options static-native?)
+    (fields profile jobs static? verbose? ui toolchain stage options static-native? types?)
     (protocol
       (lambda (new)
         (case-lambda
           [(profile jobs static? verbose? ui toolchain stage options)
-            (new profile jobs static? verbose? ui toolchain stage options #f)]
+            (new profile jobs static? verbose? ui toolchain stage options #f #f)]
           [(profile jobs static? verbose? ui toolchain stage options static-native?)
-            (new profile jobs static? verbose? ui toolchain stage options static-native?)]))))
+            (new profile jobs static? verbose? ui toolchain stage options static-native? #f)]
+          [(profile jobs static? verbose? ui toolchain stage options static-native? types?)
+            (new profile jobs static? verbose? ui toolchain stage options static-native? types?)]))))
 
   ;; ROOTS are the packages that were asked for (the members selected in a workspace), ROOT the
   ;; last of them; OUT is the out dir of ROOT.
@@ -135,8 +137,12 @@
              ;; the toolchain's libraries keep their tree-IL, for the programs that are linked
              [wpo? (or (and stage #t) (pair? static-programs))]
              [static-native? (exists (lambda (p) (program-static-native?* settings (cdr p))) static-programs)]
-             ;; `capy check` also lints: it warns about calls with the wrong number of arguments
-             [lint? (and (not stage) (equal? (build-settings-profile settings) "check"))]
+             ;; `capy check` also lints: it warns about calls with the wrong number of arguments. The
+             ;; profile `check-types` is `capy check --types`, which also checks the declared types,
+             ;; as a build of the toolchain does when it is asked to.
+             [lint? (and (not stage) (member (build-settings-profile settings) '("check" "check-types")) #t)]
+             [types? (or (build-settings-types? settings)
+                       (and (not stage) (equal? (build-settings-profile settings) "check-types")))]
              [directory (or stage (profile-directory root-directory (build-settings-profile settings)))]
              [libmap-path (path-join directory "capy.libmap")]
              [runtime (toolchain-runtime toolchain)]
@@ -171,9 +177,9 @@
           node-count)
 
         (define (diagnostic-flags)
-          (if stage
-            '()
-            (append (list "--error-format" "json") (if lint? (list "--lint") '()))))
+          (append
+            (if stage '() (append (list "--error-format" "json") (if lint? (list "--lint") '())))
+            (if types? (list "--types") '())))
 
                  ;; a file that is not compiled again keeps its diagnostics next to it
         (define (replay! node path)

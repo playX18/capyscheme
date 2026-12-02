@@ -5,7 +5,10 @@
   (only (scheme cxr) caddr cadddr)
   (only (rnrs sorting) list-sort)
   (only (rnrs lists) filter find)
-  (core analysis))
+  (core analysis)
+  (only (core diagnostics) diagnostic-code)
+  (only (core types lattice) type?)
+  (only (core types syntax) type->string))
 
 (test-begin "analysis")
 
@@ -723,5 +726,54 @@
       (map (lambda (r) (filter-map (lambda (h) (span-label bytes h)) (region-holes r)))
         (filter (lambda (r) (memq (region-kind r) '(quasiquoted template)))
           (vector->list (expansion-record-regions record)))))))
+
+;; The annotations of TEXT as (name kind type details span-text), in the order checked; a type is
+;; shown by its canonical form.
+(define (annotations-of text)
+  (define bytes (string->utf8 text))
+  (define record (analysis-record (expand-for-analysis "fixture.scm" text)))
+  (define names
+    (map (lambda (b) (cons (binding-id b) (binding-name b)))
+      (vector->list (expansion-record-bindings record))))
+  (define (shown x) (if (type? x) (type->string x) x))
+  (map
+    (lambda (a)
+      (list (and (annotation-id a) (cdr (assoc (annotation-id a) names)))
+        (annotation-kind a)
+        (shown (annotation-type a))
+        (map (lambda (d) (cons (car d) (if (pair? (cdr d)) (cdr d) (shown (cdr d)))))
+          (annotation-details a))
+        (span-label bytes (annotation-span a))))
+    (vector->list (expansion-record-annotations record))))
+
+(define annotation-text
+  (string-append
+    "(import (rnrs) (capy types))\n"
+    "(typing check)\n"
+    "(define-type (maybe 'a) (or 'a #f))\n"
+    "(: f fixnum -> (maybe fixnum))\n"
+    "(define (f n) #f)\n"
+    "(: small? any -> boolean #:is fixnum)\n"
+    "(define (small? x) (fixnum? x))\n"
+    "(define-record-type point (fields x y))\n"
+    "(: point #:fields (x flonum) (y flonum))\n"
+    "(define n (ann 1 fixnum))\n"))
+
+(test-equal "the type table has a binding id, the parsed type and the span of each declaration"
+  '((#f typing check () "(typing check)@2:0")
+    (maybe alias "(or #f 'a)" ((params a)) "(define-type (maybe 'a) (or 'a #f))@3:0")
+    (f declaration "(fixnum -> (or fixnum #f))" () "(: f fixnum -> (maybe fixnum))@4:0")
+    (small? declaration "(any -> boolean)" ((is . "fixnum"))
+      "(: small? any -> boolean #:is fixnum)@6:0")
+    (point fields #f ((x . "flonum") (y . "flonum")) "(: point #:fields (x flonum) (y flonum))@9:0")
+    (#f ann "fixnum" () "(ann 1 fixnum)@10:10"))
+  (annotations-of annotation-text))
+
+(test-equal "a declaration that is wrong is in the diagnostics and not in the table"
+  '((type/orphan) ())
+  (let* ([text "(import (rnrs) (capy types))\n(: g fixnum)\n"]
+         [analysis (expand-for-analysis "fixture.scm" text)])
+    (list (map diagnostic-code (analysis-diagnostics analysis))
+      (vector->list (expansion-record-annotations (analysis-record analysis))))))
 
 (test-end "analysis")

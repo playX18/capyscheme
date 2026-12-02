@@ -518,6 +518,7 @@
     bitwise-length
     bitwise-bit-count
     make-variable-transformer
+    make-type-alias-transformer
     identifier?
     bound-identifier=?
     free-identifier=?
@@ -1485,6 +1486,7 @@
     _
     ...
     make-variable-transformer
+    make-type-alias-transformer
     identifier?
     bound-identifier=?
     free-identifier=?
@@ -1497,6 +1499,8 @@
     datum
     define-property
     declare-role
+    declare-type
+    annotate-type
     unsyntax
     unsyntax-splicing)
   (import (capy))

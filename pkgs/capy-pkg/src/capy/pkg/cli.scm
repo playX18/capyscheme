@@ -96,6 +96,13 @@
         (help "With --toolchain, the directory of the packages"))
       parser))
 
+  (define (check-parser)
+    (let ([parser (build-parser)])
+      (add-flag! parser "types"
+        not-negatable
+        (help "Also check the declared types, into target/check-types; with --toolchain, build with the type checker on"))
+      parser))
+
   (define (add-selection-flags! parser)
     (add-multi-option! parser "package" (abbreviation "p") (value-help "NAME")
       (help "Work on the member NAME of the workspace (may be given more than once)"))
@@ -215,7 +222,7 @@
 
   ;; Directories are made absolute: the runtime loads files by absolute paths and the compiled
   ;; files name their sources by them.
-  (define (build-toolchain ui results)
+  (define (build-toolchain ui results types?)
     (let ([stage (path-join (current-directory) (arg-results-ref results "toolchain"))]
           [packages (path-join (current-directory) (arg-results-ref results "packages"))])
       (unless (read-workspace-file (path-join packages "package.scm"))
@@ -223,14 +230,18 @@
                 "(workspace (members ...)) there")))
       (build! packages
         (make-build-settings "toolchain" (jobs-of results) #f (arg-results-ref results "verbose") ui
-          (make-bootstrap-toolchain) stage #f))))
+          (make-bootstrap-toolchain) stage #f #f types?))))
 
   (define (command-build ui results check?)
     (let ()
       (unless (null? (arg-results-rest results)) (fail "unexpected argument" (car (arg-results-rest results))))
       (if (string=? (arg-results-ref results "toolchain") "")
-        (build-here ui results (if check? "check" (profile-of results)))
-        (build-toolchain ui results))
+        (build-here ui results
+          (cond
+            [(not check?) (profile-of results)]
+            [(arg-results-ref results "types") "check-types"]
+            [else "check"]))
+        (build-toolchain ui results (and check? (arg-results-ref results "types"))))
       0))
 
   (define (command-clean ui results)
@@ -1041,7 +1052,7 @@
             (with-ui (lambda (ui results) (command-build ui results #f))))
           (driver-command "check" "compile into target/check, reporting every error and warning"
             "Compiles the package into target/check: for the errors and the lints, not for running."
-            " [OPTIONS]" (build-parser)
+            " [OPTIONS]" (check-parser)
             (with-ui (lambda (ui results) (command-build ui results #t))))
           (driver-command "run" "build, then run a program of the package"
             "Builds the package, then runs one of its programs. The arguments after -- are the program's.\nWith --watch the program runs from its source, and the sources of the project are reloaded as\nthey change."
