@@ -314,9 +314,16 @@
       (and own (string=? (directory file) (directory (vector-ref own 0)))))))
 
 ;; Print to PORT the frames of program code in FRAMES, a list as `shadow-stack` returns it, by
-;; default the current stack. Prints nothing when there are none.
+;; default the current stack. Given the condition raised instead, from a handler in the
+;; dynamic context of the raise, the stack starts at the procedure that raised it. Prints
+;; nothing when there are none.
 (define (print-backtrace p . maybe-frames)
-  (define frames (if (null? maybe-frames) (shadow-stack) (car maybe-frames)))
+  (define frames
+    (cond
+      [(null? maybe-frames) (shadow-stack)]
+      [(list? (car maybe-frames)) (car maybe-frames)]
+      ;; the procedure an instruction raised in is no longer on the stack
+      [else (append (%raise-frames (car maybe-frames)) (shadow-stack))]))
   (define (program-frame? frame)
     (let ([source (vector-ref frame 0)])
       (and (vector? source) (not (runtime-source-file? (vector-ref source 0))))))
@@ -344,7 +351,7 @@
   (define p (if (null? port) (current-error-port) (car port)))
   (print-condition exn p)
   (unless (warning? exn)
-    (print-backtrace p)))
+    (print-backtrace p exn)))
 
 ;; What the default uncaught exception handler does to report EXN.
 (define (report-uncaught-exception exn)

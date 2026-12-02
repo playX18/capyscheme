@@ -202,7 +202,7 @@ pub(crate) unsafe extern "C" fn capy_call_slow(th: MutatorPointer) -> *const u8 
         let (mutator, fp, ip, ac) = fault(th);
         let md = ac as usize as *mut u8;
         let (width, opcode, operands) = def::decode_header(ip);
-        let next_ip = ip.add(def::Instruction::size_at_ptr(ip));
+        let next_ip = ip.add(def::instruction_size(ip));
         let (frame, argc, link) = match opcode {
             OpcodeId::OpCall => {
                 let (op, _) = def::OpCall::decode_from_ptr(operands, width);
@@ -380,7 +380,7 @@ pub(crate) unsafe extern "C" fn capy_vector_length(th: MutatorPointer) -> *const
         let (mutator, fp, ip, _) = fault(th);
         match slow::vector_length_step(mutator, fp, ip) {
             Some(next) => resume_at(th, fp, next),
-            None => stage_control(th, slow::control_raise_in_frame(mutator, fp)),
+            None => stage_control(th, slow::control_raise_in_frame(mutator, fp, ip)),
         }
     }
 }
@@ -513,7 +513,7 @@ pub(crate) unsafe extern "C" fn capy_get_slot(th: MutatorPointer) -> *const u8 {
         } else {
             return resume_at(th, fp, ip.offset(op.slow as isize));
         }
-        let next = ip.add(def::Instruction::size_at_ptr(ip));
+        let next = ip.add(def::instruction_size(ip));
         resume_at(th, fp, next)
     }
 }
@@ -535,7 +535,7 @@ pub(crate) unsafe extern "C" fn capy_put_slot(th: MutatorPointer) -> *const u8 {
         {
             return resume_at(th, fp, ip.offset(op.slow as isize));
         }
-        let next = ip.add(def::Instruction::size_at_ptr(ip));
+        let next = ip.add(def::instruction_size(ip));
         resume_at(th, fp, next)
     }
 }
@@ -550,7 +550,7 @@ pub(crate) unsafe extern "C" fn capy_runtime_proc(th: MutatorPointer) -> *const 
         let (op, _) = def::OpRuntimeProcedure::decode_from_ptr(operands, width);
         let proc = crate::runtime::interp::runtime_procs::get(mutator, op.id.0);
         *frame.register(op.dst) = proc;
-        let next = ip.add(def::Instruction::size_at_ptr(ip));
+        let next = ip.add(def::instruction_size(ip));
         resume_at(th, fp, next)
     }
 }
@@ -567,7 +567,7 @@ pub(crate) unsafe extern "C" fn capy_nop(th: MutatorPointer) -> *const u8 {
                 return stage_control(th, slow::control_run_native(mutator, fp, clo, ac as usize));
             }
         }
-        let next = ip.add(def::Instruction::size_at_ptr(ip));
+        let next = ip.add(def::instruction_size(ip));
         resume_at(th, fp, next)
     }
 }

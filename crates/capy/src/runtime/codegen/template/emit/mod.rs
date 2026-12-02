@@ -20,6 +20,7 @@ use crate::bytecode::def::OpcodeId;
 pub fn emit_template<C: TemplateContext>(masm: &mut Masm, context: &mut C, op: OpcodeId) {
     match op {
         OpcodeId::OpNop => entry::op_nop(masm, context),
+        OpcodeId::OpTrap => entry::op_trap(masm, context),
         OpcodeId::OpEnter => entry::op_enter(masm, context),
         OpcodeId::OpEnterRest => entry::op_enter_rest(masm, context),
         OpcodeId::OpEnterCase => entry::op_enter_case(masm, context),

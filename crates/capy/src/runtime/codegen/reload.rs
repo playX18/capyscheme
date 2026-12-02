@@ -14,7 +14,6 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::bytecode::def::Instruction;
 use crate::heap::Gc;
 use crate::runtime::codegen::opt::build::profile::{CallShape, call_shape};
 use crate::runtime::objectmodel::{Closure, CodeBlock, Value};
@@ -81,7 +80,7 @@ pub(crate) fn megamorphic_sites(value: Value<'_>) -> usize {
         }
         // SAFETY: `pc` starts an instruction: the walk began at the entry and
         // advances by whole instructions.
-        pc += unsafe { Instruction::size_at_ptr(buffer.code().as_ptr().add(pc)) };
+        pc += unsafe { crate::bytecode::def::instruction_size(buffer.code().as_ptr().add(pc)) };
     }
     sites
 }

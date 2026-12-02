@@ -25,7 +25,7 @@
     inline-stats-functions-inlined inline-stats-dead-functions
     inline-stats-add zero-inline-stats)
   (import (core) (capy) (core compiler cps graph) (core compiler cps clone)
-    (core compiler cps scc-contify))
+    (core compiler cps scc-contify) (core compiler cps inline-chain))
 
   (define-record-type (inline-stats make-inline-stats inline-stats?)
     (fields calls-inlined functions-inlined dead-functions))
@@ -219,9 +219,12 @@
                            [old-occurrences (push-direct-free-vars-of-term g term '())]
                            [parent (read-parent-link g (term-uplink (graph-term g term)))]
                            [cloner (make-graph-clone/substitutions g substitutions)]
+                           [call-source (term-source (graph-term g term))]
                            [cloned (graph-clone-subterm-into! cloner body site)])
                       (and cloned
                         (begin
+                          (record-inlining! g site (function-name data) call-source
+                            (function-source data))
                           (for-each (lambda (occ) (remove-free-occ! g occ)) old-occurrences)
                           (when parent
                             (set-parent-link! g (term-uplink (graph-term g cloned)) parent))

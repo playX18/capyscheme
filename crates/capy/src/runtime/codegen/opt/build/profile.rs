@@ -62,7 +62,7 @@ pub fn decode(buffer: &CodeBuffer<'_>, pc: usize) -> DecodedInstruction {
     let md = buffer.metadata();
     // SAFETY: `pc` starts a decoded instruction within the code.
     let (width, op, _) = unsafe { def::decode_header(entry.add(pc)) };
-    let len = unsafe { def::Instruction::size_at_ptr(entry.add(pc)) };
+    let len = unsafe { def::instruction_size(entry.add(pc)) };
     DecodedInstruction {
         op,
         width,

@@ -15,6 +15,9 @@ pub struct BacktraceFrame<'gc> {
     /// The bytecode address the frame resumes at, or null when unknown: stub
     /// frames and a frame waiting on native code.
     pub resume: Ip,
+    /// The slots of the frame, when it lays out its registers as the bytecode
+    /// does: not the case in optimized code. Valid while the frame is live.
+    pub slots: Option<Slot<'gc>>,
 }
 
 /// The unit of the optimizing tier that `ret` returns into, with its image.
@@ -51,6 +54,27 @@ unsafe fn optimized_owner<'gc>(
     }
 }
 
+/// The fault of a raise frame that no instruction stands for.
+pub const NO_FAULT: u64 = 0;
+
+/// The instruction the bytecode frame `fp`, the running one, is failing at, or
+/// `NO_FAULT`.
+///
+/// # Safety
+///
+/// `fp` is a live frame.
+pub unsafe fn raise_fault<'gc>(ctx: MutationContext<'gc>, fp: Slot<'gc>) -> u64 {
+    let ip = ctx.tc().ip.get();
+    let Some(closure) = unsafe { *fp.add(1) }.try_as::<Closure>() else {
+        return NO_FAULT;
+    };
+    if !closure.code_block.is_native() && closure.code_block.pc_of(ip).is_some() {
+        ip as u64
+    } else {
+        NO_FAULT
+    }
+}
+
 /// Collects frames until `limit` is reached.
 struct Frames<'gc> {
     frames: Vec<BacktraceFrame<'gc>>,
@@ -82,6 +106,7 @@ impl<'gc> Frames<'gc> {
             procedure,
             code_block,
             resume,
+            slots: Some(fp),
         });
     }
 
@@ -98,8 +123,26 @@ impl<'gc> Frames<'gc> {
     /// `caller`.
     unsafe fn push_caller(&mut self, fp: Slot<'gc>, ret: Ra, caller: Slot<'gc>) {
         unsafe {
-            if ret == markers::raise_ret() || ret == markers::subr_ret() {
+            if ret == markers::subr_ret() {
                 self.push(caller, std::ptr::null());
+                return;
+            }
+            if ret == markers::raise_ret() {
+                let fault = (*fp.sub(2)).bits();
+                // a debuggable runtime has noted the frame for `%raise-frames`
+                if fault != NO_FAULT && crate::utils::flags::debuggable() {
+                    return;
+                }
+                // The registers of this frame are dead to the collector.
+                let procedure = *caller.add(1);
+                self.add(BacktraceFrame {
+                    procedure,
+                    code_block: procedure
+                        .try_as::<Closure>()
+                        .map(|closure| closure.code_block),
+                    resume: fault as Ip,
+                    slots: None,
+                });
                 return;
             }
             #[cfg(all(not(windows), any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -130,6 +173,7 @@ impl<'gc> Frames<'gc> {
                         procedure,
                         code_block,
                         resume,
+                        slots: None,
                     });
                 }
                 return;

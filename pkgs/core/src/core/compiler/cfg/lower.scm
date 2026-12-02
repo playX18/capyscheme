@@ -62,6 +62,8 @@
            [source-free-vars (entity-set->list (reify-free-vars-function fv function))]
            [values-table (make-eqv-hashtable)]       ; BoundVar -> UVar
            [sources '()]                              ; reversed alist
+           [debug-level (compile-debug-level)]
+           [variables '()]                            ; reversed, see cfg-proc
            [blocks '()]                               ; reversed, sorted at the end
            [local-blocks (make-eqv-hashtable)]        ; BoundVar -> BlockId
            [local-formals (make-eqv-hashtable)]       ; BoundVar -> (formals . variadic)
@@ -77,7 +79,17 @@
             (hashtable-set! values-table var id)
             (set! sources
               (cons (cons id (lvar-name (bound-var-data-var (graph-bound-var g var)))) sources))
+            (when debug-level
+              (note-variable! id (lvar-id (bound-var-data-var (graph-bound-var g var)))))
             id)))
+
+      ;; A source variable has its identifier as the id, a box one marked as such.
+      ;; Other variables are the compiler's.
+      (define (note-variable! id name)
+        (let* ([boxed? (and (pair? name) (eq? (car name) 'boxed))]
+               [name (syntax->datum (if boxed? (cdr name) name))])
+          (when (symbol? name)
+            (set! variables (cons (cons id (cons name boxed?)) variables)))))
 
       (define (fresh-temp)
         (let ([id next-uvar])
@@ -463,5 +475,9 @@
                   #f
                   (reverse sources)
                   entry
-                  (list-sort (lambda (a b) (< (block-id a) (block-id b))) (reverse blocks))))])))))
+                  (list-sort (lambda (a b) (< (block-id a) (block-id b))) (reverse blocks))
+                  debug-level
+                  ;; the binding is the procedure itself, which has its own register
+                  (list-sort (lambda (a b) (< (car a) (car b)))
+                    (filter (lambda (v) (not (eqv? (car v) binding))) variables))))])))))
 )

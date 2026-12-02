@@ -39,6 +39,12 @@ pub(crate) fn compile_allowed<'gc>(
     // refusal that is logged.
     let label = || crate::runtime::objectmodel::proc::procedure_label(code_block);
 
+    if partition == super::super::cache::Partition::Optimizing
+        && crate::runtime::objectmodel::proc::DebugInfo::keeps_frames(code_block)
+    {
+        return false;
+    }
+
     if !super::super::cache::admit(partition, 0) {
         log::info!(target: crate::heap::logging::JIT_LOG_TARGET, "skip {} (over the code budget)", label());
 
@@ -881,7 +887,7 @@ fn build_image<'gc>(
     while pc < code.len() {
         // SAFETY: the code was verified when it was loaded.
         let (width, op, _) = unsafe { def::decode_header(entry.add(pc)) };
-        let len = unsafe { def::Instruction::size_at_ptr(entry.add(pc)) };
+        let len = unsafe { def::instruction_size(entry.add(pc)) };
         instructions.push((pc, op, width, len));
         pc += len;
     }

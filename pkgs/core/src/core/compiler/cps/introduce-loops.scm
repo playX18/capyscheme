@@ -146,7 +146,8 @@
           (display-id (lvar-name base))
           (display-id (lvar-id base))
           ":" suffix))
-      (lvar-id base)))
+      ;; Only a loop parameter holds the value of a source variable.
+      (and (string=? suffix "loop") (lvar-id base))))
 
   (define (bound-var-lvar g binder) (bound-var-data-var (graph-bound-var g binder)))
 

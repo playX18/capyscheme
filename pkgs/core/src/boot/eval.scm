@@ -360,6 +360,25 @@
                 (compile-file source destination (script-env) #f)
                 destination)))]))))
 
+;;; Debug builds
+
+;; #f for a lean build, else the debug level 0 to 3 of the code being compiled. Levels 0 and 1
+;; do not inline or turn procedures into continuations, so every procedure keeps its frame. At
+;; levels 2 and 3 the code is that of a lean build, and inlined code records where it came
+;; from, see `(core compiler cps inline-chain)`.
+(define compile-debug-level
+  (make-parameter #f
+    (lambda (level)
+      (unless (memv level '(#f 0 1 2 3))
+        (assertion-violation 'compile-debug-level "expected #f or a level from 0 to 3" level))
+      level)))
+
+;; Compiles at the debug level LEVEL from now on, in the part of the compile cache of that
+;; level.
+(define (use-debug-level! level)
+  (compile-debug-level level)
+  (%compile-cache-use-subdirectory! (string-append "debug-" (number->string level))))
+
 ;;; The `.wpo` file of a compiled library
 ;;;
 ;;; Next to `foo.fasl` the compiler can leave `foo.wpo` (with `--wpo`, `CAPY_WPO=1` or the

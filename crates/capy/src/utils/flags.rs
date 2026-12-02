@@ -535,6 +535,9 @@ define_flags! {
     engine: Enum("rust", "template"), "CAPY_ENGINE", Some("--engine"), "", "engine",
         "Execution engine: rust, template, or unset for the build default.";
 
+    debuggable: Bool, "CAPY_DEBUGGABLE", Some("--debuggable"), "0", "engine",
+        "Let a debugger set breakpoints: runs the Rust engine, and compiles with debug information at level 0 unless -O sets another.";
+
     jit: Bool, "CAPY_JIT", Some("--jit"), "1", "jit",
         "Enable Just In Time compilation.";
 

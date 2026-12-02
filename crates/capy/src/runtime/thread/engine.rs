@@ -29,6 +29,10 @@ impl Engine {
     /// Engine from the `engine` flag. An unset flag or an invalid value
     /// (already warned about by the flag registry) gives the build default.
     pub(super) fn from_flags_or_default() -> Self {
+        // Breakpoints patch bytecode, which only the Rust engine runs.
+        if crate::utils::flags::debuggable() {
+            return Engine::Rust;
+        }
         match crate::utils::flags::engine() {
             "rust" => Engine::Rust,
             "template" => Engine::Template,

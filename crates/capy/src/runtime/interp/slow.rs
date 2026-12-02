@@ -84,14 +84,22 @@ pub unsafe fn push_raise_frame<'gc>(ctx: MutationContext<'gc>, condition: Value<
     unsafe {
         let stack = &ctx.tc().stack;
         let mut faulting = stack.fp.get();
+        // A debugger reads the faulting frame's variables as they are now.
+        let fault = stack::raise_fault(ctx, faulting);
+        if fault != stack::NO_FAULT && crate::utils::flags::debuggable() {
+            crate::runtime::builtins::debug::note_raise(ctx, faulting, fault as Ip, condition);
+        }
         let mut top = stack::frame_top(ctx, faulting);
-        if top.add(8) > stack.end() {
+        if top.add(9) > stack.end() {
             stack.sp.set(top);
             faulting = stack::overflow(ctx, 16);
             top = stack.sp.get();
         }
-        let handler_frame = top.add(1);
-        *top = Value::from_raw(handler_frame.offset_from(faulting) as u64);
+        // Two slots below the handler's frame: the instruction that failed,
+        // for backtraces, and the size of its frame.
+        let handler_frame = top.add(2);
+        *top = Value::from_raw(fault);
+        *top.add(1) = Value::from_raw(handler_frame.offset_from(faulting) as u64);
         stack::set_return_address(handler_frame, markers::raise_ret());
         *handler_frame.add(1) = thunks::exception_handler(ctx);
         *handler_frame.add(2) = condition;
@@ -387,8 +395,10 @@ pub(crate) unsafe fn arith_slow_body<'gc>(
     let frame = CallFrame::create(fp);
     unsafe {
         frame.park(ctx);
+        // an error from here unwinds: the backtrace reads the instruction
+        ctx.tc().ip.set(ip);
         let (width, opcode, operands) = def::decode_header(ip);
-        let next_ip = ip.add(def::Instruction::size_at_ptr(ip));
+        let next_ip = ip.add(def::instruction_size(ip));
         match opcode {
             OpcodeId::OpAdd => arith_slow_arm!(
                 OpAdd,
@@ -603,8 +613,10 @@ pub(crate) unsafe fn compare_slow_body<'gc>(
 ) -> Ip {
     unsafe {
         park_frame(ctx, fp);
+        // an error from here unwinds: the backtrace reads the instruction
+        ctx.tc().ip.set(ip);
         let (width, opcode, operands) = def::decode_header(ip);
-        let next_ip = ip.add(def::Instruction::size_at_ptr(ip));
+        let next_ip = ip.add(def::instruction_size(ip));
         match opcode {
             OpcodeId::OpJumpIfLess => compare_slow_arm!(
                 OpJumpIfLess,
@@ -800,8 +812,10 @@ pub(crate) unsafe fn vector_slow_body<'gc>(
     let frame = CallFrame::create(fp);
     unsafe {
         frame.park(ctx);
+        // an error from here unwinds: the backtrace reads the instruction
+        ctx.tc().ip.set(ip);
         let (width, opcode, operands) = def::decode_header(ip);
-        let next_ip = ip.add(def::Instruction::size_at_ptr(ip));
+        let next_ip = ip.add(def::instruction_size(ip));
         match opcode {
             OpcodeId::OpVectorRef => {
                 let (op, _) = def::OpVectorRef::decode_from_ptr(operands, width);
@@ -842,10 +856,12 @@ pub(crate) unsafe fn vector_length_step<'gc>(
     let frame = CallFrame::create(fp);
     unsafe {
         frame.park(ctx);
+        // an error from here unwinds: the backtrace reads the instruction
+        ctx.tc().ip.set(ip);
         let (width, opcode, operands) = def::decode_header(ip);
         debug_assert_eq!(opcode, OpcodeId::OpVectorLength);
         let (op, _) = def::OpVectorLength::decode_from_ptr(operands, width);
-        let next_ip = ip.add(def::Instruction::size_at_ptr(ip));
+        let next_ip = ip.add(def::instruction_size(ip));
         let vector = *frame.register(op.src);
         if prims::has_heap_class(vector, builtin_class_ids::VECTOR) {
             *frame.register(op.dst) = Value::from_i32(prims::vector_len(vector) as i32);
@@ -962,7 +978,7 @@ pub(crate) unsafe fn switch_body<'gc>(ctx: MutationContext<'gc>, fp: Slot<'gc>, 
     unsafe {
         let _ = ctx;
         let (width, opcode, operands) = def::decode_header(ip);
-        let next_ip = ip.add(def::Instruction::size_at_ptr(ip));
+        let next_ip = ip.add(def::instruction_size(ip));
         let buffer = frame.code_block().buffer;
         let pool = buffer.pool();
         match opcode {
@@ -1115,8 +1131,10 @@ pub(crate) unsafe fn prim_step<'gc>(
     let frame = CallFrame::create(fp);
     unsafe {
         frame.park(ctx);
+        // an error from here unwinds: the backtrace reads the instruction
+        ctx.tc().ip.set(ip);
         let (width, opcode, operands) = def::decode_header(ip);
-        let next_ip = ip.add(def::Instruction::size_at_ptr(ip));
+        let next_ip = ip.add(def::instruction_size(ip));
         macro_rules! run {
             ($op:expr, $dst:expr, $args:expr) => {{
                 let prim = *Primitive::ALL.get_unchecked($op.primitive.0 as usize);
@@ -1970,7 +1988,7 @@ unsafe fn return_step<'gc>(
                     return Ok(wrong_count_work(ctx, ip, fp, count));
                 }
                 OpcodeId::OpReturnPointForward => {
-                    let target = ip.add(def::Instruction::size_at_ptr(ip));
+                    let target = ip.add(def::instruction_size(ip));
                     return Err(Control::Resume {
                         fp,
                         cp: caller_cp(fp, target),
@@ -2324,11 +2342,18 @@ pub(crate) fn control_return<'gc>(
     drive(ctx, Work::Return { fp, ra, count })
 }
 
-/// Raise the condition in `State::exit_value` from the frame at `fp`.
-pub(crate) fn control_raise_in_frame<'gc>(
+/// Raise the condition in `State::exit_value` from the frame at `fp`, whose
+/// instruction at `ip` failed.
+pub(crate) unsafe fn control_raise_in_frame<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
+    ip: Ip,
 ) -> Control<'gc> {
+    unsafe {
+        park_frame(ctx, fp);
+        let condition = ctx.state().exit_value.get();
+        crate::runtime::builtins::debug::note_raise(ctx, fp, ip, condition);
+    }
     drive(ctx, Work::RaiseInFrame { fp })
 }
 
@@ -2353,6 +2378,7 @@ pub(crate) unsafe fn control_raise_kind<'gc>(
         let source = source_at(clo, ip);
         let condition = make_raise_condition_with_source(ctx, kind, &[irritant], source);
         ctx.state().exit_value.set(condition);
+        crate::runtime::builtins::debug::note_raise(ctx, fp, ip, condition);
         drive(ctx, Work::RaiseInFrame { fp })
     }
 }
@@ -2373,6 +2399,7 @@ pub(crate) unsafe fn control_raise<'gc>(
         let source = source_at(clo, ip);
         let condition = make_raise_condition_with_source(ctx, op.kind.0 as usize, &values, source);
         ctx.state().exit_value.set(condition);
+        crate::runtime::builtins::debug::note_raise(ctx, fp, ip, condition);
         drive(ctx, Work::RaiseInFrame { fp })
     }
 }
@@ -2467,7 +2494,7 @@ pub(crate) unsafe fn control_enter_hot<'gc>(
         // reloaded, since a synchronous compile can move the closure.
         let closure = Closure::from_value(*fp.add(1));
         heal_to_entry(closure, Closure::code_block(closure));
-        let next_ip = ip.add(def::Instruction::size_at_ptr(ip));
+        let next_ip = ip.add(def::instruction_size(ip));
         Control::Resume {
             fp,
             cp: *fp.add(1),
@@ -2512,7 +2539,7 @@ pub(crate) unsafe fn control_loop_yield<'gc>(
                 rv: None,
             };
         }
-        let next_ip = ip.add(def::Instruction::size_at_ptr(ip));
+        let next_ip = ip.add(def::instruction_size(ip));
         Control::Resume {
             fp,
             cp: *fp.add(1),
@@ -2573,7 +2600,7 @@ pub(crate) unsafe fn control_loop_hot<'gc>(
             };
         }
         stack.top_ip.set(std::ptr::null());
-        let next_ip = ip.add(def::Instruction::size_at_ptr(ip));
+        let next_ip = ip.add(def::instruction_size(ip));
         Control::Resume {
             fp,
             cp: *fp.add(1),

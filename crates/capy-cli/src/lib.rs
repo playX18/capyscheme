@@ -13,9 +13,6 @@ enum CliKind {
     Value,
 }
 
-const MANUAL_FLAG_ROWS: &[(&str, &str, CliKind)] =
-    &[("--debug", "CAPY_FASL_DEBUG", CliKind::Value)];
-
 const COMPILER_ENTRY_NAME: &str = "enter-compiler";
 /// `capy-rt --compile ...` is `capyc ...`.
 const COMPILER_ENTRY_ARG: &str = "--compile";
@@ -51,7 +48,6 @@ fn flag_table() -> Vec<(&'static str, &'static str, CliKind)> {
             table.push((flag, env, kind));
         }
     }
-    table.extend(MANUAL_FLAG_ROWS.iter().copied());
     table
 }
 

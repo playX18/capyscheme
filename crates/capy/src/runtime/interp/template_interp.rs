@@ -10,7 +10,7 @@ use onlineasm::{Extern, Label, VReg, onlineasm};
 use crate::bytecode::def::{self, OpcodeId};
 use crate::runtime::codegen::jit;
 use crate::runtime::codegen::masm::{Masm, ValuesError};
-use crate::runtime::codegen::operation::{ERROR_REG, RESULT_REG, emit_operation_call};
+use crate::runtime::codegen::operation::{ERROR_REG, OpTarget, RESULT_REG, emit_operation_call};
 use crate::runtime::codegen::stubs;
 use crate::runtime::codegen::template::{
     ArithSpec, Condition, Flow, OpArg, OpContinue, OpResult, Operand, Operands, OperationCall,
@@ -18,7 +18,7 @@ use crate::runtime::codegen::template::{
     emit_branch_register_register, emit_control, emit_reload_code, metadata_entry_size,
     metadata_field_offset, metadata_id_operand, metadata_kind, op_len, tmp,
 };
-use crate::runtime::sabi::{CLOSURE_FREE, regs};
+use crate::runtime::sabi::{self, CLOSURE_FREE, regs};
 use crate::utils::flags;
 
 /// The interpreter context
@@ -514,6 +514,15 @@ impl Slow for InterpreterTemplateContext {
 
     fn call_operation(&mut self, masm: &mut Masm, slow: Label, call: OperationCall) {
         masm.bind(slow);
+        // An error a primitive raises unwinds from inside it: the backtrace
+        // reads the instruction from the thread.
+        if matches!(call.target, OpTarget::Prim(_) | OpTarget::PrimIndexed(_)) {
+            let (tc, pc) = (regs::TC, regs::PC);
+            let ip_slot = masm.assembler().mem(tc, sabi::TC_IP as i32);
+            onlineasm!(*masm.assembler();
+                storep {ip_slot}, {pc};
+            );
+        }
         let live = [regs::CP, regs::PC, regs::AC];
         emit_operation_call(masm, &call, &live, &mut |masm, arg, dst| match arg {
             OpArg::Field { field, signed } => self.decode_into(masm, field, signed, dst),

@@ -25,6 +25,23 @@
     (multi-option "compiled-load-path" "Add a directory to the compiled load path" "DIR" 'abbr "C"))
   (define extensions-spec
     (multi-option "extensions" "Add specified extension to list of extensions" "EXTENSION" 'abbr "x"))
+  (define debug-info-spec
+    (flag "debug"
+      "Compile with debug information, at the level -O gives or at level 1. Backtraces then show the procedures that the compiler would inline"
+      'abbr "g"))
+  (define optimize-spec
+    (option "optimize"
+      "With -g, the debug level: 0 and 1 do not inline, 2 and 3 compile as a lean build does and record what is inlined"
+      "LEVEL" 'abbr "O" 'allowed '("0" "1" "2" "3")))
+
+  ;; Applies -g and -O, before anything is compiled.
+  (define (install-debug-level! res)
+    (let ([debug? (flag-ref res "debug")]
+          [level (flag-ref res "optimize")])
+      (cond
+        [debug? (use-debug-level! (if level (string->number level) 1))]
+        [level (assertion-violation 'capy "-O needs -g" level)])))
+
   (define help-flags-spec
     (flag "help-flags"
       "List every flag (env var and CLI alias) with current value and exit"
@@ -68,7 +85,8 @@
         (option "entrypoint" "Specify the entrypoint function to call" "EXPR" 'abbr "e")
         (flag "fresh-auto-compile" "Enable fresh auto compilation of loaded files")
         (flag "runtime-stats" "Enable runtime timing/counter statistics")
-        (flag "debug" "Enable debug stack traces for FASL code (including stdlib)")
+        debug-info-spec
+        optimize-spec
         (separator "Logging options:")
         (option "log-level"
           "Set the log level; overrides the legacy --log-trace, --log-debug, --log-info, --log-warn and --log-error flags"
@@ -117,6 +135,8 @@
         (flag "static-dump-bytecode"
           "With --static, dump the compiled bundle bytecode (into the compile dump directory, like --dump-compile bytecode)")
         (option "static-why" "With --static, print the chain of bindings that keeps NAME in the bundle" "NAME")
+        debug-info-spec
+        optimize-spec
         (flag "nobacktrace" "Deprecated compatibility flag; debug is controlled when FASL is loaded")
         (flag "r7rs" "Compile in R7RS mode")
         (flag "r6rs" "Compile in R6RS mode")
@@ -340,8 +360,7 @@
           (install-output-directory! (flag-ref res "compile-output-directory"))
           (if (flag-ref res "fresh-auto-compile")
             (set! %fresh-auto-compile #t))
-          (if (flag-ref res "debug")
-            (load-debug-enable! #t))
+          (install-debug-level! res)
           (define out '())
 
           (when (flag-ref res "runtime-stats")
@@ -483,6 +502,7 @@
     (install-core-in-user-module!)
     (install-view! (flag-ref res "view"))
           (install-output-directory! (flag-ref res "compile-output-directory"))
+    (install-debug-level! res)
     (define source-files (flags-rest res))
     (if (null? source-files)
       (print-help))

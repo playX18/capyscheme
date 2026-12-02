@@ -3995,7 +3995,11 @@ impl<'a> Emitter<'a> {
         let (a0, a1, _, _, _) = stubs::arg_regs5();
         let id = prim.index() as u16;
         let ac_slot = self.masm.assembler().mem(regs::TC, sabi::TC_AC as i32);
-        onlineasm!(*self.asm(); storeq {ac_slot}, {AC};);
+        // Optimized code has no bytecode position to give an error unwinding
+        // out of the primitive. Clear the thread's, so that no backtrace shows
+        // the line of an older one.
+        let ip_slot = self.masm.assembler().mem(regs::TC, sabi::TC_IP as i32);
+        onlineasm!(*self.asm(); storeq {ac_slot}, {AC}; move {a0}, 0; storep {ip_slot}, {a0};);
         let argc = args.len() as i64;
         onlineasm!(*self.asm(); move {a0}, {regs::TC}; move {a1}, {argc};);
         let target = self.masm.declare_prim_fn(id);

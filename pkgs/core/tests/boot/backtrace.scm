@@ -2,7 +2,7 @@
 (import (scheme base)
   (scheme process-context) (scheme cxr) (scheme write)
   (srfi 64)
-  (only (capy) shadow-stack print-backtrace))
+  (only (capy) shadow-stack print-backtrace %raise-frames))
 
 (test-begin "boot backtrace")
 
@@ -193,6 +193,60 @@
         (if (equal? found '(1 1 1 1))
           (loop (+ k 1))
           (cons k found))))))
+
+;; An instruction's error calls the handler in place of the frame that raised, which is kept
+;; for the backtrace.
+(define (bad-car x)
+  (let ([r (car x)])
+    (keep r)))
+
+(define (bad-vector-ref x)
+  (let ([r (vector-ref x 10)])
+    (keep r)))
+
+(define (bad-add x)
+  (let ([r (+ x 1)])
+    (keep r)))
+
+(define (bad-primitive x)
+  (let ([r (string->symbol x)])
+    (keep r)))
+
+(set! bad-car bad-car)
+(set! bad-vector-ref bad-vector-ref)
+(set! bad-add bad-add)
+(set! bad-primitive bad-primitive)
+
+;; The line of the frame `name' in the backtrace of the error (thunk) raises.
+(define (error-offset name thunk)
+  (call/cc
+    (lambda (k)
+      (with-exception-handler
+        (lambda (c)
+          (k (offset-of (append (%raise-frames c) (shadow-stack)) name)))
+        thunk))))
+
+(define (error-offsets)
+  (list
+    (error-offset 'bad-car (lambda () (bad-car 5)))
+    (error-offset 'bad-vector-ref (lambda () (bad-vector-ref (vector 1))))
+    (error-offset 'bad-add (lambda () (bad-add "one")))
+    (error-offset 'bad-primitive (lambda () (bad-primitive 5)))))
+
+;; Optimized code has no position for an error unwinding out of a primitive it calls: the
+;; frame then has the line of its procedure.
+(define (exact? found) (equal? found '(1 1 1 1)))
+(define (exact-or-definition? found) (or (exact? found) (equal? found '(1 1 1 0))))
+
+(unless eager?
+  (test-equal "the frame an error was raised in" '(1 1 1 1) (error-offsets)))
+
+(test-equal "and in hot code" '()
+  (let loop ([k 0] [bad '()])
+    (if (or (= k 5000) (pair? bad))
+      bad
+      (let ([found (error-offsets)])
+        (loop (+ k 1) (if (exact-or-definition? found) bad (list k found)))))))
 
 (define runner (test-runner-current))
 (test-end)

@@ -1510,6 +1510,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     fn lower_one(&mut self, ins: &Instruction, pc: usize, len: usize) -> Result<Flow, String> {
         match ins {
             Instruction::OpNop(_) => Ok(Flow::Next),
+            Instruction::OpTrap(_) => Err("a debugger's trap".to_string()),
             // The entry's argument count check and frame room check are the
             // entry glue's job. The count is kept for self tail calls.
             Instruction::OpEnter(op) => {

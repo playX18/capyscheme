@@ -19,6 +19,14 @@ pub fn op_nop<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     }
 }
 
+/// A debugger's trap is never compiled or run here: breakpoints need the Rust
+/// engine.
+pub fn op_trap<C: TemplateContext>(masm: &mut Masm, _context: &mut C) {
+    onlineasm!(*masm.assembler();
+        break;
+    );
+}
+
 pub fn op_enter<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let (arity_slow, overflow_slow, hot_slow) = (masm.label(), masm.label(), masm.label());
     let argc = operand_register(masm, context, OpEnter::OPERAND_ARGC, OpEnter::SIGNED_ARGC);

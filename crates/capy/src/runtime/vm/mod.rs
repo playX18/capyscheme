@@ -118,7 +118,11 @@ pub unsafe fn call_scheme_with_k<'gc>(
         stack_state.sp.set(fp.add(2 + args.len()));
 
         let old_nest_level = ctx.state().nest_level.fetch_add(1, Ordering::Relaxed);
+        // The instruction the caller is at, which the nested code replaces: an
+        // error raised after this call reads it for its backtrace.
+        let caller_ip = ctx.tc().ip.get();
         let val = run_activation(ctx, fp, args.len());
+        ctx.tc().ip.set(caller_ip);
         ctx.state()
             .nest_level
             .store(old_nest_level, Ordering::Relaxed);

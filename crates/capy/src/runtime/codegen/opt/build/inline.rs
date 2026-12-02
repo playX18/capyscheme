@@ -243,6 +243,12 @@ fn structural_refusal(
     if cx.chain.contains(&callee) {
         return Err("it is already inlined into the caller (recursive)".to_string());
     }
+    if callee
+        .try_as::<crate::runtime::objectmodel::CodeBlock>()
+        .is_some_and(crate::runtime::objectmodel::proc::DebugInfo::keeps_frames)
+    {
+        return Err("it is compiled for debugging".to_string());
+    }
     match Instruction::decode_slice(callee_code, 0) {
         Some((Instruction::OpEnter(op), _, _)) if op.argc.0 == argc => Ok(()),
         // A variadic callee: the extras are known at the site.

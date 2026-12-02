@@ -640,7 +640,7 @@ impl<'gc> CodeBlock<'gc> {
                 init.info,
             );
         }
-        ctx.allocate_with(
+        let code_block = ctx.allocate_with(
             Self {
                 entrypoint: Address::from_ptr(buffer.entry()),
                 kind: CodeBlockKind::Bytecode,
@@ -664,7 +664,9 @@ impl<'gc> CodeBlock<'gc> {
                 opt_epoch: AtomicU32::new(0),
             },
             code_block_header_word(),
-        )
+        );
+        crate::runtime::debugger::note_code_block(ctx, code_block);
+        code_block
     }
 
     /// The shared buffer behind every native code block. Natives run on a Rust
@@ -1022,6 +1024,82 @@ pub(crate) fn metadata_field<'gc>(metadata: Value<'gc>, field: &str) -> Option<V
         rest = rest.cdr();
     }
     None
+}
+
+/// The debug information of a code block compiled with `-g`, from its `debug`
+/// metadata: `#(level stop-points)`, see `(core compiler bytecode lower)`.
+#[derive(Clone, Copy)]
+pub(crate) struct DebugInfo<'gc> {
+    pub level: i32,
+    /// `#((pc . #(variables mask)) ...)` in increasing pc order. `variables` is
+    /// `#(#(name register boxed?) ...)`. `mask` is the pool index of the live
+    /// registers where a breakpoint may be set, else `#f`.
+    stops: Gc<'gc, Vector<'gc>>,
+}
+
+impl<'gc> DebugInfo<'gc> {
+    pub(crate) fn of(code_block: Gc<'gc, CodeBlock<'gc>>) -> Option<Self> {
+        let info = procedure_field(code_block, "debug")?.try_as::<Vector>()?;
+        if info.len() != 2 {
+            return None;
+        }
+        Some(Self {
+            level: info[0].get().int32()?,
+            stops: info[1].get().try_as::<Vector>()?,
+        })
+    }
+
+    /// Whether the code is compiled to be debugged: it keeps its frame and its
+    /// variables, so no tier may reshape it.
+    pub(crate) fn keeps_frames(code_block: Gc<'gc, CodeBlock<'gc>>) -> bool {
+        Self::of(code_block).is_some_and(|info| info.level < 2)
+    }
+
+    /// The variables that can be read at the stop point `pc`, each
+    /// `#(name register boxed?)`, or `None` when `pc` is not a stop point.
+    pub(crate) fn variables_at(&self, pc: u32) -> Option<Gc<'gc, Vector<'gc>>> {
+        self.stop_at(pc).map(|(variables, _)| variables)
+    }
+
+    /// The variables and the live mask of the stop point `pc`.
+    pub(crate) fn stop_at(&self, pc: u32) -> Option<(Gc<'gc, Vector<'gc>>, Option<u32>)> {
+        let (mut low, mut high) = (0, self.stops.len());
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let (at, variables, mask) = self.stop(mid)?;
+            match at.cmp(&pc) {
+                std::cmp::Ordering::Less => low = mid + 1,
+                std::cmp::Ordering::Greater => high = mid,
+                std::cmp::Ordering::Equal => return Some((variables, mask)),
+            }
+        }
+        None
+    }
+
+    /// The number of stop points.
+    pub(crate) fn stop_count(&self) -> usize {
+        self.stops.len()
+    }
+
+    /// The pc of the stop point `index`, its variables, and the pool index of
+    /// its live mask when a breakpoint may be set there.
+    pub(crate) fn stop(&self, index: usize) -> Option<(u32, Gc<'gc, Vector<'gc>>, Option<u32>)> {
+        let entry = self.stops[index].get();
+        if !entry.is_pair() {
+            return None;
+        }
+        let pc = u32::try_from(entry.car().int32()?).ok()?;
+        let fields = entry.cdr().try_as::<Vector>()?;
+        if fields.len() != 2 {
+            return None;
+        }
+        let variables = fields[0].get().try_as::<Vector>()?;
+        let mask = fields[1]
+            .get()
+            .int32()
+            .and_then(|mask| u32::try_from(mask).ok());
+        Some((pc, variables, mask))
+    }
 }
 
 /// The procedure's name from its `name` metadata, when present.

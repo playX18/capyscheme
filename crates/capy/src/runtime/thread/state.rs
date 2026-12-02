@@ -19,6 +19,9 @@ pub struct SchemeState<'gc> {
     pub(crate) exit_code: Cell<ReturnCode>,
     /// Staged return value for [`crate::runtime::vm::scheme_longjmp`].
     pub(crate) exit_value: Cell<Value<'gc>>,
+    /// `(condition . frames)` for the last condition an instruction raised: the
+    /// frames of the procedure it raised in, which calling the handler replaces.
+    pub(crate) raised: Cell<Value<'gc>>,
     pub(crate) stats: ThreadStats,
     /// Precise relocatable roots for Values held across `call_in_native`.
     pub(crate) root_stack: crate::runtime::root::RootStack<'gc>,
@@ -49,6 +52,7 @@ unsafe impl Trace for SchemeState<'_> {
         );
         trace_root_guarded("SchemeState.winders", self.winders.get_mut(), visitor);
         trace_root_guarded("SchemeState.exit_value", self.exit_value.get_mut(), visitor);
+        trace_root_guarded("SchemeState.raised", self.raised.get_mut(), visitor);
     }
 }
 
@@ -85,6 +89,7 @@ impl<'gc> SchemeState<'gc> {
             exit_jmp: Cell::new(std::ptr::null_mut()),
             exit_code: Cell::new(ReturnCode::ReturnOk),
             exit_value: Cell::new(Value::undefined()),
+            raised: Cell::new(Value::new(false)),
             stats: ThreadStats::new(),
             root_stack: crate::runtime::root::RootStack::new(),
         }

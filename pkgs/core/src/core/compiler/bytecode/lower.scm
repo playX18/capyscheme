@@ -66,7 +66,9 @@
 
   ;; Result of lowering one procedure before linking.
   (define-record-type emitted
-    (fields atoms sources switch-fixups size arity name meta source))
+    (fields atoms sources switch-fixups size arity name meta source
+      ;; with debug information: the level, and (atom-index . bindings) per stop point
+      debug-level stops))
 
   (define (immediate-bits v)
     ;; Raw bits of a non-cell, non-int32 immediate that fits u32, else #f.
@@ -130,6 +132,10 @@
     (define registers (ra-registers ra))
     (define tmp-base (ra-tmp-base ra))
     (define cnt-register (ra-cnt-register ra))
+    (define kept (ra-kept ra))
+    (define debug-level (cfg-proc-debug-level procedure))
+    (define stops '())                               ; newest first
+    (define bindings (make-eqv-hashtable))           ; uvar -> #(name register boxed?)
     (define binding (cfg-proc-binding procedure))
     (define nparams (length (cfg-proc-params procedure)))
     (define variadic? (and (cfg-proc-variadic procedure) #t))
@@ -159,7 +165,8 @@
 
     (define (try-fuse next)
       (let ([n (gvec-length atoms)])
-        (and (> n 0)
+        ;; a debugger stops between the instructions of the levels that keep frames
+        (and (> n 0) (not (and debug-level (< debug-level 2)))
           (let* ([prev (gvec-ref atoms (- n 1))]
                  [pop (car prev)]
                  [nop (car next)]
@@ -363,7 +370,51 @@
             index))))
 
     (define (live-after id index)
-      (live-after-index blocks live-in id index))
+      (live-after-index blocks live-in kept id index))
+
+    ;; The variables a debugger can read at the next instruction: those of LIVE that have a
+    ;; name, in the order they were bound, so that the last one of a name is the innermost.
+    ;; BREAKABLE: the stop is between two instructions, where a breakpoint may be set.
+    ;; Levels 0 and 1 give such a stop the mask of its live registers, for the collector.
+    (define (note-stop! live breakable)
+      (let loop ([vs live] [acc '()])
+        (if (null? vs)
+          (set! stops
+            (cons (cons (gvec-length atoms)
+                    (vector (list->vector (reverse acc))
+                      (and breakable (< debug-level 2) (mask-ref live))))
+              stops))
+          (let ([b (binding-of (car vs))])
+            (loop (cdr vs) (if b (cons b acc) acc))))))
+
+    (define variables
+      (let ([table (make-eqv-hashtable)])
+        (for-each (lambda (v) (hashtable-set! table (car v) (cdr v)))
+          (cfg-proc-variables procedure))
+        table))
+
+    (define (binding-of uvar)
+      (or (hashtable-ref bindings uvar #f)
+        (let ([variable (hashtable-ref variables uvar #f)]
+              [register (hashtable-ref registers uvar #f)])
+          (and variable register
+            (let ([b (vector (car variable) register (cdr variable))])
+              (hashtable-set! bindings uvar b)
+              b)))))
+
+    ;; The variables live before each instruction of the block ID, and before its
+    ;; terminator, in one pass from the end.
+    (define (block-live-sets id)
+      (let* ([insns (list->vector (block-instructions (block-of id)))]
+             [n (vector-length insns)]
+             [sets (make-vector (+ n 1) '())])
+        (vector-set! sets n (live-after id (- n 1)))
+        (do ([i (- n 1) (- i 1)]) ((< i 0) sets)
+          (let ([insn (vector-ref insns i)])
+            (vector-set! sets i
+              (uset-union
+                (fold-left uset-remove (vector-ref sets (+ i 1)) (insn-defs insn))
+                (uset-from-list (insn-use-vars insn))))))))
 
     (define call-bases (make-eq-hashtable))
     (define (call-base live)
@@ -807,6 +858,8 @@
                [direct (list 'call-self (length args) base)]
                [applying (list 'apply (length args) base)]
                [else (list 'call (length args) base)]))
+        ;; the frame resumes here: a debugger reads it as a caller
+        (when debug-level (note-stop! live #f))
         (let* ([block (block-of ret-block)]
                [insns (block-instructions block)]
                [rest-used (exists (lambda (i)
@@ -1236,7 +1289,8 @@
             (note-source! (block-source block))
             (let* ([term (block-terminator block)]
                    [fusion (plan-branch-fusion id term)]
-                   [elided (if fusion (vector-ref fusion 3) '())])
+                   [elided (if fusion (vector-ref fusion 3) '())]
+                   [live-sets (and debug-level (block-live-sets id))])
               (let iloop ([is (block-instructions block)] [index 0])
                 (unless (null? is)
                   (unless (memv index elided)
@@ -1244,8 +1298,12 @@
                     ;; its block.
                     (note-known-source!
                       (or (instruction-source (car is)) (block-source block)))
+                    (when debug-level
+                      (note-stop! (vector-ref live-sets index) #t))
                     (emit-instruction id index (car is)))
                   (iloop (cdr is) (+ index 1))))
+              (when debug-level
+                (note-stop! (vector-ref live-sets (length (block-instructions block))) #t))
               (emit-terminator term fusion next)))
           (loop (cdr ids))))
       (emit-slot-stubs)
@@ -1276,7 +1334,9 @@
         (if variadic? (- (+ nparams 1)) nparams)
         (cfg-proc-name procedure)
         (cfg-proc-meta procedure)
-        (cfg-proc-source procedure))))
+        (cfg-proc-source procedure)
+        debug-level
+        (reverse stops))))
 
   ;; =========================================================================
   ;; Linking: pool tables, encoding, srcmap
@@ -1284,7 +1344,7 @@
   ;; Rust: `Lower::link_parts'.  `case-rows': #f or a list of
   ;; #(min max label frame rest-base rest-cnt) for a case-lambda dispatcher.
   (define (link-parts code-id atom-list sources switch-fixups arena name meta source
-                      arity size case-rows)
+                      arity size case-rows debug-level stops)
     (define atoms (list->vector atom-list))
     (define pool (arena-pool arena))
     (define pending '())                    ; (slot atom label)
@@ -1435,6 +1495,11 @@
                             (set! runs (cons (make-src-run start (- end start) flags span)
                                          runs)))))))))
               (loop (cdr notes))))
+          (when debug-level
+            (compiled-procedure-meta-set! cp
+              (cons (cons 'debug
+                      (vector debug-level (stop-table stops atom-offsets code-len)))
+                (if (list? meta) meta '()))))
           (compiled-procedure-srcmap-set! cp (reverse runs))
           (compiled-procedure-spans-set! cp (reverse spans))
           cp))))
@@ -1442,12 +1507,29 @@
   ;; =========================================================================
   ;; Program level
   ;; =========================================================================
+  ;; The stop points as a vector of (pc . bindings) in increasing pc order. Of the notes at
+  ;; one pc the last describes the instruction there.
+  (define (stop-table stops atom-offsets code-len)
+    (let loop ([stops stops] [acc '()])
+      (if (null? stops)
+        (list->vector (reverse acc))
+        (let* ([atom (car (car stops))]
+               [pc (if (< atom (vector-length atom-offsets))
+                     (vector-ref atom-offsets atom)
+                     code-len)]
+               [entry (cons pc (cdr (car stops)))])
+          (loop (cdr stops)
+            (if (and (pair? acc) (= (car (car acc)) pc))
+              (cons entry (cdr acc))
+              (cons entry acc)))))))
+
   (define (compile-procedure procedure)
     (let* ([arena (new-arena)]
            [e (lower-procedure procedure arena)])
       (link-parts (cfg-proc-code procedure) (emitted-atoms e) (emitted-sources e)
         (emitted-switch-fixups e) arena (emitted-name e) (emitted-meta e)
-        (emitted-source e) (emitted-arity e) (emitted-size e) #f)))
+        (emitted-source e) (emitted-arity e) (emitted-size e) #f
+        (emitted-debug-level e) (emitted-stops e))))
 
   (define (shift-switch-fixup fixup base)
     (cons (car fixup) (cons (+ (cadr fixup) base) (cddr fixup))))
@@ -1471,6 +1553,7 @@
            [source (if first-part (emitted-source first-part) #f)]
            [all-atoms (list (list 'enter-case 0 frame-size))]   ; reversed below
            [all-sources '()]
+           [all-stops '()]
            [all-fixups '()]
            [rows '()]
            [count 1])
@@ -1503,6 +1586,9 @@
                     (lambda (s) (set! all-sources (cons (cons (+ base (car s)) (cdr s)) all-sources)))
                     (emitted-sources part))
                   (for-each
+                    (lambda (s) (set! all-stops (cons (cons (+ base (car s)) (cdr s)) all-stops)))
+                    (emitted-stops part))
+                  (for-each
                     (lambda (f) (set! all-fixups (cons (shift-switch-fixup f base) all-fixups)))
                     (emitted-switch-fixups part)))
                 (set! rows
@@ -1510,7 +1596,9 @@
         parts)
       (link-parts (case-group-code group) (reverse all-atoms) (reverse all-sources)
         (reverse all-fixups) arena name meta source -2147483648 frame-size
-        (reverse rows))))
+        (reverse rows)
+        (and first-part (emitted-debug-level first-part))
+        (reverse all-stops))))
 
   ;;; Compiling the procedures in parallel
   ;;

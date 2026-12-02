@@ -8,12 +8,13 @@ use crate::{
     bytecode::disasm,
     prelude::*,
     runtime::{
-        MutationContext,
+        MutationContext, debugger,
         interp::stack,
         objectmodel::{
             Closure, Str, Symbol, Value, Vector,
-            proc::{lookup_srcmap, procedure_field},
+            proc::{DebugInfo, lookup_srcmap, procedure_field},
         },
+        variable::Variable,
         vm::{control, thunks::make_io_error},
     },
 };
@@ -21,46 +22,202 @@ use crate::{
 const BACKTRACE_LIMIT: usize = 1024;
 
 /// The innermost `limit` frames, each
-/// `#(source procedure arguments name definition-source)`. `procedure` is
-/// `#f` for a procedure inlined into its caller. Arguments are not recoverable
-/// from a frame, so the list is empty.
+/// `#(source procedure arguments name definition-source variables)`.
+/// `procedure` is `#f` for a procedure inlined into its caller. Arguments are
+/// not recoverable from a frame, so the list is empty; with `-g` the variables
+/// have them, see `frame_variables`.
 fn backtrace_frames<'gc>(ctx: MutationContext<'gc>, limit: usize) -> Vec<Value<'gc>> {
     // SAFETY: the stack state is current whenever native code runs.
     let frames = unsafe { stack::backtrace(ctx, limit) };
-    frames
+    describe_frames(ctx, frames, limit)
+}
+
+/// Note the frame `fp`, which raises `condition` at the instruction `ip`, for
+/// `%raise-frames`.
+///
+/// # Safety
+///
+/// `ip` is the instruction of the running frame `fp`, and nothing of the frame
+/// has been overwritten.
+pub(crate) unsafe fn note_raise<'gc>(
+    ctx: MutationContext<'gc>,
+    fp: stack::Slot<'gc>,
+    ip: stack::Ip,
+    condition: Value<'gc>,
+) {
+    // SAFETY: the caller's contract.
+    unsafe {
+        let procedure = *fp.add(1);
+        let Some(closure) = procedure.try_as::<Closure>() else {
+            return;
+        };
+        // The variables are read only when a debugger can: that needs the
+        // collector to know which registers are live.
+        let parked = debugger::park_raising(ctx, fp, ip);
+        let frame = stack::BacktraceFrame {
+            procedure,
+            code_block: Some(closure.code_block),
+            resume: ip,
+            slots: parked.then_some(fp),
+        };
+        let frames = describe_frames(ctx, vec![frame], BACKTRACE_LIMIT)
+            .into_iter()
+            .rev()
+            .fold(Value::null(), |list, frame| Value::cons(ctx, frame, list));
+        let raised = Value::cons(ctx, condition, frames);
+        ctx.state().raised.set(raised);
+        if parked {
+            debugger::unpark(ctx);
+        }
+    }
+}
+
+/// Each of `frames` as a vector, an inlined procedure having one of its own, up
+/// to `limit` of them. The frames are live.
+fn describe_frames<'gc>(
+    ctx: MutationContext<'gc>,
+    frames: Vec<stack::BacktraceFrame<'gc>>,
+    limit: usize,
+) -> Vec<Value<'gc>> {
+    let mut out = Vec::new();
+    for frame in frames {
+        let no = Value::new(false);
+        let closure = frame.procedure.try_as::<Closure>();
+        let definition = frame
+            .code_block
+            .and_then(|block| metadata_source(ctx, block.metadata.get()))
+            .or_else(|| closure.and_then(|closure| metadata_source(ctx, closure.meta.get())))
+            .unwrap_or(no);
+        let mut source = frame
+            .code_block
+            .and_then(|block| {
+                let pc = block.pc_of(frame.resume)?;
+                block.source_at_exact(pc)
+            })
+            .map(|hit| hit.span)
+            .filter(|source| valid_stacktrace_source(*source))
+            .unwrap_or(definition);
+        let name = closure
+            .and_then(|closure| closure.name(ctx))
+            .or_else(|| {
+                frame
+                    .code_block
+                    .and_then(|block| procedure_field(block, "name"))
+            })
+            .unwrap_or(no);
+        // SAFETY: the frames are live, and nothing has run since the walk.
+        let variables = unsafe { frame_variables(ctx, &frame) };
+        let mut push = |source, procedure, name, definition| {
+            if out.len() < limit {
+                let fields = [
+                    source,
+                    procedure,
+                    Value::null(),
+                    name,
+                    definition,
+                    variables,
+                ];
+                out.push(Vector::from_slice(ctx, &fields).into());
+            }
+        };
+        // A procedure the compiler inlined has a frame of its own, with the
+        // call it was inlined at as the source of the next one.
+        while let Some(link) = inlining_of(source) {
+            push(source, no, link.name, link.definition);
+            source = if valid_stacktrace_source(link.call) {
+                link.call
+            } else {
+                definition
+            };
+        }
+        push(source, frame.procedure, name, definition);
+    }
+    out
+}
+
+/// The variables of `frame` as a list of `#(name value box)`, where `box` is the
+/// variable object of an assigned variable and `#f` otherwise. `#f` when they
+/// are not known: the code has no debug information or the frame no readable
+/// registers.
+///
+/// # Safety
+///
+/// The slots of the frame are live.
+unsafe fn frame_variables<'gc>(
+    ctx: MutationContext<'gc>,
+    frame: &stack::BacktraceFrame<'gc>,
+) -> Value<'gc> {
+    let no = Value::new(false);
+    let Some((block, slots)) = frame.code_block.zip(frame.slots) else {
+        return no;
+    };
+    let Some(visible) = DebugInfo::of(block)
+        .zip(block.pc_of(frame.resume))
+        .and_then(|(info, pc)| info.variables_at(pc as u32))
+    else {
+        return no;
+    };
+    let mut out = Value::null();
+    for index in (0..visible.len()).rev() {
+        let Some(binding) = visible[index].get().try_as::<Vector>() else {
+            continue;
+        };
+        if binding.len() != 3 {
+            continue;
+        }
+        let Some(register) = binding[1].get().int32() else {
+            continue;
+        };
+        if register < 0 || register as u32 >= block.frame_size {
+            continue;
+        }
+        // SAFETY: the register is inside the frame, and live at this stop
+        // point, so it holds a value.
+        let slot = unsafe { *slots.add(register as usize) };
+        let (value, boxed) = match slot.try_as::<Variable>() {
+            Some(variable) if binding[2].get() != no => (variable.get(), slot),
+            _ => (slot, no),
+        };
+        let fields = [binding[0].get(), value, boxed];
+        let entry = Vector::from_slice(ctx, &fields).into();
+        out = Value::cons(ctx, entry, out);
+    }
+    out
+}
+
+/// Where the code at a source was inlined from, see
+/// `(core compiler cps inline-chain)`.
+struct Inlining<'gc> {
+    name: Value<'gc>,
+    call: Value<'gc>,
+    definition: Value<'gc>,
+}
+
+/// The field of a source vector holding its inlining link.
+const SOURCE_INLINING: usize = 9;
+
+fn inlining_of<'gc>(source: Value<'gc>) -> Option<Inlining<'gc>> {
+    let source = source.try_as::<Vector>()?;
+    if source.len() <= SOURCE_INLINING {
+        return None;
+    }
+    let link = source[SOURCE_INLINING].get().try_as::<Vector>()?;
+    if link.len() != 3 {
+        return None;
+    }
+    Some(Inlining {
+        name: link[0].get(),
+        call: link[1].get(),
+        definition: link[2].get(),
+    })
+}
+
+/// The innermost `limit` frames as a list, see `backtrace_frames`.
+pub(crate) fn backtrace_list<'gc>(ctx: MutationContext<'gc>, limit: usize) -> Value<'gc> {
+    backtrace_frames(ctx, limit)
         .into_iter()
-        .map(|frame| {
-            let no = Value::new(false);
-            let closure = frame.procedure.try_as::<Closure>();
-            let definition = frame
-                .code_block
-                .and_then(|block| metadata_source(ctx, block.metadata.get()))
-                .or_else(|| closure.and_then(|closure| metadata_source(ctx, closure.meta.get())))
-                .unwrap_or(no);
-            let source = frame
-                .code_block
-                .and_then(|block| {
-                    let pc = block.pc_of(frame.resume)?;
-                    block.source_at_exact(pc)
-                })
-                .map(|hit| hit.span)
-                .filter(|source| valid_stacktrace_source(*source))
-                .unwrap_or(definition);
-            let name = closure
-                .and_then(|closure| closure.name(ctx))
-                .or_else(|| {
-                    frame
-                        .code_block
-                        .and_then(|block| procedure_field(block, "name"))
-                })
-                .unwrap_or(no);
-            Vector::from_slice(
-                ctx,
-                &[source, frame.procedure, Value::null(), name, definition],
-            )
-            .into()
-        })
-        .collect()
+        .rev()
+        .fold(Value::null(), |list, frame| Value::cons(ctx, frame, list))
 }
 
 pub(crate) fn init_debug<'gc>(ctx: MutationContext<'gc>) {
@@ -211,15 +368,81 @@ pub mod debug_ops {
         proc.into()
     }
 
-    /// The current stack as a list of frames, innermost first, at most `limit`
-    /// of them: `#(source procedure arguments name definition-source)`, where
-    /// `procedure` is `#f` for a procedure inlined into its caller.
-    #[scheme(name = "shadow-stack")]
-    pub fn shadow_stack(limit: Option<usize>) -> Value<'gc> {
-        backtrace_frames(ctx, limit.unwrap_or(BACKTRACE_LIMIT))
+    /// Whether the runtime was started with `--debuggable`.
+    #[scheme(name = "%debuggable?")]
+    pub fn debuggable() -> bool {
+        crate::utils::flags::debuggable()
+    }
+
+    /// Call `(hook frames breakpoint?)` at every armed stop point, `#f` for no
+    /// hook. `frames` is as `shadow-stack` returns it.
+    #[scheme(name = "%debug-hook!")]
+    pub fn debug_hook(hook: Value<'gc>) -> () {
+        debugger::set_hook(ctx, hook);
+    }
+
+    /// Replace the breakpoints with those of the list of `(file . line)` pairs.
+    /// Returns a list of booleans: whether each is set in code loaded now.
+    #[scheme(name = "%debug-breakpoints!")]
+    pub fn debug_breakpoints(breakpoints: Value<'gc>) -> Value<'gc> {
+        let mut wanted = Vec::new();
+        let mut rest = breakpoints;
+        while rest.is_pair() {
+            let entry = rest.car();
+            let parsed = entry.is_pair().then(|| {
+                Some((
+                    entry.car().try_as::<Str>()?.to_string(),
+                    entry.cdr().int32()?,
+                ))
+            });
+            let Some(Some(breakpoint)) = parsed else {
+                return call.wrong_argument_violation(
+                    "%debug-breakpoints!",
+                    "expected a list of (file . line)",
+                    Some(breakpoints),
+                    Some(0),
+                    1,
+                    &[breakpoints],
+                );
+            };
+            wanted.push(breakpoint);
+            rest = rest.cdr();
+        }
+        debugger::set_breakpoints(ctx, wanted)
             .into_iter()
             .rev()
-            .fold(Value::null(), |acc, frame| Value::cons(ctx, frame, acc))
+            .fold(Value::null(), |list, set| {
+                Value::cons(ctx, Value::new(set), list)
+            })
+    }
+
+    /// The frames of the procedure in which an instruction raised `condition`,
+    /// as `shadow-stack` returns frames. Empty unless `condition` is the last
+    /// one an instruction raised on this thread. `shadow-stack` has the callers:
+    /// calling the exception handler replaces the frame that raised.
+    #[scheme(name = "%raise-frames")]
+    pub fn raise_frames(condition: Value<'gc>) -> Value<'gc> {
+        let raised = ctx.state().raised.get();
+        if raised.is_pair() && raised.car() == condition {
+            raised.cdr()
+        } else {
+            Value::null()
+        }
+    }
+
+    /// Stop at every stop point, or only at breakpoints.
+    #[scheme(name = "%debug-step!")]
+    pub fn debug_step(stepping: bool) -> () {
+        debugger::set_stepping(ctx, stepping);
+    }
+
+    /// The current stack as a list of frames, innermost first, at most `limit`
+    /// of them: `#(source procedure arguments name definition-source variables)`,
+    /// where `procedure` is `#f` for a procedure inlined into its caller, and
+    /// `variables` is a list of `#(name value box)` or `#f`.
+    #[scheme(name = "shadow-stack")]
+    pub fn shadow_stack(limit: Option<usize>) -> Value<'gc> {
+        backtrace_list(ctx, limit.unwrap_or(BACKTRACE_LIMIT))
     }
 
     /// Attempt to resolve proper name for a given address

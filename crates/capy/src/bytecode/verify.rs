@@ -216,6 +216,9 @@ pub fn verify(shape: &CodeShape<'_>) -> Result<(), String> {
 
         match ins {
             Instruction::OpNop(_) => {}
+            Instruction::OpTrap(_) => {
+                return fail(pc, "trap is written by a debugger, not by a compiler");
+            }
             Instruction::OpEnter(op) => {
                 if op.frame.0 as u64 > shape.frame_size as u64 {
                     return fail(pc, "entry frame size exceeds the code block's");

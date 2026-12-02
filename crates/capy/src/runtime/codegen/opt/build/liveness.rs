@@ -345,7 +345,9 @@ impl Effects {
 /// The register effects of `ins`, in the order the interpreter performs them.
 fn effects_of(ins: &Instruction, e: &mut Effects) {
     match ins {
-        Instruction::OpNop(_) => {}
+        // No code that reaches a compiler holds a trap: only a debuggable
+        // runtime writes one, and it runs the Rust engine.
+        Instruction::OpNop(_) | Instruction::OpTrap(_) => {}
         Instruction::OpEnter(_) => {}
         // The rest area `base..` is written with a run-time count, so only
         // the count register is a definite write.

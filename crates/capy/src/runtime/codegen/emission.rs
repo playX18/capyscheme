@@ -10,7 +10,7 @@ use super::jit::registry::{DataRange, InstructionRange};
 use super::lazy::edge::{self, EdgeKind};
 use super::lazy::{ErasedCell, Lazies, Lazy};
 use super::masm::Masm;
-use super::operation::{ERROR_REG, RESULT_REG, emit_operation_call};
+use super::operation::{ERROR_REG, OpTarget, RESULT_REG, emit_operation_call};
 use super::reloc::{self, Reloc, Resolved};
 use super::template::{
     OpContinue, OpResult, OperationCall, SiteOperand, SlowPath, SlowPaths, Target, emit_jump_to,
@@ -18,7 +18,7 @@ use super::template::{
 };
 use super::template_image::resolve_slow_path;
 use crate::runtime::interp::stack::Ip;
-use crate::runtime::sabi::regs;
+use crate::runtime::sabi::{self, regs};
 
 /// A deferred slow/taken block
 #[derive(Clone)]
@@ -174,6 +174,16 @@ impl Emission {
                     edge::emit_hit_block(masm, ip, SiteOperand::Register(edge::SITE_TMP))
                 }
                 Deferred::Operation { call, ip } => {
+                    // As for a direct primitive call: an error unwinding from
+                    // the primitive is placed by the thread's instruction.
+                    if matches!(call.target, OpTarget::Prim(_)) {
+                        let (tc, pc) = (regs::TC, regs::PC);
+                        let ip_slot = masm.assembler().mem(tc, sabi::TC_IP as i32);
+                        masm.load_ip(pc, ip as usize);
+                        onlineasm!(*masm.assembler();
+                            storep {ip_slot}, {pc};
+                        );
+                    }
                     // `AC` is the only SABI register live in compiled code that
                     // a call clobbers.
                     emit_operation_call(masm, &call, &[regs::AC], &mut |_, arg, _| {

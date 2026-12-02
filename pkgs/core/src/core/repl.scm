@@ -25,7 +25,7 @@
     (parameterize ([print-condition-verbose? (dump-condition)])
       (print-condition c out))
     (unless (warning? c)
-      (print-backtrace out)))
+      (print-backtrace out c)))
   (current-exception-printer default-exception-printer)
 
   (define (module-name->string name)

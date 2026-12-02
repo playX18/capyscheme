@@ -39,7 +39,8 @@
     make-compiled-procedure compiled-procedure?
     compiled-procedure-code-id compiled-procedure-insns compiled-procedure-constants
     compiled-procedure-pool compiled-procedure-arity compiled-procedure-frame-size
-    compiled-procedure-name compiled-procedure-meta compiled-procedure-source
+    compiled-procedure-name compiled-procedure-meta compiled-procedure-meta-set!
+    compiled-procedure-source
     compiled-procedure-spans compiled-procedure-spans-set! compiled-procedure-srcmap compiled-procedure-srcmap-set!
     compiled-procedure-code compiled-procedure-code-set!
     compiled-procedure-atom-offsets compiled-procedure-atom-offsets-set!
@@ -55,7 +56,7 @@
   (define-record-type compiled-program (fields procedures entry))
 
   (define-record-type compiled-procedure
-    (fields code-id insns constants pool arity frame-size name meta source
+    (fields code-id insns constants pool arity frame-size name (mutable meta) source
       (mutable spans) (mutable srcmap) (mutable code) (mutable atom-offsets) (mutable metadata-counts)))
 
   (define-record-type src-run

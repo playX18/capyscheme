@@ -148,6 +148,11 @@
              [directory (or stage (profile-directory root-directory (build-settings-profile settings)))]
              [libmap-path (path-join directory "capy.libmap")]
              [runtime (toolchain-runtime toolchain)]
+             ;; the `debug` profile compiles with debug information, at the level that keeps the
+             ;; code of an optimized build
+             [debug-flags (if (and (not stage) (equal? (build-settings-profile settings) "debug"))
+                            (list "-g" "-O2")
+                            '())]
              [compiler-id (if stage
                            (%compiler-id)
                            (libmap-compiler-id (toolchain-libmap toolchain)))]
@@ -449,6 +454,7 @@
                           (append
                             (list "--compile"
                               "--compile-output-directory" (package-out-directory pkg))
+                            debug-flags
                             (diagnostic-flags)
                             (if wpo? (list "--wpo") '())
                             (list "-o" fasl (source-argument (unit-path unit))))]
@@ -457,6 +463,7 @@
                             (list "--compile" "--libmap" libmap-path
                               "--view" (symbol->string (package-name pkg))
                               "--compile-output-directory" (package-out-directory pkg))
+                            debug-flags
                             (diagnostic-flags)
                             (if wpo? (list "--wpo") '())
                             (list "-o" fasl (source-argument (unit-path unit))))])]
@@ -522,6 +529,7 @@
                       (append
                         (list "--compile" "--libmap" libmap-path "--view" (symbol->string (package-name pkg))
                           "--compile-output-directory" (package-out-directory pkg))
+                        debug-flags
                         (diagnostic-flags)
                         (if static? (list "--static" "--exe") '())
                         (if native? (list "--static-native") '())

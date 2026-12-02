@@ -426,6 +426,10 @@ fn render_mnemonic_and_operands(ins: &Instruction, suffix: &str, pc: usize, out:
             out.push_str(suffix);
             let _ = write!(out, " #:src r{} #:table @{}", op.src.0, op.table.0);
         }
+        Instruction::OpTrap(_) => {
+            out.push_str("(trap");
+            out.push_str(suffix);
+        }
         Instruction::OpLoopHint(op) => {
             out.push_str("(loop-hint");
             out.push_str(suffix);

@@ -302,14 +302,14 @@ pub(super) mod load_ops {
         Str::new(ctx, path.to_string_lossy(), true).into()
     }
 
-    /// `(%compile-cache-use-live-reload!)`: moves the compile cache to its `live-reload`
-    /// subdirectory. Libraries compiled to be reloaded are slower than optimized ones, and
-    /// the two must not replace each other.
-    #[scheme(name = "%compile-cache-use-live-reload!")]
-    pub fn compile_cache_use_live_reload() -> Value<'gc> {
+    /// `(%compile-cache-use-subdirectory! name)`: moves the compile cache to its
+    /// subdirectory `name`. Libraries compiled to be reloaded or debugged are slower than
+    /// optimized ones, and the two must not replace each other.
+    #[scheme(name = "%compile-cache-use-subdirectory!")]
+    pub fn compile_cache_use_subdirectory(name: StringRef<'gc>) -> Value<'gc> {
         let location = ctx.globals().loc_compile_fallback_path();
         let path = location.get().downcast::<Str>().to_string();
-        let path = Str::new(ctx, format!("{path}/live-reload"), true);
+        let path = Str::new(ctx, format!("{path}/{name}"), true);
         location.set(ctx, path.into());
         Value::undefined()
     }

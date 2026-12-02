@@ -16,7 +16,7 @@
           isa-operand-type isa-operand-signed? isa-opcode-name)
   (import (core) (capy))
 
-  (define isa-format-hash 14068361783320149345)
+  (define isa-format-hash 15373689600177337851)
   (define isa-num-metadata-kinds 43)
   (define isa-wide16-prefix 0)
   (define isa-wide32-prefix 1)
@@ -140,6 +140,7 @@
     (enter-case 102 ((table pool-reference) (frame count)) #f)
     (apply 103 ((argc count) (base register)) (41 (link . CallLinkInfo)))
     (tail-apply 104 ((argc count)) (42 (link . CallLinkInfo)))
+    (trap 105 () #f)
     ))
 
   ;; (kind-index opcode-name record-type-name field ...)

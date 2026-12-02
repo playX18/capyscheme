@@ -64,6 +64,7 @@
     (core compiler cps introduce-loops)
     (prefix (core compiler cps scc-contify) scc:)
     (prefix (core compiler cps dom-contify) dom:)
+    (core compiler cps inline-chain)
     (core compiler cps pretty)
     (core compiler cps reify)
     (core compiler cps fixmerge)
@@ -111,6 +112,12 @@
     (fields ssa stats graph-cps))
 
   ;; ContifyMode: 'Off 'Scc 'Dom 'DomThenScc
+  ;; The debug levels 0 and 1 compile the program as written: no inlining and no
+  ;; optimization of the graph, so every procedure keeps its frame and its variables.
+  (define (keep-frames?)
+    (let ([level (compile-debug-level)])
+      (and level (< level 2))))
+
   (define (current-contify-mode)
     (let ([w (flag-enum "CAPY_GCPS_CONTIFY" "dom"
                '("0" "off" "none" "false" "scc" "legacy" "both" "dom+scc" "dom-then-scc"
@@ -227,14 +234,19 @@
     (let* ([g (graph-function-program-graph program)]
            [entry (graph-function-program-entry program)]
            [root (graph-function-program-root program)]
-           [inline-mode (inline-mode-from-flag (current-inline-flag))]
+           [inline-mode (if (keep-frames?)
+                          'Off
+                          (inline-mode-from-flag (current-inline-flag)))]
            [inline-max (flag-usize "CAPY_GCPS_INLINE_MAX" 40 1)]
            [inline-small (flag-usize "CAPY_GCPS_INLINE_SMALL" 60 0)]
            [inline-product (flag-usize "CAPY_GCPS_INLINE_PRODUCT" 320 0)])
       (unless (eq? inline-mode 'Off)
         (phase-timed "scheme.opt.inline1"
           (lambda () (inline-graph g entry inline-mode inline-max inline-small inline-product))))
-      (let ([stats (phase-timed "scheme.opt.main" (lambda () (optimize-graph g entry root default-gas)))])
+      (let ([stats (if (keep-frames?)
+                     (new-stats)
+                     (phase-timed "scheme.opt.main"
+                       (lambda () (optimize-graph g entry root default-gas))))])
         (when (memq inline-mode '(Known Both))
           (phase-timed "scheme.opt.inline2"
             (lambda () (inline-graph g entry inline-mode inline-max inline-small inline-product))))
@@ -661,7 +673,10 @@
             (when (arity-matches? g function args)
               (stat-inc! (st-stats st) 'singleton-calls-inlined)
               (beta-reduce-call! st g function args cont)
-              (replace-with-existing-body! st g active-link term (function-body data))
+              (let ([call-source (term-source (graph-term g term))])
+                (replace-with-existing-body! st g active-link term (function-body data))
+                (record-inlining! g active-link (function-name data) call-source
+                  (function-source data)))
               (kill-binding! st g callee)
               (graph-worklist-add-occurrences! (optimizer-state-worklist st) g
                 (free-vars-slice g args))
@@ -911,6 +926,9 @@
                 (begin (stat-inc! stats 'dom-contifications)
                        (stat-add! stats 'dom-contified-functions n)))
               (for-each
+                (lambda (function) (record-contification! g function return-cont))
+                contified-functions)
+              (for-each
                 (lambda (function)
                   (let ([old-ret (function-cont (fn g function))])
                     (when old-ret
@@ -938,6 +956,24 @@
               (requeue-enclosing-fixes! st g site)
               (unless (null? untouched-links)
                 (st-add-subterm! st active-link))))))))
+
+  ;; A contified function runs in the frame of its caller. It was called from
+  ;; outside its group by the calls that return to RETURN-CONT: when there is one
+  ;; such call, the next frame of a backtrace is at its source, else unknown.
+  (define (record-contification! g function return-cont)
+    (let* ([data (fn g function)]
+           [calls
+             (filter values
+               (map (lambda (occ)
+                      (let* ([term (read-term-link g (free-owner g occ))]
+                             [kind (and term (term-kind (graph-term g term)))])
+                        (and kind (k-app? kind)
+                          (eqv? (free-binder g (k-app-cont kind)) return-cont)
+                          (graph-term g term))))
+                 (collect-occurrences g (function-var data))))])
+      (record-inlining! g (function-body data) (function-name data)
+        (and (pair? calls) (null? (cdr calls)) (term-source (car calls)))
+        (function-source data))))
 
   (define (wrap-link-with-letk! st g link functions)
     (let* ([old-term (read-term-link g link)]

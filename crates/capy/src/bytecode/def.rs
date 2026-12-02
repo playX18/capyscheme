@@ -608,6 +608,12 @@ bytecode_list! {
                 link: CallLinkInfo,
             }
         }
+
+        /// A debugger's breakpoint. The compiler never emits it: the debugger
+        /// writes its opcode over the first byte of the instruction at a stop
+        /// point and keeps that byte, see `runtime::debugger`. Only the Rust
+        /// engine runs it.
+        OpTrap {}
     }
 }
 
@@ -624,8 +630,47 @@ pub const fn header_size<const W: u8>() -> usize {
     }
 }
 
+/// The first byte of the instruction at `ip`: the one a debugger's trap
+/// replaced, when there is one.
+///
+/// # Safety
+/// `ip` points at the first byte of a valid instruction.
+#[inline(always)]
+unsafe fn first_byte(ip: *const u8) -> u8 {
+    let byte = unsafe { *ip };
+    if byte == OpcodeId::OpTrap as u8 {
+        crate::runtime::debugger::original_byte(ip)
+    } else {
+        byte
+    }
+}
+
+/// The length of the instruction at `ip` in running code, which may be under a
+/// trap.
+///
+/// # Safety
+/// `ip` points at the first byte of a valid instruction.
+#[inline(always)]
+pub unsafe fn instruction_size(ip: *const u8) -> usize {
+    unsafe {
+        let first = first_byte(ip);
+        if first == *ip {
+            return Instruction::size_at_ptr(ip);
+        }
+        // The size depends on the header alone.
+        let mut header = [first, 0, 0, 0, 0];
+        let length = match first {
+            bytecodegen::WIDE16_PREFIX => header_size::<1>(),
+            bytecodegen::WIDE32_PREFIX => header_size::<2>(),
+            _ => header_size::<0>(),
+        };
+        std::ptr::copy_nonoverlapping(ip.add(1), header.as_mut_ptr().add(1), length - 1);
+        Instruction::size_at_ptr(header.as_ptr())
+    }
+}
+
 /// Decode the width and opcode of the instruction at `ip`, return the
-/// pointer to its first operand.
+/// pointer to its first operand. A trap reads as the instruction under it.
 ///
 /// # Safety
 /// `ip` points at the first byte of a valid instruction.
@@ -633,7 +678,7 @@ pub const fn header_size<const W: u8>() -> usize {
 pub unsafe fn decode_header(ip: *const u8) -> (bytecodegen::OperandWidth, OpcodeId, *const u8) {
     use bytecodegen::{WIDE16_PREFIX, WIDE32_PREFIX};
     unsafe {
-        let first = *ip;
+        let first = first_byte(ip);
         let (width, opcode) = match first {
             WIDE16_PREFIX => (
                 bytecodegen::OperandWidth::Wide16,

@@ -956,7 +956,12 @@ impl<T: Targets, S: SpecSource> Slow for CompiledContext<'_, T, S> {
             args.len()
         );
         let argc = args.len() as i64;
+        // An error the primitive raises unwinds from inside it: the backtrace
+        // reads the instruction from the thread.
+        let ip_slot = masm.assembler().mem(tc, sabi::TC_IP as i32);
+        masm.load_ip(a0, self.insn.ip as usize);
         onlineasm!(*masm.assembler();
+            storep {ip_slot}, {a0};
             storeq {ac_slot}, {ac};
             move {a0}, {tc};
             move {a1}, {argc};

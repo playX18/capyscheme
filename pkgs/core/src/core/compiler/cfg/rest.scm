@@ -216,7 +216,9 @@
       (when rest
         (let* ([aliases (collect-rest-aliases procedure rest)]
                [loop-set (loop-blocks procedure)])
-          (if (has-incompatible-rest-use? procedure rest aliases loop-set)
+          ;; The levels that keep frames keep the rest list a value a debugger can read.
+          (if (or (and (cfg-proc-debug-level procedure) (< (cfg-proc-debug-level procedure) 2))
+                (has-incompatible-rest-use? procedure rest aliases loop-set))
             (insert-rest-to-list! procedure rest)
             (rewrite-rest-uses! procedure rest aliases))))
       procedure))

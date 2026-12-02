@@ -287,13 +287,8 @@ enum BailShape {
 }
 
 fn bail_shape_at(ip: Ip) -> BailShape {
-    let opcode: u32 = unsafe {
-        match *ip {
-            def::WIDE16_PREFIX => ip.add(1).cast::<u16>().read_unaligned() as u32,
-            def::WIDE32_PREFIX => ip.add(1).cast::<u32>().read_unaligned(),
-            byte => byte as u32,
-        }
-    };
+    // a trap reads as the instruction under it
+    let opcode = unsafe { def::decode_header(ip).1 } as u32;
     if opcode == OpcodeId::OpCall as u32
         || opcode == OpcodeId::OpCallSelf as u32
         || opcode == OpcodeId::OpApply as u32
@@ -617,7 +612,7 @@ op! { #[cold] #[inline(never)] fn call_non_closure(ip, fp, th, clo, md, dt, argc
 // Call the exception handler with the condition in `exit_value`, as a tail
 // call from the frame at `fp`: the handler returns to that frame's caller.
 op! { #[cold] #[inline(never)] fn raise_in_frame(ip, fp, th, clo, md, dt, w) {
-    dispatch_control!(slow::control_raise_in_frame(th, fp.slot()), th, dt)
+    dispatch_control!(slow::control_raise_in_frame(th, fp.slot(), ip), th, dt)
 }}
 
 // Call the exception handler with the condition in `exit_value` from a
@@ -725,7 +720,7 @@ op! { #[cold] #[inline(never)] fn return_many_values(ip, fp, th, clo, md, dt, co
             become wrong_value_count(ip, fp, th, clo, md, dt, count)
         }
         OpcodeId::OpReturnPointForward => {
-            let target = ip.add(def::Instruction::size_at_ptr(ip));
+            let target = ip.add(def::instruction_size(ip));
             become (dt.get(*target))(target, fp, th, clo, md, dt, count)
         }
         other => unreachable!("resume address {ip:?} is not a return point: {other:?}"),
@@ -1023,6 +1018,15 @@ op! { fn op_loop_hint<W>(ip, fp, th, clo, md, dt, w) {
         }
     }
     advance!(OpLoopHint, W, ip, fp, th, clo, md, dt)
+}}
+
+op! { #[cold] #[inline(never)] fn op_trap<W>(ip, fp, th, clo, md, dt, w) {
+    let (original, slot) = crate::runtime::debugger::trap(th, fp.slot(), ip);
+    // The hook may have moved the closure: it is read from the frame again.
+    let fp = CallFrame::create(slot);
+    let clo = clo.map(|_| Closure::from_value(fp.callee()));
+    // The instruction under the trap runs as it was.
+    become (dt.get(original))(ip, fp, th, clo, md, dt, w)
 }}
 
 op! { #[cold] #[inline(never)] fn loop_yield<W>(ip, fp, th, clo, md, dt, w) {
@@ -1654,6 +1658,7 @@ const fn build_dispatch_table<const W: u8>() -> [Handler; 256] {
         OpEnter => op_enter,
         OpEnterRest => op_enter_rest,
         OpEnterCase => op_enter_case,
+        OpTrap => op_trap,
         OpReturnPoint => op_return_point,
         OpReturnPointForward => op_return_point_forward,
         OpReturnPointValues => op_return_point_values,

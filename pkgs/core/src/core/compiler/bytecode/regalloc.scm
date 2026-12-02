@@ -20,14 +20,16 @@
   (export
     allocate-registers regalloc?
     ra-blocks ra-order ra-order-index ra-live-in ra-loop-headers ra-used ra-registers
-    ra-tmp-base ra-cnt-register
+    ra-tmp-base ra-cnt-register ra-kept
     insn-use-vars term-use-vars lower-successors live-after-index
     uset-from-list uset-union uset-remove uset-member?)
   (import (core) (capy) (core compiler cfg ir))
 
   (define-record-type regalloc
     (fields blocks order order-index live-in loop-headers used registers tmp-base
-      cnt-register))
+      cnt-register
+      ;; eqv hashtable BlockId -> the variables kept alive to the end of the block
+      kept))
 
   (define (ra-blocks r) (regalloc-blocks r))
   (define (ra-order r) (regalloc-order r))
@@ -38,6 +40,64 @@
   (define (ra-registers r) (regalloc-registers r))
   (define (ra-tmp-base r) (regalloc-tmp-base r))
   (define (ra-cnt-register r) (regalloc-cnt-register r))
+  (define (ra-kept r) (regalloc-kept r))
+
+  (define (kept-at kept id) (hashtable-ref kept id '()))
+
+  ;; At the debug levels 0 and 1 a source variable stays alive from its definition on, so a
+  ;; debugger finds it at every later point of its procedure. It counts as used at the end of
+  ;; every block that all paths reach with the variable defined, which keeps the stack maps
+  ;; of the collector exact.
+  (define (kept-variables procedure order blocks)
+    (define kept (make-eqv-hashtable))
+    (define level (cfg-proc-debug-level procedure))
+    (when (and level (< level 2))
+      (let ([named (uset-from-list (map car (cfg-proc-variables procedure)))]
+            [predecessors (make-eqv-hashtable)]
+            [defined (make-eqv-hashtable)])  ; BlockId -> defined at its end; absent: all
+        (define (block-defs id)
+          (fold-left
+            (lambda (acc insn) (uset-union acc (uset-from-list (insn-defs insn))))
+            '()
+            (block-instructions (block-of blocks id))))
+        (for-each
+          (lambda (id)
+            (for-each
+              (lambda (s)
+                (hashtable-set! predecessors s (cons id (hashtable-ref predecessors s '()))))
+              (term-successors (block-terminator (block-of blocks id)))))
+          order)
+        (let iterate ()
+          (let ([changed #f])
+            (for-each
+              (lambda (id)
+                (let* ([entry
+                         (if (eqv? id (cfg-proc-entry procedure))
+                           (uset-from-list (cfg-proc-params procedure))
+                           ;; the intersection over the predecessors that are known
+                           (fold-left
+                             (lambda (acc p)
+                               (let ([d (hashtable-ref defined p #f)])
+                                 (cond
+                                   [(not d) acc]
+                                   [(not acc) d]
+                                   [else (filter (lambda (v) (uset-member? d v)) acc)])))
+                             #f
+                             (hashtable-ref predecessors id '())))]
+                       [end (and entry
+                              (uset-union entry
+                                (filter (lambda (v) (uset-member? named v)) (block-defs id))))])
+                  (when (and end (not (equal? end (hashtable-ref defined id #f))))
+                    (hashtable-set! defined id end)
+                    (set! changed #t))))
+              order)
+            (when changed (iterate))))
+        (for-each
+          (lambda (id)
+            (hashtable-set! kept id
+              (filter (lambda (v) (uset-member? named v)) (hashtable-ref defined id '()))))
+          order)))
+    kept)
 
   (define (uset-from-list l)
     (let loop ([s (list-sort < l)] [acc '()])
@@ -140,7 +200,7 @@
           [else (loop (cdr ids) (cons (car ids) hot) cold)]))))
 
  
-  (define (compute-liveness order blocks)
+  (define (compute-liveness order blocks kept)
     (define live-in (make-eqv-hashtable))
     (define predecessors (make-eqv-hashtable))
     (for-each (lambda (id) (hashtable-set! live-in id '())) order)
@@ -161,7 +221,8 @@
       (lambda (id)
         (let ([block (block-of blocks id)])
           (let loop ([insns (reverse (block-instructions block))]
-                     [gen (uset-from-list (term-use-vars (block-terminator block)))]
+                     [gen (uset-union (uset-from-list (term-use-vars (block-terminator block)))
+                            (kept-at kept id))]
                      [kill '()])
             (if (null? insns)
               (hashtable-set! summaries id (cons gen kill))
@@ -203,7 +264,7 @@
     live-in)
 
   ;; Uvars live just after instruction `index' of `block'.
-  (define (live-after-index blocks live-in id index)
+  (define (live-after-index blocks live-in kept id index)
     (let* ([block (block-of blocks id)]
            [term (block-terminator block)]
            [live0 (fold-left
@@ -212,7 +273,8 @@
                         (if sl (uset-union acc sl) acc)))
                     '()
                     (term-successors term))]
-           [live1 (uset-union live0 (uset-from-list (term-use-vars term)))]
+           [live1 (uset-union (uset-union live0 (uset-from-list (term-use-vars term)))
+                    (kept-at kept id))]
            [after (list-tail (block-instructions block) (+ index 1))])
       (fold-right
         (lambda (insn live)
@@ -240,7 +302,8 @@
                   (hashtable-set! loop-headers s #t))))
             (lower-successors (block-terminator (block-of blocks (car ids)))))
           (loop (cdr ids) (+ i 1))))
-      (let* ([live-in (compute-liveness order blocks)]
+      (let* ([kept (kept-variables procedure order blocks)]
+             [live-in (compute-liveness order blocks kept)]
              [used (make-eqv-hashtable)])
         (for-each
           (lambda (id)
@@ -249,12 +312,13 @@
                 (lambda (i) (for-each (lambda (v) (hashtable-set! used v #t)) (insn-use-vars i)))
                 (block-instructions block))
               (for-each (lambda (v) (hashtable-set! used v #t))
-                (term-use-vars (block-terminator block)))))
+                (term-use-vars (block-terminator block)))
+              (for-each (lambda (v) (hashtable-set! used v #t)) (kept-at kept id))))
           order)
         (let-values ([(registers tmp-base cnt-register)
-                      (linear-scan procedure blocks order order-index live-in)])
+                      (linear-scan procedure blocks order order-index live-in kept)])
           (make-regalloc blocks order order-index live-in loop-headers used registers
-            tmp-base cnt-register)))))
+            tmp-base cnt-register kept)))))
 
   ;;; A binary min-heap ordered by LESS?
   (define-record-type heap (fields less? (mutable items) (mutable size)))
@@ -299,7 +363,7 @@
               (vector-set! v i last)))))
       top))
 
-  (define (linear-scan procedure blocks order order-index live-in)
+  (define (linear-scan procedure blocks order order-index live-in kept)
     (define binding (cfg-proc-binding procedure))
     (define params (cfg-proc-params procedure))
     ;; One interval per uvar: first definition to last use, widened to whole
@@ -356,6 +420,7 @@
               [else
                (let ([term (block-terminator block)])
                  (for-each (lambda (v) (extend! v position)) (term-use-vars term))
+                 (for-each (lambda (v) (extend! v position)) (kept-at kept (car ids)))
                  ;; What is live into a successor is live out of this block: defined
                  ;; in it, or live into it, so the interval already starts before
                  ;; here. A successor that comes later extends it past here at its

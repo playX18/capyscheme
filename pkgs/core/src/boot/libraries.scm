@@ -1414,6 +1414,13 @@
     *simple-logger*
 
     load-debug-enable!
+    compile-debug-level
+    use-debug-level!
+    %debuggable?
+    %debug-hook!
+    %debug-breakpoints!
+    %raise-frames
+    %debug-step!
     shadow-stack
     print-backtrace
     disassembly

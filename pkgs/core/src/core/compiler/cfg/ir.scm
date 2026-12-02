@@ -10,6 +10,7 @@
     make-case-group case-group? case-group-code case-group-clauses
     make-cfg-proc cfg-proc? cfg-proc-code cfg-proc-binding cfg-proc-name cfg-proc-source cfg-proc-meta cfg-proc-params
     cfg-proc-variadic cfg-proc-free-vars cfg-proc-env-shared? cfg-proc-sources cfg-proc-entry
+    cfg-proc-debug-level cfg-proc-variables
     cfg-proc-blocks cfg-proc-blocks-set!
     make-block block? block-id block-instructions block-instructions-set!
     block-terminator block-terminator-set! block-source
@@ -113,7 +114,10 @@
   (define-record-type case-group (fields code clauses))
   (define-record-type cfg-proc
     (fields code binding name source meta params variadic free-vars env-shared? sources entry
-      (mutable blocks)))
+      (mutable blocks)
+      ;; the debug level the procedure is compiled at, and its source variables as
+      ;; (uvar name . boxed?), none without debug information
+      debug-level variables))
   (define-record-type block
     (fields id (mutable instructions) (mutable terminator) source))
 

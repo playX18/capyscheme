@@ -57,6 +57,18 @@
           (cdr rhs)
           (make-let src 'let (list (car ids)) (list (car lhs)) (list (car rhs)) body)))))
 
+  ;; The names IDS of the binders LHS, with #f for those that are assigned: after the pass
+  ;; the variable of such a name is its box, and the binder only holds the initial value.
+  (define (hide-mutated lhs ids mutated)
+    (cond
+      [(pair? lhs)
+        (cons (and (not (hashtable-ref mutated (car lhs) #f)) (pair? ids) (car ids))
+          (hide-mutated (cdr lhs) (if (pair? ids) (cdr ids) ids) mutated))]
+      ;; the end of a list of binders, or the rest binder of a variadic one
+      [(null? lhs) (if (pair? ids) ids '())]
+      [(hashtable-ref mutated lhs #f) (if (pair? ids) (list #f) #f)]
+      [else ids]))
+
   ;; Wrap every mutated binder of LHS in a box: extend SUBST with a fresh
   ;; sym per mutated binder, recurse into BODY under the extended map,
   ;; and bind the fresh syms to (make-variable <orig>) around the result.
@@ -86,7 +98,9 @@
         (let ([body (rec body subst mutated)])
           (make-let (term-src body)
             'let
-            (map car mutated-binders)
+            ;; a name marked as the box of the variable
+            (map (lambda (b) (and (car b) (cons 'boxed (car b))))
+              mutated-binders)
             new-syms
             (map (lambda (b) (pbox (term-src body) (car b) (cdr b))) mutated-binders)
             body)))))
@@ -136,7 +150,8 @@
       [(~values src vals)
         (make-values src (map (lambda (x) (rec x subst mutated)) vals))]
       [(~proc src args body meta ids)
-        (make-proc src args (wrap-mutable args ids body subst mutated) meta ids)]
+        (make-proc src args (wrap-mutable args ids body subst mutated) meta
+          (hide-mutated args ids mutated))]
       [(~let src style ids lhs rhs body)
         (when (memq style '(letrec letrec*))
           (assertion-violation 'eliminate-assignments
@@ -146,7 +161,7 @@
           (rec (nest-let* src ids lhs rhs body) subst mutated)
           (make-let src
             style
-            ids
+            (hide-mutated lhs ids mutated)
             lhs
             (map (lambda (r) (rec r subst mutated)) rhs)
             (wrap-mutable lhs ids body subst mutated)))]
@@ -162,7 +177,7 @@
                     args
                     (wrap-mutable args p-ids p-body subst mutated)
                     meta
-                    p-ids)]
+                    (hide-mutated args p-ids mutated))]
                 [_ (assertion-violation 'eliminate-assignments
                      "fix rhs is not a proc"
                      p)]))
@@ -170,7 +185,7 @@
           (rec body subst mutated))]
       [(~receive src ids vars producer consumer)
         (make-receive src
-          ids
+          (hide-mutated vars ids mutated)
           vars
           (rec producer subst mutated)
           (wrap-mutable vars ids consumer subst mutated))]

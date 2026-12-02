@@ -958,7 +958,7 @@
   (unit-track-reloads! #t)
   (unless unit-live-reloads?
     (set! unit-live-reloads? #t)
-    (%compile-cache-use-live-reload!)))
+    (%compile-cache-use-subdirectory! "live-reload")))
 
 ;; Whether the library KEY is compiled to be reloaded while it runs. Its definitions are then
 ;; all variables of its instance, and it refers to them through those: a procedure that was

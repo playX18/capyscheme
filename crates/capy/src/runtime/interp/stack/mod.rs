@@ -454,12 +454,15 @@ pub unsafe fn visit_stack<'gc>(stack: &StackState<'gc>, visit: &mut dyn FnMut(Sl
                         slot = slot.add(1);
                     }
                 } else {
-                    // Parked at a `loop_hint`: the live registers are the
-                    // ones in its mask.
+                    // Parked at a `loop_hint`, whose mask names the live
+                    // registers, or at a debugger's stop point.
                     let (width, opcode, operands) = def::decode_header(top_ip);
-                    debug_assert_eq!(opcode, def::OpcodeId::OpLoopHint);
-                    let (hint, _) = def::OpLoopHint::decode_from_ptr(operands, width);
-                    visit_masked(fp, Mask::Pool(hint.mask.0), visit);
+                    let mask = if opcode == def::OpcodeId::OpLoopHint {
+                        def::OpLoopHint::decode_from_ptr(operands, width).0.mask.0
+                    } else {
+                        crate::runtime::debugger::trap_mask(top_ip)
+                    };
+                    visit_masked(fp, Mask::Pool(mask), visit);
                 }
                 visit_frames_below(fp, return_address(fp), visit);
             }
