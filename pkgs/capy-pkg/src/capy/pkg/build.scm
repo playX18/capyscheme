@@ -155,10 +155,11 @@
                            (%compiler-id)
                            (libmap-compiler-id (toolchain-libmap toolchain)))]
              [toolchain-time (max (if stage -1 (mtime (toolchain-libmap-path toolchain))) (mtime runtime))]
-                          ;; built before anything is compiled, because a library can load one while it is
-                          ;; expanded (c-include does); the toolchain's own are in its libmap
-             [natives (build-package-natives! packages directory stage runtime compiler-id
-                        (build-settings-profile settings) root-directory ui (and static-native? (not stage)))]
+             [natives '()]
+             [natives-built? #f]
+             [_ (when stage
+                  (prebuild-package-natives! packages directory stage runtime compiler-id
+                    (build-settings-profile settings) root-directory ui #f))]
              [toolchain-natives (toolchain-native-entries toolchain)]
              ;; Maps a key to (key source fasl index interface-hash wpo) for the libraries of the graph.
              [entries (make-hashtable equal-hash equal?)]
@@ -171,6 +172,18 @@
              [results '()])
 
         (define reports (make-eq-hashtable))
+
+        (define (core-node? node)
+          (exists (lambda (unit) (eq? (nodes-of unit) node)) core-units))
+
+        (define (ensure-natives!)
+          (unless natives-built?
+            (set! natives
+              (build-package-natives! packages directory stage runtime compiler-id
+                (build-settings-profile settings) root-directory ui (and static-native? (not stage))))
+            (set! natives-built? #t)
+            (set! dirty #t)))
+
         (define node-count 0)
         (define (next-order!)
           (set! node-count (+ node-count 1))
@@ -567,6 +580,7 @@
               (let ([node (and (not (process-pool-full? pool)) (find ready? live-nodes))])
                 (cond
                   [node
+                    (unless (core-node? node) (ensure-natives!))
                     (let ([args ((node-prepare node) node)])
                       (cond
                         [args
@@ -610,6 +624,7 @@
         (when stage (list-sources!))
         (set! live-nodes (map nodes-of (filter unit-built? units)))
         (run-nodes!)
+        (ensure-natives!)
         (let* ([program-list (map (lambda (program) (program-node program nodes-of)) programs)])
           (set! live-nodes program-list)
           (run-nodes!)
@@ -645,6 +660,13 @@
     (or (build-settings-static-native? settings) (program-static-native? program)))
 
   (define (build-package-natives! packages directory stage runtime compiler-id profile root-directory ui static?)
+    (package-natives build-natives! packages directory stage runtime compiler-id profile root-directory ui static?))
+
+    ;; Starts the cargo builds of the natives that `build-package-natives!` will run, without waiting.
+  (define (prebuild-package-natives! packages directory stage runtime compiler-id profile root-directory ui static?)
+    (package-natives prebuild-natives! packages directory stage runtime compiler-id profile root-directory ui static?))
+
+  (define (package-natives action packages directory stage runtime compiler-id profile root-directory ui static?)
     (let ([with-extensions
             (filter (lambda (pkg) (pair? (manifest-native (package-manifest pkg)))) packages)]
           [include-directories
@@ -653,7 +675,7 @@
                 (path-join (path-directory runtime) "../include")
                 (path-join (path-directory runtime) "../c")
                 (path-join root-directory "../c")))])
-      (build-natives! with-extensions
+      (action with-extensions
         (lambda (pkg) (manifest-native (package-manifest pkg)))
         package-directory
         (lambda (pkg) (if stage (manifest-stage-key (package-manifest pkg)) (package-name pkg)))
@@ -663,7 +685,10 @@
             (path-join directory (path-join "native" (symbol->string (package-name pkg))))))
         (lambda (pkg)
           (if stage
-            (path-join stage (path-join (symbol->string (package-name pkg)) "build"))
+            ;; the stages of one tree share the cargo target directory: the second finds the
+            ;; dependencies compiled
+            (path-join root-directory
+              (path-join "../target/stage-build" (symbol->string (package-name pkg))))
             (path-join directory (path-join "build" (path-join (symbol->string (package-name pkg)) "native")))))
         package-text
         (if stage "release" profile)

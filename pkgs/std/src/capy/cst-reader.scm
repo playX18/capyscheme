@@ -18,6 +18,7 @@
     cst-form-node
     cst-form-syntax
     cst-form-errors
+    cst-form-repaired?
     cst-form-start-line cst-form-start-col
     cst-form-end-line cst-form-end-col
     cst-form-start-byte cst-form-end-byte
@@ -707,10 +708,11 @@
             (let ((t (read-raw!)))
               (cond
                 ((not t)
-                 (%make-cst-document text filename
-                   (reverse forms)
-                   (append (reverse errors) (token-stream-warnings))
-                   (reverse (append trailing prelude))))
+                 (let ((all-errors (sort-errors (append (reverse errors) (token-stream-warnings)))))
+                   (%make-cst-document text filename
+                     (attach-form-errors (reverse forms) all-errors)
+                     all-errors
+                     (reverse (append trailing prelude)))))
                 ((and (cst-token? t) (atmosphere-token? t))
                  (loop (cons t prelude) forms trailing))
                 ((and (cst-token? t) (eq? (cst-token-kind t) 'close))
@@ -771,6 +773,35 @@
 
         (parse-top-level)))))
 
+  ;; Errors in reading order; equal starts keep the order they were found in.
+  (define (sort-errors errors)
+    (list-sort (lambda (a b) (< (cst-error-start-byte a) (cst-error-start-byte b))) errors))
+
+  ;; Each form carries the errors that start inside it. ERRORS is sorted by start.
+  (define (attach-form-errors forms errors)
+    (let loop ((forms forms) (errors errors) (out '()))
+      (if (null? forms)
+        (reverse out)
+        (let* ((f (car forms))
+               (sb (cst-form-start-byte f))
+               (eb (cst-form-end-byte f))
+               (errors (let skip ((es errors))
+                         (if (and (pair? es) (< (cst-error-start-byte (car es)) sb)) (skip (cdr es)) es))))
+          (let take ((es errors) (mine '()))
+            (if (and (pair? es) (< (cst-error-start-byte (car es)) eb))
+              (take (cdr es) (cons (car es) mine))
+              (loop (cdr forms) es
+                (cons (%make-cst-form (cst-form-prelude f) (cst-form-node f) (cst-form-syntax f)
+                        (reverse mine)
+                        (cst-form-start-line f) (cst-form-start-col f)
+                        (cst-form-end-line f) (cst-form-end-col f) sb eb)
+                  out))))))))
+
+  ;; A form with a read error: the reader closed or skipped something to produce its syntax.
+  ;; Warnings (reader extensions in the wrong mode) do not repair anything.
+  (define (cst-form-repaired? form)
+    (exists (lambda (e) (eq? (cst-error-severity e) 'error)) (cst-form-errors form)))
+
   (define (cst-read-document text filename)
     (cst-parse-tail text filename 1 0 0 'capy))
 
@@ -781,40 +812,51 @@
                 '(read/unclosed read/mismatched read/unexpected-close)))
       (cst-document-errors doc)))
 
-  ;; Reuses OLD-DOC's forms before the first change and re-parses the rest, so cost scales with the
-  ;; distance from the edit to EOF. #f when not applicable: the caller does a full parse.
+  ;; The forms of OLD-DOC that end before BYTE, and where the rest of the text starts: at the
+  ;; first token before the next form, so its comments are read again.
+  (define (reusable-prefix forms byte)
+    (let loop ((fs forms) (kept '()))
+      (cond
+        ((and (pair? fs) (< (cst-form-end-byte (car fs)) byte))
+         (loop (cdr fs) (cons (car fs) kept)))
+        ((null? kept) (values '() #f))
+        ((null? fs) (values (reverse kept) (cst-form-end-byte (car kept))))
+        (else
+         (let ((prelude (cst-form-prelude (car fs))))
+           (values (reverse kept)
+             (if (pair? prelude)
+               (cst-token-start-byte (car prelude))
+               (cst-form-start-byte (car fs)))))))))
+
+  ;; Reuses the forms of OLD-DOC that end before the first change and reads the rest again. The
+  ;; result equals `cst-read-document` of NEW-TEXT. #f when that cannot be promised (indentation
+  ;; recovery is involved) and the caller reads it all.
   (define (cst-read-document-incremental old-doc new-text filename)
     (let* ((old-text (cst-document-text old-doc))
-           (old-forms (cst-document-forms old-doc))
-           (b (and (pair? old-forms) (first-diff-char old-text new-text))))
+           (b (and (pair? (cst-document-forms old-doc))
+                (not (delimiter-errors? old-doc))
+                (first-diff-char old-text new-text))))
       (if (not b)
         #f
-        (let* ((b-byte (char-index->byte old-text b))
-               (k (first-affected-form old-forms b-byte))
-               (tail-start (and k (> k 0)
-                              (cst-form-start-byte (list-ref old-forms k)))))
-          ;; A `#!` directive changes how later text reads, and a tail starts in
-          ;; the default mode: reuse only when no directive precedes it.
-          (if (or (not tail-start) (directive-before? new-text (byte->char-index new-text tail-start)))
+        (let-values (((reused tail-start)
+                      (reusable-prefix (cst-document-forms old-doc)
+                        (char-index->byte old-text b))))
+          ;; A `#!` directive changes how later text reads, and a tail starts in the default mode.
+          (if (or (not tail-start)
+                  (directive-before? new-text (byte->char-index new-text tail-start)))
             #f
-            (let* ((tail (substring new-text
-                           (byte->char-index new-text tail-start)))
-                   (base (byte->line-col new-text tail-start))
-                   (tdoc (cst-parse-tail tail filename
-                           (car base) (cdr base) tail-start 'capy))
-                   (reused (take-forms old-forms k))
-                   (tail-sl (car base))
-                   (tail-sc (cdr base)))
-              (%make-cst-document new-text filename
-                (append reused (cst-document-forms tdoc))
-                (append
-                  ;; errors in the unchanged region keep their diagnostics; approximate by position
-                  (filter (lambda (e)
-                            (pos< (cst-error-start-line e)
-                              (cst-error-start-col e) tail-sl tail-sc))
-                      (cst-document-errors old-doc))
-                  (cst-document-errors tdoc))
-                (cst-document-trailing tdoc))))))))
+            (let* ((base (byte->line-col new-text tail-start))
+                   (tdoc (cst-parse-tail
+                           (substring new-text (byte->char-index new-text tail-start))
+                           filename (car base) (cdr base) tail-start 'capy))
+                   (doc (%make-cst-document new-text filename
+                          (append reused (cst-document-forms tdoc))
+                          (append
+                            (filter (lambda (e) (< (cst-error-start-byte e) tail-start))
+                              (cst-document-errors old-doc))
+                            (cst-document-errors tdoc))
+                          (cst-document-trailing tdoc))))
+              (and (not (delimiter-errors? doc)) doc)))))))
 
   ;; Whether text before END has `#!` (a first-line shebang aside), taken as a directive.
   (define (directive-before? text end)
@@ -859,23 +901,6 @@
            (if (line-break-at? text i)
              (loop (+ i 1) (+ bytes 1) (+ line 1) 0)
              (loop (+ i 1) (+ bytes (utf8-length ch)) line (+ col 1))))))))
-
-  ;; The last form starting at or before BYTE: the change is in it or in the atmosphere after it,
-  ;; which an unclosed form can grow into. #f when no form starts before the change.
-  (define (first-affected-form forms byte)
-    (let loop ([i 0] [forms forms] [last #f])
-      (if (or (null? forms) (> (cst-form-start-byte (car forms)) byte))
-        last
-        (loop (+ i 1) (cdr forms) i))))
-
-  (define (take-forms forms k)
-    (let loop ((fs forms) (i 0) (out '()))
-      (if (or (null? fs) (>= i k))
-        (reverse out)
-        (loop (cdr fs) (+ i 1) (cons (car fs) out)))))
-
-  (define (pos< l1 c1 l2 c2)
-    (or (< l1 l2) (and (= l1 l2) (< c1 c2))))
 
   ;; Indentation recovery (a column-0 `(` closes open lists) is tried only when plain matching
   ;; reports unbalanced delimiters, so correct code is never misread.

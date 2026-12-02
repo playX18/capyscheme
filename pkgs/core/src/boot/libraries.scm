@@ -1416,6 +1416,9 @@
     %process-spawn*
     %process-kill
     %process-exec
+    %cpu-count
+    %set-process-priority!
+    %set-thread-background!
     %search-load-path
 
     %native-fork-thread

@@ -126,6 +126,21 @@
       (run (executable-path)
         (list "-c" "(import (rnrs) (capy process)) (guard (e [#t (display \"raised\")]) (exec-process \"/no/such/program\" (list \"x\")))")))))
 
+(define (digits text) (string->number (list->string (filter char-numeric? (string->list text)))))
+
+(test-group "machine and priority"
+  (test-assert "cpu-count is a positive integer" (and (integer? (cpu-count)) (>= (cpu-count) 1)))
+  (test-equal "cpu-count agrees with the OS"
+    (digits (run/string "getconf" '("_NPROCESSORS_ONLN")))
+    (cpu-count))
+  (test-equal "a lowered priority is inherited by children" 5
+    (digits
+      (run/string (executable-path)
+        '("-c" "(import (rnrs) (capy process)) (set-process-priority! 5) (display (run/string \"sh\" '(\"-c\" \"ps -o ni= -p $$\")))"))))
+  (test-equal "background mode is accepted on macOS and absent elsewhere"
+    (string=? "Darwin\n" (run/string "uname" '("-s")))
+    (and (set-thread-background! #t) (set-thread-background! #f))))
+
 (define (remq x l) (cond [(null? l) '()] [(eq? x (car l)) (cdr l)] [else (cons (car l) (remq x (cdr l)))]))
 
 (test-end)

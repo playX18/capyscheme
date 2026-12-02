@@ -425,7 +425,7 @@
   (define (test-environment extra)
     (append
       (filter (lambda (entry) (not (getenv (car entry))))
-        (list (cons "MMTK_PLAN" "Immix") (cons "CAPY_GC_MAX_HEAP" "2G") (cons "RUST_MIN_STACK" "134217728")
+        (list (cons "MMTK_PLAN" "Immix") (cons "RUST_MIN_STACK" "134217728")
           (cons "CAPY" (executable-path))))
       extra))
 

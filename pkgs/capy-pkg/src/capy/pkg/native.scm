@@ -1,5 +1,6 @@
 (library (capy pkg native)
   (export build-natives!
+    prebuild-natives!
     native-key)
   (import (rnrs)
     (rnrs hashtables)
@@ -241,20 +242,26 @@
                   (if (member dir out) out (cons dir out)))
                 out)))])))
 
-    ;; Returns the extra inputs: lock file, workspace manifest, path dependency files.
-  (define (build-cargo! ext directory work out context)
+  (define (cargo-build-invocation ext directory work context)
     (let* ([crate (path-join directory (car (extension-files ext)))]
            [manifest (path-join crate "Cargo.toml")]
            [libcapy (libcapy-directory (context-runtime context))]
            ;; cargo is run by make-like tools that pass a jobserver it cannot use
            [env (list (cons "CAPY_LIB_DIR" libcapy) (cons "MAKEFLAGS" #f) (cons "MAKELEVEL" #f)
                   (cons "MFLAGS" #f))])
-      (create-directory* work)
-      (run-program! (string-append "building " (symbol->string (extension-name ext)))
-        "cargo"
+      (values
         (append (list "build" "--manifest-path" manifest "--target-dir" work)
           (if (release? context) (list "--release") '()))
-        env crate)
+        env
+        crate)))
+
+    ;; Returns the extra inputs: lock file, workspace manifest, path dependency files.
+  (define (build-cargo! ext directory work out context)
+    (let*-values ([(arguments env crate) (cargo-build-invocation ext directory work context)]
+                  [(manifest) (path-join crate "Cargo.toml")])
+      (create-directory* work)
+      (run-program! (string-append "building " (symbol->string (extension-name ext)))
+        "cargo" arguments env crate)
       (copy-file! (cargo-library (path-join work (if (release? context) "release" "debug"))) out)
       (let* ([workspace (let ([text (run-program! "locating the workspace" "cargo"
                                       (list "locate-project" "--workspace" "--message-format" "plain"
@@ -389,6 +396,35 @@
                        [(c) (build-c-static! ext directory work-directory archive init context)]
                        [else (copy-prebuilt-static! ext directory archive)])])
           (write-datum! descriptor-path (list 'static-native key identity init archive-name flags))))))
+
+    ;; Starts the cargo build of an extension that has not been built yet, and does not wait for it:
+    ;; `ensure-extension!` runs the same build later, which cargo then finds done or waits for.
+  (define (prebuild-extension! ext directory0 out-directory0 work-directory0 context)
+    (let ([directory (absolute directory0)]
+          [out-directory (absolute out-directory0)]
+          [work-directory (absolute work-directory0)])
+      (when (and (eq? (extension-kind ext) 'cargo)
+              (not (file-exists? (path-join out-directory (string-append (symbol->string (extension-name ext)) ".native")))))
+        (create-directory* work-directory)
+        (let-values ([(arguments env crate) (cargo-build-invocation ext directory work-directory context)])
+          (guard (e [#t #f])
+            (spawn "cargo" arguments #:env env #:cwd crate #:stdout 'null #:stderr 'null))))))
+
+    ;; Starts the builds that `build-natives!` will need, taking the same arguments, so that they run
+    ;; while something else does.
+  (define (prebuild-natives! packages package-extensions package-directory package-key-id
+            package-native-directory package-work-directory package-label
+            profile runtime compiler-id ui include-directories static?)
+    (let ([context (make-context profile runtime compiler-id #f ui include-directories static?)])
+      (for-each
+        (lambda (package)
+          (for-each
+            (lambda (ext)
+              (prebuild-extension! ext (package-directory package) (package-native-directory package)
+                (path-join (package-work-directory package) (symbol->string (extension-name ext)))
+                context))
+            (package-extensions package)))
+        packages)))
 
     ;; Returns `(key file identity)`, building if stale. OUT-DIRECTORY gets the shared libraries.
   (define (ensure-extension! ext directory0 key-id out-directory0 work-directory0 context label)

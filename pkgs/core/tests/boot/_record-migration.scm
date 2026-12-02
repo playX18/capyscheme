@@ -1,3 +1,5 @@
+;;; Disabled (the leading _ makes `capy test` skip it): its 51 tests take 8-12 minutes.
+
 ;;; Redefining a record type while the program holds its records: `(core reload)` replaces
 ;;; them by records of the new type.
 

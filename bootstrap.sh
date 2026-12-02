@@ -22,7 +22,8 @@
 #
 #   stage-0   the runtime built by cargo with the `bootstrap` feature. It has no compiled
 #             libraries: it runs the Scheme sources of the packages (stage-0/<pkg>/src).
-#   stage-1   stage-0's runtime runs the driver (pkgs/capy-pkg) from source, in toolchain mode:
+#   stage-1   stage-0's runtime runs the driver (pkgs/capy-pkg) from source, in toolchain mode, with
+#             the cache that the layering check filled:
 #             `capy build --toolchain stage-1` compiles core, std, the extras and the driver
 #             itself into stage-1/<pkg>/fasl, writes stage-1/capy.libmap and links stage-1/capy.
 #   stage-2   the same build with stage-1's driver and runtime, into stage-2.
@@ -78,7 +79,6 @@ TARGET_PATH_BOOTSTRAP=$TARGET_ROOT/bootstrap/$TARGET/$PROFILE
 TARGET_PATH_FHS=$TARGET_ROOT/fhs/$TARGET/$PROFILE
 
 export MMTK_PLAN=${MMTK_PLAN:-Immix}
-export CAPY_GC_MAX_HEAP=${CAPY_GC_MAX_HEAP:-2G}
 export RUST_MIN_STACK=${RUST_MIN_STACK:-134217728}
 export CAPY_TIME_LOADS=0
 
@@ -180,7 +180,8 @@ compare_stages() {
 
 if [ "$clean" = 1 ]; then
   rm -rf stage-1 stage-2
-  [ "$skip0" = 1 ] || rm -rf stage-0
+  # stage-0 compiles the sources it runs into its cache, by file times: a stale one would outlive an edit of the expander
+  if [ "$skip0" = 1 ]; then rm -rf stage-0/cache; else rm -rf stage-0; fi
 fi
 
 if [ "$skip0" = 0 ]; then
@@ -193,7 +194,7 @@ XDG_CACHE_HOME=stage-0/cache stage-0/capy-rt -s scripts/check-layering.scm pkgs 
 
 echo "== stage-1"
 populate stage-1 stage-0
-XDG_CACHE_HOME=stage-1/cache stage-0/capy-rt \
+XDG_CACHE_HOME=stage-0/cache stage-0/capy-rt \
   -s pkgs/capy-pkg/src/capy/pkg/main.scm -- build --toolchain stage-1 --packages pkgs -j "$JOBS"
 
 echo "== psyntax-exp.scm is the expansion of psyntax.scm?"
