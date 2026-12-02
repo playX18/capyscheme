@@ -212,7 +212,6 @@
       (command-runner-run-command runner (command-runner-parse runner args)))
 
     (define (command-runner-run-command runner top-results)
-      (define top-flags (argument-results-flags top-results))
       (call/cc
         (lambda (exit)
           (let loop ((results top-results)

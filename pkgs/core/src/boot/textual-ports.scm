@@ -1,17 +1,8 @@
-;;; R6RS textual input and output operations (rnrs io ports, 8.2.9 and 8.2.12)
-;;; plus string ports, end-of-line processing, and UTF-8/UTF-16 decoding.
-;;;
-;;; Textual ports are binary ports carrying a transcoder.  Characters
-;;; are decoded in place from the port's input buffer: peeking at a
-;;; character never consumes bytes, so lookahead needs no push-back.
-;;; Bulk operations (get-line, get-string-*, put-string) hand whole
-;;; buffer runs to the native helpers in runtime/vm/portio.rs.
-;;;
-;;; Decoding errors are handled according to the transcoder's mode:
-;;; 'ignore drops the offending bytes, 'replace delivers U+FFFD (kept in
-;;; the port's pending-char field until read), 'raise signals an
-;;; &i/o-decoding condition.  In every case the offending bytes (the
-;;; maximal invalid subpart) are consumed when the error is detected.
+;;; R6RS textual I/O (8.2.9, 8.2.12), string ports, EOL processing and UTF-8/UTF-16 decoding.
+;;; Textual ports are binary ports with a transcoder, decoding in place, so peeking consumes
+;;; nothing; bulk operations use native helpers (runtime/vm/portio.rs). Invalid input (the
+;;; maximal invalid subpart) is consumed when detected and handled per the transcoder mode:
+;;; 'ignore drops it, 'replace delivers U+FFFD, 'raise signals &i/o-decoding.
 
 
 ;;; Creates a textual port over the binary port p, sharing p's
@@ -77,15 +68,10 @@
     (%ports/make-textual-port p t)
     (assertion-violation 'transcoded-port "illegal argument(s)" p t)))
 
-;;; ---------------------------------------------------------------
-;;; Decoding.
-;;;
-;;; The decoders look at the bytes starting `off` bytes past the input
-;;; pointer, refilling as needed, and consume nothing.  They return
+;;; Decoders look `off` bytes past the input pointer, refilling as needed, consuming nothing.
 ;;;   c >= 0       the code point
 ;;;   -1           end of stream
 ;;;   -(2 + n)     invalid input; n bytes make up the offending subpart
-;;; ---------------------------------------------------------------
 (define (%ports/decode-utf8-at p off)
   (if (%ports/ensure-input p (+ off 1))
     (let ([b (bytevector-u8-ref (%port-in-buf p) (+ (%port-in-ptr p) off))])
@@ -112,7 +98,6 @@
       (%port-codec-state-set! p s)
       s)))
 
-;;; Reads the 16-bit unit at byte offset k of the buffer.
 (define (%ports/utf16-unit buf k st)
   (let ([b1 (bytevector-u8-ref buf k)]
         [b2 (bytevector-u8-ref buf (+ k 1))])
@@ -164,7 +149,6 @@
           -1))
       (else (%ports/decode-utf16-at p off)))))
 
-;;; The number of bytes the encoding of code point c occupies.
 (define (%ports/code-len p c)
   (let ([codec (%port-codec p)])
     (cond ((eq? codec 1)
@@ -201,8 +185,6 @@
   (if (%port-pending-char p)
     (%port-pending-char-set! p #f)
     (%ports/advance! p (%ports/code-len p c))))
-
-;;; Position bookkeeping after a character / line ending was consumed.
 
 (define (%ports/note-char! p)
   (let ([n (+ (%port-char-pos p) 1)])
@@ -246,9 +228,8 @@
           (%ports/note-char! p))
         (integer->char c)))))
 
-;;; Returns the next character (or eof).  If lookahead? is true, the
-;;; port position is not advanced.  The common case, one ASCII byte of
-;;; a UTF-8 input-only port, is handled inline.
+;;; Returns the next character or eof, without advancing if lookahead? is true. One ASCII
+;;; byte of a UTF-8 input-only port is handled inline.
 (define (%ports/read-char p lookahead?)
   (when (eq? (%port-direction p) 'input-output)
     (%ports/flush-buffer p))
@@ -268,9 +249,6 @@
 
 
 (define (%ports/read-char-checked p lookahead? who)
-  ;; The native fast path handles the common case (one ASCII byte of a
-  ;; UTF-8 input-only port) in a single call; anything else falls back
-  ;; to the Scheme checks and the general path below.
   (or (%read-char-fast p lookahead?)
     (if (and (tuple? p)
        (> (tuple-size p) 27)
@@ -303,10 +281,6 @@
 (define (lookahead-char p)
   (%ports/read-char-checked p #t 'lookahead-char))
 
-;;; ---------------------------------------------------------------
-;;; Bulk input.
-;;; ---------------------------------------------------------------
-
 (define %ports/unlimited 1099511627776)
 
 ;;; True when whole buffer runs can be decoded by the native helper.
@@ -315,16 +289,9 @@
     (or (eq? (%port-codec p) 1) (eq? (%port-codec p) 0))
     (not (%port-pending-char p))))
 
-;;; Decodes a run of characters straight from the input buffer.
-;;; Returns (values string chars newlines): the decoded text, how many
-;;; characters it accounts for (newline-mode 2 consumes a linefeed that
-;;; the text does not contain), and how many linefeeds were consumed.
-;;; chars = 0 means no progress was possible and the caller must take
-;;; the single-character path.
-;;;
-;;; nl-mode: 0 = run through linefeeds, 1 = stop after one (kept in the
-;;; text), 2 = stop after one (dropped from the text).  stop-eol? makes
-;;; the run end before characters needing end-of-line translation.
+;;; Decodes a run from the input buffer into (values string chars newlines); chars = 0 means
+;;; the caller must take the single-character path. nl-mode: 0 runs through linefeeds, 1 stops
+;;; after one (kept), 2 drops it. stop-eol? stops before characters needing EOL translation.
 (define (%ports/chunk! p max-chars nl-mode stop-eol?)
   (call-with-values
     (lambda ()
@@ -418,10 +385,8 @@
     (%ports/read-text p #f)
     (assertion-violation 'get-string-all "not an open textual input port" p)))
 
-;;; Reads one line.  r7? selects R7RS read-line semantics, where a bare
-;;; carriage return also ends a line even if the port does not translate
-;;; line endings; for R6RS get-line only linefeed does (after whatever
-;;; translation the transcoder applies).
+;;; Reads one line. With r7? (R7RS read-line) a bare CR also ends a line even untranslated;
+;;; R6RS get-line ends only at a linefeed, after the transcoder's translation.
 (define (%ports/read-line p r7?)
   (let ([stop-eol? (or r7? (not (eq? (%port-eol p) 'none)))])
     (define (finish parts) (%ports/string-concat parts))
@@ -449,25 +414,16 @@
         (step parts any?)))
     (loop '() #f)))
 
-;;; R6RS get-line: reads through the linefeed and returns the text
-;;; without it.
 (define (get-line p)
   (if (%ports/textual-input? p)
     (%ports/read-line p #f)
     (assertion-violation 'get-line "not an open textual input port" p)))
 
-;;; R7RS read-line: an end of line is a linefeed, a carriage return,
-;;; or a carriage return followed by a linefeed.  The end-of-line
-;;; sequence is not included in the result.
 (define (read-line . rest)
   (define p (if (null? rest) (current-input-port) (car rest)))
   (if (%ports/textual-input? p)
     (%ports/read-line p #t)
     (assertion-violation 'read-line "not a textual input port" p)))
-
-;;; ---------------------------------------------------------------
-;;; Output.
-;;; ---------------------------------------------------------------
 
 ;;; Encodes #\newline according to the port's eol style.
 (define (%ports/put-eol p codec eol)
@@ -505,10 +461,8 @@
     (else
       (assertion-violation 'put-char "internal error" p))))
 
-;;; Encodes one character as UTF-16, writing a byte-order mark before
-;;; the first character of a stream (unless the stream is a non-empty
-;;; file being appended to).  Byte order is big-endian unless the port's
-;;; codec state says otherwise.
+;;; Writes a character as UTF-16, with a byte-order mark first in a stream (unless appending
+;;; to a non-empty file). Big-endian unless the codec state says otherwise.
 (define (%ports/put-char-utf16 p c)
   (let* ([st (%ports/utf16-state p)]
          [little? (eq? (vector-ref st 1) 'little)])
@@ -533,7 +487,6 @@
           (put-unit (+ #xdc00 (logand x #x3ff))))))
     (unspecified)))
 
-;;; Writes one character to an open textual output port.
 (define (%ports/put-char* p c)
   (when (eq? (%port-direction p) 'input-output)
     (%ports/prepare-write! p))
@@ -579,7 +532,6 @@
     (%ports/put-char* p c)
     (assertion-violation 'put-char "not an open textual output port or invalid char" p c)))
 
-;;; Writes s[start, end) to an open textual output port.
 (define (%ports/put-string* p s start end)
   (let ([codec (%port-codec p)]
         [eol (%port-eol p)])
@@ -638,11 +590,7 @@
     (else
       (assertion-violation 'put-string "too many arguments" p s rest))))
 
-;;; String ports.
-;;;
-;;; A string input port is a UTF-8 memory port over the encoded string;
-;;; a string output port is a UTF-8 memory port that accumulates the
-;;; encoded text, and get-output-string decodes it in one step.
+;;; String ports are UTF-8 memory ports; get-output-string decodes in one step.
 
 (define %ports/string-transcoder
   (make-transcoder (utf-8-codec) 'none 'replace))
@@ -698,5 +646,3 @@
 (define make-transcoded-port transcoded-port)
 (define make-string-input-port open-input-string)
 (define make-string-output-port open-output-string)
-
-;;; eof

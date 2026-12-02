@@ -1,64 +1,9 @@
-//! Loop-invariant code motion.
-//!
-//! A natural loop is found for each header `h` that dominates a latch `l`
-//! with an edge `l -> h`. Its body holds every reachable block that reaches a
-//! latch without passing `h`. Invariant instructions move to a preheader `p`,
-//! a block whose only successor is `h` and which is the only way into the loop
-//! from outside. One loop is handled per step, innermost first, and the
-//! analysis is rebuilt after each move, so outer loops see moved instructions
-//! as outside the inner loop. A step always takes at least one instruction out
-//! of a loop body, and a run stops after a fixed number of moves. The pipeline
-//! runs the pass again while it changes the function.
-//!
-//! An instruction is invariant when every operand is defined outside the loop,
-//! is a constant, or is an instruction already chosen to move. A constant of
-//! the loop that a moved instruction (or a moved guard's frame) reads is copied
-//! into the preheader; the loop keeps its own copy for its other uses. The rules for which invariant
-//! instructions move:
-//!
-//! 1. Pure operations that cannot deopt (see [`pure_hoistable`]) move from any
-//!    block of the loop. Running them early is harmless because they cannot
-//!    fail or write.
-//! 2. A load (see [`is_load`]) moves from any block when nothing in the loop
-//!    clobbers its region and the loop has no call, since [`clobbers`]
-//!    reports a barrier as the whole memory. A `Safepoint` clobbers
-//!    nothing. The loaded object was checked before the loop, because the
-//!    load reads a checked value, so the early read is memory-safe. The
-//!    read has no other effect.
-//! 3. A deopting guard moves only from a block that runs on every path
-//!    through the loop, under the guard rule below. That is the header, or a
-//!    block that dominates every latch and every block with an edge leaving
-//!    the loop (a post-tested loop body, or an inlined callee's entry block
-//!    when the call is unconditional). `CheckNotInvalid` never moves:
-//!    invalidation can change during a call. It does not block a later guard
-//!    from moving, since it can only deopt to baseline.
-//!
-//! The guard rule. A block that runs on every path through the loop does so on
-//! the first iteration, before any effect of the loop (every block on every
-//! path from the header to it must be neutral). A guard on invariant operands
-//! gives the same answer on every iteration, so if it would fail on some
-//! iteration it fails on the first. Moving it to the preheader therefore
-//! deopts at the same point with no effect skipped, provided:
-//!
-//! - every instruction before it in its block is neutral: it cannot deopt,
-//!   writes nothing and does not call, or it is a `Safepoint` or a
-//!   `CheckNotInvalid`, or it moved too. A store, an allocation, a call or a
-//!   guard that stays blocks the rest of the block. The one exception is a
-//!   `Safepoint`. A yield there that precedes the deopt is skipped on the
-//!   deopt path, which changes only the scheduling of the failing run, never
-//!   the values it computes.
-//! - its frame state can be rebuilt in the preheader. Each register or closure
-//!   value that is a parameter of the header becomes the value that enters the
-//!   header from the preheader, which is the value the first iteration sees.
-//!   Every other value in the frame must be defined outside the loop or be an
-//!   instruction that moved. Otherwise the guard stays. Frames of inlined
-//!   bodies are copied whole, including their parent chain and call-site
-//!   metadata, so a guard inside a spliced callee moves like any other.
-//!
-//! A guard in any other block stays, since it may not run on the first
-//! iteration and moving it would deopt on a path the program never takes
-//! (with an inlined frame, baseline would even resume inside a call the
-//! caller had not made yet).
+//! Loop-invariant code motion, one natural loop per step, innermost first. Pure
+//! operations move from any block, loads only if nothing in the loop clobbers
+//! their region. A deopting guard moves only from a block run on every path,
+//! behind a neutral prefix (see `plan`), with its frame rebuilt from the values
+//! entering the header; otherwise it could deopt on a path never taken.
+//! `CheckNotInvalid` never moves, since a call can invalidate the unit.
 
 use std::collections::{HashMap, HashSet};
 
@@ -117,10 +62,8 @@ fn pure_hoistable(op: Op) -> bool {
         && effects.causes.is_empty()
 }
 
-/// Whether the object a load reads from is statically known to be a heap object. A load whose
-/// base is `any` is usually guarded by a class test inside the loop (`test.class` then `load`);
-/// moved to the preheader it runs on values of any kind, and a dependent load of what it read
-/// (a record's type, then its ancestry) dereferences a fixnum. Only loads from typed objects move.
+/// A load behind an in-loop class test may see any value once hoisted (and a
+/// dependent load would dereference a fixnum), so only typed objects qualify.
 fn load_base_is_object(func: &Func, inst: Inst) -> bool {
     func.args(inst).first().is_some_and(|&v| {
         matches!(
@@ -159,7 +102,6 @@ fn neutral(op: Op) -> bool {
         || (clobbers(op).is_empty() && !op.can_deopt() && !op.is_call())
 }
 
-/// The state needed to answer invariance questions about one loop.
 struct Scan<'a> {
     func: &'a Func<'a>,
     lp: &'a Loop,
@@ -220,15 +162,9 @@ impl Scan<'_> {
             .then_some(frame)
     }
 
-    /// Whether `v` can be read in the preheader: a header parameter (its entry
-    /// value), an invariant value, or a pure computation of such values.
-    ///
-    /// A frame register that holds `i + 1`, computed in the iteration before
-    /// the guard, is the last kind. On the first iteration it equals the same
-    /// computation on the values that enter the header, so the preheader can
-    /// compute it for the frame. Only pure, frameless operations qualify: a
-    /// load or a call would read state the preheader may not see, and an
-    /// allocation would make a fresh object per loop entry.
+    /// Whether `v` can be read in the preheader. A pure frameless computation (such
+    /// as `i + 1`) can be recomputed from the entry values; loads, calls and
+    /// allocations cannot.
     fn rematerializable(
         &self,
         hoisted: &HashSet<Inst>,
@@ -334,9 +270,8 @@ fn plan(
     let header = lp.header;
     let header_params = func.params(header);
 
-    // What the loop may write to *existing* objects. An allocation only
-    // creates a fresh object, so it cannot invalidate a load of one that
-    // already exists; a call still writes everything.
+    // Writes to existing objects only: allocations create fresh ones, calls write
+    // everything.
     let mut clobber = MemoryRanges::NONE;
     for &block in &lp.blocks {
         for &inst in &func.blocks[block].insts {
@@ -428,12 +363,9 @@ fn plan(
 /// A branch to an empty deopt block that `licm` may move.
 #[derive(Clone, Copy)]
 struct DeoptBranch {
-    /// The loop block the branch ends.
     block: Block,
     cond: Value,
-    /// Whether the loop continues when `cond` is true.
     stays_on_true: bool,
-    /// The deopt block's frame.
     frame: FrameState,
 }
 
@@ -473,14 +405,12 @@ fn deopt_branch(func: &Func, lp: &Loop, block: Block) -> Option<DeoptBranch> {
     })
 }
 
-/// One move of a [`Plan`].
 #[derive(Clone, Copy)]
 enum Step {
     Inst(Inst),
     Guard(DeoptBranch),
 }
 
-/// What one step moves.
 struct Plan {
     /// The instructions and deopt branches to move, definitions before uses
     /// and in program order.
@@ -491,8 +421,7 @@ struct Plan {
     entry: Option<FrameState>,
 }
 
-/// Moves the planned instructions into the preheader of `lp`, creating it
-/// when needed.
+/// Moves the planned instructions into `lp`'s preheader, creating it if needed.
 fn apply(func: &mut Func, lp: &Loop, plan: &Plan) {
     let order = &plan.order;
     let header = lp.header;
@@ -519,11 +448,8 @@ fn apply(func: &mut Func, lp: &Loop, plan: &Plan) {
             .collect(),
         copies: HashMap::new(),
     };
-    // Each moved instruction is appended to the preheader after the copies its
-    // operands and frame needed, which are made while it is mapped, so every
-    // copy follows the moved instructions it reads and precedes its user. A
-    // moved deopt branch ends the current preheader block; what follows goes
-    // into the block it continues to, which then jumps to the header.
+    // Copies needed by an instruction are made while mapping it, so they precede it.
+    // A moved deopt branch ends the preheader block; the rest goes in the next.
     for step in order {
         let inst = match *step {
             Step::Inst(inst) => inst,
@@ -632,19 +558,15 @@ pub(super) fn entry_frame_in(
     hoist.frame(func, frame)
 }
 
-/// How moved instructions and their frames are read in the preheader.
 struct Hoist {
     /// The parameters of the header, and the values that enter it from the
     /// preheader: its registers on the first iteration.
     header_params: Vec<Value>,
     entry_args: Vec<Value>,
     pre: Block,
-    /// Every instruction of the loop, before any move.
     in_loop: HashSet<Inst>,
     /// The instructions that move; their results keep their values.
     moving: HashSet<Inst>,
-    /// The copy of each in-loop constant or pure computation, made in the
-    /// preheader.
     copies: HashMap<Value, Value>,
 }
 
@@ -735,14 +657,12 @@ mod tests {
         let closure = const_any(&mut func, entry, SchemeValue::from_i32(0).bits());
         let cond = const_bool(&mut func, entry, false);
 
-        // Header parameters: the closure and the loop condition.
         let header = block(&mut func);
         let closure_param = func.append_param(header, Type::Any);
         let cond_param = func.append_param(header, Type::Bool);
         jump(&mut func, entry, header, &[closure, cond]);
 
-        // An allocation with loop-invariant operands, first in the header,
-        // which is exactly where the old guard rule moved it from.
+        // An allocation with invariant operands, first in the header.
         let one = const_any(&mut func, header, SchemeValue::from_i32(1).bits());
         let three = const_any(&mut func, header, SchemeValue::from_i32(3).bits());
         let alloc_frame = frame(&mut func, closure_param);

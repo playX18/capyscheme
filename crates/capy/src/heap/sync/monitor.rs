@@ -41,11 +41,9 @@ impl<T> Monitor<T> {
         self.mutex.get_mut()
     }
 
-    /// Make monitor guard without locking the mutext.
-    ///
+    /// Makes a guard without locking the mutex.
     /// # Safety
-    ///
-    /// Read [`Mutex::make_guard_unchecked`](parking_lot::Mutex::make_guard_unchecked) documentation.
+    /// See [`Mutex::make_guard_unchecked`](parking_lot::Mutex::make_guard_unchecked).
     pub unsafe fn make_guard_unchecked(&self) -> MonitorGuard<'_, T> {
         MonitorGuard {
             guard: unsafe { self.mutex.make_guard_unchecked() },

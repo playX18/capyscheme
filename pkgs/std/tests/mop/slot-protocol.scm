@@ -1,5 +1,3 @@
-;; mop/slot-protocol: slot-unbind-using-class!, standard-instance-access, slot
-;; reads through the protocol, shared slots, and slot caches past eight classes.
 (import (srfi 64)
         (capy)
         (capy mop))

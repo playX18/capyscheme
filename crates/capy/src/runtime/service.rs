@@ -1,14 +1,10 @@
-//! VM-owned background threads.
-
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-/// A background thread whose lifecycle is managed by [`ServiceHandle`].
 pub trait ServiceThread: Send + Sync + 'static {
-    /// The OS thread name.
     fn name(&self) -> String;
 
     /// The thread's stack size in bytes, or `None` for the platform default.
@@ -35,7 +31,6 @@ pub trait ServiceThread: Send + Sync + 'static {
 
 pub struct ServiceCtl {
     should_terminate: AtomicBool,
-    /// `pthread_self` of the service thread.
     thread: AtomicUsize,
     has_terminated: Mutex<bool>,
     terminated: Condvar,
@@ -103,7 +98,6 @@ impl ServiceCtl {
     }
 }
 
-/// A running service.
 pub struct ServiceHandle {
     ctl: Arc<ServiceCtl>,
     wake: Box<dyn Fn() + Send + Sync>,
@@ -141,7 +135,6 @@ static REGISTRY: Registry = Registry {
     services: Mutex::new(Vec::new()),
 };
 
-/// Whether [`shutdown_all`] has begun. Services must not be started after.
 pub fn is_shutting_down() -> bool {
     REGISTRY.shutting_down.load(Ordering::SeqCst)
 }
@@ -150,7 +143,6 @@ pub fn is_shutting_down() -> bool {
 pub fn start<S: ServiceThread>(service: Arc<S>) -> io::Result<Arc<ServiceHandle>> {
     static EXIT_HOOK: Once = Once::new();
     EXIT_HOOK.call_once(|| {
-        // SAFETY: `shutdown_at_exit` is a plain `extern "C"` function.
         if unsafe { libc::atexit(shutdown_at_exit) } != 0 {
             log::warn!("failed to register service shutdown hook");
         }
@@ -184,13 +176,12 @@ pub fn start<S: ServiceThread>(service: Arc<S>) -> io::Result<Arc<ServiceHandle>
         join: Mutex::new(Some(join)),
     });
     let mut services = REGISTRY.services.lock().unwrap_or_else(|e| e.into_inner());
-    // Forget services that already exited.
     services.retain(|h| !h.ctl.is_terminated());
     services.push(handle.clone());
     Ok(handle)
 }
 
-/// Stop every registered service, most recently started first.
+/// Most recently started first.
 pub fn shutdown_all() {
     REGISTRY.shutting_down.store(true, Ordering::SeqCst);
     let services =

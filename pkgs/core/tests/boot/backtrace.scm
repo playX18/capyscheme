@@ -8,7 +8,6 @@
 
 ;; A frame is #(source procedure arguments name definition-source). A procedure
 ;; inlined into its caller has a frame with no procedure object.
-;; The first frame of `frames' running the procedure called `name', or #f.
 (define (frame-of frames name)
   (let loop ([l frames])
     (cond

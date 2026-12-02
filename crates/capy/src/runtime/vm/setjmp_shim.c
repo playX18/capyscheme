@@ -11,10 +11,8 @@ typedef struct
 typedef void (*capy_scheme_entry_fn)(void *data);
 
 /*
- * Install `env` as the setjmp target and call `entry(data)`. Returns 0 when
- * `entry` returns, and 1 when a matching longjmp cut it short. From Rust's
- * perspective this function returns once; the returns-twice behavior of
- * setjmp stays inside C.
+ * Calls `entry(data)` under setjmp: 0 if it returns, 1 if cut short by longjmp.
+ * Keeps setjmp's returns-twice behaviour in C, so Rust sees one return.
  */
 
 int capy_with_setjmp(capy_jmp_buf *env, capy_scheme_entry_fn entry, void *data)

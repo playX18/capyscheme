@@ -16,7 +16,7 @@ pub enum MemoryRegion {
 }
 
 impl MemoryRanges {
-    /// The raw bit set, one bit per [`MemoryRegion`].
+    /// One bit per [`MemoryRegion`].
     pub const fn bits(self) -> u16 {
         self.0
     }
@@ -56,7 +56,6 @@ pub struct EffectFlags(u16);
 impl EffectFlags {
     pub const NONE: Self = Self(0);
 
-    /// The raw bit set.
     pub const fn bits(self) -> u16 {
         self.0
     }
@@ -82,8 +81,7 @@ impl EffectFlags {
     }
 }
 
-/// Semantic effects: the low-level memory ranges above describe aliasing,
-/// these bits describe semantic dependencies and observable causes.
+/// Semantic dependencies and observable causes; [`MemoryRanges`] describes aliasing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(transparent)]
 pub struct SemanticEffects(u32);
@@ -91,7 +89,6 @@ pub struct SemanticEffects(u32);
 impl SemanticEffects {
     pub const NONE: Self = Self(0);
 
-    /// The raw bit set.
     pub const fn bits(self) -> u32 {
         self.0
     }
@@ -241,15 +238,13 @@ impl Effects {
         }
     }
 
-    /// Remove causes that are known to be irrelevant to a consumer.
     pub const fn exclude_causes(mut self, effects: SemanticEffects) -> Self {
         self.causes = self.causes.without(effects);
         self
     }
 
-    /// True when evaluating the operation has no observable cause and can be
-    /// discarded when its result is unused.  Dependencies alone do not force
-    /// execution, this is the distinction needed by dead-value elimination.
+    /// No observable cause, so an unused result can be discarded; dependencies alone do
+    /// not force execution.
     pub const fn effect_free(self) -> bool {
         self.causes.is_empty()
             && !self.flags.contains(
@@ -264,11 +259,8 @@ impl Effects {
             && self.writes.is_empty()
     }
 
-    /// True when the operation only allocates a fresh object: the allocation
-    /// cause alone, no reads, and writes confined to the fresh heap object.
-    /// Like [`effect_free`](Self::effect_free), such an operation can be
-    /// discarded when its result is unused: with no reference to the fresh
-    /// object, no program can observe it.
+    /// Only allocates a fresh object, so it can be discarded when unused: nothing can
+    /// observe the object.
     pub const fn allocation_only(self) -> bool {
         self.causes.contains(SemanticEffects::ALLOCATION)
             && self.causes.without(SemanticEffects::ALLOCATION).is_empty()
@@ -357,7 +349,6 @@ pub fn primitive_effects(primitive: Primitive) -> Effects {
         | Primitive::IsFixnum
         | Primitive::IsFlonum
         | Primitive::Not => Effects::pure(),
-        // Checked fixnum/flonum ops: may raise on wrong type.
         Primitive::FxAdd
         | Primitive::FxSub
         | Primitive::FxMul
@@ -410,7 +401,6 @@ pub fn primitive_effects(primitive: Primitive) -> Effects {
         | Primitive::FlAcos
         | Primitive::FlSqrt
         | Primitive::FlAtan => Effects::pure().checked(),
-        // Overflow-checked fixnum ops: `#f` on overflow (and raise if typed).
         Primitive::FxAddOvf | Primitive::FxSubOvf | Primitive::FxMulOvf => Effects {
             causes: SemanticEffects::POSSIBLE_BAILOUT.union(SemanticEffects::TYPE_CHECK),
             flags: EffectFlags::CONTROL_DEPENDENT.union(EffectFlags::MAY_RAISE),
@@ -491,15 +481,12 @@ pub fn primitive_effects(primitive: Primitive) -> Effects {
         }
         Primitive::CacheRef => Effects::read(MemoryRegion::Runtime, SemanticEffects::UNKNOWN),
         Primitive::CacheSet => Effects::write(MemoryRegion::Runtime, SemanticEffects::UNKNOWN),
-        // Slot access reads or writes memory and may run Scheme through
-        // its slow path (`slot-unbound`, `slot-missing`, MOP methods), so
-        // it is never dead even when its result is unused.
+        // Slot access may run Scheme (`slot-unbound`, MOP methods), so it is never dead.
         Primitive::SlotRef | Primitive::SlotSet => Effects::for_call(),
         Primitive::Cons | Primitive::List | Primitive::Vector | Primitive::Tuple => {
             Effects::allocate()
         }
-        // The sized constructors raise on bad sizes, so unlike the
-        // fixed-shape constructors above they are never dead.
+        // Sized constructors raise on bad sizes, so they are never dead.
         Primitive::MakeTuple | Primitive::MakeVector => Effects::allocate().checked(),
         Primitive::Unspec | Primitive::IsUnspecified => Effects::pure(),
         Primitive::VariableBound => {
@@ -534,9 +521,8 @@ pub fn primitive_effects(primitive: Primitive) -> Effects {
             flags: EffectFlags::MAY_RAISE,
             ..Effects::pure()
         },
-        // The hash table and fluid primitives run no Scheme code: the table kinds they
-        // accept hash and compare in Rust. They read or write table storage in the heap
-        // (and may allocate entries), and raise on a non-table argument.
+        // No Scheme runs (accepted table kinds hash in Rust); they touch table storage,
+        // may allocate, and raise on a non-table.
         Primitive::HashRef2 | Primitive::HashRef3 | Primitive::HashContains => {
             Effects::read(MemoryRegion::Heap, SemanticEffects::UNKNOWN).checked()
         }

@@ -28,8 +28,6 @@ Portable regular expressions for Scheme
   ;dorai AT ccs DOT neu DOT edu
   ;Oct 2, 1999
 
-  (define *pregexp-version* 20200130) ;last change
-
   (define *pregexp-comment-char* #\;)
 
   (define *pregexp-nul-char-int*
@@ -56,16 +54,6 @@ Portable regular expressions for Scheme
           (let ((d (cdr s)))
             (set-cdr! s r)
             (loop d s))))))
-
-  #;(define pregexp-error
-     ;R5RS won't give me a portable error procedure.
-     ;modify this as needed
-     (lambda whatever
-       (display "Error:")
-       (for-each (lambda (x) (display #\space) (write x))
-         whatever)
-       (newline)
-       (error 'pregexp-error "")))
 
   (define pregexp-error
     (lambda whatever
@@ -348,11 +336,6 @@ Portable regular expressions for Scheme
                   (else (list p q k)))))
             (else #f))))))
 
-  (define pregexp-invert-char-list
-    (lambda (vv)
-      (set-car! (car vv) ':none-of-chars)
-      vv))
-
   ;
 
   (define pregexp-read-char-list
@@ -403,14 +386,6 @@ Portable regular expressions for Scheme
               ((char=? (string-ref s1 j) (string-ref s k))
                 (loop (+ j 1) (+ k 1)))
               (else (fk))))))))
-
-  (define pregexp-char-word?
-    (lambda (c)
-      ;too restrictive for Scheme but this
-      ;is what \w is in most regexp notations
-      (or (char-alphabetic? c)
-        (char-numeric? c)
-        (char=? c #\_))))
 
   (define pregexp-at-word-boundary?
     (lambda (s i n)
@@ -511,7 +486,6 @@ Portable regular expressions for Scheme
                 (fk)
                 (sk i)))
             ((and (char? re) (< i n))
-              ;(printf "bingo\n")
               (if ((if case-sensitive? char=? char-ci=?)
                    (string-ref s i)
                    re)
@@ -685,7 +659,6 @@ Portable regular expressions for Scheme
                 (else (pregexp-error 'pregexp-match-positions-aux))))
             ((>= i n) (fk))
             (else (pregexp-error 'pregexp-match-positions-aux))))
-        ;(printf "done\n")
         (let ((backrefs (map cdr backrefs)))
           (and (car backrefs) backrefs)))))
 
@@ -766,16 +739,13 @@ Portable regular expressions for Scheme
               (lambda (y)
                 (let ((jk (car y)))
                   (let ((j (car jk)) (k (cdr jk)))
-                    ;(printf "j = ~a; k = ~a; i = ~a~n" j k i)
                     (cond ((= j k)
-                           ;(printf "producing ~s~n" (substring str i (+ j 1)))
                            (loop (+ k 1)
                              (cons (substring str i (+ j 1)) r)
                              #t))
                       ((and (= j i) picked-up-one-undelimited-char?)
                         (loop k r #f))
                       (else
-                        ;(printf "producing ~s~n" (substring str i j))
                         (loop k (cons (substring str i j) r) #f)))))))
             (else (loop n (cons (substring str i n) r) #f)))))))
 
@@ -837,6 +807,5 @@ Portable regular expressions for Scheme
                 (cons #\\ (cons c r))
                 (cons c r))))))))
 
-  ;(trace pregexp-read-pattern pregexp-read-char-list pregexp-read-piece)
   ;eof
   )

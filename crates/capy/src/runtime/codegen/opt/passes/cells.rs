@@ -4,7 +4,6 @@ use std::collections::{HashMap, HashSet};
 
 use cranelift_entity::{EntityList, EntityRef, SecondaryMap};
 
-use super::simplify::edges_mut;
 use super::{PassOutcome, Subst, reachable, replace_uses};
 use crate::runtime::codegen::opt::ir::frame_state::FrameState;
 use crate::runtime::codegen::opt::ir::func::{Block, Func, Value, ValueDef};
@@ -13,10 +12,8 @@ use crate::runtime::codegen::opt::ir::types::{ClassRef, Type};
 use crate::runtime::objectmodel::Value as SchemeValue;
 use crate::runtime::prims::def::Primitive;
 
-/// A version of the cell's value during the dataflow.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum State {
-    /// An SSA value that already exists.
     Val(Value),
     /// A parameter this pass will add to a block where incoming versions
     /// differ.
@@ -26,26 +23,21 @@ enum State {
     Seed(Block),
 }
 
-/// One `make-variable` call.
 struct Candidate {
     alloc: Inst,
     block: Block,
     root: Value,
 }
 
-/// The mapped uses of one cell group.
 struct Uses {
     loads: Vec<Inst>,
     stores: Vec<Inst>,
     checks: Vec<Inst>,
     tests: Vec<Inst>,
-    /// The value each store writes.
     store_values: HashMap<Inst, Value>,
-    /// Every block parameter that denotes the cell.
     params: Vec<(Block, u32)>,
 }
 
-/// A frame-bearing site whose frame names the cell.
 struct FrameSite {
     block: Block,
     /// `Some(inst)` inserts the marker before the instruction; `None` appends
@@ -56,7 +48,6 @@ struct FrameSite {
 
 /// Everything the rewrite needs, decided before the first irreversible edit.
 struct Plan {
-    /// Every SSA value that denotes the cell.
     members: HashSet<Value>,
     dead: HashSet<Inst>,
     loads: Vec<(Value, State)>,
@@ -68,8 +59,7 @@ struct Plan {
     frames: Vec<FrameSite>,
 }
 
-/// The pass proper, without the configuration gate, so tests exercise it
-/// regardless of the environment.
+/// The pass without the configuration gate, so tests ignore the environment.
 pub(super) fn run(func: &mut Func) -> PassOutcome {
     let candidates = candidates(func);
     if candidates.is_empty() {
@@ -84,7 +74,7 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
     let mut changed = false;
     let mut work = func.insts.len();
     for candidate in candidates {
-        if !is_placed(func, candidate.alloc) {
+        if func.block_of(candidate.alloc).is_none() {
             continue;
         }
         work += func.insts.len();
@@ -106,7 +96,6 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
     }
 }
 
-/// Every `make-variable` call in a reachable block.
 fn candidates(func: &Func) -> Vec<Candidate> {
     let mut out = Vec::new();
     for block in func.reverse_postorder() {
@@ -131,10 +120,6 @@ fn candidates(func: &Func) -> Vec<Candidate> {
     out
 }
 
-fn is_placed(func: &Func, inst: Inst) -> bool {
-    func.blocks.values().any(|data| data.insts.contains(&inst))
-}
-
 /// Decides whether the group rooted at `candidate` can be eliminated. The
 /// analysis is pure; [`apply`] performs every edit.
 fn analyze(func: &Func, candidate: &Candidate) -> Option<Plan> {
@@ -153,8 +138,7 @@ fn analyze(func: &Func, candidate: &Candidate) -> Option<Plan> {
     let live = reachable(func);
     let incoming = edge_sites(func);
     let osr_edges = osr_edges(func);
-    // A previous group in this run may have rewritten the initial value, so
-    // read it from the instruction as it stands now.
+    // An earlier group in this run may have rewritten the initial value.
     let Some(&initial) = func.args(candidate.alloc).first() else {
         bail!("no initial value");
     };
@@ -175,9 +159,8 @@ fn analyze(func: &Func, candidate: &Candidate) -> Option<Plan> {
         bail!("reentrant write");
     }
 
-    // The value dataflow. Seeds come from the OSR edges into a header whose
-    // cell parameter is a member: that edge carries the cell from the
-    // baseline frame.
+    // OSR edges into a header with a member parameter seed the dataflow: they carry
+    // the cell from the baseline frame.
     let seeds = seeds(func, &incoming, &osr_edges, &members);
     let rpo = func.reverse_postorder();
     let (in_state, out, phis) = match solve(
@@ -187,7 +170,6 @@ fn analyze(func: &Func, candidate: &Candidate) -> Option<Plan> {
         None => bail!("dataflow"),
     };
 
-    // The version of every read and every frame that names the cell.
     let mut loads = Vec::with_capacity(uses.loads.len());
     let mut frames = Vec::new();
     let mut frame_versions: HashMap<FrameState, State> = HashMap::new();
@@ -234,7 +216,7 @@ fn analyze(func: &Func, candidate: &Candidate) -> Option<Plan> {
         let Some(term) = &func.blocks[block].term else {
             continue;
         };
-        let Some(frame) = term_frame(term) else {
+        let Some(frame) = term.frame() else {
             continue;
         };
         if !frame_has_member(func, frame, &members) {
@@ -262,7 +244,8 @@ fn analyze(func: &Func, candidate: &Candidate) -> Option<Plan> {
 
     let mut tests = Vec::with_capacity(uses.tests.len());
     for &inst in &uses.tests {
-        tests.push((block_of(func, inst), inst, func.insts[inst].result?));
+        let block = func.block_of(inst).unwrap_or(func.entry);
+        tests.push((block, inst, func.insts[inst].result?));
     }
 
     Some(Plan {
@@ -316,7 +299,6 @@ fn reentrant_write(func: &Func, live: &SecondaryMap<Block, bool>, uses: &Uses) -
         .map(|(_, p)| *p)
         .collect();
     for (cb, ci) in calls {
-        // Blocks reachable from the call's block through at least one edge.
         let mut seen: HashSet<Block> = HashSet::new();
         let mut work = func.successors(cb);
         while let Some(b) = work.pop() {
@@ -349,7 +331,6 @@ fn used_values(func: &Func) -> HashSet<Value> {
     used
 }
 
-/// The group of values that denote the candidate's cell.
 fn members(
     func: &Func,
     candidate: &Candidate,
@@ -363,7 +344,6 @@ fn members(
         return None;
     }
 
-    // The position of every live block parameter, to walk its predecessors.
     let mut param_pos: HashMap<Value, (Block, u32)> = HashMap::new();
     for block in func.blocks.keys().collect::<Vec<_>>() {
         if !live[block] {
@@ -509,7 +489,6 @@ fn members(
     Some(members)
 }
 
-/// Classifies every use of every member. `None` means the cell escapes.
 fn classify(
     func: &Func,
     live: &SecondaryMap<Block, bool>,
@@ -640,7 +619,7 @@ fn classify(
                 }
             }
         }
-        if let Some(frame) = term_frame(term)
+        if let Some(frame) = term.frame()
             && frame_closure_is_member(func, frame, members)
         {
             escape!(format!("terminator frame closure in {block}"));
@@ -661,7 +640,6 @@ fn frame_closure_is_member(func: &Func, frame: FrameState, members: &HashSet<Val
     false
 }
 
-/// Whether a frame state (or a parent) names a member in a register.
 fn frame_has_member(func: &Func, frame: FrameState, members: &HashSet<Value>) -> bool {
     let mut cur = Some(frame);
     while let Some(fs) = cur {
@@ -706,14 +684,6 @@ fn record_frame_version(
     Some(())
 }
 
-fn term_frame(term: &Terminator) -> Option<FrameState> {
-    match term {
-        Terminator::TailCall { frame, .. } | Terminator::Deopt { frame } => Some(*frame),
-        _ => None,
-    }
-}
-
-/// The predecessor and edge index of every edge into a block.
 fn edge_sites(func: &Func) -> SecondaryMap<Block, Vec<(Block, usize)>> {
     let mut incoming: SecondaryMap<Block, Vec<(Block, usize)>> = SecondaryMap::new();
     for (pred, data) in func.blocks.iter() {
@@ -792,9 +762,8 @@ fn seeds(
     out
 }
 
-/// Solves the value dataflow. Returns the version on *entry* to every block and
-/// the blocks that need a value parameter. The exit versions stay internal:
-/// they only fill the arguments of the parameters the flow adds.
+/// Solves the value dataflow: each block's entry version and the blocks that
+/// need a value parameter.
 #[allow(clippy::too_many_arguments)]
 fn solve(
     func: &Func,
@@ -874,7 +843,6 @@ fn solve(
             break;
         }
     }
-    // Every live predecessor of a parameter block must carry a version.
     for &block in rpo {
         if !phis.contains(&block) {
             continue;
@@ -896,8 +864,6 @@ fn solve(
             ordered.push(block);
         }
     }
-    // The rewrite scan needs each block's *entry* version; the exit map fills
-    // the predecessor edge arguments of the parameters the flow adds.
     Some((in_state, out, ordered))
 }
 
@@ -923,7 +889,6 @@ fn merge(
     if block == candidate.block {
         return Merge::State(None);
     }
-    // An OSR block seeds from the baseline frame's cell.
     if seeds.contains_key(&block) {
         return Merge::State(None);
     }
@@ -953,11 +918,8 @@ fn merge(
         };
     }
     if has_none {
-        // The cell is defined on one incoming path and not on another. The
-        // value is then not defined on entry: exactly what must-definedness
-        // says. A block that really uses the cell has a parameter of the
-        // group, so it does not take this path (and would fail later rather
-        // than guess).
+        // Defined on some incoming paths only, so undefined on entry. A block that uses
+        // the cell has a group parameter and does not take this path.
         return Merge::State(None);
     }
     if phis.contains(&block) {
@@ -1000,26 +962,14 @@ fn outgoing(
     Some(state)
 }
 
-fn block_of(func: &Func, target: Inst) -> Block {
-    for (block, data) in func.blocks.iter() {
-        if data.insts.contains(&target) {
-            return block;
-        }
-    }
-    // Only reachable, placed instructions are passed here.
-    func.entry
-}
-
-/// Applies a fully decided plan.
 fn apply(func: &mut Func, plan: Plan) {
-    // 1. Value parameters at the joins where versions differ.
     let mut phi_value: HashMap<Block, Value> = HashMap::new();
     for &block in &plan.phis {
         let param = func.append_param(block, Type::Any);
         phi_value.insert(block, param);
     }
 
-    // 2. Seed loads on the OSR edges.
+    // Seed loads on the OSR edges.
     let mut seed_value: HashMap<Block, Value> = HashMap::new();
     for &(block, cell) in &plan.seeds {
         let value = func
@@ -1028,7 +978,7 @@ fn apply(func: &mut Func, plan: Plan) {
         seed_value.insert(block, value);
     }
 
-    // 3. Pass each predecessor's version on every edge to a parameter block.
+    // Pass each predecessor's version on every edge to a parameter block.
     for &block in &plan.phis {
         let Some(&param) = phi_value.get(&block) else {
             continue;
@@ -1042,20 +992,19 @@ fn apply(func: &mut Func, plan: Plan) {
         for (pred, k) in preds {
             let value = match plan.out.get(&pred) {
                 Some(Some(state)) => resolve(*state, &phi_value, &seed_value),
-                // An unreachable predecessor passes anything: a tagged
-                // constant keeps the edge well formed. A reachable one left
-                // without a version would be a solver bug.
+                // An unreachable predecessor passes a tagged constant to keep the edge well
+                // formed. A reachable one without a version would be a solver bug.
                 _ => {
-                    debug_assert!(!is_reachable_block(func, pred));
-                    placeholder(func, pred)
+                    debug_assert!(!func.reverse_postorder().contains(&pred));
+                    func.push_placeholder(pred)
                 }
             };
             set_edge_arg(func, pred, k, pos, value);
         }
     }
 
-    // 4. The true constant that replaces each `variable?` test, and the
-    //    remat markers that rebuild the cell at each frame that names it.
+    // The true constant replacing each `variable?` test, and remat markers that
+    // rebuild the cell at each frame that names it.
     let mut subst = Subst::default();
     for &(block, inst, result) in &plan.tests {
         let value = true_bool(func, block, inst);
@@ -1067,7 +1016,10 @@ fn apply(func: &mut Func, plan: Plan) {
         let mut chain = Vec::new();
         let mut cur = match site.before {
             Some(inst) => func.insts[inst].frame,
-            None => func.blocks[site.block].term.as_ref().and_then(term_frame),
+            None => func.blocks[site.block]
+                .term
+                .as_ref()
+                .and_then(Terminator::frame),
         };
         let mut has_member = false;
         while let Some(fs) = cur {
@@ -1086,8 +1038,7 @@ fn apply(func: &mut Func, plan: Plan) {
         }
         let operand = resolve(site.version, &phi_value, &seed_value);
         let marker = match site.before {
-            Some(inst) => insert_before(
-                func,
+            Some(inst) => func.insert_before(
                 site.block,
                 inst,
                 Op::Remat(RematKind::Variable),
@@ -1120,12 +1071,10 @@ fn apply(func: &mut Func, plan: Plan) {
     }
     replace_uses(func, &subst);
 
-    // 5. Delete the rewritten instructions.
     for (_, data) in func.blocks.iter_mut() {
         data.insts.retain(|inst| !plan.dead.contains(inst));
     }
 
-    // 6. The cell's parameters and the edge arguments that fed them.
     remove_params(func, &plan.params);
 }
 
@@ -1137,78 +1086,33 @@ fn resolve(state: State, phis: &HashMap<Block, Value>, seeds: &HashMap<Block, Va
     }
 }
 
-fn is_reachable_block(func: &Func, block: Block) -> bool {
-    func.reverse_postorder().contains(&block)
-}
-
-fn placeholder(func: &mut Func, block: Block) -> Value {
-    func.push_inst(
-        block,
-        Op::Const(Constant::Bits(0)),
-        &[],
-        Some(Type::Any),
-        None,
-    )
-    .expect("a constant has a result")
-}
-
 /// Sets argument `pos` of edge `k` of `pred`'s terminator, padding with
 /// placeholders up to `pos`.
 fn set_edge_arg(func: &mut Func, pred: Block, k: usize, pos: usize, value: Value) {
-    let Some(mut term) = func.blocks[pred].term.take() else {
-        return;
-    };
-    {
-        let mut edges = edges_mut(&mut term);
-        if let Some(edge) = edges.get_mut(k) {
+    func.edit_term(pred, |func, term| {
+        if let Some(edge) = term.edges_mut().into_iter().nth(k) {
             let mut args: Vec<Value> = func.edge_args(edge).to_vec();
             while args.len() <= pos {
-                let at = placeholder(func, pred);
-                args.push(at);
+                args.push(func.push_placeholder(pred));
             }
             args[pos] = value;
             edge.args = EntityList::from_slice(&args, &mut func.pool);
         }
-    }
-    func.blocks[pred].term = Some(term);
+    });
 }
 
 /// Pushes a true `Bool` before `before`. A `Bool` is a raw flag, so a tagged
 /// fixnum tested as a fixnum is the truth.
 fn true_bool(func: &mut Func, block: Block, before: Inst) -> Value {
     let bits = SchemeValue::from_i32(0).bits();
-    let constant = insert_before(
-        func,
+    let constant = func.insert_before(
         block,
         before,
         Op::Const(Constant::Bits(bits)),
         &[],
         Type::Any,
     );
-    insert_before(func, block, before, Op::TestInt32, &[constant], Type::Bool)
-}
-
-/// Pushes an instruction and moves it in front of `before`. The instruction
-/// arena is append-only; only the block's order changes.
-fn insert_before(
-    func: &mut Func,
-    block: Block,
-    before: Inst,
-    op: Op,
-    args: &[Value],
-    ty: Type,
-) -> Value {
-    let value = func
-        .push_inst(block, op, args, Some(ty), None)
-        .expect("an operation with a result returns one");
-    let list = &mut func.blocks[block].insts;
-    let new = list.pop().expect("the instruction was just pushed");
-    let at = list
-        .iter()
-        .position(|&inst| inst == before)
-        .expect("the folded instruction is in its block");
-    list.insert(at, new);
-    value
+    func.insert_before(block, before, Op::TestInt32, &[constant], Type::Bool)
 }
 
 /// Removes the listed parameters and the matching arguments of every edge
@@ -1225,9 +1129,8 @@ fn remove_params(func: &mut Func, params: &[(Block, u32)]) {
         list.sort_unstable();
         list.dedup();
     }
-    // Drop the edge arguments first, while positions still match the old
-    // parameter lists. The terminators are taken out of the blocks so the
-    // operand pool can be borrowed.
+    // Edge arguments go first, while positions match the old parameter lists.
+    // Terminators are taken out so the operand pool can be borrowed.
     let mut terms: Vec<(Block, Terminator)> = Vec::new();
     for (pred, data) in func.blocks.iter_mut() {
         if let Some(term) = data.term.take() {
@@ -1235,7 +1138,7 @@ fn remove_params(func: &mut Func, params: &[(Block, u32)]) {
         }
     }
     for (_, term) in terms.iter_mut() {
-        for edge in edges_mut(term) {
+        for edge in term.edges_mut() {
             let Some(remove) = by_block.get(&edge.block) else {
                 continue;
             };
@@ -1252,7 +1155,6 @@ fn remove_params(func: &mut Func, params: &[(Block, u32)]) {
     for (pred, term) in terms {
         func.blocks[pred].term = Some(term);
     }
-    // Then the parameters themselves, renumbering the survivors.
     for (&block, remove) in &by_block {
         let params = func.params(block).to_vec();
         let kept: Vec<Value> = params

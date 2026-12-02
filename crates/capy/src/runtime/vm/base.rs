@@ -222,11 +222,8 @@ pub mod base_ops {
         Value::new(v == Value::new(false))
     }
 
-    /// Calls thunk with no arguments.
-    ///
-    /// The active exception handler is resolved from continuation marks
-    /// (see `exception-handler-key`), rather than being threaded through
-    /// a dedicated continuation parameter.
+    /// Calls `thunk`; the active exception handler is resolved from continuation marks
+    /// (see `exception-handler-key`).
     #[scheme(name = "%with-handler")]
     pub fn with_exception_handler(
         _handler: Value<'gc>,
@@ -341,10 +338,8 @@ pub mod base_ops {
         Value::new(false)
     }
 
-    /// `(procedure-arity-mask proc)`: the arity mask of a procedure, bit `n` set when it takes
-    /// `n` arguments and all the bits from `k` up (a negative number) when it takes `k` or more.
-    /// `#f` when the procedure is not a closure, takes a mask that does not fit a fixnum, or has
-    /// several clauses (`case-lambda`).
+    /// `(procedure-arity-mask proc)`: bit `n` set for `n` arguments (negative: `k` or more).
+    /// `#f` for non-closures, `case-lambda`, or a mask that does not fit a fixnum.
     #[scheme(name = "procedure-arity-mask")]
     pub fn procedure_arity_mask(proc: Value<'gc>) -> Value<'gc> {
         if !proc.is::<Closure>() {
@@ -451,7 +446,7 @@ pub mod base_ops {
                 );
             }
             if v.as_bool() != a {
-                return (false).into();
+                return false.into();
             }
         }
         (a == b).into()
@@ -541,7 +536,6 @@ pub mod base_ops {
     }
     #[scheme(name = "microsecond")]
     pub fn microsecond() -> u128 {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             let mut tv: std::mem::MaybeUninit<libc::timeval> = std::mem::MaybeUninit::uninit();
             libc::gettimeofday(tv.as_mut_ptr(), std::ptr::null_mut());
@@ -639,53 +633,6 @@ pub mod base_ops {
     pub fn weak_mapping_key(wm: Gc<'gc, WeakMapping<'gc>>) -> Value<'gc> {
         wm.key(ctx)
     }
-
-    /*#[scheme(name = "dump-heap")]
-    pub fn dump_heap(filename: Gc<'gc, Str<'gc>>, proc: Value<'gc>) -> Value<'gc> {
-        let mut image_builder = ImageBuilder::new(nctx.ctx);
-
-        let buffer = match image_builder.serialize(proc) {
-            Ok(buf) => buf,
-            Err(e) => {
-                return nctx.raise_assertion_violation(
-                    ctx.intern("dump-heap"),
-                    ctx.str("failed to serialize heap image"),
-                    ctx.str(&e.to_string()),
-                );
-            }
-        };
-
-        let path = filename.as_str();
-
-        let mut dest = match std::fs::OpenOptions::new()
-            .truncate(true)
-            .create(true)
-            .write(true)
-            .open(&*path)
-        {
-            Ok(f) => f,
-            Err(e) => {
-                return nctx.raise_assertion_violation(
-                    ctx.intern("dump-heap"),
-                    ctx.str("failed to open file for writing heap image"),
-                    ctx.str(&e.to_string()),
-                );
-            }
-        };
-        use std::io::Write;
-        /*let mut lz4_encoder = lz4::EncoderBuilder::new()
-            .level(10)
-            .favor_dec_speed(true)
-            .build(&mut dest)
-            .expect("Failed to create lz4 encoder");
-
-        lz4_encoder
-            .write_all(&buffer)
-            .expect("Failed to write compressed heap image");*/
-        dest.write_all(&buffer).expect("invariant holds");
-
-        Value::undefined()
-    }*/
 
     #[scheme(name = "collect-garbage")]
     pub fn collect_garbage() -> Value<'gc> {

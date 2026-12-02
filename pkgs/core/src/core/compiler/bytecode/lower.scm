@@ -1,21 +1,8 @@
 ;; Lower a CFG program to (symbolic) bytecode.
-;;
-;; Frame layout:
-;;   r0 return address, r1 the closure (the procedure's `binding`), r2..
-;;   parameters then allocated registers, temporaries (constants materialized
-;;   for one instruction), and the rest area of a variadic procedure.  A
-;;   non-tail call puts the callee frame at `base`, two above the highest
-;;   register live after the call; r[base-1] stays free.  Registers live
-;;   across the call are the mask of the return point.
-;;
-;; Exports:
-;;   (compile-program program)        program: cfg `program'
-;;        -> compiled-program (see (core compiler bytecode types)): the list of
-;;           compiled procedures (code-id, symbolic instructions, constants,
-;;           pool words, arity, frame-size, name, meta, source, srcmap, spans,
-;;           metadata-counts, code bytevector) and the entry index.
-;;   (compile-procedure procedure)    one procedure (Rust `compile_procedure')
-;;   dense-span-for-keys
+;; Frame: r0 return address, r1 the closure (the procedure's `binding`), then parameters,
+;; allocated registers, temporaries and the rest area of a variadic procedure. A non-tail
+;; call puts the callee frame at `base`, two above the highest register live after the call;
+;; r[base-1] stays free. Registers live across the call are the mask of the return point.
 (library (core compiler bytecode lower)
   (export compile-program compile-procedure dense-span-for-keys)
   (import (core) (capy)
@@ -52,7 +39,7 @@
     (let loop ([i (- (gvec-n g) 1)] [acc '()])
       (if (< i 0) acc (loop (- i 1) (cons (gvec-ref g i) acc)))))
 
-  ;; --- arena: constant pool and metadata shared by one code block -----------
+  ;; Constant pool and metadata shared by one code block.
   (define-record-type arena
     (fields constants value-index code-index cell-index pool mask-index
       (mutable next-label)))
@@ -71,10 +58,8 @@
       debug-level stops))
 
   (define (immediate-bits v)
-    ;; Raw bits of a non-cell, non-int32 immediate that fits u32, else #f.
-    ;; (lower.rs `load_const': `!value.is_cell() && value.bits() <= u32::MAX'.)
-    ;; GAP: `void', `bwp' and the internal undefined sentinel cannot be
-    ;; recognized from Scheme; they are pooled like cells instead.
+    ;; Raw bits of a non-cell immediate that fits u32, else #f. `void`, `bwp` and the
+    ;; undefined sentinel cannot be recognized from Scheme, so they are pooled like cells.
     (cond
       [(eq? v #f) 6]
       [(eq? v #t) 7]
@@ -82,7 +67,7 @@
       [(char? v)
        (let ([c (char->integer v)])
          (and (<= c #xFFFF) (+ (* c 65536) #x82)))]
-      [(unspecified? v) 10]   ; `(if #f #f)' is Value::undefined(), bits 10
+      [(unspecified? v) 10]   ; the bits of `(if #f #f)`
       [(eof-object? v) #x3E]
       [else #f]))
 
@@ -117,11 +102,6 @@
 
   (define (unspecific) (if #f #f))
 
-  ;; =========================================================================
-  ;; Lowering one procedure
-  ;; =========================================================================
-  ;; Rust: `Lower::new' + `run' (`order_blocks', `compute_liveness',
-  ;; `allocate_registers', `emit_procedure') + `emit_parts'.
   (define (lower-procedure procedure arena)
     (define ra (allocate-registers procedure))
     (define blocks (ra-blocks ra))
@@ -277,8 +257,7 @@
         (cons 'const (operand-constant-value o))))
 
     ;; Perform `moves' ((src . dst) ...) as one parallel assignment.  `spare'
-    ;; is a register no move reads or writes.  `pending' mimics the Rust Vec
-    ;; including `swap_remove'.
+    ;; is a register no move reads or writes.
     (define (parallel-moves moves spare)
       (define pending (make-vector (length moves) #f))
       (define np 0)
@@ -310,7 +289,6 @@
             (cond
               [ready
                (let ([m (vector-ref pending ready)])
-                 ;; swap_remove
                  (vector-set! pending ready (vector-ref pending (- np 1)))
                  (set! np (- np 1))
                  (mov (cdr m) (car m)))]
@@ -372,10 +350,9 @@
     (define (live-after id index)
       (live-after-index blocks live-in kept id index))
 
-    ;; The variables a debugger can read at the next instruction: those of LIVE that have a
-    ;; name, in the order they were bound, so that the last one of a name is the innermost.
-    ;; BREAKABLE: the stop is between two instructions, where a breakpoint may be set.
-    ;; Levels 0 and 1 give such a stop the mask of its live registers, for the collector.
+    ;; The named variables of LIVE in binding order (the last of a name is innermost), for the
+    ;; debugger. BREAKABLE: a breakpoint may be set between the two instructions; levels 0
+    ;; and 1 give such a stop the live register mask for the collector.
     (define (note-stop! live breakable)
       (let loop ([vs live] [acc '()])
         (if (null? vs)
@@ -441,7 +418,7 @@
     (define (set-undefined! dst-var)
       (when (used? dst-var)
         (let ([dst (reg dst-var)])
-          (ins (list 'load-raw dst 10)))))               ; Value::undefined()
+          (ins (list 'load-raw dst 10)))))               ; undefined
 
     (define (emit-add-immediate dst o value)
       (let ([src (operand o 0)])
@@ -462,7 +439,7 @@
                    [(2) (list 'call-primitive2 dst primitive (car registers) (cadr registers))]
                    [else (list 'call-primitive3 dst primitive (car registers)
                            (cadr registers) (caddr registers))])))
-          ;; `primitive_n' reads contiguous registers.
+          ;; `call-primitive-n` reads contiguous registers.
           (let ([first (temp 0)])
             (let loop ([slot 1])
               (when (< slot n) (temp slot) (loop (+ slot 1))))
@@ -578,7 +555,6 @@
                       (current-source))
                 slot-stubs))))))
 
-    ;; The cold section.
     (define (emit-slot-stubs)
       (note-source! #f)
       (for-each
@@ -645,7 +621,7 @@
              [else (emit-binary 'add dst args)]))]
         [(is? '- 2)
          (let* ([c (const-fixnum id index (cadr args))]
-                ;; checked_neg: i32::MIN has no negation
+                ;; i32::MIN has no negation
                 [negated (and c (not (= c -2147483648)) (- c))])
            (if negated
              (emit-add-immediate dst (car args) negated)
@@ -1338,10 +1314,7 @@
         debug-level
         (reverse stops))))
 
-  ;; =========================================================================
-  ;; Linking: pool tables, encoding, srcmap
-  ;; =========================================================================
-  ;; Rust: `Lower::link_parts'.  `case-rows': #f or a list of
+  ;; Pool tables, encoding and srcmap. `case-rows`: #f or a list of
   ;; #(min max label frame rest-base rest-cnt) for a case-lambda dispatcher.
   (define (link-parts code-id atom-list sources switch-fixups arena name meta source
                       arity size case-rows debug-level stops)
@@ -1504,9 +1477,6 @@
           (compiled-procedure-spans-set! cp (reverse spans))
           cp))))
 
-  ;; =========================================================================
-  ;; Program level
-  ;; =========================================================================
   ;; The stop points as a vector of (pc . bindings) in increasing pc order. Of the notes at
   ;; one pc the last describes the instruction there.
   (define (stop-table stops atom-offsets code-len)
@@ -1563,11 +1533,9 @@
                  [part-atoms (emitted-atoms part)])
             (let-values ([(mn mx rest-base rest-cnt part-atoms)
                           (if (< arity 0)
-                            ;; A variadic clause: `arity = -(required + 1)'.  The
-                            ;; dispatch performs the extras move into `base' and
-                            ;; stores their count in `cnt', so the clause's own
-                            ;; `enter_rest' is replaced by a `nop'.  The atom
-                            ;; stays (indices and source runs stay stable).
+                            ;; A variadic clause has arity -(required+1). Dispatch moves the
+                            ;; extras to `base` and counts them in `cnt`, so its `enter-rest`
+                            ;; becomes a `nop`, keeping atom indices and source runs stable.
                             (let ([first (car part-atoms)])
                               (unless (eq? (car first) 'enter-rest)
                                 (assertion-violation 'compile-program
@@ -1600,17 +1568,9 @@
         (and first-part (emitted-debug-level first-part))
         (reverse all-stops))))
 
-  ;;; Compiling the procedures in parallel
-  ;;
-  ;; A procedure is lowered and encoded on its own: its arena, labels and register
-  ;; allocation belong to it, and the tables the modules share are only read. So the
-  ;; procedures of a big program are compiled by threads. The biggest go first, each to
-  ;; the thread with the least work so far, so that the merged top level of a static link
-  ;; does not wait behind others; the results are put back in order, so the output does
-  ;; not depend on the threads. CAPY_BYTECODE_THREADS=N uses N threads; the default is
-  ;; the calling thread only: allocating on several threads at once makes MMTk's
-  ;; RawMemoryFreeList ask for a negative size and abort (seen linking simple-mc,
-  ;; 2026-11-27).
+  ;; Procedures are compiled independently, so threads do not change the output. The default
+  ;; is the calling thread (CAPY_BYTECODE_THREADS=N): concurrent allocation can make MMTk's
+  ;; RawMemoryFreeList abort on a negative size.
 
   ;; Fewer items than this per thread are not worth a thread.
   (define items-per-thread 32)

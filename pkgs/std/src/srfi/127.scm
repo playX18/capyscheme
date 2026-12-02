@@ -1,14 +1,7 @@
-;;; SRFI 127: Lazy sequences.
-;;;
-;;; An lseq is '() or a pair whose cdr is a promise for the rest of the sequence. Forcing a
-;;; promise memoizes it, so an lseq can be traversed more than once without recomputing it.
-;;; Generators are thunks that return the eof object at the end of input.
-;;;
-;;; Deviations from the specification:
-;;; - `list->lseq` and `lseq->list` are extra conveniences.
-;;; - `lseq-find` and `lseq-find-tail` take an optional default value, returned when no element
-;;;   matches.
-;;; - `lseq=?` accepts more than two lseqs.
+;;; SRFI 127: Lazy sequences: '() or a pair whose cdr is a promise for the rest, so forced elements
+;;; are memoized. Generators are thunks returning eof at the end.
+;;; Deviations: `list->lseq` and `lseq->list` are extras; `lseq-find` and `lseq-find-tail` take an
+;;; optional default returned when nothing matches; `lseq=?` accepts more than two lseqs.
 (define-library (srfi 127)
   (export lseq? lseq=? lseq-car lseq-cdr lseq-first lseq-rest lseq-for-each
           generator->lseq lseq->generator

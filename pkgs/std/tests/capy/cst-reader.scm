@@ -116,7 +116,7 @@
   (test-equal "same spans as a full parse" (form-spans full) (form-spans inc)))
 
 ;; A change in the whitespace and comments between forms, or right after a form, is part of what
-;; is parsed again (it used to be dropped, because the new text was parsed from the old offset).
+;; is parsed again.
 (let* ((old "(0)\n(a)\n\n; note\n(b)\n(c)\n(d)")
        (doc (parse old)))
   (define (check name new)
@@ -168,7 +168,6 @@
       (z 2 7 2 8))
     (syntax-spans (cst-form-syntax (cadr (cst-document-forms doc))))))
 
-;; An unclosed list still has syntax objects for what it holds.
 (let ((doc (parse "(foo (bar baz")))
   (test-equal "unclosed list"
     '(((foo (bar baz)) 1 0 1 13)

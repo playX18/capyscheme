@@ -1,4 +1,3 @@
-;;; Tests for the partial SRFI 44 (list, vector and string collections, generic folds).
 (import (except (rnrs) vector-ref vector-set! string-ref string-copy list-ref)
   (srfi 64)
   (srfi 44))

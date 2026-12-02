@@ -1,36 +1,24 @@
-;;; An in-process debugger: breakpoints, stepping, frames and their variables, and a
-;;; debugger on the terminal.
-;;;
-;;; The runtime must have been started with `--debuggable` (`--debugger` and `--dap` imply
-;;; it): it then compiles at debug level 0 and runs the Rust engine. Only code compiled like
-;;; that can be stopped in or looked into; libraries compiled without `-g` run through.
-;;;
-;;; `(debug-run thunk handler stop-on-entry?)` runs THUNK. Each time the program stops, it
-;;; calls `(handler stop)`, which returns how to go on: `continue`, `step` (the next line
-;;; anywhere), `next` (the next line of this procedure or its callers) or `out` (until this
-;;; procedure returns). One thread at a time is debugged.
+;;; In-process debugger: breakpoints, stepping, frames and a terminal debugger. Needs a runtime
+;;; started with `--debuggable` (implied by `--debugger`/`--dap`); libraries compiled without `-g`
+;;; run through. `(debug-run thunk handler stop-on-entry?)` calls `(handler stop)` at each stop,
+;;; which returns `continue`, `step` (next line anywhere), `next` (next line here or in a caller)
+;;; or `out` (until return). One thread is debugged at a time.
 
 (library (capy debug)
   (export
     debug-run debug-program debug-pause!
-    ;; breakpoints
     add-breakpoint! remove-breakpoint! set-file-breakpoints! breakpoints
     breakpoint? breakpoint-id breakpoint-file breakpoint-line breakpoint-condition
     breakpoint-resolved? refresh-breakpoints!
-    ;; stops and frames
     stop? stop-reason stop-frames
     frame-name frame-file frame-line frame-column frame-variables frame-evaluate
     frame-disassembly
-    ;; values
     value->display value-type value-children
-    ;; the terminal debugger
     make-terminal-handler)
   (import (rnrs)
     (only (capy) %debug-hook! %debug-breakpoints! %debug-step! %debuggable? %raise-frames
       %eval-in-frame shadow-stack load current-namespace
       print-condition canonicalize-path-string disassembly))
-
-  ;; ---- breakpoints ----
 
   (define-record-type (breakpoint make-breakpoint breakpoint?)
     (fields id file line condition (mutable resolved breakpoint-resolved? set-resolved!)))
@@ -40,7 +28,7 @@
 
   (define (breakpoints) (reverse all-breakpoints))
 
-  ;; Tells the runtime the breakpoints, and notes which are set in code loaded by now.
+  ;; Also notes which breakpoints are set in code loaded by now.
   (define (refresh-breakpoints!)
     (let ([resolved (%debug-breakpoints!
                       (map (lambda (b) (cons (breakpoint-file b) (breakpoint-line b)))
@@ -55,8 +43,7 @@
     (set! last-id (+ last-id 1))
     (make-breakpoint last-id (source-name file) line condition #f))
 
-  ;; A breakpoint at LINE of FILE, which stops only when the expression CONDITION, if not
-  ;; #f, is true in the frame.
+  ;; Stops only when CONDITION, if not #f, is true in the frame.
   (define (add-breakpoint! file line condition)
     (let ([b (new-breakpoint file line condition)])
       (set! all-breakpoints (cons b all-breakpoints))
@@ -71,7 +58,7 @@
           all-breakpoints)))
     (refresh-breakpoints!))
 
-  ;; Replaces the breakpoints of FILE with those of WANTED, a list of (line . condition).
+  ;; WANTED is a list of (line . condition).
   (define (set-file-breakpoints! file wanted)
     (let ([new (map (lambda (w) (new-breakpoint file (car w) (cdr w))) wanted)])
       (set! all-breakpoints
@@ -81,10 +68,8 @@
       (refresh-breakpoints!)
       new))
 
-  ;; ---- frames ----
-
-  ;; A frame is #(source procedure arguments name definition-source variables). A source
-  ;; is a vector of the file, the line and the column.
+  ;; A frame is #(source procedure arguments name definition-source variables); a source is
+  ;; #(file line column).
   (define (frame-name frame)
     (let ([name (vector-ref frame 3)])
       (if name (symbol->string* name) "<anonymous>")))
@@ -109,17 +94,13 @@
         [(memq (vector-ref (car vs) 0) seen) (loop (cdr vs) seen acc)]
         [else (loop (cdr vs) (cons (vector-ref (car vs) 0) seen) (cons (car vs) acc))])))
 
-  ;; The frames that can be looked into: those of code compiled for debugging.
   (define (debuggable-frames frames)
     (filter (lambda (f) (and (vector-ref f 5) (vector? (vector-ref f 0)))) frames))
 
-  ;; Evaluates EXPRESSION where FRAME's variables are bound, in the environment of the
-  ;; program, and returns the list of its values. Assigning a variable the program assigns
-  ;; changes it in the program; assigning another changes only the evaluation.
+  ;; Returns the list of values. Assigning a variable the program assigns changes it in the
+  ;; program; assigning another changes only the evaluation.
   (define (frame-evaluate frame expression)
     (%eval-in-frame (frame-variables frame) expression (current-namespace)))
-
-  ;; ---- stopping ----
 
   (define-record-type (stop make-stop stop?)
     (fields reason frames))
@@ -128,7 +109,7 @@
   (define mode 'continue)
   (define start-depth 0)
   (define start-location #f)
-  ;; whether the handler is running: a stop it causes is passed over
+  ;; A stop caused while the handler runs is passed over.
   (define handling? #f)
 
   (define (location frame)
@@ -143,8 +124,7 @@
       [(out) (< depth start-depth)]
       [else #f]))
 
-  ;; Whether the condition of a breakpoint at the frame's line holds. A condition that
-  ;; raises stops, so that its mistake is seen.
+  ;; A condition that raises stops, so that its mistake is seen.
   (define (condition-holds? frame)
     (let ([here (filter
                   (lambda (b)
@@ -224,11 +204,9 @@
         (%debug-step! #f)
         (%debug-hook! #f))))
 
-  ;; ---- values ----
-
   (define max-items 100)
 
-  ;; VALUE as one line of at most about LIMIT characters.
+  ;; At most about LIMIT characters, on one line.
   (define (value->display value limit)
     (let-values ([(port get) (open-string-output-port)])
       (let ([used 0])
@@ -299,7 +277,7 @@
         acc
         (loop (- i 1) (cons (cons (number->string i) (ref i)) acc)))))
 
-  ;; The fields of the record VALUE, those of its parent types first.
+  ;; Parent types' fields first.
   (define (record-fields value)
     (let loop ([rtd (record-rtd value)] [acc '()])
       (if (not rtd)
@@ -314,7 +292,7 @@
                        (each (+ i 1)))))])
           (loop (record-type-parent rtd) (append fields acc))))))
 
-  ;; The parts of VALUE as (name . value) pairs, none for an atom.
+  ;; (name . value) pairs, none for an atom.
   (define (value-children value)
     (cond
       [(pair? value)
@@ -331,8 +309,6 @@
             (lambda (i) (cons (vector-ref keys i) (vector-ref values i)))))]
       [(record? value) (guard (c [#t '()]) (record-fields value))]
       [else '()]))
-
-  ;; ---- the terminal debugger ----
 
   (define help
     "  bt                      the frames
@@ -376,7 +352,7 @@
               (values #f #f)))]
         [else (loop (- i 1))])))
 
-  ;; A handler for `debug-run` that reads commands from IN and writes to OUT.
+  ;; A `debug-run` handler that reads commands from IN and writes to OUT.
   (define (make-terminal-handler in out)
     (define (say . parts)
       (for-each
@@ -485,7 +461,7 @@
                     (unless (string=? command "") (say "  unknown command, try help"))
                     (prompt)]))))))))
 
-  ;; Runs the program in FILE under the terminal debugger, stopped before it starts.
+  ;; Stops before the program starts.
   (define (debug-program file)
     (debug-run
       (lambda () (load file))

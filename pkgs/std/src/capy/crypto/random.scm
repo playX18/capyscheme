@@ -1,5 +1,4 @@
 ;; Cryptographically strong random bytes from the operating system.
-;;
 ;; `os-random-fill!` asks the kernel directly (getentropy/getrandom), so a
 ;; draw is one system call with no port, lock or file descriptor.
 

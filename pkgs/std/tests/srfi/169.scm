@@ -1,4 +1,3 @@
-;;; Adapted from the old SRFI 169 smoke test, with more cases from the SRFI grammar.
 (import (scheme base) (srfi 64) (srfi 169))
 
 (define (read-from-string s)

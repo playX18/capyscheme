@@ -25,7 +25,6 @@
     deadline-exceeded?
     deadline-exceeded-seconds
     set-thread-name!
-    ;; Self operations.
     thread-yield
     thread-sleep
     ;; Mutexes and condition variables. The condition-variable names do
@@ -516,7 +515,6 @@
       (assertion-violation 'thread-sleep "expected a number of seconds" seconds))
     (%thread-sleep (inexact seconds)))
 
-  ;; --- Scheduler control (embedders only) --------------------------------
   ;; Workers. Threads run on a fixed pool of OS threads numbered from
   ;; 0, and worker 0 is the process's main thread: the one that UI
   ;; toolkits (GLFW, Cocoa, ...) require.

@@ -25,12 +25,7 @@ pub unsafe extern "C" fn sni_load_file(scm: ScmPtr, name: *const c_char) -> libc
     if ok { 0 } else { -1 }
 }
 
-/// Evaluates the Scheme text `source` the way `capy -c` does: every datum in turn, in the current
-/// namespace. Returns a new local ref to the value of the last one (unspecified for none).
-///
-/// On an error (a syntax error in the text, or an exception from the code) it sets the pending
-/// exception and returns `SCM_REF_NULL`; it never returns the text itself.
-///
+/// Evaluate `source` like `capy -c`: the last value, or `SCM_REF_NULL` with a pending exception.
 /// # Safety
 /// `env` must be live and `source` a NUL-terminated string.
 #[unsafe(no_mangle)]
@@ -70,7 +65,6 @@ pub unsafe extern "C" fn sni_program_arguments(env: *mut SniEnv<'static>) -> Scm
     e.make_local(args)
 }
 
-/// Initialize program arguments from argc/argv.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sni_program_arguments_init(
     env: *mut SniEnv<'static>,
@@ -95,7 +89,6 @@ pub unsafe extern "C" fn sni_program_arguments_init(
     crate::runtime::vm::base::program_arguments_fluid(e.ctx).set(e.ctx, ls);
 }
 
-/// Set program arguments from a Scheme list ref.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sni_set_program_arguments(env: *mut SniEnv<'static>, args: ScmRef) {
     if env.is_null() || args.is_null() {
@@ -106,7 +99,7 @@ pub unsafe extern "C" fn sni_set_program_arguments(env: *mut SniEnv<'static>, ar
     crate::runtime::vm::base::program_arguments_fluid(e.ctx).set(e.ctx, v);
 }
 
-/// Compatibility aliases used by older embeds / CLI.
+/// Compatibility aliases for embedders and the CLI.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scm_load_file(scm: ScmPtr, name: *const c_char) -> libc::c_int {
     unsafe { sni_load_file(scm, name) }

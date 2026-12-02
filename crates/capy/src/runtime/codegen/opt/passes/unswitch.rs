@@ -1,28 +1,7 @@
-//! Loop unswitching on loop-invariant branches.
-//!
-//! A branch inside a loop whose condition is the same on every iteration
-//! decides the same way each time. Unswitching tests it once:
-//!
-//! ```text
-//!   preheader: branch c -> loop_t, loop_f
-//!   loop_t:    clone of the loop with the branch replaced by `then`
-//!   loop_f:    clone of the loop with the branch replaced by `otherwise`
-//! ```
-//!
-//! Evaluating `c` on the preheader is safe because it is already defined
-//! outside the loop (or is a header parameter that the loop never changes),
-//! and a branch condition is a plain `Bool` that cannot fail. Moving the
-//! decision earlier therefore changes no effect: both clones run the same
-//! instructions as the original, minus a branch that always went one way.
-//!
-//! The original loop stays in the function. Nothing but OSR entries names it
-//! afterwards, so an OSR entry is never wrong and ordinary control flow runs
-//! the specialised clones. A value defined in the loop and read after it is
-//! first routed through exit-block parameters ([`lcssa`](super::lcssa)),
-//! whose parameters then join the three loops.
-//!
-//! Each loop is split at most once ([`Func::unswitched`] holds the headers of
-//! split loops and of both clones), which bounds code growth to 3x per loop.
+//! Loop unswitching: a branch on a loop-invariant condition is tested once on
+//! the preheader, which enters one of two clones with the branch folded. The
+//! test cannot fail, so effects are unchanged. The original loop stays, named
+//! only by OSR entries. Each loop is split once, bounding growth to 3x.
 
 use std::collections::{HashMap, HashSet};
 

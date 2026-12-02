@@ -1,11 +1,6 @@
-;;; SRFI 100: define-lambda-object (lambda objects with fields).
-;;;
-;;; An object is a procedure that dispatches on field-name symbols: (obj (quote f)) reads a field
-;;; and (obj (quote f) v) writes a read-write one. The define-lambda-object macro (syntax-case)
-;;; parses the field specs at expansion time and generates the constructors, predicates, and
-;;; the group introspection procedures. Inheritance is checked when the group is defined.
-;;;
-;;; Deviations from the specification: none known.
+;;; SRFI 100: define-lambda-object. An object is a procedure that dispatches on field-name symbols:
+;;; (obj 'f) reads a field and (obj 'f v) writes a read-write one. Inheritance is checked when the
+;;; group is defined.
 
 (define-library (srfi 100)
   (export define-lambda-object
@@ -13,8 +8,6 @@
           %group-member? %parse-byname %check-parents)
   (import (scheme base) (rnrs syntax-case (6)))
   (begin
-    ;; ---- object runtime ----
-    ;; ---- group membership (transitive) ----
     (define (%group-member? g group)
       (or (eq? g group)
           (let loop ((ps (g 'parent)))
@@ -23,7 +16,6 @@
                   (else (or (%group-member? (car ps) group)
                             (loop (cdr ps))))))))
 
-    ;; ---- by-name argument parsing ----
     (define (%parse-byname args ok-names)
       (let loop ((as args) (acc '()))
         (cond ((null? as) acc)
@@ -36,9 +28,7 @@
               (else (loop (cdr (cdr as))
                           (cons (cons (car as) (car (cdr as))) acc))))))
 
-    ;; ---- inheritance check at group-definition time ----
-    ;; parent-specs: ((parent-proc . amendable?) ...).
-    ;; child-table: ((name kind rw default) ...).
+    ;; parent-specs: ((parent-proc . amendable?) ...); child-table: ((name kind rw default) ...).
     (define (%check-parents gname parent-specs child-table)
       (for-each
        (lambda (pspec)
@@ -62,7 +52,6 @@
               ptable))))
        parent-specs))
 
-    ;; ---- expansion-time parsing (plain Scheme on datums) ----
     ;; field entry: (name kind rw default-or-#f)
     (define (%parse-field f)
       (cond ((symbol? f) (list f 'req #f #f))
@@ -153,13 +142,11 @@
                         (cdr g))))
             (else (error "define-lambda-object: bad group spec" g))))
 
-    ;; ---- expansion builder (returns a datum) ----
     (define (%build-dlo gspec fdatums)
       (define ginfo (%parse-group gspec))
       (define gname (car ginfo))
       (define parents (car (cdr ginfo)))
       (define fields (map %parse-field fdatums))
-      ;; duplicate field names are an error
       (let dup ((fs fields))
         (if (null? fs)
             #t

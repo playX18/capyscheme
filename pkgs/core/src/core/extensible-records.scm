@@ -1,22 +1,8 @@
-;;; SRFI 136 extensible record types, on top of the native R6RS records of `(core records)`.
-;;;
-;;; A type defined here is an ordinary R6RS record type: `define-record-type` expands into the
-;;; R6RS form of `(core records)`, so the predicate, the accessors and, for a type without a
-;;; parent, the constructor get the same inline fast paths as R6RS records. The type name is a
-;;; keyword, as SRFI 136 requires:
-;;;
-;;; - `(T)` is the record-type descriptor,
-;;; - `(T (k datum ...))` expands to `(k datum ... parent field-spec ...)`,
-;;; - `T` alone is the R6RS record-type object, so `(record-type-descriptor T)`, an R6RS
-;;;   `(parent T)` clause and `set-rtd-printer!` work on these types as on R6RS ones.
-;;;
-;;; Every type also has a constructor descriptor whose protocol takes the arguments of the
-;;; type's SRFI 136 constructor (or of its nearest ancestor's when it has none). A subtype
-;;; builds its own constructor on that descriptor, which is how a bare constructor name takes
-;;; the parent constructor's arguments followed by the new fields.
-;;;
-;;; Unnamed fields (`#f` as the field name) are R6RS fields whose name starts with
-;;; "%unnamed "; `record-type-fields` reports them as #f.
+;;; SRFI 136 extensible record types on the R6RS records of `(core records)`, keeping their
+;;; inline fast paths. The type name is a keyword: `(T)` is the record-type descriptor,
+;;; `(T (k datum ...))` expands to `(k datum ... parent field-spec ...)`, and `T` alone is the
+;;; R6RS record type, usable in `(parent T)` and `set-rtd-printer!`. Unnamed fields are R6RS
+;;; fields named "%unnamed ..."; `record-type-fields` reports them as #f.
 (library (core extensible-records)
   (export define-record-type
     record? record-type-descriptor? record-type-descriptor record-type-predicate
@@ -58,12 +44,6 @@
             [(null? ids) #f]
             [(and (identifier? (car ids)) (bound-identifier=? id (car ids))) i]
             [else (loop (cdr ids) (+ i 1))])))
-
-      (define (take xs n)
-        (if (= n 0) '() (cons (car xs) (take (cdr xs) (- n 1)))))
-
-      (define (drop xs n)
-        (if (= n 0) xs (drop (cdr xs) (- n 1))))
 
       (syntax-case x ()
         [(_ (type-name parent) ctor-spec pred-spec field ... parent-rcd parent-arity)
@@ -147,7 +127,7 @@
                               (syntax-violation 'define-record-type "duplicate constructor argument" x (car as)))
                             (loop (cdr as))))
                         ;; Field names take precedence over accessor names.
-                        (let* ([own (drop args np)]
+                        (let* ([own (list-tail args np)]
                                [targets
                                  (map (lambda (a)
                                         (or (index-of a names)
@@ -165,7 +145,7 @@
                                                [(= (car ts) i) (car as)]
                                                [else (find (cdr as) (cdr ts))]))
                                        (loop (+ i 1)))))])
-                          (with-syntax ([(pa ...) (take args np)]
+                          (with-syntax ([(pa ...) (list-head args np)]
                                         [(v ...) values-of])
                             (values
                               #'(define (name arg ...) (new pa ... v ...))
@@ -192,8 +172,6 @@
                              [(_) #'(r6:record-type-descriptor hidden)]
                              [(_ %info (kw datum (... ...))) #'(kw datum (... ...) rcd arity)]
                              [(_ (kw datum (... ...))) #'(kw datum (... ...) parent field ...)])))))))))])))
-
-  ;; --- The procedural layer ------------------------------------------------------------------
 
   (define (record? obj) (r6:record? obj))
 

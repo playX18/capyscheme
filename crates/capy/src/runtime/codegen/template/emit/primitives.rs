@@ -1,4 +1,3 @@
-//! Primitives
 use onlineasm::onlineasm;
 
 use super::memory;
@@ -31,15 +30,11 @@ pub fn op_call_primitive0<C: TemplateContext>(masm: &mut Masm, context: &mut C) 
         OpCallPrimitive0::OPERAND_PRIMITIVE,
         OpCallPrimitive0::SIGNED_PRIMITIVE,
     ) {
-        // The JIT (the only `Immediate` context) knows the prim id at compile
-        // time and selects the inline directly, with no runtime dispatch.
         Operand::Immediate(id) => match id {
             PRIM_UNSPEC => prim0_unspec(masm, context),
             _ => context.prim_direct(masm, id, &[], OpCallPrimitive0::OPERAND_DST),
         },
-        // The interpreter (the only `Register` context) calls every prim
-        // through the indexed slow call, Guile `vm-engine` style: no id
-        // compares, just `PRIM_WRAPPERS[id](args)`.
+        // A register id is not compared: every prim goes through `PRIM_WRAPPERS[id]`.
         Operand::Register(id) => {
             let slow = masm.label();
             context.prim_slow(
@@ -53,14 +48,6 @@ pub fn op_call_primitive0<C: TemplateContext>(masm: &mut Masm, context: &mut C) 
     }
 }
 
-// Hot prim ids, ordered by measured frequency: the INTERP_PERF set gave
-// `heap-object?` (~72M: fibc, lexer, slot-loop), `variable?` (~24M:
-// vector-kernel), `char->integer` (~12.7M: lexer) for `primitive1`, and `eqv?`
-// (~92M: lexer), `quotient` (~6.5M: fft) for `primitive2`, the particles
-// frame loop added `procedure?` (~1400/frame), `null?` (~400/frame) and
-// `unspecified` (~1400/frame). The rest are total predicates inlined for
-// breadth, the JIT selects by id with no dispatch cost either way, so
-// order is documentation only.
 const PRIM_HEAP_OBJECT: i64 = Primitive::IsHeapObject as u16 as i64;
 const PRIM_VARIABLE: i64 = Primitive::IsVariable as u16 as i64;
 const PRIM_CHAR_TO_INTEGER: i64 = Primitive::CharToInteger as u16 as i64;
@@ -171,8 +158,6 @@ pub fn op_call_primitive1<C: TemplateContext>(masm: &mut Masm, context: &mut C) 
         OpCallPrimitive1::OPERAND_PRIMITIVE,
         OpCallPrimitive1::SIGNED_PRIMITIVE,
     ) {
-        // The JIT (the only `Immediate` context) knows the prim id at compile
-        // time and selects the inline directly, with no runtime dispatch.
         Operand::Immediate(id) => match id {
             PRIM_HEAP_OBJECT => prim1_heap_object(masm, context),
             PRIM_PROCEDURE => prim1_procedure(masm, context),
@@ -243,7 +228,6 @@ pub fn op_call_primitive1<C: TemplateContext>(masm: &mut Masm, context: &mut C) 
                 OpCallPrimitive1::OPERAND_DST,
             ),
         },
-        // As `primitive0`: every id takes the indexed slow call.
         Operand::Register(id) => {
             let slow = masm.label();
             context.prim_slow(
@@ -263,8 +247,6 @@ pub fn op_call_primitive2<C: TemplateContext>(masm: &mut Masm, context: &mut C) 
         OpCallPrimitive2::OPERAND_PRIMITIVE,
         OpCallPrimitive2::SIGNED_PRIMITIVE,
     ) {
-        // The JIT (the only `Immediate` context) knows the prim id at compile
-        // time and selects the inline directly, with no runtime dispatch.
         Operand::Immediate(id) => match id {
             PRIM_EQV => prim2_eqv(masm, context),
             PRIM_QUOTIENT => prim2_quotient(masm, context),
@@ -316,7 +298,6 @@ pub fn op_call_primitive2<C: TemplateContext>(masm: &mut Masm, context: &mut C) 
                 }
             }
         },
-        // As `primitive0`: every id takes the indexed slow call.
         Operand::Register(id) => {
             let slow = masm.label();
             context.prim_slow(
@@ -331,8 +312,6 @@ pub fn op_call_primitive2<C: TemplateContext>(masm: &mut Masm, context: &mut C) 
 }
 
 pub fn op_call_primitive3<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
-    // The JIT (the only `Immediate` context) knows the prim id at compile
-    // time and selects the inline directly, with no runtime dispatch.
     match context.operand(
         masm,
         OpCallPrimitive3::OPERAND_PRIMITIVE,
@@ -373,8 +352,7 @@ pub fn op_call_primitive3<C: TemplateContext>(masm: &mut Masm, context: &mut C) 
     }
 }
 
-/// `heap-object?`: a total predicate (`raw & NOT_CELL_MASK == 0`, excluding
-/// the empty sentinel), so there is no slow path.
+/// Total: `raw & NOT_CELL_MASK == 0`, excluding the empty sentinel.
 fn prim1_heap_object<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let (no, done) = (masm.label(), masm.label());
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
@@ -392,7 +370,6 @@ fn prim1_heap_object<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.next(masm);
 }
 
-/// `variable?`: a heap class test, total like the one above.
 fn prim1_variable<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let (no, done) = (masm.label(), masm.label());
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
@@ -410,9 +387,7 @@ fn prim1_variable<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.next(masm);
 }
 
-/// `char->integer`: unbox a char to its fixnum codepoint. The tag test plus
-/// the scalar range (surrogates and above-max go slow) mirror `switch_char`,
-/// anything else raises through the generic path.
+/// Surrogates and out-of-range codepoints go slow, as in `switch_char`.
 fn prim1_char_to_integer<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let (slow, is_char) = (masm.label(), masm.label());
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
@@ -444,10 +419,8 @@ fn prim1_char_to_integer<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     );
 }
 
-/// `eqv?`: identical bits are equivalent for every type (the first line of
-/// `Value::eqv`). Past that, both fixnums (canonical boxing, so differing
-/// bits mean differing values) and both chars (neither a cell nor a number)
-/// are never equivalent. Mixed numbers and heap objects go slow.
+/// Identical bits are equivalent. Otherwise two fixnums or two chars are not; mixed numbers
+/// and heap objects go slow.
 fn prim2_eqv<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let (yes, no, done, maybe_fixnums, slow) = (
         masm.label(),
@@ -492,8 +465,6 @@ fn prim2_eqv<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     );
 }
 
-/// `make-vector` of one argument: fixnum sizes allocate inline (see
-/// [`emit_make_vector`]), anything else runs the thunk.
 fn prim1_make_vector<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     emit_make_vector(
         masm,
@@ -504,7 +475,6 @@ fn prim1_make_vector<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     );
 }
 
-/// `make-vector` of two arguments: the second is the fill.
 fn prim2_make_vector<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     emit_make_vector(
         masm,
@@ -515,11 +485,8 @@ fn prim2_make_vector<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     );
 }
 
-/// `make-vector` with a fixnum size (`Vector::new::<false>`): allocate,
-/// store the length, and fill, with raw init stores (a fresh object needs
-/// no barrier). `fill` is `None` for the 1-argument form, whose fill is
-/// undefined. Non-fixnum sizes, negatives and `i32::MAX` (rejected by the
-/// thunk) fall through to a `prim_slow` call, which runs the thunk.
+/// Allocates and fills with raw init stores (a fresh object needs no barrier). `fill` `None`
+/// leaves undefined; non-fixnum, negative and `i32::MAX` sizes go to the thunk.
 fn emit_make_vector<C: TemplateContext>(
     masm: &mut Masm,
     context: &mut C,
@@ -568,8 +535,7 @@ fn emit_make_vector<C: TemplateContext>(
     }
 }
 
-/// `quotient` over fixnums: exact and truncating. A zero divisor raises and
-/// `MIN / -1` is a bignum, so both go slow, as do all non-fixnums.
+/// Zero divisors raise and `MIN / -1` is a bignum, so both go slow.
 fn prim2_quotient<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let (slow, div) = (masm.label(), masm.label());
     context.load_register(masm, OpCallPrimitive2::OPERAND_A, tmp::T1);
@@ -599,7 +565,6 @@ fn prim2_quotient<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     );
 }
 
-/// `unspecified`: the undefined sentinel. Total, no slow path.
 fn prim0_unspec<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     onlineasm!(*masm.assembler();
         move {tmp::T0}, {Value::VALUE_UNDEFINED};
@@ -661,7 +626,6 @@ pred_const!(prim1_null, Value::VALUE_NULL);
 pred_const!(prim1_eof_object, Value::VALUE_EOF);
 pred_const!(prim1_unspecified, Value::VALUE_UNDEFINED);
 
-/// `boolean?`: `(raw & !1) == VALUE_FALSE`, matching `is_bool`. Total.
 fn prim1_boolean<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let (no, done) = (masm.label(), masm.label());
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
@@ -680,8 +644,7 @@ fn prim1_boolean<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.next(masm);
 }
 
-/// `char?`: the tag test plus the scalar range, matching `is_char`
-/// (surrogates and above-max are not chars). Total.
+/// Surrogates and above-max codepoints are not chars.
 fn prim1_char<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let (no, yes, done) = (masm.label(), masm.label(), masm.label());
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
@@ -714,7 +677,6 @@ fn prim1_char<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.next(masm);
 }
 
-/// `fixnum?` / `flonum?`: the single-compare tag tests. Total.
 fn prim1_fixnum<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let (no, done) = (masm.label(), masm.label());
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
@@ -749,8 +711,7 @@ fn prim1_flonum<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.next(masm);
 }
 
-/// `immediate?`: `raw & NOT_CELL_MASK != 0`, matching the oracle exactly
-/// (the empty sentinel is not immediate). Total.
+/// The empty sentinel is not immediate.
 fn prim1_immediate<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let (no, done) = (masm.label(), masm.label());
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
@@ -768,9 +729,6 @@ fn prim1_immediate<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.next(masm);
 }
 
-/// `bytevector?`: any of the three bytevector classes. Each alternative
-/// reuses `branch_not_heap_class` with its exact empty/tag/header checks,
-/// only the first is hot.
 fn prim1_bytevector<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let (immut, mapped, no, done) = (masm.label(), masm.label(), masm.label(), masm.label());
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
@@ -810,7 +768,6 @@ fn prim1_bytevector<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.next(masm);
 }
 
-/// `not`: `raw == VALUE_FALSE`, matching `!truthy`. Total.
 fn prim1_not<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
     let no = Value::VALUE_FALSE;
@@ -848,8 +805,7 @@ macro_rules! prim1_pair_accessor {
 prim1_pair_accessor!(prim1_car, PRIM_CAR, sabi::PAIR_CAR);
 prim1_pair_accessor!(prim1_cdr, PRIM_CDR, sabi::PAIR_CDR);
 
-/// `tuple-size`: the length word, boxed. Non-tuples raise through the slow
-/// call, lengths above `i32::MAX` take it too
+/// Lengths above `i32::MAX` take the slow path, as do non-tuples.
 fn prim1_tuple_size<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let slow = masm.label();
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
@@ -872,7 +828,6 @@ fn prim1_tuple_size<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     );
 }
 
-/// `eq?`: identical bits, matching the oracle. Total.
 fn prim2_eq<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.load_register(masm, OpCallPrimitive2::OPERAND_A, tmp::T1);
     context.load_register(masm, OpCallPrimitive2::OPERAND_B, tmp::T2);
@@ -885,10 +840,7 @@ fn prim2_eq<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.next(masm);
 }
 
-/// `tuple-ref`: exactly `emit_vector_ref_fast`'s shape over tuples (prims
-/// carry no metadata, so there is no profiling): class, fixnum index, one
-/// unsigned bounds check, indexed load. Slow inputs run the arm, which
-/// reads the same raw slot.
+/// Like `emit_vector_ref_fast` over tuples, without profiling.
 fn prim2_tuple_ref<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let slow = masm.label();
     context.load_register(masm, OpCallPrimitive2::OPERAND_A, tmp::T1);
@@ -897,8 +849,7 @@ fn prim2_tuple_ref<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     masm.branch_if_not_fixnum(tmp::T2, tmp::T0, slow);
     masm.unbox_int32(tmp::T2, tmp::T2);
     let len_at = masm.assembler().mem(tmp::T1, sabi::TUPLE_LENGTH as i32);
-    // One unsigned compare: a negative index is huge unsigned, so it fails
-    // against any valid length exactly like an over-long index does.
+    // A negative index is huge unsigned, so one unsigned compare covers both bounds.
     onlineasm!(*masm.assembler();
         loadq {tmp::T0}, {len_at};
         bqaeq {tmp::T2}, {tmp::T0}, {slow};
@@ -1139,7 +1090,6 @@ prim2_fx_wrap!(prim2_fx_and, PRIM_FX_AND, andq);
 prim2_fx_wrap!(prim2_fx_ior, PRIM_FX_IOR, orq);
 prim2_fx_wrap!(prim2_fx_xor, PRIM_FX_XOR, xorq);
 
-/// `fxnot`: complement of the unboxed value, reboxed.
 fn prim1_fx_not<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let slow = masm.label();
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
@@ -1188,8 +1138,7 @@ macro_rules! prim2_fx_shift {
     };
 }
 
-/// `fxarithmetic-shift-left`: counts outside 0..32 and results that do
-/// not round-trip through 32 bits take the slow call, which raises.
+/// Counts outside 0..32 and results that overflow 32 bits take the slow call, which raises.
 fn prim2_fx_ashl<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let slow = masm.label();
     context.load_register(masm, OpCallPrimitive2::OPERAND_A, tmp::T1);
@@ -1309,7 +1258,6 @@ prim1_fl_cmp0!(prim1_fl_zero, PRIM_FL_ZERO, Eq);
 prim1_fl_cmp0!(prim1_fl_positive, PRIM_FL_POSITIVE, Gt);
 prim1_fl_cmp0!(prim1_fl_negative, PRIM_FL_NEGATIVE, Lt);
 
-/// `flnan?`: the unordered self-comparison, no constants needed.
 fn prim1_fl_nan<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let slow = masm.label();
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
@@ -1326,8 +1274,6 @@ fn prim1_fl_nan<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     );
 }
 
-/// `flinfinite?`: `|x| == +inf`, the infinity bits materialized the
-/// same way `unbox_double_fpr` materializes `+0.0` in reverse.
 fn prim1_fl_infinite<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let slow = masm.label();
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
@@ -1351,8 +1297,6 @@ fn prim1_fl_infinite<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     );
 }
 
-/// `flfinite?`: the exponent below all-ones, read off the unboxed bits.
-/// No float compare.
 fn prim1_fl_finite<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let slow = masm.label();
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
@@ -1436,11 +1380,7 @@ macro_rules! prim1_fl_unary {
 
 prim1_fl_unary!(prim1_fl_sqrt, PRIM_FL_SQRT, flonum_sqrt);
 
-/// `number?` (and `complex?`, which is the same test: every number is
-/// complex): inline numbers answer `#t`, heap numbers match their class,
-/// everything else answers `#f`. Total, so no slow path. The chained
-/// class tests re-run the cell check on the cold heap path, the hot
-/// inline-number path is two branches.
+/// Also `complex?`: every number is complex.
 fn prim1_is_number<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let (try_rational, try_complex, yes, no, done) = (
         masm.label(),
@@ -1480,7 +1420,6 @@ fn prim1_is_number<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.next(masm);
 }
 
-/// `real?`: `number?` minus the complex class. Total, no slow path.
 fn prim1_is_real<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let (try_rational, yes, no, done) = (masm.label(), masm.label(), masm.label(), masm.label());
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
@@ -1552,9 +1491,7 @@ prim1_fixfl_const!(prim1_is_exact, PRIM_IS_EXACT, true, false);
 prim1_fixfl_const!(prim1_is_inexact, PRIM_IS_INEXACT, false, true);
 prim1_fixfl_const!(prim1_is_exact_integer, PRIM_IS_EXACT_INTEGER, true, false);
 
-/// `rational?`: fixnums are rational, flonums are iff finite, heap
-/// numbers go slow (bignums and rationals answer `#t` there, complex
-/// `#f`). Non-numbers answer `#f` through the same slow call.
+/// Heap numbers and non-numbers take the slow call.
 fn prim1_is_rational<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let (slow, yes, done) = (masm.label(), masm.label(), masm.label());
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
@@ -1580,8 +1517,7 @@ fn prim1_is_rational<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     );
 }
 
-/// `integer?`: fixnums answer `#t` inline, flonums (integral iff finite
-/// with a `round` fixpoint, left slow) and heap numbers go slow.
+/// Flonums and heap numbers go slow.
 fn prim1_is_integer<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let (slow, done) = (masm.label(), masm.label());
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
@@ -1602,8 +1538,7 @@ fn prim1_is_integer<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     );
 }
 
-/// `nan?`: fixnums answer `#f`, flonums self-compare, heap numbers go
-/// slow, non-numbers raise through the same slow call.
+/// Heap numbers and non-numbers take the slow call.
 fn prim1_is_nan<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let (slow, no, done) = (masm.label(), masm.label(), masm.label());
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
@@ -1629,8 +1564,7 @@ fn prim1_is_nan<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     );
 }
 
-/// `%usize->value`: the low 32 bits retagged. Total, the arm checks
-/// nothing either.
+/// The low 32 bits retagged, unchecked.
 fn prim1_usize_to_value<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
     let number_tag = regs::NUMBER_TAG;
@@ -1642,9 +1576,7 @@ fn prim1_usize_to_value<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.next(masm);
 }
 
-/// `%refptr`: the unchecked raw read the arm does (`base + u32 offset`),
-/// for compiler-generated address arithmetic. Total, the arm checks
-/// nothing either.
+/// Unchecked raw read at `base + u32 offset`, for compiler-generated address arithmetic.
 fn prim2_refptr<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.load_register(masm, OpCallPrimitive2::OPERAND_A, tmp::T1);
     context.load_register(masm, OpCallPrimitive2::OPERAND_B, tmp::T2);
@@ -1660,8 +1592,6 @@ fn prim2_refptr<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
 prim2_fx_wrap!(prim2_logand, PRIM_LOGAND, andq);
 prim2_fx_wrap!(prim2_logior, PRIM_LOGIOR, orq);
 
-/// `vector-ref`: `prim2_tuple_ref`'s shape over vectors: class, fixnum
-/// index, one unsigned bounds check, indexed load.
 fn prim2_vector_ref<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let slow = masm.label();
     context.load_register(masm, OpCallPrimitive2::OPERAND_A, tmp::T1);
@@ -1691,8 +1621,6 @@ fn prim2_vector_ref<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     );
 }
 
-/// `vector-set!`: `prim3_tuple_set`'s shape over vectors: guards, the
-/// inline store barrier, the store, `undefined`.
 fn prim3_vector_set<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let slow = masm.label();
     context.load_register(masm, OpCallPrimitive3::OPERAND_A, tmp::T1);
@@ -1731,9 +1659,7 @@ fn prim3_vector_set<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     );
 }
 
-/// `string-length`: the length word, boxed. The arm reads it unchecked,
-/// the inline checks the class first and runs the same arm on anything
-/// else, so behavior (including on non-strings) is identical.
+/// Non-strings run the same slow arm, which reads the length unchecked.
 fn prim1_string_length<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let slow = masm.label();
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
@@ -1754,9 +1680,7 @@ fn prim1_string_length<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     );
 }
 
-/// `bytevector-length`: `prim1_tuple_size`'s shape over both bytevector
-/// classes (mapped bytevectors stay slow, like the arm's
-/// `is_bytevector` gate). Huge lengths go slow for the bignum box.
+/// Mapped bytevectors and huge lengths go slow.
 fn prim1_bytevector_length<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let (slow, immutable, done) = (masm.label(), masm.label(), masm.label());
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
@@ -1800,8 +1724,6 @@ fn prim1_bytevector_length<C: TemplateContext>(masm: &mut Masm, context: &mut C)
     );
 }
 
-/// `bytevector-u8-ref`: class (either bytevector class), fixnum index,
-/// one unsigned bounds check, zero-extending byte load, box.
 fn prim2_bytevector_u8_ref<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let (slow, immutable, load) = (masm.label(), masm.label(), masm.label());
     context.load_register(masm, OpCallPrimitive2::OPERAND_A, tmp::T1);
@@ -1850,9 +1772,7 @@ fn prim2_bytevector_u8_ref<C: TemplateContext>(masm: &mut Masm, context: &mut C)
     );
 }
 
-/// `integer->char`: fixnums in char range (surrogates excluded, like
-/// `char::from_u32`) box directly, everything else raises or boxes
-/// through the slow call.
+/// Non-chars (including surrogates) take the slow call.
 fn prim1_integer_to_char<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let slow = masm.label();
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
@@ -1878,9 +1798,6 @@ fn prim1_integer_to_char<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     );
 }
 
-/// `tuple-set!`: exactly `op_vector_set`'s shape over tuples (no
-/// profiling): guards, the inline store barrier, the store, `undefined`.
-/// The first `primitive3` inline.
 fn prim3_tuple_set<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let slow = masm.label();
     context.load_register(masm, OpCallPrimitive3::OPERAND_A, tmp::T1);
@@ -1952,8 +1869,6 @@ prim1_round!(prim1_floor, flonum_floor, PRIM_FLOOR);
 prim1_round!(prim1_ceiling, flonum_ceiling, PRIM_CEILING);
 prim1_round!(prim1_truncate, flonum_truncate, PRIM_TRUNCATE);
 
-/// `exact->inexact`: fixnums convert, flonums are identity, everything
-/// else (heap numbers, non-numbers) takes the generic path.
 fn prim1_exact_to_inexact<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let (maybe_flonum, slow, done) = (masm.label(), masm.label(), masm.label());
     context.load_register(masm, OpCallPrimitive1::OPERAND_A, tmp::T1);
@@ -1978,9 +1893,7 @@ fn prim1_exact_to_inexact<C: TemplateContext>(masm: &mut Masm, context: &mut C) 
     );
 }
 
-/// `inexact->exact`: exact fixnums are identity, non-negative integral
-/// in-range flonums convert, fractional, out-of-range, negative, and
-/// non-numeric inputs take the generic path. Negatives stay slow for
+/// Only non-negative integral in-range flonums convert inline. Negatives stay slow for
 /// bug-compatibility (see `checked_flonum_to_fixnum`).
 fn prim1_inexact_to_exact<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let (maybe_flonum, slow, done) = (masm.label(), masm.label(), masm.label());

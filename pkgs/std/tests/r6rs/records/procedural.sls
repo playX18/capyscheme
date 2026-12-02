@@ -5,8 +5,6 @@
   (import (rnrs)
           (tests r6rs test))
 
-  ;; ----------------------------------------
-
   (define rtd1
     (make-record-type-descriptor
      'rtd1 #f #f #f #f
@@ -130,8 +128,6 @@
   (define (color->rgb c)
     (cons 'rgb c))
   
-  ;; ----------------------------------------
-
   (define (run-records-procedural-tests)
 
     (let ([r (make-rtd3 1 2 3 4 5 6 7 8 9)])
@@ -160,7 +156,5 @@
     (test (cpoint-rgb (make-cpoint -1 -3 'red)) '(rgb . red))
     (test (point-x (make-cpoint -1 -3 'red)) -1)
     (test (point-x (make-cpoint/abs -1 -3 'red)) 1)
-    
-    ;;
     ))
 

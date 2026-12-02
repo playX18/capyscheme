@@ -360,12 +360,6 @@
             (car options))
           (else (loop (cdr options))))))
 
-    (define (grammar-default-for grammar name)
-      (let ((value (grammar-find-by-name-or-alias grammar name)))
-        (cond
-          ((not value) (error "no such option in grammar" name))
-          (else (option-defaults-to (cdr value))))))
-
     (define (add-option! grammar . args)
       (let ((name (plist-ref args 'name: #f))
             (abbr (plist-ref args 'abbr: #f))

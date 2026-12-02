@@ -1,5 +1,3 @@
-//! Registry and builders for native closures.
-
 use super::*;
 use std::sync::OnceLock;
 
@@ -8,35 +6,28 @@ type RootedProcedureRegistry = crate::Rootable!(ProcedureRegistry<'_>);
 
 #[derive(Clone, Copy)]
 struct CachedNativeSite<'gc> {
-    /// The registered proc wrapper, as the value for free slot 0.
+    /// Value for free slot 0.
     proc: Value<'gc>,
     code_block: Gc<'gc, CodeBlock<'gc>>,
-    /// Metadata the cached block was built with, a hit requires identity.
+    /// A cache hit requires identical metadata.
     meta: Value<'gc>,
 }
 
-/// Caches native procedure wrappers and static native closures.
 pub struct ProcedureRegistry<'gc> {
     registered: Monitor<HashMap<Address, Gc<'gc, NativeProc>>>,
     static_closures: Monitor<StaticClosureMap<'gc>>,
     native_sites: Monitor<HashMap<Address, CachedNativeSite<'gc>>>,
-    /// Lock-free fast path for the `call/cc` family's reified continuations.
-    /// `%call/cc` and `%call/1cc` capture on hot paths (see `fibc`), and the
-    /// shared map's lock showed up in profiles. Each kind has a dedicated
-    /// slot, so no metadata-identity check is needed: the metadata global
-    /// for a kind is initialized once and never reassigned.
+    /// Lock-free slots for `%call/cc` / `%call/1cc`, which capture on hot paths. No metadata
+    /// identity check: each kind's metadata global is initialized once.
     reified_cc_site: OnceLock<CachedNativeSite<'gc>>,
     reified_1cc_site: OnceLock<CachedNativeSite<'gc>>,
 }
 
-/// Native callable ABI variants supported by Scheme closures.
-///
-/// Both take `(ctx, sfp)`, the kind only selects the `CodeBlock` flag the
-/// driver and `is_continuation` checks read.
+/// Both take `(ctx, sfp)`; the kind only selects the `CodeBlock` flag that the driver
+/// and `is_continuation` read.
 pub enum NativeClosureKind<'gc> {
-    /// A native procedure.
     Procedure(NativeFn<'gc>),
-    /// A native continuation, entered through `subr_ret`.
+    /// Entered through `subr_ret`.
     Continuation(NativeFn<'gc>),
 }
 
@@ -53,10 +44,7 @@ impl<'gc> NativeClosureKind<'gc> {
     }
 }
 
-/// Builder for a native closure.
-///
-/// The built closure always stores the `NativeProc` wrapper in free slot `0`,
-/// any extra free variables are appended after it.
+/// Free slot `0` always holds the `NativeProc` wrapper; extra free variables follow.
 pub struct NativeClosureBuilder<'a, 'gc> {
     registry: &'a ProcedureRegistry<'gc>,
     kind: NativeClosureKind<'gc>,
@@ -66,25 +54,22 @@ pub struct NativeClosureBuilder<'a, 'gc> {
 }
 
 impl<'a, 'gc> NativeClosureBuilder<'a, 'gc> {
-    /// Adds captured values after the native procedure wrapper slot.
     pub fn free_vars(mut self, free_vars: impl IntoIterator<Item = Value<'gc>>) -> Self {
         self.free_vars.extend(free_vars);
         self
     }
 
-    /// Sets the closure metadata alist.
     pub fn metadata(mut self, meta: Value<'gc>) -> Self {
         self.meta = meta;
         self
     }
 
-    /// Reuses one closure per native function address.
+    /// One closure per native function address.
     pub fn cached_static(mut self) -> Self {
         self.cached_static = true;
         self
     }
 
-    /// Allocates or returns the requested native closure.
     pub fn build(self, ctx: MutationContext<'gc>) -> Gc<'gc, Closure<'gc>> {
         self.registry.build_native_closure(ctx, self)
     }
@@ -101,12 +86,10 @@ impl<'gc> ProcedureRegistry<'gc> {
         }
     }
 
-    /// Starts building a native procedure closure.
     pub fn procedure(&self, f: NativeFn<'gc>) -> NativeClosureBuilder<'_, 'gc> {
         self.builder(NativeClosureKind::Procedure(f))
     }
 
-    /// Starts building a native continuation closure.
     pub fn continuation(&self, f: NativeFn<'gc>) -> NativeClosureBuilder<'_, 'gc> {
         self.builder(NativeClosureKind::Continuation(f))
     }
@@ -193,12 +176,8 @@ impl<'gc> ProcedureRegistry<'gc> {
             .build(ctx)
     }
 
-    /// Builds a native procedure closure with exactly three free variables,
-    /// reusing a cached proc wrapper and code block.
-    ///
-    /// The cache is keyed by function address and guarded by metadata
-    /// identity: a caller passing a different metadata value for the same
-    /// address falls back to [`ProcedureRegistry::make_closure`]
+    /// Cached by function address and guarded by metadata identity; a different metadata
+    /// value falls back to [`ProcedureRegistry::make_closure`].
     pub fn make_cached_closure(
         &self,
         ctx: MutationContext<'gc>,
@@ -216,10 +195,7 @@ impl<'gc> ProcedureRegistry<'gc> {
             let free = [site.proc, captured[0], captured[1], captured[2]];
             return Closure::new_native(ctx, site.code_block, &free, kind.is_continuation());
         }
-        // Miss (or metadata mismatch): build through the shared slow path
-        // so validation and layout stay identical, then memoize the fresh
-        // closure's site data for the next capture. First writer wins, a
-        // mismatch keeps missing and keeps taking the slow path.
+        // Miss: build through the shared slow path, then memoize (first writer wins).
         let closure = self.make_closure(ctx, f, captured, meta);
         let mut sites = self.native_sites.lock();
         sites.entry(addr).or_insert_with(|| CachedNativeSite {
@@ -230,13 +206,8 @@ impl<'gc> ProcedureRegistry<'gc> {
         closure
     }
 
-    /// Builds a reified-continuation closure like [`Self::make_cached_closure`]
-    /// but without taking any lock on hits: each of `%call/cc` and `%call/1cc`
-    /// has a dedicated slot, and the metadata global for a kind is
-    /// initialized once and never reassigned, so the identity check the
-    /// shared map needs is vacuous here. `meta` is only evaluated on the
-    /// first capture (it is already initialized by then in practice; a
-    /// racing initializer still yields an equivalent closure).
+    /// Lock-free variant of [`Self::make_cached_closure`] for the reified continuations.
+    /// `meta` is only evaluated on the first capture.
     pub fn make_reified_closure<F>(
         &self,
         ctx: MutationContext<'gc>,
@@ -254,8 +225,7 @@ impl<'gc> ProcedureRegistry<'gc> {
             &self.reified_cc_site
         };
         if let Some(site) = slot.get() {
-            // Matches `make_cached_closure`'s hit path exactly: the same
-            // `Procedure` kind, hence not a continuation closure.
+            // Same `Procedure` kind as the cached hit path, so not a continuation closure.
             let free = [site.proc, captured[0], captured[1], captured[2]];
             return Closure::new_native(ctx, site.code_block, &free, false);
         }
@@ -322,10 +292,8 @@ impl<'gc> ProcedureRegistry<'gc> {
     }
 }
 
-// SAFETY: ProcedureRegistry contains GC-managed Values in its maps.
-// We trace all entries during GC. The Monitor lock ensures exclusive access.
+// SAFETY: every map entry is traced; the Monitor lock gives exclusive access.
 unsafe impl<'gc> Trace for ProcedureRegistry<'gc> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, visitor: &mut Visitor) {
         for proc in self.registered.get_mut().values_mut() {
             visitor.trace(proc);
@@ -350,13 +318,11 @@ unsafe impl<'gc> Trace for ProcedureRegistry<'gc> {
         }
     }
 
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, weak_processor: &mut crate::heap::WeakProcessor) {
         let _ = weak_processor;
     }
 }
 
-/// Procedure name from native metadata, for profiler labels.
 fn native_closure_name<'gc>(ctx: MutationContext<'gc>, meta: Value<'gc>) -> String {
     if meta.is_pair()
         && let Some(pair) = meta.assq(ctx.intern("name"))

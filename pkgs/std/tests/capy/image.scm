@@ -8,8 +8,6 @@
 
 (test-begin "capy image")
 
-;; ---- Helpers ----------------------------------------------------------------------------
-
 (define (bv-concat parts)
   (let* ([n (fold-left + 0 (map bytevector-length parts))] [out (make-bytevector n)])
     (let loop ([ps parts] [pos 0])
@@ -48,8 +46,6 @@
     (do ([o 0 (+ o 4)]) ((>= o (bytevector-length d)) c)
       (bytevector-u8-set! d (+ o 1) (bytevector-u8-ref d o))
       (bytevector-u8-set! d (+ o 2) (bytevector-u8-ref d o)))))
-
-;; ---- The image type ---------------------------------------------------------------------
 
 (test-group "pixels"
   (let ([img (make-image 4 3)])
@@ -121,8 +117,6 @@
     (test-equal "bilinear ignores the color of transparent pixels" '(255 0 0)
       (call-with-values (lambda () (image-rgba (image-scale half 4 1) 1 0))
         (lambda (r g b a) (list r g b))))))
-
-;; ---- PNG --------------------------------------------------------------------------------
 
 (define (chunk type data)
   (let ([body (bv-concat (list (string->utf8 type) data))])
@@ -268,8 +262,6 @@
     (test-assert "bad depth"
       (format-error? (lambda () (png->image (make-png 1 1 2 4 0 (lambda (x y c) 0))))))))
 
-;; ---- Netpbm -----------------------------------------------------------------------------
-
 (test-group "Netpbm"
   (define (rgba-list img x y) (call-with-values (lambda () (image-rgba img x y)) list))
   (test-equal "P1 with comments and no spaces"
@@ -293,8 +285,6 @@
       (image->bytevector (pnm->image (image->pgm p #:plain? #t)) #:channels 1)))
   (test-assert "sample above maxval" (format-error? (lambda () (pnm->image (string->utf8 "P2 1 1 7 9")))))
   (test-assert "short raster" (format-error? (lambda () (pnm->image (string->utf8 "P6 2 2 255\nabc"))))))
-
-;; ---- BMP --------------------------------------------------------------------------------
 
 (define (make-bmp w h bpp compression pixels #:palette [palette #vu8()] #:masks [masks #f] #:top-down? [top? #f])
   (let* ([hsize 40]
@@ -349,8 +339,6 @@
   (test-assert "not a BMP" (format-error? (lambda () (bmp->image (string->utf8 "XX not a bitmap at all.....")))))
   (test-assert "truncated" (format-error? (lambda () (bmp->image (bv-slice (image->bmp (pattern 5 5)) 0 100))))))
 
-;; ---- Files ------------------------------------------------------------------------------
-
 (define tmp (string-append "/tmp/capy-image-test-" (number->string (microsecond))))
 
 (test-group "files"
@@ -367,8 +355,6 @@
     (test-equal "decode-image recognizes each format" '(#t #t #t)
       (map (lambda (fmt) (= 21 (image-width (decode-image (encode-image p fmt))))) '(png bmp pgm)))
     (test-error "unknown extension" (write-image p (string-append tmp ".xyz")))))
-
-;; ---- Interoperability with PIL ----------------------------------------------------------
 
 (define (have-pil?)
   (guard (c [#t #f])

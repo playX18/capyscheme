@@ -1,23 +1,9 @@
-;;; SRFI 18: Multithreading support.
-;;;
-;;; Built on Capy's own threads, `(core thread)`. An SRFI 18 thread is a record around a Capy
-;;; thread handle; mutexes are a state word (owner, abandoned) guarded by a native mutex and
-;;; condition variable, so `mutex-lock!` can take an owner other than the caller, or none, and
-;;; `mutex-unlock!` can atomically release and wait. Condition variables are the native ones.
-;;; Threads started with `thread-start!` are detached: no thread scope waits for them.
-;;;
-;;; The condition objects are Capy's: `thread-join!` raises the same `&uncaught-exception` and
-;;; `&terminated-thread-exception` as `thread-join` from `(capy concurrency)`, and
-;;; `mutex-lock!` raises `&abandoned-mutex-exception`. Timeouts are either a time object
-;;; (absolute) or a real number of seconds from now.
-;;;
-;;; Deviations from the specification:
-;;; - `thread-terminate!` unwinds the thread, running its `dynamic-wind` after thunks.
-;;; - A thread that was not created by `make-thread` (the primordial thread, or one started
-;;;   with `go`) is wrapped on its first `current-thread` call. Mutexes it owns are not
-;;;   abandoned when it ends unless it is terminated with `thread-terminate!`.
-;;; - `current-exception-handler` returns a procedure that raises its argument continuably in
-;;;   the dynamic environment where it is called, not where it was obtained.
+;;; SRFI 18: Multithreading, on (core thread); started threads are detached from scopes. Timeouts:
+;;; a time object (absolute) or seconds from now. Conditions are those of (capy concurrency).
+;;; Deviations: `thread-terminate!` unwinds, running `dynamic-wind` after thunks; a thread not from
+;;; `make-thread` is wrapped at its first `current-thread` and abandons its mutexes only if
+;;; terminated; `current-exception-handler` returns a procedure raising its argument continuably
+;;; where it is called, not where it was obtained.
 (library (srfi 18)
   (export
     current-thread thread? make-thread thread-name thread-specific thread-specific-set!
@@ -41,8 +27,6 @@
       uncaught-exception? uncaught-exception-reason
       &abandoned-mutex-exception &terminated-thread-exception &uncaught-exception))
 
-  ;; --- Conditions ----------------------------------------------------------------------------
-
   (define-condition-type &join-timeout-exception &error
     make-join-timeout-exception join-timeout-exception?)
 
@@ -55,8 +39,6 @@
 
   (define (current-exception-handler)
     (lambda (obj) (raise-continuable obj)))
-
-  ;; --- Time ----------------------------------------------------------------------------------
 
   (define-record-type (time make-time time?)
     (fields (immutable seconds time->seconds))
@@ -77,8 +59,6 @@
       [else (assertion-violation who "expected a time, a number of seconds or #f" timeout)]))
 
   (define (remaining dl) (- dl (current-second)))
-
-  ;; --- Threads -------------------------------------------------------------------------------
 
   ;; `state` is new, runnable or terminated. `outcome` is (ok value ...), (exn obj) or (term).
   ;; `owned` lists the mutexes the thread owns. A foreign thread was not made by `make-thread`.
@@ -270,8 +250,6 @@
                     (make-message-condition "timed out waiting for the thread")
                     (make-irritants-condition (list t))))]))))
 
-  ;; --- Mutexes -------------------------------------------------------------------------------
-
   ;; `state` is unlocked, abandoned or locked; `owner` is the owning thread or #f.
   (define-record-type (mutex %make-mutex mutex?)
     (fields
@@ -301,7 +279,6 @@
         [(abandoned) 'abandoned]
         [else 'not-abandoned])))
 
-  ;; The owner `t` ended while owning `m`.
   (define (abandon! m t)
     (with-lock (mutex-lock m)
       (when (eq? (mutex-owner m) t)
@@ -388,8 +365,6 @@
              (and (> s 0)
                   (core:condition-variable-wait (condition-variable-native cv)
                     (mutex-lock m) s)))]))))
-
-  ;; --- Condition variables -------------------------------------------------------------------
 
   (define-record-type (condition-variable %make-condition-variable condition-variable?)
     (fields

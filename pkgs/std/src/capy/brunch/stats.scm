@@ -45,7 +45,6 @@
   (define (make-stats times)
     (define total (length times))
     (define calc (abacus-from-list times))
-    ;(abacus-prune-outliers! calc)
     (define valid (abacus-len calc))
     (define mean (abacus-mean calc))
     (define deviation (abacus-deviation calc))
@@ -54,11 +53,6 @@
                  valid
                  deviation
                  mean))
-
-  (define (stats-deviant? stats other)
-    (define lo (+ (* (stats-deviation stats) -2.0) (stats-mean stats)))
-    (define hi (+ (* (stats-deviation stats) 2.0) (stats-mean stats)))
-    #f)
 
   (define (round-n x n)
     (let ((factor (expt 10 n)))

@@ -1,20 +1,8 @@
-;;; SRFI 49: Indentation-sensitive syntax.
-;;;
-;;; `indented-read' reads the rest of a port and returns the list of top-level
-;;; forms it describes. Each line is read into its datums with the built-in reader.
-;;; A line whose body is indented further gets the body's forms appended after its
-;;; datums. The line `group' makes a list of its body's forms, which allows a list
-;;; whose first element is a list.
-;;;
-;;; Deviations from the specification:
-;;; - Written from a summary of the SRFI rules, not from the verbatim text, so
-;;;   corner cases may differ.
-;;; - Indentation is counted in characters of leading white space. Mixing tabs
-;;;   and spaces is not checked.
-;;; - Multi-line strings and block comments do not span lines.
-;;; - The reader is a procedure over a port, not a read-table extension of the
-;;;   built-in reader, which Capy does not allow to be changed.
-;;; - `indented-read' consumes the whole port and returns all its forms in a list.
+;;; SRFI 49: Indentation-sensitive syntax. `indented-read' consumes a port and returns the list of
+;;; its top-level forms. Deeper-indented lines are appended to a line's datums; `group' lists them.
+;;; Deviations: written from a summary of the SRFI, so corner cases may differ. Indentation counts
+;;; whitespace characters (mixed tabs are not checked), strings and block comments cannot span
+;;; lines, and it is a procedure over a port because Capy's reader has no read tables.
 (library (srfi 49)
   (export indented-read)
   (import (rnrs))
@@ -27,7 +15,6 @@
             ((char=? (string-ref s i) #\;) #f)
             (else i))))
 
-  ;; The datums of a line, read by the built-in reader.
   (define (%line-datums s)
     (let ([p (open-string-input-port s)])
       (let loop ([acc '()])
@@ -56,7 +43,6 @@
             (cons (%make-form items (%forms body))
                   (%forms rest))))))
 
-  ;; The lines indented more than IND at the front of LINES, and the others.
   (define (%split-deeper lines ind)
     (let loop ([ls lines] [body '()])
       (if (and (pair? ls) (> (caar ls) ind))

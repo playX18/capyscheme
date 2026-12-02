@@ -1,5 +1,4 @@
-//! Entry: arity and overflow checks, rest moves, and the `nop`
-//! native-entry check.
+//! Entry: arity and overflow checks, rest moves, and the `nop` native-entry check.
 
 use onlineasm::onlineasm;
 
@@ -19,8 +18,7 @@ pub fn op_nop<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     }
 }
 
-/// A debugger's trap is never compiled or run here: breakpoints need the Rust
-/// engine.
+/// Breakpoints need the Rust engine: a trap is never run from generated code.
 pub fn op_trap<C: TemplateContext>(masm: &mut Masm, _context: &mut C) {
     onlineasm!(*masm.assembler();
         break;
@@ -128,8 +126,7 @@ pub fn op_enter_rest<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
         jmp {fwd};
     );
     masm.bind(done);
-    // The moves are done, so `T1`/`T2` are free and `AC` still holds `argc`:
-    // recompute the extras (the loop consumed `T1`) and store the count.
+    // The moves are done, so `T1`/`T2` are free: recompute the extras (the loop consumed `T1`).
     operand_register_in(
         masm,
         context,
@@ -156,8 +153,7 @@ pub fn op_enter_rest<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     onlineasm!(*masm.assembler();
         storeq {cnt_at}, {tmp::T0};
     );
-    // The hot bump runs after the moves: the hot path resumes forward
-    // past the whole instruction, so the moves must already be done.
+    // The hot bump runs after the moves: the hot path resumes past the whole instruction.
     masm.maybe_hot_check_step(
         tmp::T0,
         tmp::T3,

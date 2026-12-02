@@ -1,4 +1,3 @@
-//! Re-exports of the intermediate-representation types from `compiler::tree`
-//! for backward compatibility.
+//! Re-exports of the Tree IL types from `compiler::tree`.
 
 pub use crate::compiler::tree::*;

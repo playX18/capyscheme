@@ -1,4 +1,3 @@
-;;; Adapted from the SRFI 31 smoke test (old Capy port), with cases from the SRFI document.
 (import (rnrs)
   (srfi 64)
   (srfi 31))

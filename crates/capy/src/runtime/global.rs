@@ -12,46 +12,37 @@ use crate::{
 type GlobalMap<'gc> = Vec<Value<'gc>>;
 type RootedGlobalTable = crate::Rootable!(GlobalTable<'_>);
 
-/// A table listing all global variables in the runtime.
-///
-/// Implemented as a vector of [`Value`]s, indexed by [`GlobalSlot`]s which allows
-/// us to serialize and deserialize it in a straightforward manner.
+/// All global variables of the runtime, indexed by [`GlobalSlot`] so that they serialize
+/// straightforwardly.
 pub struct GlobalTable<'gc> {
-    // Globals are never removed: a slot index is stored in compiled code and in serialized
-    // images, so reusing one would change what that code refers to. The table only grows.
+    // Globals are never removed: compiled code and serialized images store slot indices.
     globals: Monitor<GlobalMap<'gc>>,
 }
 
-// SAFETY: `gc` for `GlobalTable` upholds all trait invariants
+// SAFETY: `trace` visits every value, the table's only GC references.
 unsafe impl<'gc> Trace for GlobalTable<'gc> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, tracer: &mut Visitor<'_>) {
         for value in self.globals.get_mut().iter_mut() {
             tracer.trace(value);
         }
     }
 
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, weak_processor: &mut crate::heap::WeakProcessor) {
         let _ = weak_processor;
     }
 }
 
-// SAFETY: `GlobalTable` is `Send` because all mutable state is synchronized
+// SAFETY: the values are only reached through the `Monitor`.
 unsafe impl Send for GlobalTable<'_> {}
-// SAFETY: `GlobalTable` is `Sync` because all mutable access is serialized
+// SAFETY: as for `Send`.
 unsafe impl Sync for GlobalTable<'_> {}
 
 static GLOBALS: OnceLock<crate::heap::Global<RootedGlobalTable>> = OnceLock::new();
 
-/// Strongly-typed index into the global variable table.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GlobalIndex(pub(crate) usize);
 
-/// The main difference between [`heap::Global`] and this type
-/// is that this type does not store pointer, but just an index into
-/// the side global table. GlobalSlot table itself stores [`Value`]s directly
-/// and `GlobalSlot` provides typed access to them.
+/// Unlike [`heap::Global`], holds an index into the global table rather than a pointer.
 pub struct GlobalSlot<R>
 where
     R: for<'a> Rootable<'a>,
@@ -69,13 +60,9 @@ pub fn globals() -> &'static crate::heap::Global<RootedGlobalTable> {
     })
 }
 
-/// Set the global table to the given vector of values.
-///
+/// Initializes the global table from `vec`.
 /// # Safety
-///
-/// While this function is not unsafe per-se, it can lead to wrong program
-/// behaviour if it sets existing globals to incorrect indices.
-// SAFETY: Caller must ensure preconditions are met (see fn docs)
+/// Existing slot indices must keep their meaning, or the program misbehaves.
 pub unsafe fn globals_from_vec<'gc>(_ctx: impl AsRef<MutationContext<'gc>>, vec: Vec<Value<'gc>>) {
     GLOBALS
         .set(crate::heap::Global::new(GlobalTable {
@@ -101,7 +88,6 @@ where
     R: for<'a> Rootable<'a>,
     for<'a> Root<'a, R>: Sized + Trace,
 {
-    /// Create a new global variable initialized to `initial`.
     pub fn new<'gc>(ctx: MutationContext<'gc>, initial: Root<'gc, R>) -> Self
     where
         Root<'gc, R>: IntoValue<'gc>,
@@ -116,7 +102,6 @@ where
         }
     }
 
-    /// Get the value of the global variable.
     pub fn fetch<'gc>(&self, ctx: MutationContext<'gc>) -> Root<'gc, R>
     where
         for<'a> Root<'a, R>: FromValue<'a>,
@@ -127,7 +112,6 @@ where
         Root::<R>::try_from_value(ctx, value).expect("global variable has wrong type")
     }
 
-    /// Set the value of the global variable.
     pub fn set<'gc>(&self, ctx: MutationContext<'gc>, value: Root<'gc, R>)
     where
         Root<'gc, R>: IntoValue<'gc>,
@@ -137,13 +121,8 @@ where
         guard[self.index.0] = value.into_value(ctx);
     }
 
-    /// Construct a global handle from an existing global table index.
-    ///
     /// # Safety
-    ///
-    /// `index` must refer to an initialized entry in the runtime global table
-    /// for values compatible with `R`.
-    // SAFETY: Caller must ensure preconditions are met (see fn docs)
+    /// `index` must refer to an initialized global holding values compatible with `R`.
     pub unsafe fn from_index(index: usize) -> Self {
         Self {
             index: GlobalIndex(index),
@@ -152,7 +131,7 @@ where
     }
 }
 
-// SAFETY: `R` for `GlobalSlot` upholds all trait invariants
+// SAFETY: a `GlobalSlot` is only an index; the value lives in the global table.
 unsafe impl<R> Send for GlobalSlot<R>
 where
     R: for<'a> Rootable<'a>,
@@ -160,7 +139,7 @@ where
 {
 }
 
-// SAFETY: `R` for `GlobalSlot` upholds all trait invariants
+// SAFETY: as for `Send`.
 unsafe impl<R> Sync for GlobalSlot<R>
 where
     R: for<'a> Rootable<'a>,
@@ -187,9 +166,7 @@ macro_rules! global {
 
 
                 #[doc(hidden)]
-// SAFETY: Caller must ensure preconditions are met (see fn docs)
                 pub unsafe fn [<$name: lower _from_index>](index: usize) -> $crate::prelude::GlobalSlot<$crate::Rootable!($l => $t)> {
-// SAFETY: Preconditions verified by the surrounding code
                     unsafe {
                         $crate::prelude::GlobalSlot::from_index(index)
                     }
@@ -207,9 +184,7 @@ pub struct VmState<'gc> {
     /// The `(#%capy)` instance every native primitive is defined in.
     pub capy_instance: Cell<Value<'gc>>,
 
-    // HashTableRef
     pub interesting_primitive_vars: Cell<Value<'gc>>,
-    // VariableRef
     pub interesting_primitive_vars_loc: Cell<Value<'gc>>,
     pub empty_wrap: Cell<Value<'gc>>,
 
@@ -218,7 +193,6 @@ pub struct VmState<'gc> {
     /// Nongenerative record type descriptors, keyed by their uid symbol.
     pub nongenerative_rtds: Cell<Value<'gc>>,
 
-    /// The native R6RS condition record types.
     pub condition_types: Option<crate::runtime::conditions::ConditionTypes<'gc>>,
 
     /// Procedures and record types Rust calls through [`Hook`](crate::runtime::hooks::Hook).
@@ -301,7 +275,6 @@ impl<'gc> VmState<'gc> {
         self.empty_wrap.get()
     }
 
-    /// The native condition record types. Panics before [`VmState::new`] has run.
     pub fn condition_types(&self) -> &crate::runtime::conditions::ConditionTypes<'gc> {
         self.condition_types
             .as_ref()
@@ -312,7 +285,6 @@ impl<'gc> VmState<'gc> {
         let VmState {
             keyword_map,
             nongenerative_rtds,
-            // Traced by the derived `Trace` impl, not a value cell.
             condition_types: _,
             hooks,
             capy_module_name,
@@ -331,7 +303,6 @@ impl<'gc> VmState<'gc> {
             loc_fresh_auto_compile,
             loc_libmap_path,
             loc_libmap_explicit,
-            // Traced by its own `Trace` impl, not a value cell.
             jit_jobs: _,
             #[cfg(feature = "bootstrap")]
                 compile_jobs: _,

@@ -1,17 +1,8 @@
-;;; Watching sources, and reloading what changes while the program runs.
-;;;
-;;; `(start-watching dir ...)` forks a thread that looks at the source files of the loaded
-;;; libraries a few times a second. Once a file has changed and then stayed as it is for one
-;;; interval, the change is applied (`(core reload)` does the libraries):
-;;;
-;;;   - by the thread itself, as the program runs, or
-;;;   - by `(reload-point)`, when the program has ever called it, so that a reload happens
-;;;     only where the program expects one.
-;;;
-;;; A script run with `--watch` is reloaded too. Its definitions are evaluated again, and so
-;;; are the top-level expressions that are new or were edited, but not the others: the call
-;;; that runs the program is not repeated while it runs. Once the script has returned, a
-;;; change runs all of it again.
+;;; Watching sources: `(start-watching dir ...)` forks a thread that polls the sources of the
+;;; loaded libraries and applies a change once the file has been quiet for one interval, or
+;;; at the next `(reload-point)` if the program has ever called it. A `--watch` script is
+;;; reloaded too: definitions and new or edited top-level forms are evaluated again, other
+;;; expressions are not, until the script has returned and a change runs all of it.
 
 (library (core reload watch)
   (export reload-point start-watching stop-watching run-program-reloading)
@@ -24,7 +15,6 @@
 
   ;; The directories whose files are watched, or #t for every file.
   (define roots '())
-  ;; The directories that were named.
   (define named-roots '())
 
   ;; The watcher that is current: a thread stops when this is no longer its number.
@@ -41,15 +31,10 @@
   (define compiled '())
 
   (define point-used? #f)
-  ;; Whether there is a change that has not been applied.
   (define pending? #f)
-  ;; Whether the script that is watched has returned.
   (define idle? #f)
 
-  ;; Whether the current thread is a watcher.
   (define on-watcher? (make-parameter #f))
-
-  ;;; The watched script
 
   ;; #f, or #(path namespace data), where `data` is the top-level forms last evaluated, as
   ;; data, or #f when none were.
@@ -150,8 +135,6 @@
       (when (or expand-again? (not (equal? data old)))
         (evaluate! (changed-forms forms data (or old '())) data))))
 
-  ;;; Applying changes
-
   (define (report . parts)
     (let ([port (current-error-port)])
       (display ";; " port)
@@ -198,8 +181,6 @@
   (define (reload-point)
     (set! point-used? #t)
     (if pending? (apply-changes!) '()))
-
-  ;;; The watcher
 
   ;; What changes when a file is written, or #f when there is no file.
   (define (stamp path)
@@ -349,8 +330,6 @@
   (define (stop-watching)
     (set! watching? #f)
     (set! generation (+ generation 1)))
-
-  ;;; Scripts
 
   ;; Runs the script PATH so that it, and the libraries it imports, can be reloaded. With
   ;; WATCH?, the sources under DIRECTORIES are watched, errors are printed, and when the

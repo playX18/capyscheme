@@ -20,8 +20,7 @@ use crate::runtime::objectmodel::NativeReturn;
 use crate::runtime::sabi;
 use crate::runtime::{Engine, MutationContext};
 
-/// Proves the template consts are reachable from the generator. Decoding
-/// goes through them. Bail handlers validate widths through `LEN` below.
+/// Pins the generator to the template length constants.
 const _: () = {
     assert!(def::OpCall::OPERAND_ARGC == 0);
     assert!(def::OpCall::OPERAND_BASE == 1);
@@ -43,15 +42,12 @@ pub struct TemplateInterpreter {
     handler_kinds: [[HandlerKind; 256]; 3],
 }
 
-/// How one opcode-map slot's handler was emitted.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HandlerKind {
     /// No handler: the map slot holds `op_invalid`.
     None,
-    /// A real template (`emit::emit_template`).
     Template,
-    /// The generic one-instruction bail (only `op_invalid` and opcodes forced
-    /// by `CAPY_TEMPLATE_BAIL`).
+    /// The generic bail: `op_invalid` and opcodes forced by `CAPY_TEMPLATE_BAIL`.
     Bail,
 }
 
@@ -59,10 +55,8 @@ pub enum HandlerKind {
 unsafe impl Send for TemplateInterpreter {}
 unsafe impl Sync for TemplateInterpreter {}
 
-/// Generate and load the interpreter image once, install its markers, and log
-/// the generation time and size. `None` when the image cannot be generated: the
-/// failure is logged once, threads then run the Rust interpreter, and the JIT
-/// (whose code jumps into the image) is not used.
+/// Generates and loads the interpreter image once. `None` on failure (logged once): threads
+/// then run the Rust interpreter, and the JIT, whose code jumps into the image, is unused.
 pub fn ensure_loaded() -> Option<&'static TemplateInterpreter> {
     TEMPLATE_INTERPRETER.get_or_init(load).as_ref()
 }
@@ -107,7 +101,6 @@ fn load() -> Option<TemplateInterpreter> {
     }
 }
 
-/// How each opcode-map handler was emitted: `[width][byte]`.
 pub fn handler_kinds() -> Option<&'static [[HandlerKind; 256]; 3]> {
     TEMPLATE_INTERPRETER
         .get()
@@ -115,7 +108,6 @@ pub fn handler_kinds() -> Option<&'static [[HandlerKind; 256]; 3]> {
         .map(|t| &t.handler_kinds)
 }
 
-/// The loaded image, if TemplateInterpreter has been initialized.
 pub fn loaded() -> Option<&'static LoadedImage> {
     TEMPLATE_INTERPRETER
         .get()
@@ -124,7 +116,6 @@ pub fn loaded() -> Option<&'static LoadedImage> {
 }
 
 /// The loaded image's machine range, for classifying sampled `RIP`s.
-/// `None` until the image loads.
 pub(crate) fn code_range() -> Option<(u64, u64)> {
     TEMPLATE_INTERPRETER
         .get()
@@ -164,7 +155,6 @@ pub(crate) fn generic_call_if_loaded() -> Option<*const u8> {
     (addr != 0).then_some(addr as *const u8)
 }
 
-/// Run the activation at `fp` under TemplateInterpreter: call the generated `scheme_entry`.
 pub unsafe fn run_template<'gc>(
     mutator: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -176,7 +166,6 @@ pub unsafe fn run_template<'gc>(
     entry(mutator.as_ptr(), fp, argc)
 }
 
-/// Whether this thread runs Scheme through the generated image.
 pub fn runs_template(mutator: MutationContext<'_>) -> bool {
     mutator.state().engine == Engine::Template
 }
@@ -192,9 +181,8 @@ fn install_markers(image: &LoadedImage) {
     set_interpreter_enter(addr("interp_enter_cp") as *const u8);
     set_subr_call(addr("subr_call") as *const u8);
     GENERIC_CALL.store(addr("generic_call"), Ordering::Relaxed);
-    // Compiled code decodes every return address's header for a multiple-values
-    // return, with no test for the runtime's own markers: each must carry a
-    // full header whose mv target is itself.
+    // Compiled code decodes every return address's header for a multiple-values return,
+    // markers included: each needs a full header whose mv target is itself.
     for name in [
         "interp_return",
         "scheme_exit",
@@ -220,8 +208,6 @@ fn install_markers(image: &LoadedImage) {
     });
 }
 
-/// Declare the shared slow paths in `masm` (resolved by
-/// [`resolve_slow_path`] at load).
 pub(crate) fn declare_slow_paths(masm: &mut Masm) -> SlowPaths {
     SlowPaths {
         hot_enter: masm.declare_rust_fn(RuntimeExtern::HotEnter),
@@ -266,9 +252,8 @@ fn generate() -> io::Result<(LoadedImage, [[HandlerKind; 256]; 3])> {
     let values_error_path = masm.declare_rust_fn(RuntimeExtern::ValuesError);
     let paths = declare_slow_paths(&mut masm);
 
-    // The opcode map is a data constant of the image, filled after load. It
-    // is embedded first so it leads the constant pool, ahead of import
-    // slots and masks, and dispatch sites reference it by label.
+    // The opcode map is filled after load. Embedded first so it leads the constant pool;
+    // dispatch sites reference it by label.
     let map = masm
         .assembler()
         .embed_data(&vec![0u8; (MAP_ENTER_SLOT + 1) * 8]);
@@ -363,8 +348,7 @@ fn generate() -> io::Result<(LoadedImage, [[HandlerKind; 256]; 3])> {
         interpreter_enter_end,
         SymbolKind::Glue,
     );
-    // The same glue past the `CP` reload: the machine entry of every
-    // interpreted closure, whose callers all preset `CP`.
+    // The machine entry of interpreted closures, past the `CP` reload their callers preset.
     masm.define_symbol(
         "interp_enter_cp",
         interpreter_enter_cp,
@@ -428,8 +412,6 @@ fn generate() -> io::Result<(LoadedImage, [[HandlerKind; 256]; 3])> {
         SymbolKind::Handler,
     );
 
-    // One handler per opcode per width: the specialized template where one exists,
-    // the bail handler everywhere else (or forced by `CAPY_TEMPLATE_BAIL`).
     let forced_bail = parse_bail_filter();
     let mut handlers: [[Option<Label>; 256]; 3] = [[None; 256]; 3];
     let mut kinds = [[HandlerKind::None; 256]; 3];
@@ -480,10 +462,9 @@ fn generate() -> io::Result<(LoadedImage, [[HandlerKind; 256]; 3])> {
     masm.bind(image_end);
     masm.cfi_region(image_start, image_end, sabi::SCHEME_ENTRY_CFA_OFFSET as u32);
 
-    // Opcode map: 3 × 256 × 8 bytes of handler addresses plus the
-    // `interpreter_return` and `interpreter_enter` slots templates read through
-    // `MAP_RETURN_OFF` and `MAP_ENTER_OFF`, all filled after load. The
-    // symbol is the map's start: constants have no end label to bind.
+    // Opcode map: 3 x 256 handler addresses plus the `interpreter_return` and
+    // `interpreter_enter` slots (`MAP_RETURN_OFF`, `MAP_ENTER_OFF`), filled after load.
+    // The symbol marks only the start: constants have no end label.
     masm.define_symbol("opcode_map", map, map, SymbolKind::Handler);
     let mut entries = Vec::with_capacity(MAP_ENTER_SLOT + 1);
     for (width, row) in handlers.iter().enumerate() {

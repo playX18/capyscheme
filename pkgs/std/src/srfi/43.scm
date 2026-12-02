@@ -1,10 +1,5 @@
-;;; SRFI 43: Vector library.
-;;;
-;;; SRFI 133 is the later, more complete revision of this vector library, and every procedure
-;;; SRFI 43 defines has the same name, argument order and result there. So this library
-;;; re-exports the (srfi 133) bindings, which are the JIT-friendly ones, and adds nothing.
-;;;
-;;; Deviations from the specification: none known.
+;;; SRFI 43: Vector library. Re-exports (srfi 133), which defines every SRFI 43 procedure with
+;;; the same name, argument order and result.
 (library (srfi 43)
   (export
     make-vector vector

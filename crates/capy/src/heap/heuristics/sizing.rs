@@ -1,23 +1,8 @@
-//! Heap-size policies.
-//!
-//! None of these start collections: a GC runs when the plan asks for one
-//! (nursery full, or reserved pages above the current heap target) or when a
-//! trigger policy fires. They only decide the *heap target*.
-//!
-//! * [`BandedSizing`] (`banded`): Keep `used` inside
-//!   `[min_ratio, max_ratio]` over the live size, otherwise retarget at
-//!   `used * (1 + goal_ratio)`. Evaluated after full-heap pauses only, so
-//!   promoted nursery survivors never inflate it.
-//! * [`OverheadSizing`] (`overhead`): the MPLR '23 "Heap Size Adjustment with
-//!   CPU Control" controller. The heap grows when GC CPU overhead is above the target
-//!   and shrinks when below it.
-//! * [`BalancedSizing`] (`balanced`): MMTk's `MemBalancerTrigger`, after the
-//!   MemBalancer paper.  The heap is `live + sqrt(live * g_alloc / (0.2 * g_gc))`
-//!   with `g_alloc` the smoothed allocation rate and `g_gc` the smoothed rate at
-//!   which the collector processes live data, so the heap leaves more headroom
-//!   for programs that allocate fast relative to how quickly they collect.
-//!   A concurrent cycle is one sample: it runs from InitialMark (`on_gc_start`)
-//!   to FinalMark (`on_gc_end`).
+//! Heap-size policies: they set the heap target and never start a collection.
+//! `banded` keeps the target within a ratio band over live size, evaluated after full-heap
+//! pauses only. `overhead` (MPLR '23 CPU control) holds GC CPU overhead at a target.
+//! `balanced` follows MemBalancer: `live + sqrt(live * g_alloc / (0.2 * g_gc))`; a
+//! concurrent cycle is one sample, InitialMark to FinalMark.
 
 use std::time::Instant;
 
@@ -35,10 +20,8 @@ pub(crate) struct BandedSizing {
 }
 
 impl BandedSizing {
-    /// New heap target after a full GC, or `None` to keep the current one.
-    ///
-    /// `pending_pages` is memory a failed allocation is waiting for. When it is
-    /// non-zero the heap is always retargeted so that allocation fits.
+    /// `None` keeps the current target. Non-zero `pending_pages` (memory a failed
+    /// allocation waits for) always retargets so it fits.
     pub(crate) fn retarget(
         &self,
         used_pages: usize,
@@ -61,9 +44,7 @@ impl BandedSizing {
 
 #[derive(Clone, Copy, Debug)]
 struct GcSample {
-    /// Wall-clock seconds inside the GC cycle.
     gc_seconds: f64,
-    /// Process CPU seconds elapsed since the previous full GC ended.
     app_cpu_seconds: f64,
 }
 
@@ -76,7 +57,6 @@ pub(crate) struct OverheadSizing {
     last_gc_end_cpu: Option<f64>,
 }
 
-/// Result of a CPU-control step, for logging.
 pub(crate) struct OverheadStep {
     pub(crate) gc_cpu: f64,
     pub(crate) factor: f64,
@@ -98,7 +78,6 @@ impl OverheadSizing {
         self.gc_start = Some(Instant::now());
     }
 
-    /// Records a finished full-GC cycle and returns the new heap target.
     pub(crate) fn pause_end(
         &mut self,
         used_pages: usize,
@@ -156,7 +135,6 @@ const COLLECTION_SMOOTH_FACTOR: f64 = 0.5;
 const TUNING_FACTOR: f64 = 0.2;
 const FALLBACK_HEADROOM_SCALE: f64 = 4096.0;
 
-/// One MemBalancer measurement window: pages and seconds.
 #[derive(Clone, Copy, Debug, Default)]
 struct BalancedWindow {
     alloc_pages: f64,
@@ -230,10 +208,7 @@ impl BalancedSizing {
         true
     }
 
-    /// New heap target in pages, clamped to `[min_pages, max_pages]`.
-    ///
-    /// `extra_reserve` is the plan's copy reserve and `pending_pages` the
-    /// allocation that triggered this GC.
+    /// `extra_reserve` is the plan's copy reserve, `pending_pages` the triggering allocation.
     pub(crate) fn retarget(
         &mut self,
         live_pages: usize,
@@ -297,7 +272,6 @@ fn sigmoid(x: f64) -> f64 {
     1.0 / (1.0 + (-x).exp())
 }
 
-/// Process-wide CPU time in seconds, summed over all threads.
 fn process_cpu_time_seconds() -> Option<f64> {
     let mut ts = libc::timespec {
         tv_sec: 0,

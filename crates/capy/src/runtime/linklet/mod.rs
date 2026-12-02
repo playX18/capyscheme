@@ -1,8 +1,9 @@
 //! Linklet runtime objects.
 
+use crate::runtime::objectmodel::class::builtin::builtin_header_word;
 use std::{cell::Cell, sync::OnceLock};
 
-use crate::heap::object::{ClassId, builtin_class_ids, class_header_word};
+use crate::heap::object::builtin_class_ids;
 use crate::heap::{Gc, Trace, barrier, cell::Lock};
 
 use crate::runtime::{

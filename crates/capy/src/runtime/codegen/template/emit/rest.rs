@@ -1,5 +1,3 @@
-//! Rest arguments: indexing, counts, and shape tests.
-
 use onlineasm::onlineasm;
 
 use crate::bytecode::def::{OpRestLen, OpRestNull, OpRestPair, OpRestRef};
@@ -15,8 +13,7 @@ pub fn op_rest_ref<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let slow = masm.label();
     context.load_register(masm, OpRestRef::OPERAND_CNT, tmp::T1);
     masm.unbox_int32(tmp::T1, tmp::T1);
-    // The base first: every operand decode lands in `T0`, so the index must
-    // be decoded last to survive in `T0`.
+    // Every operand decode lands in `T0`, so decode the index last.
     operand_register_in(
         masm,
         context,

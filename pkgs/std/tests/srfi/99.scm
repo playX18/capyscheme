@@ -1,10 +1,8 @@
-;;; Ported from the SRFI 99 smoke test, with the syntactic layer checked against the SRFI document.
 (import (scheme base) (srfi 64) (srfi 99))
 
 (test-begin "srfi 99")
 
 (test-group "procedural layer"
-  ;; procedural layer
   (define rtd (make-rtd 'point '#(x (mutable y) (immutable z))))
   (test-equal "rtd?" #t (rtd? rtd))
   (test-equal "rtd?-no" #f (rtd? '(1)))
@@ -27,7 +25,6 @@
   (test-error "acc-unknown" #t (((rtd-accessor rtd 'nope) pt)))
   (define mk-xy (rtd-constructor rtd '#(x y)))
   (test-equal "subset" 7 ((rtd-accessor rtd 'x) (mk-xy 7 8)))
-  ;; inheritance
   (define crtd (make-rtd 'cpoint '#((mutable w)) rtd))
   (test-equal "child-parent" #t (eq? (rtd-parent crtd) rtd))
   (test-equal "child-all" '#(x y z w) (rtd-all-field-names crtd))

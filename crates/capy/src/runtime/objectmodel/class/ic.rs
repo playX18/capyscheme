@@ -20,21 +20,16 @@ use crate::runtime::{MutationContext, objectmodel::Value};
 /// What `get_slot`/`put_slot` may cache for `obj` and `name`.
 pub struct SlotHit<'gc> {
     pub class_id: u32,
-    /// The class's slot-protocol set the decision was made under. A fill
-    /// registers on it before publishing and rechecks it after, so a
-    /// protocol change during the lookup clears the entry (see
-    /// [`crate::runtime::watchpoint`]).
+    /// The slot-protocol set the decision was made under. A fill registers on it before
+    /// publishing and rechecks after, see [`crate::runtime::watchpoint`].
     pub wp: Gc<'gc, WatchpointSet<'gc>>,
     /// Layout stamp of the descriptor the index was resolved against.
     pub stamp: u32,
     pub index: u32,
 }
 
-/// Decide whether the access `obj.name` can be served from a cache. `None` means "take the slow
-/// path through the real procedure".
-///
-/// The instance is touched (migrated when its class was redefined) before
-/// anything else, so a hit always describes the current descriptor.
+/// Whether `obj.name` can be served from a cache; `None` takes the slow path. The instance is
+/// migrated first if redefined, so a hit describes the current descriptor.
 pub fn slot_lookup<'gc>(
     ctx: MutationContext<'gc>,
     obj: Value<'gc>,
@@ -46,16 +41,13 @@ pub fn slot_lookup<'gc>(
     SchemeInstance::touch(ctx, instance);
     let class = instance.class();
     debug_assert_eq!(class.category(), ClassCategory::Scheme);
-    // Read the class's set before deciding anything: writers mutate the
-    // protocol first and fire last, so a decision made under a set that is
-    // still valid at registration saw no change, and a fresh set already
-    // sees it.
+    // Read the set before deciding: writers mutate the protocol first and fire last, so a set
+    // still valid at registration saw no change, and a fresh one already includes it.
     let wp = class.slot_protocol_wp();
     if wp.is_invalid() {
         return None;
     }
-    // The instance must point at the current descriptor for its class id:
-    // anything else is an obsolete layout the touch should have migrated.
+    // A non-current descriptor is an obsolete layout the touch should have migrated.
     let current = class_table(ctx).lookup(class.id())?;
     if !Gc::ptr_eq(current, class) {
         return None;
@@ -71,7 +63,6 @@ pub fn slot_lookup<'gc>(
         return None;
     }
     let accessor = class.accessor_named(&name.as_str())?;
-    // Plain storage only
     if !accessor.scheme_slot_ref().is_empty()
         || !accessor.scheme_slot_set().is_empty()
         || !accessor.scheme_slot_bound().is_empty()
@@ -130,12 +121,8 @@ pub(crate) fn protocol_is_plain<'gc>(
     !wp.is_invalid() && slot_protocol_plain(ctx, class, wp, op)
 }
 
-/// Whether the stock method alone answers the slot protocol operation for
-/// instances of `class`: among the methods of the protocol generic that may
-/// apply to `(metaclass, class, <slot-definition> . _)`, exactly one, the
-/// stock one. Decided per class, so a user method on one class leaves every
-/// other class cached. The answer is cached on the descriptor and dropped
-/// whenever its `wp` fires
+/// Whether exactly one protocol method, the stock one, applies to instances of `class`.
+/// Decided per class; cached on the descriptor until `wp` fires.
 fn slot_protocol_plain<'gc>(
     ctx: MutationContext<'gc>,
     class: Gc<'gc, crate::runtime::objectmodel::class::ClassDescriptor<'gc>>,

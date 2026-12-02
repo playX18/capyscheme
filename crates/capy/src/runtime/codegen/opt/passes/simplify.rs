@@ -2,14 +2,12 @@
 //! trivial block parameters, block merging, and moving bitwise operations on
 //! u64 words from the signed lane to the u64 lane.
 
-use std::iter::once;
-
 use cranelift_entity::{EntityList, SecondaryMap};
 
 use super::{PassOutcome, Subst, reachable, replace_uses};
 use crate::runtime::codegen::opt::ir::func::{Block, Func, Value, ValueDef};
 use crate::runtime::codegen::opt::ir::inst::{
-    BitOp, Cmp, Constant, Edge, Inst, Op, Repr, ShiftKind, Terminator,
+    BitOp, Cmp, Constant, Inst, Op, Repr, ShiftKind, Terminator,
 };
 use crate::runtime::codegen::opt::ir::types::{ClassRef, Type};
 use crate::runtime::objectmodel::Value as SchemeValue;
@@ -30,9 +28,8 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
     }
 
     let mut subst = Subst::default();
-    // A comparison against a known-false Bool is the other Bool itself. This
-    // is the consumer side of constant comparison folding. The producing
-    // comparison is already decided, but a Bool has no constant form.
+    // A comparison against a known-false Bool is the other Bool: a decided
+    // comparison has no constant Bool form to fold to.
     changed |= fold_bool_ops(func, &mut subst);
     changed |= fold_box_compares(func, &rpo);
     changed |= fold_box_unbox(func, &mut subst);
@@ -46,30 +43,6 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
     PassOutcome { changed, work }
 }
 
-pub(super) fn insert_before(
-    func: &mut Func,
-    block: Block,
-    before: Inst,
-    op: Op,
-    args: &[Value],
-    ty: Type,
-) -> Value {
-    let value = func
-        .push_inst(block, op, args, Some(ty), None)
-        .expect("the operation has a result");
-    let created = func.blocks[block]
-        .insts
-        .pop()
-        .expect("push_inst appended the instruction");
-    let insts = &mut func.blocks[block].insts;
-    match insts.iter().position(|&inst| inst == before) {
-        Some(position) => insts.insert(position, created),
-        None => insts.push(created),
-    }
-    value
-}
-
-/// The constant an operand is, if it is a `Const` instruction.
 fn constant_of(func: &Func, value: Value) -> Option<Constant> {
     match func.value_def(value) {
         ValueDef::Inst(inst) => match func.insts[inst].op {
@@ -113,8 +86,6 @@ fn compare<T: PartialEq + PartialOrd>(cmp: Cmp, a: T, b: T) -> bool {
     }
 }
 
-/// A value's int32 value when it is a constant, or a Bool whose 0/1 flag is
-/// known from constants.
 fn eval_i32(func: &Func, value: Value) -> Option<i32> {
     if let Some(n) = int32_const(func, value) {
         return Some(n);
@@ -125,8 +96,6 @@ fn eval_i32(func: &Func, value: Value) -> Option<i32> {
     None
 }
 
-/// A value's int64 value when it is a constant, or a Bool whose 0/1 flag is
-/// known from constants.
 fn eval_i64(func: &Func, value: Value) -> Option<i64> {
     if let Some(n) = int64_const(func, value) {
         return Some(n);
@@ -137,7 +106,6 @@ fn eval_i64(func: &Func, value: Value) -> Option<i64> {
     None
 }
 
-/// The value of a Bool computed from constants, if it is one.
 fn eval_bool(func: &Func, value: Value) -> Option<bool> {
     let ValueDef::Inst(inst) = func.value_def(value) else {
         return None;
@@ -202,10 +170,9 @@ fn known_test(func: &Func, op: Op, value: Value) -> Option<bool> {
     }
 }
 
-/// Rewrites `ne false, x` (and its mirror) to `x` when `x` is a Bool flag,
-/// and a `select` of one value or on a known condition to that value.
-/// The false operand is a comparison whose constant operands decide it. A
-/// Bool has no constant form, so the producer stays until DCE sees it unused.
+/// Rewrites `ne false, x` (and its mirror) to a Bool flag `x`, and a `select`
+/// of one value or on a known condition to that value. The decided comparison
+/// stays until DCE sees it unused.
 fn fold_bool_ops(func: &Func, subst: &mut Subst) -> bool {
     let mut changed = false;
     for (_, block) in func.blocks.iter() {
@@ -213,7 +180,6 @@ fn fold_bool_ops(func: &Func, subst: &mut Subst) -> bool {
             let Some(result) = func.insts[inst].result else {
                 continue;
             };
-            // A select of one value, or on a known condition, is that value.
             if func.insts[inst].op == Op::Select {
                 let args = func.args(inst);
                 let pick = if args[1] == args[2] {
@@ -297,8 +263,6 @@ fn fold_box_compares(func: &mut Func, rpo: &[Block]) -> bool {
             let fixnum = |value: Value| -> Option<i32> {
                 SchemeValue::from_raw(bits_const(func, value)?).int32()
             };
-            // The compare, its left operand, and its right operand, which is a
-            // value or an immediate to create.
             let rewrite = match (boxed(args[0]), boxed(args[1])) {
                 (Some((Repr::Int32, a)), Some((Repr::Int32, b))) => {
                     Some((Op::CmpI32(Cmp::Eq), a, Err(b)))
@@ -311,9 +275,7 @@ fn fold_box_compares(func: &mut Func, rpo: &[Block]) -> bool {
                 continue;
             };
             let rhs = match rhs {
-                Ok((constant, ty)) => {
-                    insert_before(func, block, inst, Op::Const(constant), &[], ty)
-                }
+                Ok((constant, ty)) => func.insert_before(block, inst, Op::Const(constant), &[], ty),
                 Err(value) => value,
             };
             let data = &mut func.insts[inst];
@@ -346,8 +308,6 @@ fn payload_compare(
     }
 }
 
-/// Folds the instruction into a constant when its operands are constants.
-/// Returns whether it changed.
 fn fold_inst(func: &mut Func, inst: Inst) -> bool {
     let op = func.insts[inst].op;
     let args: Vec<Value> = func.args(inst).to_vec();
@@ -451,8 +411,8 @@ fn fold_inst(func: &mut Func, inst: Inst) -> bool {
             .and_then(|n| u32::try_from(n).ok())
             .and_then(char::from_u32)
             .map(|c| Constant::Bits(SchemeValue::from_char(c).bits())),
-        // The total 64-bit operations cannot fail for any operands, so they
-        // fold with wrapping semantics (the machine add/sub/mul).
+        // The total 64-bit operations cannot fail, so they fold with wrapping
+        // semantics.
         Op::AddI64 | Op::SubI64 | Op::MulI64 => {
             let a = int64_const(func, args[0]);
             let b = int64_const(func, args[1]);
@@ -619,27 +579,6 @@ fn fold_terminator(func: &mut Func, block: Block) -> bool {
     }
 }
 
-pub(super) fn edges_mut(term: &mut Terminator) -> Vec<&mut Edge> {
-    match term {
-        Terminator::Jump(edge) => vec![edge],
-        Terminator::Branch {
-            then, otherwise, ..
-        } => vec![then, otherwise],
-        Terminator::Switch { cases, default, .. } => cases
-            .iter_mut()
-            .map(|(_, edge)| edge)
-            .chain(once(default))
-            .collect(),
-        Terminator::Return(_)
-        | Terminator::ReturnMany { .. }
-        | Terminator::TailCall { .. }
-        | Terminator::Deopt { .. }
-        | Terminator::Unreachable => vec![],
-    }
-}
-
-/// The object every incoming value of parameter `index` is, through the
-/// class and code checks that return it, when it has the parameter's type.
 fn checked_join(
     func: &Func,
     subst: &Subst,
@@ -674,9 +613,9 @@ fn checked_join(
     root.filter(|&object| object != param && func.value_type(object) == func.value_type(param))
 }
 
-/// Removes a block parameter that receives one value on every reachable
-/// incoming edge, apart from the block's own back edges. Its uses take that
-/// value. The entry's parameters stay, since they are bound to registers.
+/// Removes a parameter that receives one value on every reachable edge, apart
+/// from its own back edges. Entry parameters stay: they are bound to
+/// registers.
 fn remove_trivial_params(func: &mut Func, subst: &mut Subst) -> bool {
     let live = reachable(func);
     // The argument lists of the reachable edges into each block.
@@ -717,9 +656,8 @@ fn remove_trivial_params(func: &mut Func, subst: &mut Subst) -> bool {
                     }
                 }
             }
-            // A join of one object, checked on some edges and not on the
-            // others, is the object. The checks stay on their edges, and every
-            // use past the join saw only the parameter's own type.
+            // A join of one object checked only on some edges is the object: every use
+            // past the join saw only the parameter's own type.
             if !trivial {
                 same = checked_join(func, subst, &incoming[block], index, param);
                 trivial = same.is_some();
@@ -741,24 +679,22 @@ fn remove_trivial_params(func: &mut Func, subst: &mut Subst) -> bool {
     // Drop the removed arguments from every edge, reachable or not, so every
     // edge still matches its target's parameters.
     for block in func.blocks.keys().collect::<Vec<_>>() {
-        let Some(mut term) = func.blocks[block].term.take() else {
-            continue;
-        };
-        for edge in edges_mut(&mut term) {
-            let flags = &removed[edge.block];
-            if flags.is_empty() {
-                continue;
+        func.edit_term(block, |func, term| {
+            for edge in term.edges_mut() {
+                let flags = &removed[edge.block];
+                if flags.is_empty() {
+                    continue;
+                }
+                let kept: Vec<Value> = func
+                    .edge_args(edge)
+                    .iter()
+                    .zip(flags)
+                    .filter(|(_, flag)| !**flag)
+                    .map(|(&value, _)| value)
+                    .collect();
+                edge.args = EntityList::from_slice(&kept, &mut func.pool);
             }
-            let kept: Vec<Value> = func
-                .edge_args(edge)
-                .iter()
-                .zip(flags)
-                .filter(|(_, flag)| !**flag)
-                .map(|(&value, _)| value)
-                .collect();
-            edge.args = EntityList::from_slice(&kept, &mut func.pool);
-        }
-        func.blocks[block].term = Some(term);
+        });
     }
     for block in func.blocks.keys().collect::<Vec<_>>() {
         let flags = &removed[block];
@@ -828,7 +764,6 @@ fn merge_blocks(func: &mut Func, subst: &mut Subst) -> bool {
     changed
 }
 
-/// The value of [`Op::ShiftI32`] on a constant.
 pub(crate) fn shift_i32(kind: ShiftKind, n: u8, a: i32) -> i32 {
     let n = u32::from(n) & 31;
     match kind {
@@ -839,7 +774,6 @@ pub(crate) fn shift_i32(kind: ShiftKind, n: u8, a: i32) -> i32 {
     }
 }
 
-/// The value of [`Op::ShiftI64`] on a constant.
 pub(crate) fn shift_i64(kind: ShiftKind, n: u8, a: i64) -> i64 {
     let n = u32::from(n) & 63;
     match kind {
@@ -876,8 +810,8 @@ fn widen_u64_bits_once(func: &mut Func, rpo: &[Block]) -> bool {
             for value in func.terminator_uses(term) {
                 *uses.entry(value).or_default() += 1;
             }
-            if let Terminator::TailCall { frame, .. } | Terminator::Deopt { frame } = term {
-                for value in func.frame_values(*frame) {
+            if let Some(frame) = term.frame() {
+                for value in func.frame_values(frame) {
                     *uses.entry(value).or_default() += 1;
                 }
             }

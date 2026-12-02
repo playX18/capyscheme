@@ -1,12 +1,6 @@
-;; Base64 (RFC 4648): standard and URL-safe alphabets, with or without padding.
-;;
-;; (base64-encode bv #:url? #f #:padding? #t) -> string
-;; (base64-decode str #:url? #f #:padding? #t) -> bytevector
-;;
-;; Decoding is strict about characters: whitespace and characters outside the
-;; selected alphabet raise an assertion violation. With #:padding? #t the input
-;; must be padded to a multiple of four characters; with #:padding? #f any '='
-;; is rejected.
+;; Base64 (RFC 4648), standard and URL-safe: (base64-encode bv #:url? #f #:padding? #t),
+;; (base64-decode str #:url? #f #:padding? #t). Decoding rejects whitespace and foreign
+;; characters; with #:padding? input must be padded to a multiple of four, without it no '='.
 
 (library (capy encoding base64)
   (export base64-encode base64-decode)
@@ -17,7 +11,7 @@
   (define std-alphabet "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
   (define url-alphabet "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
 
-  ;; Reverse tables: byte -> sextet, or -1 when the byte is not in the alphabet.
+  ;; byte -> sextet, or -1 when not in the alphabet.
   (define (make-reverse-table alphabet)
     (let ([table (make-vector 256 -1)])
       (do ([i 0 (fx+ i 1)])

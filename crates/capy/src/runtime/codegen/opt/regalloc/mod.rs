@@ -1,13 +1,9 @@
-//! Register allocation for the Tier 2 LIR.
-//!
-//! - [`greedy`]: whole-function greedy allocation based on the LLVM/WebKit
-//!   Greedy algorithm, the default.
-//! - [`linear_scan`]: Wimmer-Franz linear scan, kept as the alternative.
-//!
+//! Register allocation for the Tier 2 LIR: [`greedy`] (LLVM/WebKit style, the
+//! default) or [`linear_scan`] (Wimmer-Franz).
 //!
 //! [`allocate`] rewrites the function (copies, split edges, livemasks) and
-//! returns an [`Allocation`]. The register pool comes in as a [`RegFile`].
-//! The emitter maps its abstract [`PhysReg`] ids to machine registers.
+//! returns an [`Allocation`]. The emitter maps the abstract [`PhysReg`] ids of
+//! the [`RegFile`] to machine registers.
 
 mod assign;
 mod flowcheck;
@@ -46,7 +42,6 @@ impl Display for PhysReg {
     }
 }
 
-/// The registers of one target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegFile {
     /// Allocatable general-purpose registers, in preference order.
@@ -75,12 +70,10 @@ impl RegFile {
         }
     }
 
-    /// Whether a Rust helper call preserves `reg`.
     fn call_preserved(&self, reg: PhysReg) -> bool {
         self.callee_saved.contains(&reg)
     }
 
-    /// The pool registers a Rust helper call destroys: the caller-saved set.
     fn call_clobbered(&self) -> Vec<PhysReg> {
         self.gprs
             .iter()
@@ -174,12 +167,10 @@ pub struct Move {
     pub class: RegClass,
     pub src: Loc,
     pub dst: Loc,
-    /// A reload of a constant: the emitter rebuilds it in `dst` instead of
-    /// reading `src`. The slot may never have been written, so nothing may read
-    /// it other than through such a reload.
+    /// The emitter rebuilds the constant in `dst` instead of reading `src`, which
+    /// may never have been written: nothing may read that slot any other way.
     pub konst: Option<Konst>,
-    /// A reload of an untagged int: the emitter reads the tagged source from
-    /// `Untag::from` and untags it into `dst` instead of reading `src`. The
+    /// The emitter untags `Untag::from` into `dst` instead of reading `src`. The
     /// raw value is never stored to `src`, so nothing else may read that slot.
     pub untag: Option<Untag>,
 }
@@ -275,17 +266,14 @@ pub struct Piece {
     pub loc: Loc,
 }
 
-/// The result of allocation.
 pub struct Allocation {
-    /// Blocks in linear order.
     pub order: Vec<LBlock>,
     /// Global index of the first instruction of each block.
     pub base: SecondaryMap<LBlock, u32>,
     /// Spill slots used. Each slot is one word. This includes the slots
     /// reserved for the yieldpoint register saves.
     pub spill_slots: u32,
-    /// Spill slots assigned by linear scan, before `reserve_poll_saves`
-    /// adds the poll save slots. The install guard budgets this count so
+    /// Spill slots before `reserve_poll_saves`. The install guard budgets this, so
     /// a unit is not rejected for the poll saves every unit pays for.
     pub spill_slots_before_polls: u32,
     /// Moves before each instruction, by global index. Each block's terminator
@@ -303,9 +291,8 @@ pub struct Allocation {
     pub polls: SecondaryMap<SafePoint, Vec<stackmap::PollSave>>,
     /// The representative of the affinity group of each coalesced vreg.
     pub group: SecondaryMap<VReg, Option<VReg>>,
-    /// The entry parameters whose spill slot is their incoming frame word,
-    /// with that word. The entry defines them in place, which counts as the
-    /// spill store.
+    /// Entry parameters spilling to their incoming frame word, with that word. The
+    /// entry defines them in place, which counts as the spill store.
     pub homes: Vec<(VReg, u32)>,
 }
 
@@ -322,12 +309,10 @@ impl Allocation {
         self.base[block] + k
     }
 
-    /// The moves to run before instruction `k` of `block`.
     pub fn moves_before(&self, block: LBlock, k: u32) -> &[Move] {
         &self.moves[self.index(block, k) as usize]
     }
 
-    /// The location of `vreg` at `pos`, if it is live there.
     pub fn loc_at(&self, vreg: VReg, pos: u32) -> Option<Loc> {
         self.pieces[vreg]
             .iter()
@@ -336,7 +321,6 @@ impl Allocation {
     }
 }
 
-/// Allocates registers for `func`.
 pub fn allocate(
     func: &mut LirFunc,
     regs: &RegFile,
@@ -351,9 +335,8 @@ pub fn allocate(
     let weights = weights::Weights::compute(func, &num);
     let cfg = opt();
 
-    // Compare mode: every allocator named after the active one runs the same
-    // post-pass and the same verifier, but only the active one is kept. They
-    // run first because the post-pass writes the safepoint masks of `func`.
+    // Compared allocators run the same post-pass and verifier, then are dropped.
+    // They run first because the post-pass writes `func`'s safepoint masks.
     for &other in cfg.regalloc_compare() {
         if let Err(err) = compare(other, func, &num, &live, &built, regs, &weights, scratch) {
             crate::heap::logging::ensure_max_level(log::LevelFilter::Warn);
@@ -376,8 +359,8 @@ pub fn allocate(
     if cfg.verify
         && let Err(err) = check(func, &num, &alloc, regs)
     {
-        // Without this a rejected allocation leaves no trace: the unit is
-        // simply never installed, and the reason is lost.
+        // Without this a rejected allocation leaves no trace: the unit is just never
+        // installed.
         if cfg.dump.iter().any(|stage| stage == "regalloc") {
             crate::heap::logging::ensure_max_level(log::LevelFilter::Error);
             log::error!("allocation rejected: {err}\n{}", display(func, &alloc));
@@ -403,8 +386,6 @@ fn run_one(
     }
 }
 
-/// Runs a non-active allocator for its measurements: the same post-pass and
-/// verifier as the active one, with the result dropped.
 fn compare(
     kind: RegAllocKind,
     func: &mut LirFunc,
@@ -893,7 +874,6 @@ fn check_clobbers(
                     if !in_pool(r) {
                         continue;
                     }
-                    //let root = func.is_gc_root(v);
                     let clobbered = !regs.call_preserved(r);
                     if clobbered && !(Some(v) == rv_def && r == regs.rv) {
                         return Err(format!("{v} is in {r} across the clobber at {g}"));

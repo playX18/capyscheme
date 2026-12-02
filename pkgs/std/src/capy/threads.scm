@@ -34,11 +34,9 @@
       current-second)
     (capy concurrency))
 
-  ;; One row of `%thread-snapshot`, as a record. `state` is one of `runnable`,
-  ;; `running`, `blocked` and `done`. `wait` is #f or one of `mutex`,
-  ;; `condition`, `join`, `sleep`, `io` and `park`; `wait-on` is the id of the
-  ;; thread holding the mutex or being joined, the fd for `io`, otherwise #f.
-  ;; `waiting` and `age` are in seconds.
+  ;; One row of `%thread-snapshot`. `state`: runnable, running, blocked or done. `wait`: #f, mutex,
+  ;; condition, join, sleep, io or park. `wait-on`: id of the mutex holder or joined thread, the fd
+  ;; for io, else #f. `waiting` and `age` are in seconds.
   (define-record-type thread-info
     (fields id parent name state level base-level worker pinned
       wait wait-on waiting age killed?))
@@ -119,13 +117,8 @@
               (let-values ([(frames ok timed-out) (channel-recv/timeout reply timeout)])
                 (and ok frames)))))]))
 
-  ;; --- Tracing ------------------------------------------------------------
-  ;;
-  ;; A sampler thread polls `thread-list` and turns each stretch during which a
-  ;; thread keeps the same state (and wait) into one span. The result is Chrome
-  ;; Trace Event JSON, which Perfetto (ui.perfetto.dev) and chrome://tracing
-  ;; open: one row per thread, spans named "running", "blocked on mutex" and so
-  ;; on. Spans are as accurate as the sampling interval.
+  ;; A sampler thread polls `thread-list` and writes each stretch of unchanged state as one span, in
+  ;; Chrome Trace Event JSON (Perfetto, chrome://tracing). Spans are as accurate as the interval.
 
   (define-record-type thread-trace
     (fields lock interval origin
@@ -161,7 +154,6 @@
                   (trace-close! tr id cur now)
                   (hashtable-set! open id (vector key now))])))
           infos)
-        ;; Threads that have gone: close their spans.
         (let ([live (map thread-info-id infos)])
           (for-each
             (lambda (id)

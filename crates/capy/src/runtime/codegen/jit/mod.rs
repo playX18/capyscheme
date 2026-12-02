@@ -1,5 +1,3 @@
-//! The JIT
-
 pub(crate) mod arith_site;
 pub(crate) mod compile;
 pub(crate) mod config;

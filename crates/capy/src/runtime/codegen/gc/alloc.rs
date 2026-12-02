@@ -10,14 +10,14 @@ use crate::runtime::codegen::template::{
 };
 use crate::runtime::sabi::{self, regs};
 
-/// The size of an allocation, header included.
 #[derive(Clone, Copy)]
 pub enum AllocSize {
-    /// Known when the code is generated.
     Bytes(usize),
-    /// `base + 8 * count`, `count` in a register that survives the
-    /// allocation on both paths.
-    Words { count: VReg, base: usize },
+    /// `count` must be in a register that survives the allocation on both paths.
+    Words {
+        count: VReg,
+        base: usize,
+    },
 }
 
 /// An allocation whose fast path is emitted, waiting for its slow block.
@@ -31,19 +31,15 @@ pub struct PendingAlloc {
 }
 
 impl PendingAlloc {
-    /// The slow and join labels of the fast path, for an emitter that writes
-    /// its own slow block.
+    /// For an emitter that writes its own slow block.
     pub fn labels(&self) -> (Label, Label) {
         (self.slow, self.join)
     }
 }
 
 impl GcCodegen {
-    /// Allocate an object of `size` with header word `header_word` into
-    /// `obj`, bumping the LAB when the plan allows. Binds the join both
-    /// paths continue from, with the object in `obj` and `count` intact.
-    /// Clobbers `end` and `limit` on the fast path, every other caller-saved
-    /// register on the slow path.
+    /// Allocates into `obj`, binding the join of both paths with `count` intact. Clobbers
+    /// `end` and `limit` on the fast path, other caller-saved registers on the slow path.
     pub fn emit_alloc(
         &self,
         masm: &mut Masm,
@@ -118,9 +114,7 @@ impl GcCodegen {
     ) {
         let tc = regs::TC;
         let eap = masm.assembler().mem(tc, sabi::TC_EAP as i32);
-        // A constant size at or above the large-object threshold never takes
-        // the bump path, as the runtime's allocation sends it to the large
-        // object space.
+        // Mirrors the runtime, which sends large allocations to the large object space.
         if let AllocSize::Bytes(bytes) = size
             && bytes >= self.info.los_threshold
         {

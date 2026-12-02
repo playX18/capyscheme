@@ -1,15 +1,7 @@
-;;; SRFI 25: Multi-dimensional Array Primitives.
-;;;
-;;; A plain array is a record holding its bounds, its row-major strides and one backing vector.
-;;; `array-ref` and `array-set!` are case-lambdas with rank-1 and rank-2 clauses that do the
-;;; offset arithmetic with fixnum operations and no rest list; other ranks take a general path.
-;;; A shared view (`share-array`) keeps its parent and a mapper from view indices to parent
-;;; indices, so reads through a view go to the parent.
-;;;
-;;; Deviations from the specification:
-;;; - `shape` is a procedure rather than a macro. It takes the bounds flattened, as in
-;;;   (shape 0 2 0 3), which gives the same value.
-;;; - Errors are R6RS conditions raised with `error` or `assertion-violation`.
+;;; SRFI 25: Multi-dimensional array primitives. Plain arrays have row-major strides and one backing
+;;; vector, with fast paths for ranks 1 and 2; a `share-array` view maps indices to its parent.
+;;; Deviations: `shape` is a procedure taking the flattened bounds, as in (shape 0 2 0 3); errors
+;;; are R6RS conditions from `error` or `assertion-violation`.
 (library (srfi 25)
   (export array? make-array make-initialized-array shape
           array-rank array-start array-end array-shape array-in-bounds?
@@ -45,8 +37,7 @@
   (define (%check-array a who)
     (unless (array? a) (assertion-violation who "not an array" a)))
 
-  ;; Builds a record from a shape vector. Lows and highs are vectors of bounds, and strides are
-  ;; row-major. The backing data is a fresh vector filled with INIT.
+  ;; A fresh record for shape vector SH, with row-major strides and data filled with INIT.
   (define (%new-plain sh init)
     (let* ((r (quotient (vector-length sh) 2))
            (lows (make-vector r 0))
@@ -67,7 +58,6 @@
   (define (%index-error who indices)
     (error who "index out of bounds or wrong number of indices" indices))
 
-  ;; Storage offset of an index list in a plain array, or an error.
   (define (%offset a indices who)
     (let ((r (%rank a)) (lows (%lows a)) (highs (%highs a)) (strides (%strides a)))
       (let loop ((d 0) (idx indices) (acc 0))
@@ -136,7 +126,7 @@
                     (< (car idx) (vector-ref (%highs a) d))
                     (loop (+ d 1) (cdr idx)))))))
 
-  ;; Reads and writes. A view (base set) goes through the mapper to its parent.
+  ;; A view (base set) goes through the mapper to its parent.
   (define (%ref a indices)
     (if (%base a)
         (%ref (%base a) ((%mapper a) indices))

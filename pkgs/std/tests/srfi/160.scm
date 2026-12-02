@@ -1,4 +1,3 @@
-;;; SRFI 160 tests: the core operations of the homogeneous vector libraries (u8 to f64).
 (import (rnrs) (srfi 64) (srfi 160) (prefix (srfi 4) srfi4:))
 
 (test-begin "srfi 160")

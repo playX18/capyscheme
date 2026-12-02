@@ -10,7 +10,6 @@
     heap-for-each)
   (import (rnrs) (capy))
 
-  ;; Define the record type for the heap
   (define-record-type heap
     (fields (mutable data)
       (mutable size)
@@ -27,7 +26,6 @@
                     (lambda (a b) (> a b)))))
       (make-heap compare 16)))
 
-  ;; Internal Helpers
   (define (parent i) (div (- i 1) 2))
   (define (left-child i) (+ (* 2 i) 1))
   (define (right-child i) (+ (* 2 i) 2))
@@ -37,7 +35,6 @@
       (vector-set! vec i (vector-ref vec j))
       (vector-set! vec j tmp)))
 
-  ;; Resizes the internal vector when capacity is reached.
   (define (heap-grow! h)
     (let* ((old-vec (heap-data h))
            (old-len (vector-length old-vec))
@@ -76,7 +73,6 @@
           (vector-swap! vec index target)
           (heap-sift-down! h target)))))
 
-  ;; Public API
   (define (heap-empty? h)
     (zero? (heap-size h)))
 

@@ -1,13 +1,6 @@
-;;; SRFI 99: ERR5RS Records.
-;;;
-;;; Three layers over Capy's R6RS record core, which is imported as (core records): the
-;;; procedural layer (make-rtd and the rtd-* procedures), the inspection layer (record?,
-;;; record-rtd and the rtd-name family) and the syntactic define-record-type with single
-;;; inheritance and implicit naming. The syntactic layer builds its expansion from the source
-;;; datum, because nested syntax-rules helpers in templates are not expanded by Capy.
-;;;
-;;; Deviations from the specification:
-;;; - Errors are raised as (cons (quote srfi-99-error) irritants), not as SRFI 34 conditions.
+;;; SRFI 99: ERR5RS Records over Capy's R6RS record core. The syntactic layer builds expansions
+;;; from the source datum because Capy does not expand nested syntax-rules helpers in templates.
+;;; Deviation: errors are raised as (cons 'srfi-99-error irritants), not SRFI 34 conditions.
 
 (define-library (srfi 99)
   (export make-rtd rtd? rtd-constructor rtd-predicate rtd-accessor
@@ -32,7 +25,6 @@
   (begin
     (define (%fail . args) (raise (cons 'srfi-99-error args)))
 
-    ;; ---- procedural layer ----
     (define (make-rtd name fieldspecs . rest)
       (if (not (symbol? name))
           (apply %fail 'make-rtd "name must be a symbol" name rest))
@@ -167,7 +159,6 @@
             (%fail 'rtd-mutator "field is immutable" field))
         (core:record-mutator (car own) (cdr own))))
 
-    ;; ---- inspection layer ----
     (define (record? obj) (core:record? obj))
     (define (record-rtd record) (core:record-rtd record))
     (define (rtd-name rtd) (core:record-type-name rtd))
@@ -177,7 +168,6 @@
       (let ((own (%owning-rtd 'rtd-field-mutable? rtd field)))
         (core:record-field-mutable? (car own) (cdr own))))
 
-    ;; ---- syntactic layer ----
     (define (%implicit-name . parts)
       (string->symbol (apply string-append parts)))
 
@@ -186,10 +176,8 @@
           (and (symbol? (car rest))
                (%all-symbols? (cdr rest)))))
 
-    ;; Parses one field spec into (name accessor-or-#f mutator-or-#f).
-    ;; Bare NAME is immutable with an implicit accessor.  (NAME) is
-    ;; mutable with implicit accessor and mutator.  Longer specs give
-    ;; explicit names; a two-element spec has no mutator.
+    ;; A field spec becomes (name accessor mutator): bare NAME is immutable with an implicit
+    ;; accessor, (NAME) mutable with both; longer specs name them, two elements meaning no mutator.
     (define (%parse-field-spec tname fs bad)
       (cond ((symbol? fs)
              (list fs (%implicit-name tname "-" (symbol->string fs)) #f))

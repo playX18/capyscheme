@@ -1,4 +1,3 @@
-;;; Tests for SRFI 192 (port positioning).
 (import (rnrs)
   (srfi 64)
   (srfi 192))

@@ -1,4 +1,3 @@
-;;; Tests for SRFI 118 (variable-size strings), with the cases of the SRFI document.
 (import (except (rnrs) make-string) (srfi 64) (srfi 118))
 
 (test-begin "srfi 118")

@@ -14,7 +14,7 @@ use mmtk::{
 use super::MarkingConstraintSet;
 use crate::heap::{GarbageCollector, mm::MemoryManager};
 
-/// When false, all constraints run on the coordinator worker (option A fallback).
+/// When false, all constraints run on the coordinator worker.
 pub static PARALLEL_CONSTRAINTS: AtomicBool = AtomicBool::new(true);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,7 +23,6 @@ pub enum ConstraintExecuteMode {
     Parallel,
 }
 
-/// Shared result of a sharded constraint pass.
 struct ShardResult {
     visited: AtomicUsize,
     dirty: AtomicBool,
@@ -99,7 +98,6 @@ pub fn execute_constraints<C: ObjectTracerContext<MemoryManager> + Clone + 'stat
         return visited;
     }
 
-    // Split into sequential (must run alone) vs parallel-eligible.
     let mut sequential = Vec::new();
     let mut parallel = Vec::new();
     for &i in indices {
@@ -136,7 +134,6 @@ pub fn execute_constraints<C: ObjectTracerContext<MemoryManager> + Clone + 'stat
         set.arm_parallel_reentry();
     }
 
-    // Sequential constraints run on this worker after scheduling parallel shards.
     if !sequential.is_empty() {
         tracer_context.with_tracer(worker, |tracer| {
             for &index in &sequential {
@@ -155,7 +152,6 @@ pub fn execute_constraints<C: ObjectTracerContext<MemoryManager> + Clone + 'stat
     scheduled_parallel || dirty
 }
 
-/// Disable parallel constraint sharding (tests / fallback).
 pub fn set_parallel_constraints(enabled: bool) {
     PARALLEL_CONSTRAINTS.store(enabled, Ordering::Relaxed);
 }

@@ -1,26 +1,5 @@
-;; letrec-fixing: rewrite recursive bindings into non-recursive `let',
-;; `fix' and `set!' sequences.
-;;
-;; Port of the Rust pass `rewrite_recursive_bindings'
-;; (crates/capy/src/expander/recursive_bindings.rs).  Given a term whose
-;; recursive bindings (letrec / letrec* / let with lambda RHSs) are still
-;; intact, it:
-;;
-;;   1. removes `let*' bindings (nested plain `let's) to make the
-;;      recursion analysis trivial;
-;;   2. numbers every bound lexical with a fixnum id;
-;;   3. collects referenced / assigned / "complex" bindings;
-;;   4. per letrec, computes the strongly connected components of the
-;;      binding dependency graph (using Tarjan's SCC) and
-;;      rewrites each component: single bindings become `seq', `fix',
-;;      or `let'+`set!'. Multi-binding components become a `fix' for the
-;;      mutually recursive lambdas plus `let'+`set!' sequences for the
-;;      complex (non-lambda or assigned) bindings.
-;;
-;; The pass is validated by running after it and observing that the Rust
-;; `rewrite_recursive_bindings' becomes a no-op on the result. On
-;; preprocessed IR the Rust pass is skipped entirely (see
-;; `lower_expanded_to_cps' in crates/capy/src/compiler/pipeline.rs).
+;; Rewrites recursive bindings (letrec, letrec*) into non-recursive `let', `fix' and `set!'
+;; forms, one strongly connected component of the binding dependency graph at a time.
 
 (library (core compiler tree-il fix-letrec)
   (export fix-letrec)
@@ -31,21 +10,6 @@
     (core persistent-set)
     (core compiler tree-il fold)
     (core compiler tree-il terms))
-
-  ;; A `proc' or `receive' binder list may be improper: the dotted tail
-  ;; is the rest (variadic) parameter.  `ids' holds the display names,
-  ;; one per formal (fixed + variadic, as a proper list).  Splits both
-  ;; into fixed and variadic parts.
-  (define (split-formals args ids)
-    (if (list? args)
-      (values args #f ids #f)
-      (let loop ([a args] [i ids] [fixed '()] [fixed-ids '()])
-        (if (pair? a)
-          (loop (cdr a) (cdr i) (cons (car a) fixed) (cons (car i) fixed-ids))
-          (values (reverse fixed)
-            a
-            (reverse fixed-ids)
-            (if (pair? i) (car i) #f))))))
 
   ;; A term with no observable effect (no calls, no assignments, no
   ;; control flow) can be dropped instead of hoisted into a binding.
@@ -64,9 +28,8 @@
       [(proc? (car lst)) #t]
       [else (any-proc? (cdr lst))]))
 
-  ;; Number every bound lexical with a fixnum id, keyed by its sym.
-  ;; Binders are numbered when their binding form is entered (pre-order),
-  ;; mirroring the Rust `compute_ids'.
+  ;; Numbers every bound lexical with a fixnum id, keyed by its sym, in pre-order of the
+  ;; binding forms.
   (define (compute-ids t)
     (define sym-id (make-eq-hashtable))
     (define counter 0)
@@ -100,8 +63,6 @@
       (lambda (node) (values)))
     sym-id)
 
-  ;; Collect the lexicals that are ever referenced (via lref) or assigned
-  ;; (via lset) anywhere in the term.
   (define (compute-referenced-and-assigned t)
     (define referenced (make-eq-hashtable))
     (define assigned (make-eq-hashtable))
@@ -127,10 +88,8 @@
       (lambda (node) (values)))
     (values referenced assigned))
 
-  ;; Let bindings whose lvar is assigned or whose RHS has effects are
-  ;; "complex": they must be initialized before use.
-  ;; Collect the bindings that are "complex" (assigned, or RHS with effects):
-  ;; they must be initialized to undefined before use.  Keyed by sym id.
+  ;; Complex bindings (assigned, or with an effectful RHS) must be initialized to undefined
+  ;; before use. Keyed by sym id.
   (define (compute-complex t assigned sym-id)
     (define complex (make-eq-hashtable))
     (define (complex-id sym)
@@ -152,10 +111,8 @@
           [_ (values)])))
     complex)
 
-  ;; Memoized free-variable sets for sub-terms, in sym-id space.  A set
-  ;; holds the ids of every lexical referenced by the term that is not
-  ;; bound within it.  Port of `ComputeFreeVariables'
-  ;; (recursive_bindings.rs).
+  ;; Memoized free-variable sets for sub-terms: the ids of every lexical referenced by the
+  ;; term and not bound within it.
   (define (make-compute-free-variables sym-id)
     (define memo (make-eq-hashtable))
 
@@ -226,10 +183,9 @@
           fv)))
     get)
 
-  ;; The binding-dependency graph of one letrec: vertices are the
-  ;; bindings in order. A binding has an edge to every binding it
-  ;; references. For letrec* (in_order), consecutive complex bindings
-  ;; are additionally chained so that initialization order is preserved.
+  ;; The binding-dependency graph of one letrec: a binding has an edge to every binding it
+  ;; references. For letrec* consecutive complex bindings are also chained, to keep
+  ;; initialization order.
   (define (compute-sccs ids lhs rhs in-order? sym-id complex fv-computer)
     (define n (length lhs))
     ;; vertex i is binding i: its (name lhs rhs) and its successors, newest first
@@ -342,10 +298,8 @@
           ;; unreferenced: evaluate the init for its side effects
           [(not (hashtable-ref referenced sym #f))
             (make-sequence (init-src init src) init body)]
-          ;; single lambda, never assigned: a plain fix
           [(and (proc? init) (not (hashtable-ref assigned sym #f)))
             (make-fix src (list name) (list sym) (list init) body)]
-          ;; self-recursive non-lambda: pre-bind undefined, then set!
           [(persistent-set-contains?
              (fv-computer init)
              (hashtable-ref sym-id sym #f))
@@ -357,10 +311,9 @@
               (make-sequence (init-src init src)
                 (make-lset (init-src init src) name sym init)
                 body))]
-          ;; ordinary binding
           [else
             (make-let src 'let (list name) (list sym) (list init) body)])]
-      [_ ; multiple bindings
+      [_
         (let-values ([(lambdas complex)
                       (partition-binds
                         (lambda (b)
@@ -411,7 +364,6 @@
       body
       sccs))
 
-  ;; let* -> nested plain lets (Rust `remove_letstar').
   (define (remove-letstar t)
     (post-order
       (lambda (x)

@@ -1,46 +1,9 @@
-;;; SRFI 115: Scheme Regular Expressions.
-;;;
-;;; A pure Scheme regex engine. An SRE is parsed into a small tree, the tree is compiled to
-;;; a Thompson NFA (three parallel vectors: opcode, operand, operand), and two machines run
-;;; that program:
-;;;
-;;; - A lazy DFA, built one state at a time from the NFA and cached in the regexp. A state is
-;;;   the ordered list of NFA threads, so the DFA keeps the leftmost-first priorities of the
-;;;   NFA: `regexp-search` runs it forward to find where the match ends, then runs a DFA of
-;;;   the reversed pattern backward from there to find where it starts. A Latin-1 character
-;;;   takes one `vector-ref` per step; other characters a small hash probe. Patterns with
-;;;   only `bos`/`eos` assertions use it.
-;;; - A Pike VM (an NFA simulation with one thread per program counter) for the submatch
-;;;   positions, run only over the span the DFA found, and for every search of a pattern
-;;;   with line, word or grapheme assertions. It is linear in the input for a fixed pattern;
-;;;   there is no backtracking.
-;;;
-;;; Matching is leftmost-first (Perl and PCRE semantics): the leftmost match wins, and among
-;;; matches at that position the alternatives of `or` and the greedy/non-greedy repetitions
-;;; are tried in order. Character sets are bitmaps for U+0000..U+00FF plus sorted ranges or
-;;; a predicate above, with full Unicode classes (`alpha` is `char-alphabetic?`, `punct` the
-;;; P* categories, and so on).
-;;;
-;;; A compiled regexp may be shared between threads: the DFA cache is read without locking
-;;; and filled under a per-regexp mutex.
-;;;
-;;; (capy pregexp) keeps its own backtracking matcher, since it offers backreferences and
-;;; look-around, which a DFA or Pike VM cannot run.
-;;;
-;;; Deviations from the specification:
-;;;
-;;; - `or` is leftmost-first, not POSIX leftmost-longest: (or "a" "ab") matches "a" in "ab"
-;;;   when searching. `regexp-matches` still matches the whole string whenever any
-;;;   alternative can.
-;;; - `backref` and the look-around patterns are not supported (the SRFI makes them
-;;;   optional); they raise an error.
-;;; - `w/nocase` uses the simple (one-character) case mappings: "ß" does not match "SS".
-;;; - `grapheme`, `bog` and `eog` approximate extended grapheme clusters: a cluster is CR LF,
-;;;   or a character followed by any marks (Mn, Mc, Me) and zero-width joiners.
-;;; - The START and END arguments delimit the string for the assertions too: `bos` matches
-;;;   at START and `eos` at END.
-;;; - SRFI 14 char-sets (Latin-1 in this implementation) may appear in an SRE; they are
-;;;   converted when the SRE is compiled.
+;;; SRFI 115: Scheme Regular Expressions: a lazy DFA over a Thompson NFA, plus a Pike VM for
+;;; submatches and line, word or grapheme assertions; no backtracking. Leftmost-first (PCRE), not
+;;; POSIX: searching (or "a" "ab") finds "a", but `regexp-matches` accepts any whole match.
+;;; Deviations: `backref` and look-around raise; `w/nocase` uses simple case mappings; a grapheme is
+;;; CR LF or a character plus marks and ZWJs; START and END also bound `bos` and `eos`.
+;;; Regexps are thread-safe: DFA cache reads are lock-free, fills take a per-regexp mutex.
 (library (srfi 115)
   (export
     regexp rx regexp->sre char-set->sre valid-sre? regexp?
@@ -53,12 +16,8 @@
     (only (srfi 14) char-set? char-set->list char-set->string)
     (only (core thread) make-mutex with-mutex))
 
-  ;;; ------------------------------------------------------------------------------------
-  ;;; Character sets
-  ;;;
-  ;;; LO is a bytevector of 256 bytes, 1 for a member. HI says which characters from U+0100
-  ;;; up are members: #f for none, #t for all, a vector #(start0 end0 start1 end1 ...) of
-  ;;; sorted, disjoint, inclusive ranges, or a predicate on code points.
+  ;; LO is a 256-byte vector, 1 for a member. HI, for U+0100 up: #f none, #t all, a vector of sorted,
+  ;; disjoint, inclusive ranges #(start0 end0 ...), or a predicate on code points.
 
   (define-record-type (cset make-cset cset?)
     (fields lo hi)
@@ -111,7 +70,6 @@
                (loop (cdr rs) (cons (cons (fxmax 256 (caar rs)) (cdar rs)) acc))]
               [else (loop (cdr rs) acc)]))))))
 
-  ;; Sorted, merged ranges above U+00FF as a HI value.
   (define (normalize-ranges ranges)
     (let ([sorted (list-sort (lambda (a b) (fx<? (car a) (car b))) ranges)])
       (let loop ([rs sorted] [acc '()])
@@ -207,7 +165,6 @@
   (define (cset-difference a b)
     (cset-intersection a (cset-complement b)))
 
-  ;; The single member of CS, or #f.
   (define (cset-singleton cs)
     (and (not (cset-hi cs))
          (let loop ([c 0] [found #f])
@@ -227,11 +184,8 @@
         acc
         (loop (fx- c 1) (if (fx=? (bytevector-u8-ref (cset-lo cs) c) 1) (cons c acc) acc)))))
 
-  ;;; Case folding
-  ;;;
-  ;;; Two characters are equal ignoring case when they have the same simple case fold. The
-  ;;; classes of cased characters (fold -> members) are computed once, on the first use of
-  ;;; `w/nocase`, over the planes that have cased letters.
+  ;; Characters match ignoring case when their simple case folds are equal; the fold classes are
+  ;; computed on the first use of `w/nocase`.
 
   (define fold-classes #f)
 
@@ -256,12 +210,10 @@
                   (loop (fx+ c 1))))))
           (set! fold-classes table)))))
 
-  ;; The characters equal to C ignoring case, C included.
   (define (fold-class c)
     (unless fold-classes (build-fold-classes!))
     (hashtable-ref fold-classes (fold-code c) (list c)))
 
-  ;; CODES closed under case.
   (define (case-closure codes)
     (let loop ([cs codes] [acc '()])
       (if (null? cs)
@@ -281,8 +233,6 @@
          (let* ([mem? (lambda (v) (cset-contains? cs v))]
                 [pred (lambda (c) (or (mem? c) (exists mem? (fold-class c))))])
            (cset-union exact (pred->cset pred #t)))])))
-
-  ;;; Named character sets, computed once per name and mode.
 
   (define (category c) (char-general-category (integer->char c)))
 
@@ -349,17 +299,13 @@
       [(control cntrl) (class (lambda (c) (or (fx<? c 32) (fx=? c 127))) (lambda (c) (eq? (category c) 'Cc)))]
       [(hex-digit xdigit) (ranges->cset '((48 . 57) (65 . 70) (97 . 102)))]))
 
-  ;; Grapheme extenders: marks and the zero-width joiner.
   (define extend-cset
     (pred->cset (lambda (c) (or (fx=? c #x200D) (and (memq (category c) '(Mn Mc Me)) #t))) #t))
 
   (define (extend-code? c) (cset-contains? extend-cset c))
 
-  ;;; ------------------------------------------------------------------------------------
-  ;;; Parsing SREs
-  ;;;
-  ;;; The tree: (char code) (set cset) (seq node ...) (alt node ...)
-  ;;; (rep min max greedy? node) (group index node) (assert kind).
+  ;; Parse tree: (char code) (set cset) (seq node ...) (alt node ...)
+  ;; (rep min max greedy? node) (group index node) (assert kind).
 
   (define A-BOS 0) (define A-EOS 1) (define A-BOL 2) (define A-EOL 3)
   (define A-BOW 4) (define A-EOW 5) (define A-NWB 6) (define A-BOG 7) (define A-EOG 8)
@@ -541,9 +487,6 @@
       (let ([tree (parse sre #f #f #t)])
         (values tree groups (reverse names)))))
 
-  ;;; ------------------------------------------------------------------------------------
-  ;;; The NFA program
-
   (define OP-CHAR 0)   ; A1: a code point
   (define OP-SET 1)    ; A1: a cset
   (define OP-ANY 2)
@@ -665,7 +608,6 @@
                         w))])
         (make-prog (shrink ops) (shrink a1) (shrink a2)))))
 
-  ;; Whether every assertion of P is `bos` or `eos`, so that the DFA can run it.
   (define (dfa-able? p)
     (let ([ops (prog-ops p)] [a1 (prog-a1 p)])
       (let loop ([i 0])
@@ -693,9 +635,6 @@
                   [(fx=? op OP-CHAR) (cset-union acc (codes->cset (list (vector-ref a1 pc))))]
                   [(fx=? op OP-SET) (cset-union acc (vector-ref a1 pc))]
                   [else (give-up #f)]))))))))
-
-  ;;; ------------------------------------------------------------------------------------
-  ;;; Assertions
 
   (define (word-code? c ascii?)
     (or (fx=? c 95)
@@ -737,13 +676,8 @@
       [(fx=? kind A-EOG) (and (fx>? i start) (grapheme-boundary? str i start end))]
       [else #f]))
 
-  ;;; ------------------------------------------------------------------------------------
-  ;;; The Pike VM
-  ;;;
-  ;;; Runs RX on STR from I0. START and END delimit the string for the assertions; no
-  ;;; character at or after LIMIT is consumed. ANCHORED? tries a match at I0 only; FULL?
-  ;;; accepts only a match that ends at END. Returns the capture vector of the match
-  ;;; (start0 end0 start1 end1 ...), or #f.
+  ;; Pike VM. START and END bound the assertions; nothing at or past LIMIT is consumed; FULL? accepts
+  ;; only a match ending at END. Returns the captures #(start0 end0 start1 end1 ...) or #f.
 
   (define (pike rx str i0 start end anchored? limit full?)
     (let* ([p (regexp-prog rx)]
@@ -776,7 +710,6 @@
                  (vector-set! pcs cnt pc)
                  (vector-set! capsv cnt caps)
                  (fx+ cnt 1)])))))
-      ;; The next position from J where a match can start, or #f.
       (define (next-start j)
         (if first
           (let scan ([j j])
@@ -797,7 +730,6 @@
                 matched)))
           (cond
             [(fx=? cnt -1)
-             ;; The first call.
              (if anchored?
                (run i (add! cpcs ccaps 0 0 init 1 i) 1 #f cpcs ccaps npcs ncaps)
                (restart i gen))]
@@ -841,18 +773,9 @@
         (when (fx<? i n) (vector-set! w i (vector-ref v i)) (loop (fx+ i 1))))
       w))
 
-  ;;; ------------------------------------------------------------------------------------
-  ;;; The lazy DFA
-  ;;;
-  ;;; A state is the ordered list of the NFA threads at one position: the program counters of
-  ;;; consuming instructions, MATCH, and the `eos` assertions still pending, plus -1 for the
-  ;;; restart thread of an unanchored search (a new match may begin at the next position; it
-  ;;; is the lowest priority). In FIRST mode the threads after a MATCH are dropped, which is
-  ;;; the leftmost-first rule; in ALL mode they are kept, so a state accepts if any thread
-  ;;; does. Transitions are cached: a 256-slot vector for Latin-1 and an open-addressing table
-  ;;; for the other characters. Lookups take no lock; misses are computed under the DFA's
-  ;;; mutex. A DFA that would need more than `max-states` states gives up, and the regexp
-  ;;; falls back to the Pike VM.
+  ;; A DFA state is the ordered list of NFA thread PCs, -1 being the lowest-priority restart thread of
+  ;; a search. FIRST mode drops threads after a MATCH (leftmost-first), ALL keeps them. Cache reads
+  ;; are lock-free, misses lock; past `max-states` the DFA gives up and the Pike VM is used.
 
   (define max-states 2000)
 
@@ -875,7 +798,6 @@
   (define (next-gen! d)
     (let ([g (fx+ (dfa-gen d) 1)]) (dfa-gen-set! d g) g))
 
-  ;; Adds the closure of PC to the output buffer, which holds CNT entries.
   (define (closure! d pc at-begin? cnt gen)
     (let* ([p (dfa-prog d)] [ops (prog-ops p)] [a1 (prog-a1 p)] [a2 (prog-a2 p)]
            [marks (dfa-marks d)] [out (dfa-out d)])
@@ -1091,9 +1013,6 @@
                 [(dead? t) #f]
                 [else (loop t (fx+ i 1))])))))))
 
-  ;;; ------------------------------------------------------------------------------------
-  ;;; Compiled regexps
-
   (define-record-type (regexp-rec make-regexp regexp?)
     (fields sre prog groups names first dfa-ok?
             (mutable forward) (mutable backward) (mutable whole) lock)
@@ -1135,7 +1054,6 @@
                                (let ([d (new-dfa (regexp-prog rx) #f #f)]) (regexp-rec-whole-set! rx d) d))])])
                  (and (not (dfa-broken? d)) d)))))))
 
-  ;; A cache of the SREs given directly to the matching procedures.
   (define sre-cache (make-hashtable equal-hash equal?))
   (define sre-cache-size 0)
   (define sre-cache-lock (make-mutex))
@@ -1168,9 +1086,6 @@
       (parse-sre x)
       #t))
 
-  ;;; Searching
-
-  ;; The capture vector of the leftmost match in STR[i, end), or #f.
   (define (search rx str i start end)
     (let ([fwd (get-dfa rx 'forward)])
       (or (and fwd
@@ -1234,8 +1149,6 @@
       (let* ([rx (->regexp re)] [caps (search* rx str start start end)])
         (and caps (make-match rx str caps)))))
 
-  ;;; Match objects
-
   (define-record-type (rmatch make-match regexp-match?)
     (fields regexp string caps)
     (sealed #t))
@@ -1269,8 +1182,6 @@
   (define (regexp-match->list m)
     (let loop ([i (regexp-match-count m)] [acc '()])
       (if (fx<? i 0) acc (loop (fx- i 1) (cons (regexp-match-submatch m i) acc)))))
-
-  ;;; Folding and friends
 
   ;; Calls (kons i match str acc) on each match, I being where the previous match ended, and
   ;; (finish i #f str acc) at the end. A match that is empty and starts where the previous

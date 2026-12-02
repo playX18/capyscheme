@@ -29,7 +29,7 @@ pub unsafe extern "C" fn sni_pop_local_frame(env: *mut SniEnv<'static>, result: 
     }
     let e = unsafe { env_mut(env) };
     if e.frames.len() <= 1 {
-        // Keep the root frame, just clear promoted value path.
+        // The root frame is never popped.
         if result.is_null() {
             return SCM_REF_NULL;
         }

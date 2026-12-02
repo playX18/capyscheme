@@ -12,14 +12,11 @@ pub(crate) const SPECULATION_EXIT_LIMIT: u32 = 4;
 /// Deopts of one installed unit before it is invalidated.
 pub(crate) const INVALIDATE_AFTER: u32 = 64;
 
-/// Exit counts of one code block.
 #[derive(Debug, Default)]
 pub(crate) struct ExitProfile {
-    /// Deopts per bytecode pc.
     per_pc: HashMap<u32, u32>,
     /// PCs that exited often enough that the next compile must not speculate.
     no_speculate: HashSet<u32>,
-    /// Deopts of the installed unit, reset when the unit is invalidated.
     unit_exits: u32,
 }
 
@@ -44,28 +41,23 @@ impl ExitProfile {
         self.unit_exits >= INVALIDATE_AFTER
     }
 
-    /// Whether the next compile must not speculate at `pc`.
     pub(crate) fn speculation_blocked(&self, pc: u32) -> bool {
         self.no_speculate.contains(&pc)
     }
 
-    /// Every pc where the next compile must not speculate.
     pub(crate) fn blocked_pcs(&self) -> Vec<u32> {
         self.no_speculate.iter().copied().collect()
     }
 
-    /// The exits counted at `pc`.
     pub(crate) fn exits_at(&self, pc: u32) -> u32 {
         self.per_pc.get(&pc).copied().unwrap_or(0)
     }
 
-    /// Start the count for the next unit.
     pub(crate) fn reset_unit(&mut self) {
         self.unit_exits = 0;
     }
 }
 
-/// One `(unit, call pc, inlined code block, guard kind)` diagnostic key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct ExitSite {
     unit: usize,
@@ -77,8 +69,7 @@ struct ExitSite {
 }
 
 struct SiteCount {
-    /// The procedure label of the block the guard is in, filled in on the
-    /// first exit so a hot path pays nothing for it.
+    /// Filled on the first exit so a hot path pays nothing for it.
     label: String,
     count: u64,
 }
@@ -89,8 +80,7 @@ fn exit_sites() -> &'static Mutex<BTreeMap<ExitSite, SiteCount>> {
     EXIT_SITES.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-/// Counts one exit per diagnostic site. `label` is only called the first
-/// time a site is seen, so an exit pays for a procedure label at most once.
+/// `label` is only called the first time a site is seen.
 pub(crate) fn record_exit_site(
     unit: usize,
     call_pc: u32,

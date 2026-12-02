@@ -1,7 +1,8 @@
-//! Natural loops of the LIR, needed for greedy regalloc.
+//! Natural loops of the LIR, used by greedy allocation.
 use cranelift_entity::SecondaryMap;
 
 use super::liveness::Numbering;
+use crate::runtime::codegen::opt::ir::func::immediate_dominators;
 use crate::runtime::codegen::opt::lir::{LBlock, LirFunc};
 
 pub(crate) struct Loop {
@@ -23,7 +24,6 @@ pub(crate) struct Loop {
 
 pub(crate) struct Loops {
     pub loops: Vec<Loop>,
-    /// The innermost loop of each block.
     pub innermost: SecondaryMap<LBlock, Option<usize>>,
 }
 
@@ -48,44 +48,11 @@ impl Loops {
             }
         }
 
-        // Immediate dominators over the order, which is a reverse postorder.
+        // Immediate dominators over `order`, a reverse postorder.
         let entry = index[func.entry];
         let mut idom: Vec<Option<usize>> = vec![None; n];
         idom[entry] = Some(entry);
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for b in 0..n {
-                if b == entry {
-                    continue;
-                }
-                let mut new: Option<usize> = None;
-                for &p in &preds[b] {
-                    if idom[p].is_none() {
-                        continue;
-                    }
-                    new = Some(match new {
-                        None => p,
-                        Some(cur) => {
-                            let (mut x, mut y) = (p, cur);
-                            while x != y {
-                                while x > y {
-                                    x = idom[x].unwrap();
-                                }
-                                while y > x {
-                                    y = idom[y].unwrap();
-                                }
-                            }
-                            x
-                        }
-                    });
-                }
-                if new != idom[b] {
-                    idom[b] = new;
-                    changed = true;
-                }
-            }
-        }
+        immediate_dominators((0..n).filter(|&b| b != entry), &preds, |b| b, &mut idom);
         let dominates = |a: usize, mut b: usize| -> bool {
             loop {
                 if a == b {
@@ -98,7 +65,7 @@ impl Loops {
             }
         };
 
-        // One loop per header: the union of the natural loops of its back edges.
+        // One loop per header: the union of its back edges' natural loops.
         let mut headers: Vec<usize> = Vec::new();
         let mut bodies: Vec<Vec<bool>> = Vec::new();
         for (b, block_succs) in succs.iter().enumerate().take(n) {

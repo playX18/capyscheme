@@ -1,9 +1,6 @@
-//! Control utilities
-//!
-//! Continuation marks follow the continuation attachments design of Chez
-//! Scheme. See [`crate::runtime::interp::stack`] for how they relate to the
-//! stack. The current marks are a list of mark frames, innermost first. Each
-//! mark frame is a bare association list of key to value.
+//! Continuation marks follow the continuation attachments design of Chez Scheme, see
+//! [`crate::runtime::interp::stack`]. The current marks are a list of mark frames,
+//! innermost first, each a bare association list of key to value.
 
 use crate::heap::Gc;
 use crate::prelude::*;
@@ -16,11 +13,9 @@ use crate::runtime::vm::ExecutionResult;
 use mmtk::util::Address;
 
 /// Free-var layout for `.reified-cc` / `.reified-1cc` / `.null-reified-cc`:
-/// `[0]=NativeProc`, `[1]=captured stack (a `Continuation`)`, `[2]=winders`,
-/// `[3]=raw marks list`.
+/// `[0]=NativeProc`, `[1]=captured stack (a `Continuation`)`, `[2]=winders`, `[3]=raw marks list`.
 const REIFIED_CC_NFREE: usize = 4;
 
-/// True if `value` is a reified `call/cc` continuation (code identity).
 pub fn is_reified_continuation_value(value: Value<'_>) -> bool {
     value
         .try_as::<Closure>()
@@ -31,11 +26,10 @@ pub fn is_reified_continuation_closure(clos: &Closure<'_>) -> bool {
     if clos.nfree != REIFIED_CC_NFREE {
         return false;
     }
-    native_proc_addr_ref(clos).is_some_and(is_reified_cc_code)
-}
-
-fn native_proc_addr_ref(clos: &Closure<'_>) -> Option<Address> {
-    clos[0].get().try_as::<NativeProc>().map(|p| p.proc)
+    clos[0]
+        .get()
+        .try_as::<NativeProc>()
+        .is_some_and(|p| is_reified_cc_code(p.proc))
 }
 
 fn is_reified_cc_code(addr: Address) -> bool {
@@ -71,15 +65,9 @@ fn common_winder_tail<'gc>(x: Value<'gc>, y: Value<'gc>) -> Value<'gc> {
     x
 }
 
-/// Run dynamic-wind outs/ins from the current winders list to `new_winders`.
-///
-/// A winder is `(in out marks)`, where `marks` is the raw
-/// continuation-marks list captured when `dynamic-wind` was entered. Each
-/// thunk runs with its own winder's marks installed. The caller restores the
-/// target marks afterwards.
-///
-/// Fast path: `eq?` identity. Caller must use `#[scheme(unsafe)]` and root
-/// live values across this nest.
+/// Run dynamic-wind outs/ins from the current winders to `new_winders`; the caller restores
+/// the target marks. A winder is `(in out marks)`; each thunk runs with its winder's marks.
+/// Callers must use `#[scheme(unsafe)]` and root live values across this nest.
 fn do_wind<'gc>(ctx: MutationContext<'gc>, new_winders: Value<'gc>) -> Result<(), Value<'gc>> {
     let old = ctx.winders();
     if old == new_winders {
@@ -101,8 +89,8 @@ fn do_wind<'gc>(ctx: MutationContext<'gc>, new_winders: Value<'gc>) -> Result<()
     // SAFETY: slots live until `frame` drops.
     let mut rec = unsafe { std::mem::transmute::<Value<'static>, Value<'gc>>(*old_slot) };
     loop {
-        // SAFETY: slots live until `frame` drops, both are reloaded every
-        // iteration because the thunk below may collect.
+        // SAFETY: slots live until `frame` drops; both are reloaded each iteration because
+        // the thunk below may collect.
         let tail = unsafe { std::mem::transmute::<Value<'static>, Value<'gc>>(*tail_slot) };
         if rec == tail {
             break;
@@ -113,9 +101,8 @@ fn do_wind<'gc>(ctx: MutationContext<'gc>, new_winders: Value<'gc>) -> Result<()
         let next = rec.cdr();
         let next_slot = frame.new_local_ref(next).as_ptr();
         ctx.set_winders(next);
-        // SAFETY: `winder_marks` is the raw marks list stored by
-        // `dynamic-wind`, the winder cell stays alive via the rooted
-        // old/new lists, and the marks move into traced state.
+        // SAFETY: `winder_marks` is the raw list stored by `dynamic-wind`; the rooted old/new
+        // lists keep the winder alive and the marks move into traced state.
         unsafe {
             ctx.state().set_current_marks(winder_marks);
         }
@@ -130,7 +117,6 @@ fn do_wind<'gc>(ctx: MutationContext<'gc>, new_winders: Value<'gc>) -> Result<()
         rec = unsafe { std::mem::transmute::<Value<'static>, Value<'gc>>(*next_slot) };
     }
 
-    // Wind in: recurse to the end, then call `in` on the way back.
     fn wind_in<'gc>(
         ctx: MutationContext<'gc>,
         rec_slot: *mut Value<'static>,
@@ -153,9 +139,8 @@ fn do_wind<'gc>(ctx: MutationContext<'gc>, new_winders: Value<'gc>) -> Result<()
         let winder_marks = winder.caddr();
         let in_slot = frame.new_local_ref(in_thunk).as_ptr();
         let in_thunk = unsafe { std::mem::transmute::<Value<'static>, Value<'gc>>(*in_slot) };
-        // SAFETY: `winder_marks` is the raw marks list stored by
-        // `dynamic-wind`, the winder cell stays alive via the rooted
-        // old/new lists, and the marks move into traced state.
+        // SAFETY: `winder_marks` is the raw list stored by `dynamic-wind`; the rooted old/new
+        // lists keep the winder alive and the marks move into traced state.
         unsafe {
             ctx.state().set_current_marks(winder_marks);
         }
@@ -171,11 +156,8 @@ fn do_wind<'gc>(ctx: MutationContext<'gc>, new_winders: Value<'gc>) -> Result<()
     wind_in(ctx, new_slot, tail_slot, &mut frame)
 }
 
-/// Shared invocation path for reified continuations.
-///
-/// Winds to the captured winders first, each in/out thunk runs with its
-/// own winder's marks, then installs the captured marks and continues to
-/// the captured stack with `ans`.
+/// Winds to the captured winders, then installs the captured marks and continues
+/// to the captured stack with `ans`.
 fn invoke_reified<'gc>(
     call: &NativeCall<'_, 'gc>,
     retk: Value<'gc>,
@@ -211,7 +193,7 @@ fn invoke_reified<'gc>(
     // SAFETY: slots live until `frame` drops. Values reloaded after nest.
     let retk = unsafe { std::mem::transmute::<Value<'static>, Value<'gc>>(*retk_slot) };
     let marks = unsafe { std::mem::transmute::<Value<'static>, Value<'gc>>(*marks_slot) };
-    // The wind above ran thunks under winder marks, install the target's.
+    // The wind above ran thunks under winder marks.
     // SAFETY: marks is the raw list snapshotted at capture.
     unsafe {
         ctx.state().set_current_marks(marks);
@@ -227,9 +209,6 @@ fn invoke_reified<'gc>(
 }
 
 /// User-facing reified continuation from `%call/cc`.
-///
-/// Winds to the captured winders, restores the captured marks, then
-/// reinstates the captured stack.
 /// Free vars: `[stack, winders, raw-marks]` (plus NativeProc at `[0]`).
 #[scheme(name = " .reified-cc ", unsafe)]
 pub(crate) fn reified_cc(ans: &'gc [Value<'gc>]) -> Value<'gc> {
@@ -241,11 +220,8 @@ pub(crate) fn reified_cc(ans: &'gc [Value<'gc>]) -> Value<'gc> {
     invoke_reified(call, retk, winders, marks, ans)
 }
 
-/// User-facing one-shot continuation from `%call/1cc`.
-///
-/// Free vars: `[continuation, winders, raw-marks]` (plus NativeProc at `[0]`).
-/// Resuming the continuation in place marks its `Continuation` shot. Invoking a
-/// shot one raises.
+/// One-shot continuation from `%call/1cc`; resuming it marks it shot, and invoking a
+/// shot one raises. Free vars: `[continuation, winders, raw-marks]` (plus NativeProc at `[0]`).
 #[scheme(name = " .reified-1cc ", unsafe)]
 pub(crate) fn reified_1cc(ans: &'gc [Value<'gc>]) -> Value<'gc> {
     let clos = call.rator.downcast::<Closure>();
@@ -267,7 +243,7 @@ pub(crate) fn reified_1cc(ans: &'gc [Value<'gc>]) -> Value<'gc> {
     invoke_reified(call, retk, winders, marks, ans)
 }
 
-/// Null continuation: errors if invoked, still a `continuation?`.
+/// Errors if invoked, but is still a `continuation?`.
 #[scheme(name = " .null-reified-cc ")]
 pub(crate) fn null_reified_cc(_ans: &'gc [Value<'gc>]) -> () {
     crate::runtime::vm::thunk_raise(
@@ -281,13 +257,8 @@ pub(crate) fn null_reified_cc(_ans: &'gc [Value<'gc>]) -> () {
     );
 }
 
-/// Builds a `.reified-cc`-family closure through the registry's site cache.
-///
-/// Every capture for one of these primitives shares the function address
-/// and the metadata global, only the three free-var values
-/// (`[stack, winders, raw-marks]`) differ, so a cached capture allocates
-/// just the closure cell. The metadata is lazy: hits never fetch the
-/// metadata global or take the registry lock.
+/// Builds a `.reified-cc`-family closure through the registry's site cache: a hit allocates
+/// only the closure cell and takes no registry lock. Free vars: `[stack, winders, raw-marks]`.
 fn make_reified_closure<'gc>(
     ctx: MutationContext<'gc>,
     proc: NativeFn<'gc>,
@@ -314,16 +285,9 @@ pub(crate) fn replace_or_add_mark<'gc>(
     }
 }
 
-/// Set the mark `key` to `value` on the continuation of the native
-/// procedure running in the top frame, which is about to tail-call the body
-/// of a `with-continuation-mark`.
-///
-/// The frame is first split off so that it is at the base of the segment,
-/// it is already there when it was called in tail position of another
-/// marked body, and then has marks of its own exactly when the current marks
-/// differ from those of the continuation object below. Those are replaced or
-/// extended, otherwise a new mark frame is pushed, which the return through
-/// `underflow` pops.
+/// Set mark `key` on the continuation of the top-frame native procedure. The frame is
+/// split to the segment base; its own marks (those differing from the continuation below)
+/// are replaced or extended, else a new mark frame is pushed, popped by `underflow`.
 pub(crate) fn set_mark<'gc>(ctx: MutationContext<'gc>, key: Value<'gc>, value: Value<'gc>) {
     // SAFETY: the running native procedure owns the top frame.
     let below = unsafe { stack::reify_cc(ctx, ctx.tc().stack.fp.get(), true) };
@@ -426,7 +390,6 @@ pub mod control_ops {
             } else if !keys.list_any(|key| mark_set.car().assq(key).is_some()) {
                 rec(mark_set.cdr(), keys, default_value, ctx)
             } else {
-                // `map` builds its list back to front, restore key order.
                 let vector = keys
                     .map(ctx, |key| match mark_set.car().assq(key) {
                         Some(val) => val.cdr(),
@@ -453,10 +416,8 @@ pub mod control_ops {
         marks.cmarks
     }
 
-    /// Capture the current continuation and call `proc` with the reified k.
-    ///
-    /// The frames below this call become a continuation object without
-    /// being copied. Free vars on k: `[stack, winders, raw-marks]`.
+    /// Call `proc` with the reified continuation. The frames below become a continuation
+    /// object without copying. Free vars on k: `[stack, winders, raw-marks]`.
     #[scheme(name = "%call/cc")]
     pub fn call_cc(proc: Value<'gc>) -> Result<Value<'gc>, Value<'gc>> {
         // SAFETY: this native procedure owns the top frame.
@@ -474,12 +435,8 @@ pub mod control_ops {
         Err(Value::undefined())
     }
 
-    /// Capture a one-shot continuation and call `proc` with it.
-    ///
-    /// Unlike `%call/cc`, the chain is left one-shot (no promotion). The
-    /// continuation owns its storage and is resumed in place, which marks it
-    /// shot: returning past the capture, or invoking it, uses it up and a
-    /// later invocation raises.
+    /// Call `proc` with a one-shot continuation (no promotion). It is resumed in place:
+    /// returning past the capture or invoking it uses it up, and a later invocation raises.
     #[scheme(name = "%call/1cc")]
     pub fn call_1cc(proc: Value<'gc>) -> Result<Value<'gc>, Value<'gc>> {
         // SAFETY: this native procedure owns the top frame.
@@ -500,8 +457,7 @@ pub mod control_ops {
 
     #[scheme(name = "%null-continuation")]
     pub fn null_continuation() -> Value<'gc> {
-        // Cold path: stays on the shared map so it never disturbs the
-        // dedicated `%call/cc` slot.
+        // Cold path: uses the shared map so it never disturbs the dedicated `%call/cc` slot.
         let k = ctx.make_cached_native_closure(
             _raw_scm_proc_null_reified_cc,
             [Value::new(false), Value::null(), Value::null()],
@@ -515,7 +471,6 @@ pub mod control_ops {
         is_reified_continuation_value(val)
     }
 
-    /// Box the raw marks list stored on a reified continuation.
     #[scheme(name = "%continuation-next-marks")]
     pub fn continuation_next_marks_prim(k: Value<'gc>) -> Value<'gc> {
         if !is_reified_continuation_value(k) {
@@ -532,7 +487,6 @@ pub mod control_ops {
         box_continuation_marks(ctx, marks)
     }
 
-    /// Install raw marks from a reified continuation into the current state.
     #[scheme(name = "%set-continuation-marks!")]
     pub fn set_continuation_marks(k: Value<'gc>) -> Value<'gc> {
         if !is_reified_continuation_value(k) {
@@ -570,10 +524,7 @@ pub mod control_ops {
         k.downcast::<Closure>()[2].get()
     }
 
-    /// Wind from the current winders to `new_winders`, running out/in thunks.
-    ///
-    /// Each thunk runs with its own winder's marks, the caller restores the
-    /// target marks afterwards.
+    /// Wind from the current winders to `new_winders`; the caller restores the target marks.
     #[scheme(name = "$do-wind", unsafe)]
     pub fn do_wind_prim(new_winders: Value<'gc>) -> Value<'gc> {
         if let Err(err) = do_wind(ctx, new_winders) {

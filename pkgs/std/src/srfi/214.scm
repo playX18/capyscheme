@@ -1,7 +1,5 @@
-;; Flexvectors
-
 (define-library (srfi 214)
-  (export ; Constructors
+  (export
     make-flexvector
     flexvector
     flexvector-unfold
@@ -12,18 +10,15 @@
     flexvector-concatenate
     flexvector-append-subvectors
 
-    ; Predicates
     flexvector?
     flexvector-empty?
     flexvector=?
 
-    ; Selectors
     flexvector-ref
     flexvector-front
     flexvector-back
     flexvector-length
 
-    ; Mutators
     flexvector-add!
     flexvector-add-front!
     flexvector-add-back!
@@ -41,7 +36,6 @@
     flexvector-reverse-copy!
     flexvector-append!
 
-    ; Iteration
     flexvector-fold
     flexvector-fold-right
     flexvector-map
@@ -59,7 +53,6 @@
     flexvector-count
     flexvector-cumulate
 
-    ; Searching
     flexvector-index
     flexvector-index-right
     flexvector-skip
@@ -69,7 +62,6 @@
     flexvector-every
     flexvector-partition
 
-    ; Conversion
     flexvector->vector
     flexvector->list
     flexvector->string

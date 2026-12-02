@@ -1,37 +1,22 @@
-//! Loop versioning on invariant guards.
-//!
-//! A deopting guard cannot simply move out of a loop body: unlike a header
-//! guard it may not run on the first iteration, and deopting into its frame
-//! state (in particular an inlined callee frame) would resume a call the
-//! caller had not made. Versioning avoids motion entirely. It duplicates the
-//! loop and puts a pure *test* on the preheader:
-//!
-//! ```text
-//!   preheader: t = test(operand)          ; total, cannot fail
-//!              branch t -> fast, slow
-//!   fast:      clone of the loop without the guard
-//!   slow:      the original loop, guards untouched
-//! ```
-//!
-//! The test never errors and never deopts, so evaluating it on paths that
-//! never reach the guard changes nothing; the slow loop keeps the original
-//! error timing. When the operand is loop-invariant the test's answer is the
-//! guard's answer on every iteration, so the fast clone can drop the guard.
-//!
+//! Loop versioning on invariant guards. Hoisting a deopting guard could resume
+//! a call the caller never made, so a pure test on the preheader instead picks
+//! a clone without the guards or the original loop, whose error timing is
+//! unchanged.
 
 use std::collections::{HashMap, HashSet};
 
 use cranelift_entity::{EntityList, SecondaryMap};
 
 use super::PassOutcome;
+use super::clone::FrameCloner;
 use super::lcssa::form_lcssa;
 use super::loops::{
     Loop, ensure_preheader, find_loops, header_param_invariant, inst_blocks, outside_used_values,
 };
+use super::typeprop::passed_on_edges;
 use crate::runtime::codegen::jit::config::opt;
-use crate::runtime::codegen::opt::ir::frame_state::{FrameState, FrameStateData, VirtualObject};
 use crate::runtime::codegen::opt::ir::func::{Block, Func, Value, ValueDef};
-use crate::runtime::codegen::opt::ir::inst::{Edge, Inst, Op, Repr, Terminator};
+use crate::runtime::codegen::opt::ir::inst::{Inst, Op, Repr, Terminator};
 use crate::runtime::codegen::opt::ir::types::Type;
 
 /// The largest loop, in instructions, that one run will duplicate.
@@ -88,9 +73,8 @@ fn run_enabled(func: &mut Func) -> PassOutcome {
     }
 }
 
-/// The guards of `lp` that a versioning clone can drop. The loop's guard
-/// operands must be invariant; otherwise the test would not decide the
-/// guard's answer on every iteration.
+/// The guards of `lp` a versioning clone can drop. Their operands must be
+/// invariant, or the test would not decide them on every iteration.
 fn plan(func: &Func, lp: &Loop, live_outs: &HashSet<Value>) -> Option<Vec<Guard>> {
     let size: usize = lp
         .blocks
@@ -101,6 +85,7 @@ fn plan(func: &Func, lp: &Loop, live_outs: &HashSet<Value>) -> Option<Vec<Guard>
         return None;
     }
     let inst_block = inst_blocks(func);
+    let passed = passed_on_edges(func);
     let mut guards: Vec<Guard> = Vec::new();
     for &block in &lp.blocks {
         for &inst in &func.blocks[block].insts {
@@ -126,13 +111,13 @@ fn plan(func: &Func, lp: &Loop, live_outs: &HashSet<Value>) -> Option<Vec<Guard>
             if !invariant(func, lp, &inst_block, operand) {
                 continue;
             }
-            // A class or code check's result may have a narrower type than its
-            // operand. Substituting the operand is fine everywhere except an
-            // edge argument, where the target parameter's type is checked.
+            // A class or code check's result may be narrower than its operand. The
+            // operand can replace it everywhere except an edge argument, whose type is
+            // checked against the target parameter.
             if matches!(op, Op::CheckClass(_) | Op::CheckCode(_))
-                && func.insts[inst].result.is_some_and(|result| {
-                    passed_on_an_edge(func, result) || live_outs.contains(&result)
-                })
+                && func.insts[inst]
+                    .result
+                    .is_some_and(|result| passed[result] || live_outs.contains(&result))
             {
                 continue;
             }
@@ -170,21 +155,6 @@ pub(super) fn invariant(
             None => true,
         },
     }
-}
-
-/// Whether `value` is passed as a block-parameter argument anywhere.
-fn passed_on_an_edge(func: &Func, value: Value) -> bool {
-    for (_, data) in func.blocks.iter() {
-        let Some(term) = &data.term else {
-            continue;
-        };
-        for edge in term.edges() {
-            if func.edge_args(&edge).contains(&value) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 /// Clones `lp` and puts its guard tests on the preheader.
@@ -265,7 +235,6 @@ fn apply(func: &mut Func, lp: &Loop, guards: &[Guard]) {
     }
 }
 
-/// The value `operand` has in the preheader.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn preheader_value(
     func: &mut Func,
@@ -298,15 +267,13 @@ pub(super) fn preheader_value(
     copy
 }
 
-/// A cloned loop region.
 pub(super) struct LoopClone {
     pub(super) blocks: HashMap<Block, Block>,
     pub(super) values: HashMap<Value, Value>,
 }
 
-/// Clones every block of `lp`, dropping the guards in `removed` (whose results
-/// stand for their operands) and turning a planned integer check into an
-/// `Unbox`.
+/// Clones every block of `lp`, dropping the guards in `removed` (their results
+/// stand for their operands) and turning planned integer checks into `Unbox`.
 pub(super) fn clone_loop(
     func: &mut Func,
     lp: &Loop,
@@ -318,7 +285,6 @@ pub(super) fn clone_loop(
         blocks: HashMap::new(),
         values: HashMap::new(),
     };
-    // Blocks and their parameters.
     for &block in &lp.blocks {
         let new = func.new_block();
         clone.blocks.insert(block, new);
@@ -361,7 +327,6 @@ pub(super) fn clone_loop(
             pending.push((inst, placed));
         }
     }
-    // Operands and frame states.
     let mut cloner = FrameCloner::default();
     for (old, new) in pending {
         let args: Vec<Value> = func
@@ -371,11 +336,10 @@ pub(super) fn clone_loop(
             .collect();
         func.insts[new].args = EntityList::from_slice(&args, &mut func.pool);
         if let Some(frame) = func.insts[old].frame {
-            let cloned = cloner.clone_frame(func, &clone.values, frame);
+            let cloned = cloner.clone_frame(func, &|v| resolve(&clone.values, v), frame);
             func.insts[new].frame = Some(cloned);
         }
     }
-    // Terminators last.
     for &block in &lp.blocks {
         let target = clone.blocks[&block];
         let Some(term) = func.blocks[block].term.clone() else {
@@ -412,124 +376,11 @@ pub(super) fn clone_term(
     cloner: &mut FrameCloner,
     term: &Terminator,
 ) -> Terminator {
-    fn edge(func: &mut Func, clone: &LoopClone, edge: &Edge) -> Edge {
-        let block = clone.blocks.get(&edge.block).copied().unwrap_or(edge.block);
-        let args: Vec<Value> = func
-            .edge_args(edge)
-            .iter()
-            .map(|&value| resolve(&clone.values, value))
-            .collect();
-        func.edge(block, &args)
-    }
-    match term {
-        Terminator::Jump(e) => Terminator::Jump(edge(func, clone, e)),
-        Terminator::Branch {
-            cond,
-            then,
-            otherwise,
-        } => Terminator::Branch {
-            cond: resolve(&clone.values, *cond),
-            then: edge(func, clone, then),
-            otherwise: edge(func, clone, otherwise),
-        },
-        Terminator::Switch {
-            value,
-            cases,
-            default,
-            density,
-        } => {
-            let mut mapped = Vec::with_capacity(cases.len());
-            for (key, e) in cases {
-                mapped.push((*key, edge(func, clone, e)));
-            }
-            Terminator::Switch {
-                value: resolve(&clone.values, *value),
-                cases: mapped,
-                default: edge(func, clone, default),
-                density: *density,
-            }
-        }
-        Terminator::Return(value) => Terminator::Return(resolve(&clone.values, *value)),
-        Terminator::TailCall {
-            callee,
-            args,
-            frame,
-            check,
-        } => {
-            let mapped: Vec<Value> = args
-                .as_slice(&func.pool)
-                .iter()
-                .map(|&value| resolve(&clone.values, value))
-                .collect();
-            let callee = resolve(&clone.values, *callee);
-            let frame = cloner.clone_frame(func, &clone.values, *frame);
-            Terminator::TailCall {
-                callee,
-                args: EntityList::from_slice(&mapped, &mut func.pool),
-                frame,
-                check: *check,
-            }
-        }
-        Terminator::Deopt { frame } => Terminator::Deopt {
-            frame: cloner.clone_frame(func, &clone.values, *frame),
-        },
-        Terminator::ReturnMany { values } => Terminator::ReturnMany {
-            values: values.iter().map(|&v| resolve(&clone.values, v)).collect(),
-        },
-        Terminator::Unreachable => Terminator::Unreachable,
-    }
-}
-
-/// Clones frame states through a value map, sharing one clone per original.
-#[derive(Default)]
-pub(super) struct FrameCloner {
-    memo: HashMap<FrameState, FrameState>,
-}
-
-impl FrameCloner {
-    pub(super) fn clone_frame(
-        &mut self,
-        func: &mut Func,
-        values: &HashMap<Value, Value>,
-        frame: FrameState,
-    ) -> FrameState {
-        if let Some(&cloned) = self.memo.get(&frame) {
-            return cloned;
-        }
-        let data = func.frames[frame].clone();
-        let closure = resolve(values, data.closure);
-        let registers: Vec<(u32, Value)> = data
-            .registers
-            .iter()
-            .map(|&(reg, value)| (reg, resolve(values, value)))
-            .collect();
-        let virtuals = data
-            .virtuals
-            .iter()
-            .map(|object| VirtualObject {
-                alias: resolve(values, object.alias),
-                kind: object.kind,
-                fields: object.fields.iter().map(|&f| resolve(values, f)).collect(),
-            })
-            .collect();
-        let parent = data
-            .parent
-            .map(|parent| self.clone_frame(func, values, parent));
-        let cloned = func.push_frame(FrameStateData {
-            code: data.code,
-            pc: data.pc,
-            closure,
-            registers,
-            parent,
-            call_base: data.call_base,
-            returned: data.returned,
-            rest: data.rest,
-            inline_site: data.inline_site,
-            virtuals,
-        });
-        self.memo.insert(frame, cloned);
-        cloned
-    }
+    let mut term = term.clone();
+    cloner.remap_term(func, &mut term, &|v| resolve(&clone.values, v), &|block| {
+        clone.blocks.get(&block).copied().unwrap_or(block)
+    });
+    term
 }
 
 #[cfg(test)]

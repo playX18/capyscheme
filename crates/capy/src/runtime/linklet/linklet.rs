@@ -1,9 +1,7 @@
 use super::*;
 
-/// A linklet: compiled body plus its import and export signature.
-///
-/// Immutable after construction. The layout is read by the Scheme accessors,
-/// so keep the field order in sync with [`linklet_ops`].
+/// A compiled body plus its import and export signature; immutable. The Scheme accessors read
+/// the layout, so keep the field order in sync with [`linklet_ops`].
 #[repr(C)]
 pub struct Linklet<'gc> {
     /// The linklet's name, or `#f`.
@@ -18,14 +16,8 @@ pub struct Linklet<'gc> {
     pub meta: Value<'gc>,
 }
 
-fn linklet_header_word() -> u64 {
-    class_header_word(
-        ClassId::new(builtin_class_ids::LINKLET).expect("builtin class id is nonzero"),
-    )
-}
 unsafe impl<'gc> Trace for Linklet<'gc> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`, the caller
-    // guarantees the visitor outlives this call.
+    // SAFETY: every GC-reachable field is traced.
     unsafe fn trace(&mut self, visitor: &mut crate::heap::Visitor) {
         unsafe {
             self.name.trace(visitor);
@@ -48,7 +40,6 @@ unsafe impl<'gc> ClassTagged for Linklet<'gc> {
 }
 
 impl<'gc> Linklet<'gc> {
-    /// Allocates a linklet with the given signature and body.
     pub fn new(
         ctx: MutationContext<'gc>,
         name: Value<'gc>,
@@ -65,7 +56,7 @@ impl<'gc> Linklet<'gc> {
                 body,
                 meta,
             },
-            linklet_header_word(),
+            builtin_header_word(builtin_class_ids::LINKLET),
         )
     }
 }

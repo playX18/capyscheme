@@ -1,93 +1,9 @@
-//! Partial escape analysis and scalar replacement.
+//! Partial escape analysis and scalar replacement on block parameters, after
+//! Stadler, Würthinger and Mössenböck (CGO 2014).
 //!
-//! This is Stadler, Würthinger and Mössenböck, "Partial Escape Analysis and
-//! Scalar Replacement for Java" (CGO 2014), on block parameters.
-//!
-//! The pass is written as analysis first and effects second. The analysis
-//! walks the blocks in reverse postorder with a state per program point and
-//! records what to do in tables. Nothing in the function changes until the
-//! analysis of the whole function has settled, and a failure of any kind
-//! ([`Giveup`]) leaves the function as it was.
-//!
-//! # Objects
-//!
-//! A candidate is the allocation of one of these, with at most
-//! [`MAX_FIELDS`] fields:
-//!
-//! - a pair;
-//! - a closure;
-//! - an environment;
-//! - a vector;
-//! - a tuple;
-//! - an instance;
-//! - a variable cell (`make-variable`).
-//!
-//! Its id is its index in the table of candidates. The state at a program
-//! point maps every object to one of three things:
-//!
-//! - nothing: it is not allocated on this path;
-//! - [`Slot::Virt`]: virtual, holding its current field values;
-//! - [`Slot::Mat`]: materialized, holding the value of the allocation on this
-//!   path.
-//!
-//! A value denotes an object (it is an alias) when it is one of these:
-//!
-//! - the allocation's result;
-//! - the result of a `check.class` or `check.code` of an alias;
-//! - a block parameter that carries the same virtual object on every edge;
-//! - a block parameter that merges different virtual objects of one kind
-//!   (see below);
-//! - a load that yields a virtual object stored as a field.
-//!
-//! # Merges
-//!
-//! A field that differs between the incoming edges gets a new block
-//! parameter. An object that is virtual on some edges and not on others is
-//! materialized at the end of the edges where it is virtual. An edge that
-//! leaves a branch is split, so the allocation runs on that path only.
-//!
-//! A parameter that receives different virtual objects of one kind (two
-//! pairs, two vectors of one length, ...) becomes a new virtual object whose
-//! fields are merged the same way. Each input object is then known only through
-//! the parameter: a later use of an input by another name, or an input that comes
-//! in two parameters, sends the merge back to the plain rule, where the inputs are
-//! materialized on their edges.
-//!
-//! # Loops
-//!
-//! The analysis assumes that an object that is virtual on every entering
-//! edge of a header stays virtual, and makes the fields the loop writes into
-//! header parameters. It checks the assumption on every back edge:
-//!
-//! - a field that changed becomes a parameter;
-//! - an object that did not stay virtual is materialized on the entering
-//!   edges.
-//!
-//! The whole analysis then runs again with that knowledge. Constraints only
-//! grow, so the runs end, within [`MAX_RUNS`].
-//!
-//! A loop parameter whose back edge brings a fresh object of the same kind
-//! (`(loop (cons x y))`) is a merge too. The object of each iteration is the
-//! one virtual object of the header, and no iteration allocates.
-//!
-//! # Frame states
-//!
-//! Every kept instruction that has a frame state gets a copy of it in which
-//! every alias is replaced: a virtual object by its canonical alias, a
-//! materialized one by its allocation. The head of the chain holds a
-//! [`VirtualObject`] for each virtual object that the state reaches, with
-//! the current field values.
-//!
-//! The allocation of an object that some state still names becomes a
-//! `remat <kind>` placeholder, since the alias must have a definition. The
-//! other allocations disappear.
-//!
-//! # Continuations
-//!
-//! A call that can capture a continuation may return twice into a frame that
-//! was rebuilt from its frame state, with a fresh copy of every virtual object
-//! the frame names. If an object is stored to and read after such a call, the
-//! read would see the copy, so the object is materialized before the call.
+//! Analysis walks reverse postorder with a state per program point and only
+//! records effects in tables. The function changes after the whole analysis
+//! settles; any failure ([`Giveup`]) leaves it untouched.
 
 use std::collections::{HashMap, HashSet};
 
@@ -103,15 +19,12 @@ use crate::runtime::codegen::opt::ir::types::{ClassRef, CodeRef, Type};
 use crate::runtime::objectmodel::Value as SchemeValue;
 use crate::runtime::prims::def::Primitive;
 
-/// The most fields an object may have to be a candidate.
 const MAX_FIELDS: usize = 128;
-/// The most analysis runs before the pass gives up.
 const MAX_RUNS: usize = 24;
 /// The most fields an object may have to be imported at an OSR entry.
 const MAX_IMPORT_FIELDS: usize = 16;
-/// The most elements a virtual vector or tuple may have to stay virtual
-/// under an index that is not a constant. A read is a chain of selects on
-/// the index, and a write a select per element.
+/// A virtual vector or tuple up to this long may stay virtual under a
+/// non-constant index: a read is a chain of selects, a write one per element.
 const MAX_SELECT: usize = 8;
 
 /// The analysis cannot handle the function, or a constraint was added and the
@@ -205,7 +118,6 @@ fn is_virt(s: Option<&Slot>) -> bool {
 /// An edge: the block it leaves and its index among the block's edges.
 type EdgeId = (Block, usize);
 
-/// Where emitted code goes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Place {
     Before(Inst),
@@ -217,8 +129,7 @@ enum Place {
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 enum FrameRef {
     Existing(FrameState),
-    /// A frame with the values of the mapping replaced, without parents or
-    /// virtuals.
+    /// A frame with the mapped values replaced, without parents or virtuals.
     OsrCopy(FrameState, Vec<(Value, Value)>),
 }
 
@@ -255,7 +166,6 @@ struct ParamRec {
     args: Vec<Option<Value>>,
 }
 
-/// The new terminator operands of a block.
 #[derive(Clone, Debug)]
 enum TermRewrite {
     Branch(Value),
@@ -277,9 +187,8 @@ struct Constraints {
     hazards: HashSet<(u32, Inst)>,
     /// Candidates treated as ordinary allocations.
     excluded: HashSet<u32>,
-    /// An object used after a merge although some entering edge has it
-    /// virtual and another materialized: it is materialized on the virtual
-    /// edges. Without the entry, the merge forgets the object.
+    /// Used after a merge while entering edges disagree (virtual or materialized):
+    /// materialize on the virtual edges. Otherwise the merge forgets the object.
     live: HashSet<(Block, u32)>,
     /// Objects that are never imported at an OSR entry.
     osr_banned: HashSet<u32>,
@@ -466,9 +375,7 @@ fn captures(op: Op) -> bool {
         return false;
     }
     match op {
-        // The helpers are leaves of the runtime (numeric operations, slot
-        // caches, list helpers): none calls Scheme code, and the ones that
-        // fail deopt.
+        // Runtime leaf helpers: none calls Scheme code, and failing ones deopt.
         Op::CallHelper(_) => false,
         Op::CallPrim { effects, .. } => effects.flags.contains(EffectFlags::MAY_CALL),
         _ => true,
@@ -556,10 +463,9 @@ struct Analysis<'a, 'gc> {
     loop_merge_of: HashMap<u32, Block>,
     call_obs: Vec<(Inst, Vec<u32>)>,
     progress: bool,
-    /// Stores and write barriers folded into virtual objects, and the ones
-    /// that materializing a cycle emits again. Folding is progress only when
-    /// it removes more than it emits: otherwise a cycle of closures is
-    /// folded and patched again on every round.
+    /// Stores and write barriers folded away versus emitted again for cycles.
+    /// Folding counts as progress only if it removes more than it emits, or a
+    /// cycle of closures is folded and patched on every round.
     stores_folded: usize,
     stores_emitted: usize,
     used: SecondaryMap<Value, bool>,
@@ -698,7 +604,6 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
         self.alias.get(&v).copied()
     }
 
-    /// What `v` is in `st`.
     fn key(&mut self, st: &State, v: Value) -> Res<Key> {
         let v = self.res(v);
         let Some(k) = self.alias_of(v) else {
@@ -1080,8 +985,8 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
         }
     }
 
-    /// The fields of an object that is virtual on every entering edge.
-    /// `fields[e]` are its fields on edge `e`, and `sts[e]` the state there.
+    /// The fields of an object virtual on every entering edge; `fields[e]` and
+    /// `sts[e]` belong to edge `e`.
     fn merge_fields(
         &mut self,
         c: Block,
@@ -1347,9 +1252,8 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
         Ok(true)
     }
 
-    /// The argument lists of the entering edges `fwd` of the header `c`, with
-    /// the objects of the OSR edges imported. `sts` are the states on the
-    /// edges, changed in place.
+    /// The argument lists of the entering edges `fwd` of header `c`, with the OSR
+    /// edges' objects imported. Changes `sts`, the states on those edges.
     fn import_osr_edges(
         &mut self,
         c: Block,
@@ -1449,11 +1353,10 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
             }
         }
         let mut out = State::new();
-        // The objects that went into a new merged object: they are known
-        // only through the parameter after this block.
+        // Inputs of a new merged object: after this block they are known only
+        // through the parameter.
         let mut merged_inputs: HashSet<u32> = HashSet::new();
         if !self.reserved.contains(&c) && !self.ext[c] {
-            // The parameters each virtual object comes in.
             let mut positions: HashMap<u32, HashSet<usize>> = HashMap::new();
             let mut keys_of: Vec<Vec<Key>> = Vec::with_capacity(np);
             for i in 0..np {
@@ -1545,7 +1448,6 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
         let k_total = self.objs.len() as u32;
         for k in 0..k_total {
             if slot(&out, k).is_some() {
-                // A merged object, made above.
                 continue;
             }
             if merged_inputs.contains(&k) {
@@ -1650,7 +1552,6 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
                     continue;
                 }
                 if fresh {
-                    // Merge on the next run.
                     if self.cs.loop_merges.insert(site) {
                         self.cs.restart = true;
                     }
@@ -1844,9 +1745,9 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
         .expect("a compare has a result")
     }
 
-    /// Element `index` of a virtual vector or tuple whose index is not a
-    /// constant: `select(index == n-1, f[n-1], ... select(index == 1, f[1],
-    /// f[0]))`. A bounds check before the read keeps the index in range.
+    /// Element `index` of a virtual vector or tuple under a non-constant index:
+    /// `select(index == n-1, f[n-1], ... select(index == 1, f[1], f[0]))`.
+    /// A bounds check before the read keeps the index in range.
     fn select_element(
         &mut self,
         st: &State,
@@ -1923,8 +1824,8 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
         Ok(Some(out))
     }
 
-    /// An operation whose first operand is the virtual object `k`. Returns
-    /// whether the operation was handled; an unhandled one is an escape.
+    /// An operation whose first operand is virtual object `k`. Returns whether it
+    /// was handled; an unhandled one is an escape.
     fn virtual_op(&mut self, inst: Inst, st: &mut State, k: u32) -> Res<bool> {
         let func = self.func;
         let data = &func.insts[inst];
@@ -2291,8 +2192,6 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
                 }
             }
         }
-        // The blocks that something can enter. The entry, the OSR blocks
-        // and the case-clause blocks are roots.
         let mut work: Vec<Block> = vec![func.entry];
         work.extend(self.reserved.iter().copied());
         while let Some(b) = work.pop() {
@@ -2304,9 +2203,8 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
                 work.extend(term.edges().iter().map(|e| e.block));
             }
         }
-        // A live block that the entry does not reach, with an edge into a
-        // reachable block: that edge carries plain values and is not in
-        // `incoming`, so the target keeps its parameters.
+        // A live block unreachable from the entry that jumps into a reachable one:
+        // that edge is not in `incoming`, so the target keeps its parameters.
         for b in func.blocks.keys() {
             if self.rpo_num(b) < 0
                 && self.live[b]
@@ -2322,7 +2220,6 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
                 self.in_pos.insert(e, i);
             }
         }
-        // The values something reads.
         for (_, data) in func.blocks.iter() {
             for &inst in &data.insts {
                 for &a in func.args(inst) {
@@ -2399,9 +2296,8 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
                 .find(|&(_, &m)| m == k)
                 .map(|(&site, _)| site);
             match merged_site {
-                // A merged object that would be allocated at more than one
-                // place, or that stands for an imported object and is
-                // allocated, goes back to the plain rule.
+                // A merged object allocated in more than one place, or allocated while
+                // standing for an imported one, falls back to the plain rule.
                 Some(site) => {
                     let imported = self.merge_imports.get(&k).copied().unwrap_or(false);
                     if (count > 1 || (imported && count > 0))
@@ -2411,9 +2307,8 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
                     }
                 }
                 None => {
-                    // An object that would be allocated at more than one
-                    // place stays as the program has it: the function must
-                    // never hold more allocations than before.
+                    // The function must never hold more allocations than before, so an object
+                    // allocated in several places stays as the program has it.
                     if count > 1 && self.cs.excluded.insert(k) {
                         self.cs.restart = true;
                     }
@@ -2503,9 +2398,8 @@ fn apply(func: &mut Func, fx: Effects, objs: &[Obj], rpo: &[Block]) -> Res<()> {
         finals.insert(b, list);
     }
 
-    // A block that no root reaches may name the objects that the pass
-    // removes in its frame states, and may pass arguments to blocks whose
-    // parameters change. It stays, empty.
+    // Blocks no root reaches may name removed objects in frame states or pass
+    // arguments to changed parameters, so they stay but empty.
     let blocks: Vec<Block> = func.blocks.keys().collect();
     for &b in &blocks {
         if !fx.live[b] {
@@ -2515,7 +2409,6 @@ fn apply(func: &mut Func, fx: Effects, objs: &[Obj], rpo: &[Block]) -> Res<()> {
         }
     }
 
-    // The temporaries become values, in order.
     let nv = func.values.len();
     for (t, &ty) in fx.temps.iter().enumerate() {
         let v = func.values.push(ValueData {
@@ -2534,7 +2427,6 @@ fn apply(func: &mut Func, fx: Effects, objs: &[Obj], rpo: &[Block]) -> Res<()> {
     };
 
     for &b in rpo {
-        // Parameters.
         let params = func.params(b).to_vec();
         let rem = &fx.removed[b];
         let new_params = &fx.new_params[b];
@@ -2558,7 +2450,6 @@ fn apply(func: &mut Func, fx: Effects, objs: &[Obj], rpo: &[Block]) -> Res<()> {
             func.blocks[b].params = EntityList::from_slice(&all, &mut func.pool);
         }
 
-        // Instructions.
         let mut out: Vec<Inst> = Vec::new();
         for &(c, m) in &fx.merge_placeholders {
             if c == b {
@@ -2623,7 +2514,6 @@ fn apply(func: &mut Func, fx: Effects, objs: &[Obj], rpo: &[Block]) -> Res<()> {
         }
         func.blocks[b].insts = out;
 
-        // Terminator.
         let mut term = func.blocks[b]
             .term
             .clone()

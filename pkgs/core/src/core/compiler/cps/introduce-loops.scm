@@ -1,33 +1,6 @@
-;; Loop recognition: turn a function's self-calls into a real loop.
-;;
-;; Port of crates/capy/src/compiler/cps/introduce_loops.rs.
-;;
-;; A fixed-arity function whose self-calls are tail calls gets a local
-;; continuation holding the loop body; the function prologue initializes the
-;; loop and every self tail call becomes a `Continue' back to it.  Non-tail
-;; list-building self calls (`cons') and exact associative primitives get an
-;; accumulator parameter (see the Rust module doc for the exact conditions).
-;;
-;; API:
-;;   (introduce-loops graph entry) => loop-stats
-;;       `ctx' is dropped.  loop-stats accessors: loop-stats-loops
-;;       loop-stats-self-calls loop-stats-loops-accumulated
-;;       loop-stats-accumulated-self-calls; (make-loop-stats l s la as)
-;;       (zero-loop-stats).
-;;
-;; Flags (utils/flags.rs, read from the environment with `getenv'; the CLI
-;; spellings --gcps-loops etc. are not handled here):
-;;   (flag-bool name default)   default is a boolean
-;;   (flag-usize name default min)
-;;   (flag-enum name default words)  => the lower-case word as a string
-;;   (flag-list name default words)  => list of words (strings)
-;; They parse exactly like Flags::parse_value (invalid input falls back to the
-;; default).  `gcps-loops?' / `gcps-accumulate?' are the two flags this module
-;; and the optimizer read (CAPY_GCPS_LOOPS, CAPY_GCPS_ACCUMULATE, both "1").
-;;
-;; Determinism: `functions_by_binder' and `literals' are HashMaps that are only
-;; looked up in the Rust; here they are eqv hashtables used the same way.
-;; Rust's Value `==' (bit equality) is `eqv?' here.
+;; Loop recognition: turns a function's self tail calls into a loop (a local continuation
+;; and `Continue' terms). Non-tail list-building self calls (`cons') and exact associative
+;; primitives get an accumulator parameter.
 (library (core compiler cps introduce-loops)
   (export
     introduce-loops
@@ -56,7 +29,7 @@
             [(member w '("" "0" "false" "no" "off" "none")) #f]
             [else default])))))
 
-  ;; usize::MAX stand-in for "max" / "unlimited".
+  ;; The value of "max" and "unlimited".
   (define usize-max (- (expt 2 64) 1))
 
   (define (flag-usize name default min)
@@ -138,7 +111,6 @@
   (define (display-id id)
     (format "~a" (if (syntax? id) (syntax-expression id) id)))
 
-  ;; LVar::derived: NAME ID : SUFFIX, uninterned.
   (define (fresh-lvar-derived base suffix)
     (make-lvar
       (string->uninterned-symbol
@@ -151,7 +123,6 @@
 
   (define (bound-var-lvar g binder) (bound-var-data-var (graph-bound-var g binder)))
 
-  ;; Recognize loops in every reachable function of GRAPH.
   (define (introduce-loops g entry)
     (let* ([seen (make-entity-set)]
            [functions (collect-functions g (function-body (graph-function g entry)) seen)]
@@ -185,7 +156,6 @@
           functions)
         (make-loop-stats loops self-calls loops-acc acc-self-calls))))
 
-  ;; Enumerate every function reachable from LINK, including nested groups.
   (define (collect-functions g link seen)
     (let ([out '()])
       (let walk ([link link])
@@ -265,9 +235,8 @@
                             (set! exits (cdr result)))))
                       (make-candidate calls exits plan))))))))
 
-  ;; Walk a procedure body looking for self calls and exits.  Returns #f when
-  ;; the function must not be loopified at all (a wrong arity self call).
-  ;; ADD-CALL! / ADD-EXIT! collect; CLEAR-ACC! clears `accumulate_ok'.
+  ;; Returns #f when the function must not be loopified at all (a wrong arity self call).
+  ;; CLEAR-ACC! rules out the accumulator transform.
   (define (collect-self-calls g link self-binder self-cont arity add-call! add-exit! clear-acc!)
     (let walk ([link link])
       (let ([term (read-term-link g link)])
@@ -288,7 +257,6 @@
                 (let ([cont-binder (free-binder-rooted g (k-app-cont kind))])
                   (cond
                     [(eqv? (free-binder-rooted g (k-app-func kind)) self-binder)
-                      ;; One wrong-arity self call bails the whole function.
                       (if (not (= (length (free-vars-slice g (k-app-vars kind))) arity))
                         #f
                         (begin
@@ -342,7 +310,6 @@
   (define (symbol-name-in? sym names)
     (and (symbol? sym) (member (symbol->string sym) names) #t))
 
-  ;; Whether the loop body performs an integer division.
   (define (body-uses-division? g link)
     (let ([term (read-term-link g link)])
       (and term

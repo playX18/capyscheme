@@ -1,13 +1,7 @@
-;;; SRFI 260: Generated symbols.
-;;;
-;;; Each call returns a standard symbol whose name is the pretty name, a marker and a counter.
-;;; The counter makes each name new within a run. The marker is a character that the
-;;; symbols a program writes rarely use.
-;;;
-;;; Deviations from the specification:
-;;; - Uniqueness is by name, not by identity with all existing symbols. A program that writes
-;;;   a symbol with exactly the generated name collides with it. The name is built eagerly,
-;;;   not lazily.
+;;; SRFI 260: Generated symbols. Each is a standard symbol: the pretty name, a rare marker
+;;; character and a counter that makes it new within a run.
+;;; Deviations: uniqueness is by name only (a program writing exactly the generated name collides
+;;; with it), and the name is built eagerly.
 (library (srfi 260)
   (export generate-symbol)
   (import (rnrs))

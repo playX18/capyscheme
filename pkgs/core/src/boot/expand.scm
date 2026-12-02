@@ -222,16 +222,9 @@
 (define linklet-term-meta (record-accessor (record-type-rtd &linklet) 5))
 (define make-linklet-term (record-constructor (record-type-rcd &linklet)))
 
-;; Error terms. They stand for code that could not be expanded or whose names are not bound, when
-;; the expander collects errors instead of raising them (`expansion-error-mode`). They never reach
-;; Rust, a `.wpo` file or the static linker: a compilation that holds one raises the diagnostics
-;; first, so there is no expander hook for them and `term->datum` does not know them.
-;;
-;;   &unbound-variable  name key value   a reference (VALUE is #f) or an assignment (VALUE is
-;;                                       the term assigned) to a variable nothing binds
-;;   &syntax-error      diagnostic children
-;;                                       a form that could not be expanded; CHILDREN are the
-;;                                       expansions of its sub-forms as far as they are known
+;; Error terms, built when `expansion-error-mode` collects errors; compilation raises before
+;; they reach the runtime, a `.wpo` or the linker. VALUE is #f for a reference (else the
+;; assigned term); CHILDREN are the sub-form expansions known so far.
 (define &unbound-variable
   (let* ([rtd (make-record-type-descriptor '&unbound-variable (record-type-rtd &term) #f #f #f '#((immutable name) (immutable key) (immutable value)))]
          [rcd (make-record-constructor-descriptor rtd (record-type-rcd &term) #f)])
@@ -251,7 +244,6 @@
 (define syntax-error-term-children (record-accessor (record-type-rtd &syntax-error) 1))
 (define make-syntax-error-term (record-constructor (record-type-rcd &syntax-error)))
 
-;; Runtime hooks for Rust, see `install-runtime-hook!`.
 (install-expander-hook! '&term (record-type-rtd &term))
 (install-expander-hook! '&lref (record-type-rtd &lref))
 (install-expander-hook! '&lset (record-type-rtd &lset))

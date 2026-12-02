@@ -1,7 +1,5 @@
 ;;; A window that keeps running while `demo/scene.sls` is edited. From the top of the tree:
-;;;
 ;;;   ./stage-2/capy --watch -L examples/hot-reload examples/hot-reload/main.scm
-;;;
 ;;; CAPY_DEMO_FRAMES=n stops after n frames, and saves the last one in the file
 ;;; CAPY_DEMO_SHOT names.
 

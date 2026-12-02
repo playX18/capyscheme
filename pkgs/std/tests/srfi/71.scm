@@ -1,4 +1,3 @@
-;;; Ported from the SRFI 71 smoke test, with cases from the SRFI document.
 (import (except (scheme base) let let* letrec let-values let*-values)
         (srfi 64)
         (srfi 71))

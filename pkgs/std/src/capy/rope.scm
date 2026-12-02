@@ -179,12 +179,6 @@
             (merge-leaves leaves start mid)
             (merge-leaves leaves mid end)))]))
 
-  (define (rope-rebuild rope)
-    "Reconstruct a rope from the bottom up.
-Doing this occasionally can reduce the number of leaves in a rope,
-but it is expensive - O(n)."
-    (define leaves (normalize-leaves (rope->list rope) #f))
-    (merge-leaves leaves 0 (length leaves)))
   (define (rope-concat* left right)
     (%make-branch
       (+ 1 (max (rope-depth left) (rope-depth right)))

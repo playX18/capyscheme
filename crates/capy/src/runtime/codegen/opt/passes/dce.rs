@@ -44,11 +44,11 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
         }
         if let Some(term) = &func.blocks[block].term {
             for value in func.terminator_uses(term) {
-                marks.mark_value(value);
+                marks.pending.push(value);
             }
-            if let Terminator::TailCall { frame, .. } | Terminator::Deopt { frame } = term {
-                for value in func.frame_values(*frame) {
-                    marks.mark_value(value);
+            if let Some(frame) = term.frame() {
+                for value in func.frame_values(frame) {
+                    marks.pending.push(value);
                 }
             }
         }
@@ -70,11 +70,8 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
     }
 }
 
-/// Drops the virtual objects that no frame state names any more, so that
-/// their fields stop being uses. A frame state keeps the fields of the
-/// objects it still names (F4): `Func::frame_values` lists them, and the
-/// marking below treats them as uses of the state. An entry of a frame is
-/// kept when any state whose parent chain contains that frame reaches it.
+/// Drops virtual objects that no state with their frame in its parent chain
+/// names, so their fields stop being uses (F4 keeps the fields of named ones).
 fn prune_virtuals(func: &mut Func) -> bool {
     if func.frames.values().all(|data| data.virtuals.is_empty()) {
         return false;
@@ -121,12 +118,9 @@ fn removable(func: &Func, inst: Inst) -> bool {
         && (data.op.effects().effect_free() || data.op.effects().allocation_only())
 }
 
-/// The live instructions, found by a worklist from the roots.
 struct Marks {
     live: SecondaryMap<Inst, bool>,
-    /// Values whose defining instruction may still need marking.
     pending: Vec<Value>,
-    /// Live instructions whose operands and frame still need marking.
     queue: Vec<Inst>,
 }
 
@@ -146,11 +140,6 @@ impl Marks {
         }
     }
 
-    fn mark_value(&mut self, value: Value) {
-        self.pending.push(value);
-    }
-
-    /// Propagates liveness from the roots to every operand and frame value.
     fn drain(&mut self, func: &Func) {
         loop {
             if let Some(inst) = self.queue.pop() {
@@ -269,12 +258,10 @@ mod tests {
         assert!(!placed(&f.func, b), "the field of the pruned object dies");
         assert!(placed(&f.func, a));
         verify(&f.func).expect("valid after");
-        // A second run changes nothing.
         assert!(!super::run(&mut f.func).changed);
     }
 
-    /// An entry reached only through another entry's field is kept (and so
-    /// are its own fields).
+    /// An entry reached only through another entry's field is kept, with its fields.
     #[test]
     fn a_virtual_named_by_another_virtuals_field_is_kept() {
         let mut f = fixture(|p, _| vec![(1, p)]);

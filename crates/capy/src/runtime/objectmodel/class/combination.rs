@@ -9,21 +9,17 @@ use crate::runtime::MutationContext;
 use crate::runtime::objectmodel::conversions::ClassTagged;
 use crate::runtime::objectmodel::{Symbol, Value};
 
-/// Method combination.
 #[derive(Trace)]
 #[collect(no_drop)]
 #[repr(C)]
 pub struct MethodCombination<'gc> {
     name: Gc<'gc, Symbol<'gc>>,
-    /// Options.
     options: Value<'gc>,
-    /// Builder.
     builder: Value<'gc>,
-    /// Standard flag.
     standard: bool,
 }
 
-// SAFETY: `gc` for `MethodCombination` upholds all trait invariants
+// SAFETY: `MethodCombination` is only allocated with the `METHOD_COMBINATION` class header.
 unsafe impl<'gc> ClassTagged for MethodCombination<'gc> {
     const TYPE_NAME: &'static str = "method-combination";
     const CLASS_IDS: &'static [u32] = &[builtin_class_ids::METHOD_COMBINATION];

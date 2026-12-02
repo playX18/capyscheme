@@ -38,14 +38,12 @@ macro_rules! runtime_externs {
             pub const ALL: &'static [RuntimeExtern] = &[$($(RuntimeExtern::$variant,)*)*];
             pub const COUNT: usize = Self::ALL.len();
 
-            /// The helper's symbol, for disassembly and the debugger.
             pub fn name(self) -> &'static str {
                 match self {
                     $($(Self::$variant => runtime_externs!(@last $($path)::+),)*)*
                 }
             }
 
-            /// The helper's address, resolved at load.
             pub fn address(self) -> *const u8 {
                 use super::{lazy, opt, slow, stubs};
                 match self {
@@ -131,12 +129,10 @@ runtime_externs! {
 }
 
 impl RuntimeExtern {
-    /// The assembler key for this helper.
     pub fn external(self) -> ExternalName {
         ExternalName::user(EXTERN_NAMESPACE_RUNTIME, self as u32)
     }
 
-    /// The helper an assembler key names, if it is a runtime helper.
     pub fn from_external(name: &ExternalName) -> Option<Self> {
         let ExternalName::User(key) = name else {
             return None;
@@ -258,7 +254,6 @@ pub struct Masm {
 }
 
 impl Masm {
-    /// Finalizes the emitted image.
     pub fn finish(&mut self) -> Result<UnloadedImage, onlineasm::asmkit::AsmError> {
         let symbols = std::mem::take(&mut self.symbols);
         let lines = std::mem::take(&mut self.lines);

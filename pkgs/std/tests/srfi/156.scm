@@ -1,4 +1,3 @@
-;;; SRFI 156 tests: infix `is` and `isnt`.
 (import (rnrs) (srfi 64) (srfi 156))
 
 (test-begin "srfi 156")

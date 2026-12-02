@@ -1,4 +1,3 @@
-;;; Tests for SRFI 113 (sets and bags). Built on SRFI 128 comparators.
 (import (rnrs) (srfi 64) (srfi 113) (srfi 128))
 
 (test-begin "srfi 113")

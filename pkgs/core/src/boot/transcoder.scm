@@ -1,10 +1,7 @@
-;;; R6RS transcoder machinery (rnrs io ports, 8.2.4): codecs, eol styles, error-handling modes, and the transcoder record.
+;;; R6RS transcoders (rnrs io ports, 8.2.4), immutable records of a codec ('latin-1, 'utf-8,
+;;; 'utf-16), an eol style ('lf 'cr 'crlf 'nel 'crnel 'ls 'none) and an error-handling mode
+;;; ('ignore 'raise 'replace).
 
-;;; A transcoder is an immutable record (codec, eol-style,
-;;; error-handling-mode).  A codec is one of the symbols
-;;; 'latin-1, 'utf-8, 'utf-16.  An eol style is one of
-;;; 'lf 'cr 'crlf 'nel 'crnel 'ls 'none.  An error-handling mode is
-;;; one of 'ignore 'raise 'replace.
 (|#%require| (boot prim) (boot control) (boot records) (boot conditions) (boot violations) (boot raise) (boot exceptions) (boot expand) (boot interpreter) (boot enums) (boot sys) (boot osdep) (boot ports-core))
 (|#%provide| all-defined)
 
@@ -64,52 +61,3 @@
   (if (%transcoder? t)
     (%transcoder-error-handling-mode t)
     (assertion-violation 'transcoder-error-handling-mode "not a transcoder" t)))
-
-  
-;;; Encodes sv (a Unicode scalar value) as UTF-8, returning a
-;;; bytevector of 1-4 bytes.
-
-(define (%transcoder/utf8-encode sv)
-  (cond ((<= sv #x7f)
-         (let ([bv (make-bytevector 1 0)])
-           (bytevector-u8-set! bv 0 sv)
-           bv))
-    ((<= sv #x7ff)
-      (let ([bv (make-bytevector 2 0)])
-        (bytevector-u8-set! bv 0 (logior #b11000000 (ash sv -6)))
-        (bytevector-u8-set! bv 1 (logior #b10000000 (logand sv #b00111111)))
-        bv))
-    ((<= sv #xffff)
-      (let ([bv (make-bytevector 3 0)])
-        (bytevector-u8-set! bv 0 (logior #b11100000 (ash sv -12)))
-        (bytevector-u8-set! bv 1 (logior #b10000000 (logand (ash sv -6) #b00111111)))
-        (bytevector-u8-set! bv 2 (logior #b10000000 (logand sv #b00111111)))
-        bv))
-    (else
-      (let ([bv (make-bytevector 4 0)])
-        (bytevector-u8-set! bv 0 (logior #b11110000 (ash sv -18)))
-        (bytevector-u8-set! bv 1 (logior #b10000000 (logand (ash sv -12) #b00111111)))
-        (bytevector-u8-set! bv 2 (logior #b10000000 (logand (ash sv -6) #b00111111)))
-        (bytevector-u8-set! bv 3 (logior #b10000000 (logand sv #b00111111)))
-        bv))))
-
-;;; Encodes one character with the given codec.  Returns a bytevector,
-;;; or #f if the character cannot be encoded by that codec (only
-;;; possible for latin-1).  UTF-16 is not handled here; it needs the
-;;; per-port endianness state and lives in the textual port layer.
-
-(define (%transcoder/encode-char codec c)
-  (let ([sv (char->integer c)])
-    (case codec
-      ((latin-1)
-        (if (<= sv #xff)
-          (let ([bv (make-bytevector 1 0)])
-            (bytevector-u8-set! bv 0 sv)
-            bv)
-          #f))
-      ((utf-8)
-        (%transcoder/utf8-encode sv))
-      (else
-        #f))))
-
-;;; eof

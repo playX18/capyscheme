@@ -1,27 +1,7 @@
-;; Rendering TreeIL terms as Scheme source.
-;;
-;; `tree-il->scheme' is the inverse of macro expansion: it walks a TreeIL
-;; term and produces the equivalent Scheme datum.  Besides the plain
-;; one-to-one mapping of nodes to syntax, the printer also
-;;
-;;   * folds nested conditionals back into `cond' / `case' forms, and
-;;     recognizes a few idempotent simplifications such as
-;;     (if (eqv? v 'a) #t (eqv? v 'b))  =>  (memv v '(a b));
-;;
-;;   * can replace the generated identifiers of a term with readable
-;;     names derived from the original source names, stripping the
-;;     "-N-M" suffixes that macro expansion attaches and disambiguating
-;;     collisions with a ".N" suffix.
-;;
-;; The printer operates on the unparsed output: sub-terms are first
-;; converted to Scheme datums and the resulting structure is then matched
-;; and reshaped.  Options are passed as a list of symbols. Recognized
-;; options are:
-;;
-;;   denoise-lexicals?       use readable names for lexical variables
-;;   strip-numeric-suffixes? same as denoise-lexicals?
-;;   use-case?               prefer `case' over `cond' when rebuilding
-;;                           chains of equivalence tests
+;; Rendering TreeIL terms as Scheme source: `tree-il->scheme' is the inverse of macro
+;; expansion and folds nested conditionals back into `cond' / `case'. Options (a list of
+;; symbols): `denoise-lexicals?' or `strip-numeric-suffixes?' give readable variable names,
+;; `use-case?' prefers `case' over `cond' for chains of equivalence tests.
 
 (library (core compiler tree-il)
   (export
@@ -32,7 +12,6 @@
     (capy)
     (core match))
 
-  ;; The longest prefix of LST whose elements satisfy PROC.
   (define (take-while proc lst)
     (let loop ([lst lst])
       (cond
@@ -82,13 +61,6 @@
         [(x) x]
         [_ `(and ,@xs)]))
 
-    (define (shape-or xs)
-      (match xs
-        [() #f]
-        [(x) x]
-        [_ `(or ,@xs)]))
-
-    ;; Reassemble nested equivalence tests as a single memv lookup.
     (define (condense-test e)
       (match e
         [('if ('eqv? (? atomic? v) ('quote a)) #t ('eqv? v ('quote b)))
@@ -224,7 +196,6 @@
           name
           (string->symbol base))))
 
-    ;; The name a lexical identity would like to be called.
     (define (name-base identity readable-name)
       (let ([datum (if (syntax? readable-name)
                     (syntax-expression readable-name)
@@ -290,14 +261,11 @@
               env
               used)))))
 
-    ;; A single (rest) formal gets the readable name directly.
     (define (single-formal-name readable-names)
       (if (pair? readable-names)
         (car readable-names)
         readable-names))
 
-    ;; Allocate names for a formal parameter list, which may be empty, a
-    ;; proper list, or a single rest parameter.
     (define (assign-formals identities readable-names env used)
       (cond
         [(null? identities)

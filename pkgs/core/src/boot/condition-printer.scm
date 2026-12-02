@@ -1,15 +1,11 @@
 (|#%require| (boot prim) (boot control) (boot records) (boot conditions) (boot violations) (boot raise) (boot exceptions) (boot expand) (boot interpreter) (boot enums) (boot sys) (boot osdep) (boot ports-core) (boot transcoder) (boot binary-ports) (boot textual-ports) (boot custom-ports) (boot file-ports) (boot console-ports) (boot port-api) (boot print) (boot format))
 (|#%provide| all-defined)
 
-;;; Printing of conditions
-;;;
-;;; This file prints conditions and reports the exceptions nobody handles. It sits after the
-;;; ports and `format`; the files before it (conditions.scm, exceptions.scm, print.scm) call it
-;;; through the hooks installed at the end.
+;;; Prints conditions and unhandled exceptions. It sits after the ports and `format`; earlier
+;;; files (conditions.scm, exceptions.scm, print.scm) call it through the hooks installed at
+;;; the end.
 
 (define (warning who message . irritants)
-  ;; Prints a warning through the exception printer and continues; does not
-  ;; raise (a warning should not abort the program).
   (if (or (not who) (string? who) (symbol? who))
     (if (string? message)
       (begin
@@ -28,11 +24,8 @@
       #f)
     #f))
 
-;; Render the source line of FILE at LINE (1-based) with a caret under column
-;; COL (0-based), extended to END-COL when the span lies on the same line.
-;; For a span that continues past LINE, the caret covers the rest of LINE and
-;; the last line of the span is rendered underneath. Prints to port P; returns
-;; #t when a line was printed, #f otherwise.
+;; COL is 0-based, LINE 1-based. A span past LINE underlines the rest of it, then renders
+;; the span's last line. Returns #t if a line was printed.
 (define (render-source-line p file line col end-line end-col)
   (define (ref src index default)
     (if (and (vector? src) (< index (vector-length src)))
@@ -72,7 +65,6 @@
                     (newline p)
                     (caret-run caret-start caret-end len)
                     (if multi-line?
-                      ;; render the last line of the span too
                       (let skip-end ([n (- end-line line 1)])
                         (if (> n 0)
                           (if (eof-object? (get-line in))
@@ -95,8 +87,7 @@
     #f))
 
 
-;; When set to #f, print-condition prints only the summary line and source
-;; location; the full component dump is available on demand.
+;; #f prints only the summary line and source location.
 (define print-condition-verbose? (make-parameter #t))
 
 (define (print-condition exn p)
@@ -130,12 +121,10 @@
     (let ((entry (and (pair? alist) (assq key alist))))
       (and entry (cdr entry))))
   (define (print-datum p x)
-    ;; Convert any datum that may embed syntax objects (a &syntax form can be
-    ;; either a syntax object or a raw list of syntax objects, depending on
-    ;; the caller) into a plain datum before printing.
+        ;; A &syntax form may be a syntax object or a raw list of them.
     (define (convert x)
       (cond
-        ; The same as `syntax->datum` of the expander, without a dependency on it.
+                ; `syntax->datum` without a dependency on the expander
         [(syntax? x) (convert (syntax-expression x))]
         [(pair? x) (cons (convert (car x)) (convert (cdr x)))]
         [(vector? x) (list->vector (map convert (vector->list x)))]
@@ -166,8 +155,6 @@
           (print-expansion-frame (car frames) index)
           (loop (cdr frames) (+ index 1))))
       (write frames p)))
-  ;; Print one &syntax field (form or subform), followed by the source of the
-  ;; datum when it is a syntax object carrying one.
   (define (print-syntax-field label x p)
     (when x
       (format p "~%     ~a: " label)
@@ -237,13 +224,8 @@
         [(eq? rtd (record-type-rtd &syntax)) (print-syntax-component c p)]
         [(eq? rtd (record-type-rtd &expansion-trace)) (print-trace-component c p)]
         [else (print-generic-component c p)])))
-  ;; The expansion trace is (innermost ... outermost); the outermost frame is
-  ;; the user's macro invocation. Its `use-site` source vector carries the
-  ;; full span of the call, which is the most useful location to point at.
-  (define (last-pair ls)
-    (if (and (pair? ls) (pair? (cdr ls)))
-      (last-pair (cdr ls))
-      ls))
+    ;; The trace is innermost first; the outermost frame's `use-site` spans the user's macro
+    ;; call, the most useful location.
   (define (invocation-sourcev exn)
     (and (expansion-trace? exn)
       (let ((frames (condition-expansion-trace exn)))
@@ -292,13 +274,9 @@
     [else
       (format p "A non-condition object was raised:~%~s" exn)]))
 
-;;; Backtraces
-
-;; Frames printed by `print-backtrace` before it only counts the rest.
 (define backtrace-frames-shown 20)
 
-;; Whether FILE belongs to the runtime: the boot libraries, which sit next to this file,
-;; or a native procedure.
+;; Native procedures and the boot libraries, which sit next to this file.
 (define (runtime-source-file? file)
   (define (suffix? suffix)
     (let ([n (string-length file)] [m (string-length suffix)])
@@ -313,10 +291,8 @@
     (let ([own (procedure-sourcev print-condition)])
       (and own (string=? (directory file) (directory (vector-ref own 0)))))))
 
-;; Print to PORT the frames of program code in FRAMES, a list as `shadow-stack` returns it, by
-;; default the current stack. Given the condition raised instead, from a handler in the
-;; dynamic context of the raise, the stack starts at the procedure that raised it. Prints
-;; nothing when there are none.
+;; FRAMES are `shadow-stack` frames, by default the current ones. Given a condition instead
+;; (from a handler in the raise's dynamic context), the stack starts at the raising procedure.
 (define (print-backtrace p . maybe-frames)
   (define frames
     (cond
@@ -344,16 +320,14 @@
             (print-frame (car frames) index)
             (loop (cdr frames) (+ index 1))])))))
 
-;; The printer `current-exception-printer` starts with: the condition goes to PORT, by default
-;; the current error port. A handler calls it in the dynamic context of the raise, so the stack
-;; it prints is the one that raised. Warnings have no backtrace.
+;; The initial `current-exception-printer`. Handlers call it in the raise's dynamic context,
+;; so the stack is the one that raised; warnings have no backtrace.
 (define (default-exception-printer exn . port)
   (define p (if (null? port) (current-error-port) (car port)))
   (print-condition exn p)
   (unless (warning? exn)
     (print-backtrace p exn)))
 
-;; What the default uncaught exception handler does to report EXN.
 (define (report-uncaught-exception exn)
   (define out (current-output-port))
   ((current-exception-printer) exn out)

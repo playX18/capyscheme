@@ -14,7 +14,6 @@ impl Engine {
         }
     }
 
-    /// Build default: the template interpreter when compiled in, else the Rust engine.
     pub fn default_for_build() -> Self {
         #[cfg(all(not(windows), any(target_arch = "x86_64", target_arch = "aarch64")))]
         {
@@ -26,8 +25,7 @@ impl Engine {
         }
     }
 
-    /// Engine from the `engine` flag. An unset flag or an invalid value
-    /// (already warned about by the flag registry) gives the build default.
+    /// An unset or invalid flag (already warned about) gives the build default.
     pub(super) fn from_flags_or_default() -> Self {
         // Breakpoints patch bytecode, which only the Rust engine runs.
         if crate::utils::flags::debuggable() {

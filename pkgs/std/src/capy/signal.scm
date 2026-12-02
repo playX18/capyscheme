@@ -15,14 +15,9 @@
       (signal/uninstall! raw-uninstall!)
       (signal/number raw-signal-number)))
 
-  ;; Signals reach Scheme through one self-pipe: the C handler writes the
-  ;; signal number as a byte, and a single dispatcher thread reads the pipe
-  ;; and forwards the signal's name to every channel subscribed to it. The
-  ;; handler does nothing else, so it stays async-signal-safe, and waiting on
-  ;; the pipe parks only the dispatcher.
-  ;;
-  ;; Delivery never blocks: a full channel drops the signal, as in Go's
-  ;; os/signal, so give a channel room for the signals you can't miss.
+  ;; The C handler only writes the signal number to a self-pipe (async-signal-safe); one dispatcher
+  ;; thread reads it and forwards names to subscribed channels. Delivery never blocks: a full
+  ;; channel drops the signal, as in Go's os/signal.
 
   ;; Order matches the table in signal/number.
   (define names '(hup int quit term winch usr1 usr2 alarm chld pipe cont))

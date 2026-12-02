@@ -1,11 +1,6 @@
-//! `predictive` GC trigger (port of Shenandoah adaptive heuristics).
-//!
-//! This policy follows the same broad shape as Shenandoah's adaptive trigger:
-//! start with a learning phase, wait until enough allocation has happened to
-//! make the next collection useful, then predict whether allocation will
-//! consume the remaining headroom before a GC can complete.  It uses three
-//! signals: average allocation pressure, short-term allocation spikes, and
-//! accelerating allocation rates.
+//! `predictive` GC trigger, after Shenandoah's adaptive heuristics: a learning phase,
+//! then a prediction of whether allocation (average rate, spikes, acceleration) will
+//! consume the remaining headroom before a GC can complete.
 
 use std::{collections::VecDeque, time::Duration};
 
@@ -23,20 +18,13 @@ pub(super) const DEFAULT_ACCELERATION_SAMPLE_COUNT: usize = 8;
 pub(super) const DEFAULT_MOMENTARY_SPIKE_SAMPLE_COUNT: usize = 3;
 pub(super) const MINIMUM_CONFIDENCE: f64 = 0.319;
 pub(super) const MAXIMUM_CONFIDENCE: f64 = 3.291;
-const DEGENERATE_PENALTY_SD: f64 = 0.1;
-const FULL_PENALTY_SD: f64 = 0.2;
-const DEGENERATE_PENALTY_PERCENT: isize = 10;
-const FULL_PENALTY_PERCENT: isize = 20;
 const LOWEST_EXPECTED_FREE_AT_END: f64 = -0.5;
 const HIGHEST_EXPECTED_FREE_AT_END: f64 = 0.5;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum TriggerType {
-    /// A non-adaptive trigger, such as the learning threshold or minimum free threshold.
     Other,
-    /// A trigger caused by average-rate or accelerating-rate allocation pressure.
     Rate,
-    /// A trigger caused by short-term allocation above the normal rate distribution.
     Spike,
 }
 
@@ -66,9 +54,7 @@ impl LinearPredictor {
             0 => 0.0,
             1 => self.samples[0].1,
             count => {
-                // Fit a line through recent cycle times.  If GC time is trending
-                // upward, this predicts the future cycle more conservatively than
-                // a plain decaying average.
+                // A rising GC time trend predicts more conservatively than a decaying average.
                 let n = count as f64;
                 let sum_x: f64 = self.samples.iter().map(|(x, _)| *x).sum();
                 let sum_y: f64 = self.samples.iter().map(|(_, y)| *y).sum();
@@ -92,8 +78,6 @@ impl LinearPredictor {
                     })
                     .sum::<f64>()
                     / n;
-                // The confidence term mirrors Shenandoah's use of standard
-                // deviations as a configurable safety margin.
                 (slope * timestamp + intercept + confidence * variance.sqrt()).max(0.0)
             }
         }
@@ -134,8 +118,7 @@ impl RateSampleHistory {
         let mut sum_xx = 0.0;
         let mut sum_xy = 0.0;
         for (timestamp, rate) in &self.samples {
-            // Treat a falling sample as the end of an acceleration run.  We still
-            // use the current rate, but do not extrapolate an upward slope.
+            // A falling sample ends an acceleration run: do not extrapolate an upward slope.
             if let Some(previous_rate) = previous_rate
                 && *rate < previous_rate
             {
@@ -159,8 +142,7 @@ impl RateSampleHistory {
         };
         let current_rate = self.samples.back().map(|(_, rate)| *rate).unwrap_or(0.0);
         let seconds = elapsed.as_secs_f64();
-        // Constant-acceleration approximation: bytes = rate * t + 1/2 * accel * t^2.
-        // This lets a ramping allocator trigger before the average-rate signal catches up.
+        // bytes = rate * t + 1/2 * accel * t^2, to trigger before the average rate catches up.
         let consumption = current_rate * seconds + 0.5 * acceleration * seconds * seconds;
         Some((rate_to_size(consumption), current_rate, acceleration))
     }
@@ -189,13 +171,11 @@ impl HeuristicState {
         now: std::time::Instant,
         planned_sleep_interval: Duration,
     ) -> bool {
-        // Absolute low-memory pressure wins over adaptive timing.
         if self.trigger_if_below_min_free(snapshot) {
             return true;
         }
 
-        // Early cycles are deliberately conservative: collect before the heap
-        // gets tight so the history has enough cycle-time samples to be useful.
+        // Collect early while learning so the history gets enough cycle-time samples.
         if self.gc_times_learned < self.config.learning_steps {
             let init_threshold = percent_of(
                 snapshot.total_bytes,
@@ -218,9 +198,7 @@ impl HeuristicState {
             }
         }
 
-        // Delay adaptive triggers until at least a quarter of the current
-        // allocation runway has been consumed.  Triggering too early often finds
-        // little reclaimable garbage and can make the next cycle less useful.
+        // Triggering before a quarter of the runway is used finds little garbage.
         if snapshot.allocated_since_gc.saturating_mul(3) <= snapshot.effective_free_bytes() {
             return self.base_should_start(snapshot, now);
         }
@@ -238,13 +216,9 @@ impl HeuristicState {
             .allocation_rate_history
             .upper_bound(self.predictive_confidence);
         let headroom = self.headroom_adjustment(snapshot.total_bytes);
-        // Headroom is reserved for allocation spikes and previous GC-time
-        // penalties.  Adaptive triggers compare predicted consumption against
-        // what remains after that reserve, not against all free memory.
+        // Reserve headroom for allocation spikes and GC-time penalties.
         let allocatable_free = snapshot.effective_free_bytes().saturating_sub(headroom);
 
-        // Fast path for phase changes: use recent allocation-rate samples to
-        // estimate consumption over the next sample period plus the GC time.
         let acceleration_horizon =
             cycle_time + self.config.acceleration_sample_period.as_secs_f64();
         if let Some((accelerated_consumption, current_rate, acceleration)) = self
@@ -269,8 +243,6 @@ impl HeuristicState {
 
         let expected_consumption = (cycle_time * allocation_rate) as usize;
 
-        // Steady-state trigger: if the upper-bound average allocation rate can
-        // deplete usable headroom before GC finishes, start now.
         if expected_consumption > allocatable_free {
             self.accept_predictive_trigger(
                 TriggerType::Rate,
@@ -294,8 +266,7 @@ impl HeuristicState {
         let is_spiking = rate_sd > 0.0
             && current_rate > average_rate + self.predictive_spike_threshold * rate_sd;
         let spike_consumption = (cycle_time * current_rate) as usize;
-        // Momentary-spike trigger: distinguish bursty allocation from a sustained
-        // rate increase so post-GC feedback can tune the spike threshold separately.
+        // Spikes are tracked apart so post-GC feedback can tune their threshold separately.
         if is_spiking && spike_consumption > allocatable_free {
             let spike_threshold = self.predictive_spike_threshold;
             self.accept_predictive_trigger(
@@ -323,8 +294,7 @@ impl HeuristicState {
         reason: impl std::fmt::Display,
         snapshot: Option<HeapSnapshot>,
     ) {
-        // Remember which adaptive signal fired, successful cycles use this to
-        // adjust the matching sensitivity rather than all flags at once.
+        // Successful cycles adjust only the sensitivity of the signal that fired.
         self.last_trigger_type = trigger_type;
         self.most_recent_declined_trigger_count = self.declined_trigger_count;
         self.declined_trigger_count = 0;
@@ -333,8 +303,6 @@ impl HeuristicState {
     }
 
     pub(super) fn adjust_predictive_trigger_parameters(&mut self, free_at_end: f64) {
-        // Compare post-GC free memory to recent outcomes.  Very low free memory
-        // means the trigger was too late, very high free memory means it was too early.
         let sd = self.free_at_end_history.standard_deviation();
         let z_score = if sd > 0.0 {
             (free_at_end - self.free_at_end_history.average()) / sd
@@ -349,8 +317,7 @@ impl HeuristicState {
     }
 
     fn adjust_last_trigger_parameters(&mut self, amount: f64) {
-        // A negative z-score produces a positive amount, making future triggers
-        // more conservative.  A positive z-score relaxes the last trigger type.
+        // A negative z-score makes future triggers more conservative.
         match self.last_trigger_type {
             TriggerType::Rate => self.adjust_predictive_confidence(amount),
             TriggerType::Spike => self.adjust_spike_threshold(amount),
@@ -366,19 +333,5 @@ impl HeuristicState {
     fn adjust_spike_threshold(&mut self, amount: f64) {
         self.predictive_spike_threshold = (self.predictive_spike_threshold - amount)
             .clamp(MINIMUM_CONFIDENCE, MAXIMUM_CONFIDENCE);
-    }
-
-    #[allow(dead_code)]
-    fn record_degenerated(&mut self) {
-        self.adjust_penalty(DEGENERATE_PENALTY_PERCENT);
-        self.adjust_predictive_confidence(DEGENERATE_PENALTY_SD);
-        self.adjust_spike_threshold(DEGENERATE_PENALTY_SD);
-    }
-
-    #[allow(dead_code)]
-    fn record_success_full(&mut self) {
-        self.adjust_penalty(FULL_PENALTY_PERCENT);
-        self.adjust_predictive_confidence(FULL_PENALTY_SD);
-        self.adjust_spike_threshold(FULL_PENALTY_SD);
     }
 }

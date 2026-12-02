@@ -1,6 +1,7 @@
 ;;; Checks the layering of the packages of the tree.
 
-(import (rnrs) (only (capy) directory-list file-directory?) (capy pkg manifest))
+(import (rnrs) (only (capy) directory-list file-directory?) (capy pkg manifest)
+  (only (capy pkg util) read-datums))
 
 (define violations 0)
 
@@ -16,7 +17,6 @@
   (let ([n (string-length name)])
     (and (> n 4) (string=? (substring name (- n 4) n) ".scm"))))
 
-;; Every .scm file under DIR, sorted.
 (define (source-files dir)
   (let loop ([names (list-sort string<? (directory-list dir))] [out '()])
     (cond
@@ -28,14 +28,6 @@
             [(scheme-file? (car names)) (loop (cdr names) (cons path out))]
             [else (loop (cdr names) out)]))])))
 
-(define (read-datums path)
-  (call-with-input-file path
-    (lambda (port)
-      (let loop ([out '()])
-        (let ([x (read port)])
-          (if (eof-object? x) (reverse out) (loop (cons x out))))))))
-
-;; The library name an import spec refers to.
 (define (spec-library spec)
   (cond
     [(and (pair? spec) (memq (car spec) '(only except prefix rename for library)))

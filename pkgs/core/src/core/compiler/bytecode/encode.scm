@@ -1,90 +1,8 @@
-;; The bytecode encoder: narrow / wide16 / wide32 instruction
-;; encoding, label fixups and metadata counts, driven by (core compiler bytecode
-;; isa).  Byte-exact port of bytecodegen's `link` as used by lower.rs `link_parts'.
-;; Encoding spec: docs/BYTECODE.md "Encoding (for the Scheme assembler)".
-;;
-;; Counterpart of the bytecodegen `link` step that crates/capy/src/compiler/
-;; bytecode/lower.rs `link_parts' calls (bc::link / LinkedBytecodeView).
-;;
-;; ----------------------------------------------------------------------------
-;; INTERFACE THAT THE REAL encode.scm MUST IMPLEMENT
-;; ----------------------------------------------------------------------------
-;;
-;;   (encode-procedure! cp)         cp: a compiled-procedure
-;;                                  (see (core compiler bytecode types))
-;;
-;; INPUT  (compiled-procedure-insns cp): a list of entries
-;;
-;;     (label L)                 pseudo entry: binds label L (a fixnum) to the
-;;                               offset of the NEXT instruction entry (or to
-;;                               the code length when none follows).  Rust:
-;;                               `bc::bind(label)`.  Labels are unique per
-;;                               compiled procedure.
-;;     (opcode operand ...)      one instruction.  `opcode' is the kebab-case
-;;                               symbol of the def.rs `OpXxx' name without the
-;;                               `Op' prefix (OpJumpIfNull -> jump-if-null,
-;;                               OpCallPrimitive2 -> call-primitive2,
-;;                               OpCallPrimitiveN -> call-primitive-n).
-;;                               Operands are exactly the `args { ... }' of
-;;                               bytecode_list! in crates/capy/src/bytecode/
-;;                               def.rs, in declaration order, WITHOUT the
-;;                               `metadata { ... }' fields (metadata slots are
-;;                               allocated by the encoder / linker, they are
-;;                               never operands).  Operand values:
-;;                                 Register, Count, Constant, PoolReference,
-;;                                 PrimitiveId, jump-less operands: non-negative
-;;                                 exact integers (< 2^32)
-;;                                 Immediate: exact integer in i32 range
-;;                                 `#[relocatable(relative_start)] target/slow'
-;;                                 operands (jump*, jump-if-*, get-slot,
-;;                                 put-slot; always the LAST operand): a label
-;;                                 fixnum L; the encoded operand is the signed
-;;                                 displacement label-offset - instruction-start.
-;;     Opcode names used by lower.scm: nop enter enter-rest return-point
-;;     return-point-forward return-point-values return-point-values-rest move
-;;     load-constant load-immediate load-raw cell-ref cell-set runtime-procedure
-;;     closure closure-env free-ref closure-ref closure-set make-env env-ref
-;;     env-set jump jump-if-true jump-if-false jump-if-null jump-if-not-null
-;;     jump-if-pair jump-if-not-pair jump-if-fixnum jump-if-not-fixnum
-;;     jump-if-undefined jump-if-not-undefined jump-if-eq jump-if-not-eq
-;;     jump-if-less jump-if-less-equal jump-if-number-equal
-;;     jump-if-greater-equal jump-if-greater jump-if-not-less
-;;     jump-if-not-less-equal jump-if-not-number-equal
-;;     jump-if-not-greater-equal jump-if-not-greater switch-fixnum switch-char
-;;     switch-symbol loop-hint call tail-call return return-values raise
-;;     rest-ref rest-len rest-null rest-pair rest-list values-rest
-;;     call-primitive0 call-primitive1 call-primitive2 call-primitive3
-;;     call-primitive-n car cdr cons set-car set-cdr eq not add sub mul
-;;     add-immediate less less-equal number-equal greater-equal greater div
-;;     quotient remainder modulo negate abs sqrt vector-ref vector-set
-;;     vector-length variable-ref variable-set get-slot put-slot move-two
-;;     add-immediate-move vector-ref-mul call-self tail-call-self enter-case
-;;
-;; WORK  Pick narrow / wide16 / wide32 per instruction exactly as bytecodegen
-;;       does (the whole instruction widens; jump displacements relax to a
-;;       fixpoint), emit the prefix + opcode + operands, and allocate metadata
-;;       slots for opcodes that declare `metadata { ... }'.
-;;
-;; OUTPUT  set on cp:
-;;     (compiled-procedure-code-set! cp bv)
-;;         bv: bytevector of the whole encoded code block.
-;;     (compiled-procedure-atom-offsets-set! cp v)
-;;         v: vector of (length insns) + 1 non-negative integers.  For an
-;;         instruction entry i: the byte offset of that instruction.  For a
-;;         `(label L)' entry i: the byte offset of the next instruction entry
-;;         (code length when there is none).  v[length insns] = code length.
-;;         Rust: `atom_offsets' in `link_parts'.  lower.scm derives label
-;;         offsets (switch / case-table displacements) and the srcmap byte
-;;         ranges from it.
-;;     (compiled-procedure-metadata-counts-set! cp m)
-;;         m: vector of u32, length NUM_METADATA_KINDS, entry [kind] = the link
-;;         count of the opcode of that metadata kind (`for_each_metadata!'
-;;         order; Rust `metadata_kind_counts(linked.metadata_counts())').
-;;
-;;     The pool words (`compiled-procedure-pool') are NOT touched by the
-;;     encoder: switch / case-table displacement words are patched by
-;;     lower.scm after this call returns.  Pool references inside instructions
-;;     are already final when encode-procedure! runs.
+;; The bytecode encoder (narrow / wide16 / wide32), driven by (core compiler bytecode isa); see
+;; "Encoding (for the Scheme assembler)" in docs/BYTECODE.md. `encode-procedure!` reads the
+;; insns of a compiled procedure, `(label L)` or `(opcode operand ...)` with labels as jump
+;; operands, and sets its code, atom offsets and metadata counts (see bytecode types).
+;; Pool words are untouched: lower.scm patches switch displacements afterwards.
 
 (library (core compiler bytecode encode)
   (export encode-procedure!)
@@ -94,10 +12,8 @@
       isa-operand-signed?)
     (core compiler bytecode types))
 
-  ;; Per opcode, #(number signed-flags nargs label-index metadata-kind); label-index
-  ;; is the position of the `relative-start' operand or #f, metadata-kind the
-  ;; metadata kind index or #f (then there is no metadata id operand).
-  ;; The table is only read by key.
+  ;; Per opcode, #(number signed-flags nargs label-index metadata-kind), read only by key;
+  ;; label-index (of the `relative-start' operand) and metadata-kind may be #f.
   (define infos (make-eq-hashtable))
 
   (define (opcode-info name)
@@ -179,7 +95,7 @@
                     [(= k li) (cons disp (loop (cdr as) (+ k 1)))]
                     [else (cons (car as) (loop (cdr as) (+ k 1)))]))
             (cdr entry))))
-      ;; Pass 1: infos, metadata ids, counts, seed widths.
+      ;; Infos, metadata ids, counts, seed widths.
       (define (seed!)
        (let loop ([i 0])
         (when (< i n)
@@ -233,7 +149,6 @@
                       (set! changed #t)))))
               (loop (+ i 1))))
           (when changed (relax))))
-      ;; Emit.
       (let* ([size (vector-ref offsets n)]
              [bv (make-bytevector size 0)])
         (let loop ([i 0])

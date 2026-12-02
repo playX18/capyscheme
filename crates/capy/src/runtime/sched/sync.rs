@@ -1,11 +1,6 @@
-//! Wait queues for the blocking Scheme primitives (`mutex-acquire`,
-//! `condition-wait`).
-//!
-//! A waiter is either a thread, woken through its scheduler [`Waker`], or
-//! a plain OS thread that is not a virtual thread (an SNI-attached thread), woken
-//! through a [`Parker`]. Queues live here, keyed by the address of the
-//! waiting-on object. Those objects are allocated in the non-moving space, so
-//! the address is stable for as long as anyone waits on it.
+//! Wait queues for `mutex-acquire` and `condition-wait`, keyed by object address
+//! (the objects are in the non-moving space). A waiter is a thread woken by its
+//! scheduler [`Waker`], or a plain OS thread woken by a [`Parker`].
 //!
 //! Lock order: an object's own state lock first, then [`QUEUES`].
 
@@ -19,8 +14,8 @@ use parking_lot::{Condvar, Mutex};
 use super::introspect::wait;
 use super::scheduler::{self, Waker};
 
-/// Owner tokens for threads that are not threads carry this bit, so they
-/// never collide with a thread id.
+/// Owner tokens of OS threads that are not scheduler threads carry this bit, so
+/// they never collide with a thread id.
 const THREAD_TOKEN_BIT: u64 = 1 << 63;
 static NEXT_THREAD_TOKEN: AtomicU64 = AtomicU64::new(1);
 
@@ -38,7 +33,7 @@ pub(crate) fn current_token() -> u64 {
     }
 }
 
-/// Blocking primitive for threads that are not virtual threads.
+/// Blocking primitive for OS threads that are not virtual threads.
 pub(crate) struct Parker {
     notified: Mutex<bool>,
     cv: Condvar,
@@ -79,16 +74,12 @@ enum Wakeup {
     Thread(Arc<Parker>),
 }
 
-/// One blocked acquirer or condition waiter.
 pub(crate) struct Waiter {
-    /// The owner token this waiter takes on a grant (its thread id or
-    /// thread token).
+    /// The owner token this waiter takes on a grant.
     pub(crate) token: u64,
-    /// Set by the granter before it wakes the waiter. Only set under the
-    /// lock that guards the queue the waiter sits in.
+    /// Only set under the lock that guards the waiter's queue.
     granted: AtomicBool,
     wakeup: Wakeup,
-    /// What the waiter waits for (a [`wait`] kind), for introspection.
     pub(crate) kind: u8,
     /// The object it waits on: a mutex or condition address, or the id of the
     /// thread a joiner waits for.
@@ -96,7 +87,6 @@ pub(crate) struct Waiter {
 }
 
 impl Waiter {
-    /// A waiter for the calling context, waiting for `kind` on `arg`.
     pub(crate) fn current(kind: u8, arg: u64) -> Arc<Self> {
         let (token, wakeup) = match scheduler::current() {
             Some(cx) => (cx.id().as_u64(), Wakeup::VirtualThread(cx.waker())),
@@ -127,7 +117,6 @@ impl Waiter {
         }
     }
 
-    /// The parker of a non-virtual thread waiter.
     pub(crate) fn parker(&self) -> Option<&Arc<Parker>> {
         match &self.wakeup {
             Wakeup::Thread(parker) => Some(parker),
@@ -142,7 +131,6 @@ thread_local! {
 
 type Queue = VecDeque<Arc<Waiter>>;
 
-/// Queues keyed by object address, for every object that has waiters.
 static QUEUES: Mutex<Option<HashMap<usize, Queue>>> = Mutex::new(None);
 
 fn with_queues<T>(f: impl FnOnce(&mut HashMap<usize, Queue>) -> T) -> T {
@@ -150,13 +138,11 @@ fn with_queues<T>(f: impl FnOnce(&mut HashMap<usize, Queue>) -> T) -> T {
     f(guard.get_or_insert_with(HashMap::new))
 }
 
-/// Append `waiter` to the queue of the object at `key`.
 pub(crate) fn enqueue(key: usize, waiter: Arc<Waiter>) {
     with_queues(|queues| queues.entry(key).or_default().push_back(waiter));
 }
 
-/// Remove the first waiter of `key` and grant it. The grant is recorded while
-/// the queue lock is held, so a concurrent [`cancel`] sees it.
+/// The grant is recorded under the queue lock, so a concurrent [`cancel`] sees it.
 pub(crate) fn grant_first(key: usize) -> Option<Arc<Waiter>> {
     with_queues(|queues| {
         let queue = queues.get_mut(&key)?;
@@ -187,26 +173,17 @@ pub(crate) fn cancel(key: usize, waiter: &Arc<Waiter>) -> bool {
     })
 }
 
-/// A blocked thread and the thread it waits for.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WaitEdge {
-    /// The blocked thread's id.
     pub(crate) waiter: u64,
-    /// A [`wait`] kind.
     pub(crate) kind: u8,
-    /// The thread that has to act before the waiter can go on: a mutex's
-    /// owner, or the thread being joined. `None` for a condition wait, whose
-    /// signaller is anyone, and for a mutex nobody holds right now.
+    /// The thread that must act first (mutex owner or join target). `None` for a
+    /// condition wait or an unowned mutex.
     pub(crate) holder: Option<u64>,
 }
 
-/// Every queued waiter that is a virtual thread, with its holder.
-///
-/// `mutex_owner` maps a mutex address to its current owner. It is called with
-/// the queue lock held, which is what keeps the mutex alive: a waiter roots its
-/// mutex until it leaves the queue, and leaving takes this lock. It must not
-/// block on the mutex's own state lock, because the order elsewhere is state
-/// first, then this lock.
+/// `mutex_owner` is called under the queue lock, which keeps the mutex alive (waiters
+/// root it until they leave). It must not block on the mutex's state lock: lock order.
 pub(crate) fn wait_edges(mutex_owner: impl Fn(usize) -> Option<u64>) -> Vec<WaitEdge> {
     with_queues(|queues| {
         let mut edges = Vec::new();

@@ -30,7 +30,6 @@
   (test-assert "cold" (all-base?))
   (do ([i 0 (+ i 1)]) ((= i 20)) (all-base?))
   (test-assert "hot" (all-base?))
-  ;; A method on one class takes effect at once, others are unchanged.
   (let ([target (list-ref classes 123)])
     (define-method (dt-f (o target)) 'special)
     (test-eq "new method visible" 'special (dt-f (list-ref objs 123)))
@@ -93,13 +92,12 @@
   (%generic-stats! #t)
   (test-eqv "sum" 4000 (spin (lambda (o) (dt-f o) 1) 4000))
   (let ([stress (getenv "CAPY_OPT_STRESS_DEOPT")])
-    ;; CAPY_OPT_STRESS_DEOPT forces deopts, and each one takes the Rust lane, so the entry count
+    ;; CAPY_OPT_STRESS_DEOPT forces deopts, and each one counts as a Rust entry, so the count
     ;; means nothing under it.
     (unless (and stress (not (member stress '("" "0"))))
       (test-assert "few Rust entries" (< (%generic-rust-entries) 400))))
   (%generic-stats! #f))
 
-;; Readers vs. a writer replacing the method, over many classes.
 (define rounds 200)
 (define lock (make-mutex))
 (define done 0)

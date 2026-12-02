@@ -80,7 +80,6 @@
   (test-equal #f (hash-table-ref/default u "HELLO" #f)))
 
 (test-group "custom hash"
-  ;; Keys are compared modulo 10.
   (define t (make-hash-table (lambda (a b) (= (mod a 10) (mod b 10)))
               (lambda (k . bound) (mod k 10))))
   (hash-table-set! t 3 'three)

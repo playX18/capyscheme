@@ -364,9 +364,6 @@
 
   (make-trampoline-generator tokens))
 
-(define json-generator-error
-  "Argument does not look like a generator and is not a textual input port.")
-
 (define json-generator
   (case-lambda
     (() (json-generator (current-input-port)))
@@ -561,7 +558,6 @@
 
   (define (raise-invalid-event event)
     (raise event))
-  ;;(raise (make-json-error "json-accumulator: invalid event.")))
 
   (define (object-start k)
     (lambda (accumulator event)

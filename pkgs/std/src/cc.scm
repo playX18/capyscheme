@@ -41,11 +41,4 @@
             [else "-shared"])
           ,@(*cc-flags*))))
 
-    (default-toolchain-parameters)
-
-    (call-with-temporary-output
-      "/tmp/cc-"
-      (lambda (port tmp)
-        (format #t "tmp at ~a~%" tmp)
-        (rename-file tmp "file.c")))
-    (rename-file "test" "test.c")))
+    (default-toolchain-parameters)))

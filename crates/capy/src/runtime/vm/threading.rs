@@ -1,11 +1,10 @@
-//! Multi-threading support for CapyScheme.
-//!
-//! Mutexes and conditions are owned by virtual threads (or, for threads that are
-//! not virtual threads, by the OS thread). A contended acquire or condition wait
-//! parks the caller on a FIFO queue kept by the scheduler (see
-//! `runtime/sched/sync.rs`), so no OS thread blocks on a virtual thread's behalf.
+//! Mutexes and conditions are owned by virtual threads (else by the OS thread). A
+//! contended acquire or condition wait parks on a scheduler FIFO queue (see
+//! `runtime/sched/sync.rs`), so no OS thread blocks for a virtual thread.
 
 use crate::heap::Space;
+use crate::heap::object::builtin_class_ids;
+use crate::runtime::objectmodel::class::builtin::builtin_header_word;
 use std::{
     collections::VecDeque,
     sync::{
@@ -30,23 +29,19 @@ use crate::runtime::sched::{
     sync::{self, Waiter, current_token},
 };
 
+pub(crate) use crate::runtime::objectmodel::threading::NEXT_JOIN_KEY;
 pub use crate::runtime::objectmodel::threading::{Condition, Mutex, ThreadObject};
 use crate::runtime::objectmodel::threading::{MutexState, PendingInterruptQueue};
-pub(crate) use crate::runtime::objectmodel::threading::{
-    NEXT_JOIN_KEY, condition_header_word, mutex_header_word, thread_object_header_word,
-};
 
-/// Condition variable. Its waiters are queued in the scheduler, keyed by the
-/// address of this (non-moving) object.
+/// Waiters are queued in the scheduler, keyed by the address of this (non-moving) object.
 impl Condition {
     fn key(&self) -> usize {
         self as *const Condition as usize
     }
 }
 
-/// Mutex. The owner is a thread id (or a thread token), and the count is
-/// the owner's reentrancy depth. Only the owner changes `count`, and only
-/// under `state`.
+/// The owner is a thread id or token and `count` the reentrancy depth; only the
+/// owner changes `count`, and only under `state`.
 impl Mutex {
     fn new(reentrant: bool) -> Self {
         Self {
@@ -59,8 +54,6 @@ impl Mutex {
         self as *const Mutex as usize
     }
 
-    /// Take the lock if it is free, or if the caller already owns it and the
-    /// mutex is reentrant.
     fn try_acquire(&self, token: u64) -> bool {
         let mut st = self.state.lock();
         if st.owner == 0 {
@@ -153,8 +146,7 @@ impl Mutex {
         st.owner == token && st.count > 0
     }
 
-    /// Clear and return the abandoned flag. Called by the new owner, so no
-    /// other thread can be changing the lock state under it.
+    /// Called by the new owner, so no other thread changes the lock state meanwhile.
     fn take_abandoned(&self) -> bool {
         std::mem::take(&mut self.state.lock().abandoned)
     }
@@ -177,17 +169,14 @@ impl Mutex {
     }
 }
 
-// SAFETY: GC trace for `Mutex`, all reachable heap fields are visited
 impl<'gc> ThreadObject<'gc> {
     pub(crate) fn new(
         mc: impl Into<Mutation<'gc>>,
         entrypoint: Option<Value<'gc>>,
     ) -> Gc<'gc, Self> {
         let mc = mc.into();
-        // Not Los: a large object costs a page of zeroed memory and the
-        // large-object lock per thread, which dominates spawning a thread.
-        // The object may move: waiters queue on `join_key`, not its address,
-        // and no `&ThreadObject` is held across a safepoint.
+        // Not Los: a page and the large-object lock per thread would dominate spawning. The
+        // object may move: waiters queue on `join_key` and none holds it across a safepoint.
         mc.allocate_in(
             Space::Default,
             ThreadObject {
@@ -203,7 +192,7 @@ impl<'gc> ThreadObject<'gc> {
                 held: parking_lot::Mutex::new(Vec::new()),
                 join_key: (1 << (usize::BITS - 1)) | NEXT_JOIN_KEY.fetch_add(1, Ordering::Relaxed),
             },
-            thread_object_header_word(),
+            builtin_header_word(builtin_class_ids::THREAD),
         )
     }
 
@@ -226,12 +215,10 @@ impl<'gc> ThreadObject<'gc> {
         }
     }
 
-    /// The thread this object is bound to, or zero.
     pub(crate) fn virtual_thread_id(&self) -> u64 {
         self.virtual_thread.load(Ordering::Acquire)
     }
 
-    /// Whether interrupts can reach this object's thread.
     pub(crate) fn is_bound(&self) -> bool {
         self.virtual_thread.load(Ordering::Acquire) != 0
             || self.runtime_thread.load(Ordering::Acquire) != 0
@@ -282,7 +269,6 @@ impl<'gc> ThreadObject<'gc> {
         if held.iter().any(|(k, _)| *k == key) {
             return;
         }
-        // SAFETY: the value is rooted by `held` until it is released.
         let mutex = unsafe { std::mem::transmute::<Value<'gc>, Value<'static>>(mutex) };
         held.push((key, mutex));
     }
@@ -298,8 +284,6 @@ impl<'gc> ThreadObject<'gc> {
         self.held
             .lock()
             .iter()
-            // SAFETY: the value was stored with its lifetime erased, and `held`
-            // keeps it alive for this object's lifetime.
             .map(|(_, v)| unsafe { std::mem::transmute::<Value<'static>, Value<'gc>>(*v) })
             .collect()
     }
@@ -308,12 +292,10 @@ impl<'gc> ThreadObject<'gc> {
         self.held.lock().clear();
     }
 
-    /// Key of this thread's join queue.
     fn join_key(&self) -> usize {
         self.join_key
     }
 
-    /// Mark the thread finished and wake everyone waiting to join it.
     pub(crate) fn finish(&self) {
         let mut woken = Vec::new();
         {
@@ -328,10 +310,8 @@ impl<'gc> ThreadObject<'gc> {
         }
     }
 
-    /// Park the calling context until `thread` has finished. Returns at once if
-    /// it already has. `Err(Killed)` when the caller is killed while waiting.
-    /// Interrupts that arrive during the wait run, and the wait resumes, so a
-    /// joiner can be cancelled by a scope deadline.
+    /// Park until `thread` finishes; `Err(Killed)` if the caller is killed. Interrupts run and
+    /// the wait resumes, so a scope deadline can cancel a joiner.
     pub(crate) fn join_wait<'gc_>(
         ctx: MutationContext<'gc_>,
         thread: Gc<'gc_, ThreadObject<'gc_>>,
@@ -361,10 +341,8 @@ impl<'gc> ThreadObject<'gc> {
                 }
                 Ok(_) => {
                     if !sync::cancel(key, &waiter) {
-                        // The thread finished and granted us first.
                         return (ctx, Ok(()));
                     }
-                    // Interrupted: run the interrupts, then wait again.
                     crate::runtime::vm::interrupts::deliver_pending_interrupts(ctx);
                 }
             }
@@ -372,7 +350,6 @@ impl<'gc> ThreadObject<'gc> {
     }
 
     pub(crate) fn enqueue_interrupt(&self, thunk: Value<'gc>) {
-        // SAFETY: Source and destination types have compatible layouts and sizes
         let thunk = unsafe { std::mem::transmute::<Value<'gc>, Value<'static>>(thunk) };
         self.interrupt_queue().queue.lock().push_back(thunk);
         self.request_interrupt_yieldpoint();
@@ -383,7 +360,6 @@ impl<'gc> ThreadObject<'gc> {
             .queue
             .lock()
             .pop_front()
-            // SAFETY: Source and destination types have compatible layouts and sizes
             .map(|value| unsafe { std::mem::transmute::<Value<'static>, Value<'gc>>(value) })
     }
 
@@ -393,7 +369,6 @@ impl<'gc> ThreadObject<'gc> {
     }
 
     fn interrupt_queue_if_any(&self) -> Option<&PendingInterruptQueue> {
-        // SAFETY: a non-null queue lives until the object is dropped.
         unsafe { self.pending_interrupts.load(Ordering::Acquire).as_ref() }
     }
 
@@ -410,12 +385,9 @@ impl<'gc> ThreadObject<'gc> {
             Ordering::AcqRel,
             Ordering::Acquire,
         ) {
-            // SAFETY: just published, and never freed before the object drops.
             Ok(_) => unsafe { &*fresh },
             Err(existing) => {
-                // SAFETY: `fresh` was never shared.
                 drop(unsafe { Box::from_raw(fresh) });
-                // SAFETY: `existing` is the published queue.
                 unsafe { &*existing }
             }
         }
@@ -438,7 +410,6 @@ impl<'gc> ThreadObject<'gc> {
     }
 }
 
-// SAFETY: `gc` for `ThreadObject` upholds all trait invariants
 impl Drop for ThreadObject<'_> {
     fn drop(&mut self) {
         let queue = std::mem::replace(self.pending_interrupts.get_mut(), std::ptr::null_mut());
@@ -461,8 +432,8 @@ pub mod threading_ops {
         thread_obj.into()
     }
 
-    /// Kill the thread a thread runs as (`thread-terminate!`). Returns
-    /// `#f` when there is nothing to kill or it is already being killed.
+    /// Kill the thread a thread runs as (`thread-terminate!`). `#f` when there is nothing
+    /// to kill or it is already being killed.
     #[scheme(name = "%native-thread-kill!")]
     pub fn thread_kill(thread: Gc<'gc, ThreadObject<'gc>>) -> bool {
         if Gc::ptr_eq(thread, ctx.state().thread_object) {
@@ -503,7 +474,6 @@ pub mod threading_ops {
         crate::runtime::sched::scheduler::current().map_or(0, |cx| cx.id().as_u64() as usize)
     }
 
-    /// Yield the running thread. Does nothing outside a thread.
     #[scheme(name = "%thread-yield")]
     pub fn virtual_thread_yield() -> Value<'gc> {
         if let Some(cx) = crate::runtime::sched::scheduler::current() {
@@ -522,7 +492,6 @@ pub mod threading_ops {
         }
     }
 
-    /// Number of scheduler workers, or 0 outside threads.
     #[scheme(name = "%thread-worker-count")]
     pub fn virtual_thread_worker_count() -> usize {
         crate::runtime::sched::scheduler::current().map_or(0, |cx| cx.worker_count())
@@ -537,7 +506,6 @@ pub mod threading_ops {
         }
     }
 
-    /// Number of priority levels. Level 0 is the most urgent.
     #[scheme(name = "%thread-priority-levels")]
     pub fn virtual_thread_priority_levels() -> usize {
         crate::runtime::sched::scheduler::NLEVELS as usize
@@ -630,17 +598,9 @@ pub mod threading_ops {
         Value::undefined()
     }
 
-    /// Every live thread, ordered by id, as a list of
-    /// `#(id parent name state level base worker pinned wait wait-on
-    /// waiting age killed)`:
-    ///
-    /// - `name` is a string or `#f`, `state` one of `runnable`, `running`,
-    ///   `blocked`, `done`.
-    /// - `pinned` is a worker index or `#f`.
-    /// - `wait` is `#f` or one of `mutex`, `condition`, `join`, `sleep`,
-    ///   `io`, `park`. `wait-on` is the holder's id for `mutex`, the target's
-    ///   id for `join`, the fd for `io`, and `#f` otherwise.
-    /// - `waiting` and `age` are seconds, `killed` a boolean.
+    /// Every live thread by id, as `#(id parent name state level base worker pinned wait wait-on
+    /// waiting age killed)`: `state` runnable/running/blocked/done; `wait` #f/mutex/condition/
+    /// join/sleep/io/park; `wait-on` holder, target or fd; times in seconds.
     #[scheme(name = "%thread-snapshot")]
     pub fn thread_snapshot() -> Value<'gc> {
         let threads = introspect::threads();
@@ -707,7 +667,6 @@ pub mod threading_ops {
         out
     }
 
-    /// A text report of every thread and any deadlock.
     #[scheme(name = "%thread-dump")]
     pub fn thread_dump() -> Value<'gc> {
         Str::new(ctx, introspect::dump(), true).into()
@@ -737,8 +696,12 @@ pub mod threading_ops {
     #[scheme(name = "make-mutex")]
     pub fn make_mutex(reentrant: Option<bool>) -> Value<'gc> {
         let mutex = Mutex::new(reentrant.unwrap_or(false));
-        ctx.allocate_in(Space::Los, mutex, mutex_header_word())
-            .into()
+        ctx.allocate_in(
+            Space::Los,
+            mutex,
+            builtin_header_word(builtin_class_ids::MUTEX),
+        )
+        .into()
     }
 
     #[scheme(name = "mutex-acquire")]
@@ -810,8 +773,12 @@ pub mod threading_ops {
     #[scheme(name = "make-condition")]
     pub fn make_condition() -> Value<'gc> {
         let condition = Condition { _unused: 0 };
-        ctx.allocate_in(Space::Los, condition, condition_header_word())
-            .into()
+        ctx.allocate_in(
+            Space::Los,
+            condition,
+            builtin_header_word(builtin_class_ids::CONDITION),
+        )
+        .into()
     }
 
     #[scheme(name = "condition-signal")]
@@ -887,12 +854,9 @@ pub mod threading_ops {
     }
 }
 
-/// The owner of the mutex at address `key`, if some thread owns it right now.
-///
-/// Only for [`sync::wait_edges`], which calls it with the wait queue lock held.
-/// That is what makes the address valid: a waiter keeps its mutex rooted until
-/// it leaves the queue, and leaving takes that lock. The state lock is only
-/// tried, because the lock order is state first, queues second.
+/// The current owner of the mutex at `key`. Only for [`sync::wait_edges`]: its queue lock
+/// keeps the address valid (waiters root their mutex until they leave). The state lock is
+/// only tried, since the lock order is state first, queues second.
 pub(crate) fn mutex_owner_at(key: usize) -> Option<u64> {
     // SAFETY: see above. Mutexes are not moved, and `key` came from `Mutex::key`.
     let mutex = unsafe { &*(key as *const Mutex) };
@@ -900,7 +864,6 @@ pub(crate) fn mutex_owner_at(key: usize) -> Option<u64> {
     (state.owner != 0 && state.count > 0).then_some(state.owner)
 }
 
-/// How a blocking wait ended.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Blocked {
     Granted,
@@ -937,8 +900,7 @@ fn block_until_granted<'gc>(
     interruptible: bool,
     cancellable: bool,
 ) -> (MutationContext<'gc>, Result<Blocked, Killed>) {
-    // Names the wait for introspection. The park and sleep below see it set
-    // and leave it alone.
+    // Names the wait for introspection; the park and sleep below leave it alone.
     let _wait = scheduler::current().map(|cx| cx.waiting(waiter.kind, waiter.arg));
     loop {
         if waiter.is_granted() {
@@ -1022,7 +984,6 @@ fn acquire<'gc>(
                 if !mutex.cancel_acquire(&waiter) {
                     return (ctx, Ok(took(ctx, mutex)));
                 }
-                // Interrupted before the grant: run the interrupts, then retry.
                 crate::runtime::vm::interrupts::deliver_pending_interrupts(ctx);
             }
         }
@@ -1049,7 +1010,6 @@ fn wait_on_condition<'gc>(
     let (ctx, blocked) = block_until_granted(ctx, &waiter, deadline, true, true);
     let outcome = match blocked {
         Ok(Blocked::Granted) => Ok(true),
-        // `cancel` is false when a signal took the waiter first.
         Ok(_) => Ok(!sync::cancel(cond_key, &waiter)),
         Err(killed) => {
             // A signal this waiter took is passed on to the next waiter.
@@ -1063,11 +1023,9 @@ fn wait_on_condition<'gc>(
     };
 
     let mutex_obj: Gc<'gc, Mutex> = mutex_root.get().downcast();
-    // The reacquire is not cancellable, so it returns with the lock held.
     let (ctx, reacquired) = acquire(ctx, mutex_obj, true, false, false);
     let reacquired = reacquired.expect("reacquire after a condition wait is not cancellable");
-    // `condition-wait` has no way to raise it, so leave the flag for the next
-    // acquirer rather than swallowing the abandonment.
+    // `condition-wait` cannot raise it, so leave the flag for the next acquirer.
     if matches!(reacquired, Acquire::Abandoned) {
         mutex_obj.restore_abandoned();
     }
@@ -1078,8 +1036,8 @@ fn wait_on_condition<'gc>(
     (ctx, outcome)
 }
 
-/// Release every mutex `thread` still holds, as its owner is finishing. Each is
-/// flagged abandoned, and the next waiter is granted it.
+/// Release every mutex a finishing thread holds, flagging each abandoned and granting
+/// the next waiter.
 fn abandon_held<'gc>(thread: Gc<'gc, ThreadObject<'gc>>) {
     let token = current_token();
     for value in thread.held_mutexes() {

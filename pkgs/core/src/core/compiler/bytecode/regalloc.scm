@@ -1,20 +1,6 @@
-;; Liveness analysis and linear-scan register allocation.
-;;
-;; A frame is laid out as
-;;   r0 return address, r1 closure (the procedure's binding), r2.. parameters,
-;;   then allocated registers, then temporaries, then the rest area.
-;;
-;; (allocate-registers procedure) -> regalloc record with
-;;   ra-blocks         eqv hashtable BlockId -> block          (lookup only)
-;;   ra-order          list of BlockId: reverse post-order from the entry with
-;;                     blocks ending in `raise' moved (stably) to the end
-;;   ra-order-index    eqv hashtable BlockId -> index in order  (lookup only)
-;;   ra-live-in        eqv hashtable BlockId -> uvar set (sorted list)
-;;   ra-loop-headers   eqv hashtable BlockId -> #t              (lookup only)
-;;   ra-used           eqv hashtable UVar -> #t                 (lookup only)
-;;   ra-registers      eqv hashtable UVar -> register           (lookup only)
-;;   ra-tmp-base       first register above the allocated ones
-;;   ra-cnt-register   register of the rest-argument count, or #f
+;; Liveness analysis and linear-scan register allocation. In the `regalloc` record, ra-order
+;; is the reverse post-order from the entry with blocks ending in `raise` moved (stably) to
+;; the end, and ra-live-in holds sorted uvar lists.
 
 (library (core compiler bytecode regalloc)
   (export
@@ -44,10 +30,9 @@
 
   (define (kept-at kept id) (hashtable-ref kept id '()))
 
-  ;; At the debug levels 0 and 1 a source variable stays alive from its definition on, so a
-  ;; debugger finds it at every later point of its procedure. It counts as used at the end of
-  ;; every block that all paths reach with the variable defined, which keeps the stack maps
-  ;; of the collector exact.
+  ;; At debug levels 0 and 1 a source variable stays alive from its definition on, for the
+  ;; debugger: it is used at the end of every block that all paths reach with it defined,
+  ;; which keeps the collector's stack maps exact.
   (define (kept-variables procedure order blocks)
     (define kept (make-eqv-hashtable))
     (define level (cfg-proc-debug-level procedure))
@@ -121,7 +106,6 @@
       [(= (car a) x) (cdr a)]
       [else a]))
 
-  ;; A less B
   (define (uset-minus a b)
     (let loop ([a a] [b b] [acc '()])
       (cond
@@ -144,7 +128,6 @@
         [(operand-local? (car os)) (loop (cdr os) (cons (operand-local-uvar (car os)) acc))]
         [else (loop (cdr os) acc)])))
 
-  ;; `instruction_uses': the rest instructions use no register.
   (define (insn-use-vars i)
     (if (or (insn-rest-to-list? i) (insn-rest-ref? i) (insn-rest-length? i)
             (insn-rest-predicate? i))
@@ -153,7 +136,7 @@
 
   (define (term-use-vars t) (locals-of (term-uses t)))
 
-  ;; `Lower::successors': for branches the alternative comes first.
+    ;; For branches the alternative comes first.
   (define (lower-successors t)
     (define (local-of target) (target-local-successor target))
     (define (compact l) (filter (lambda (x) x) l))
@@ -176,7 +159,6 @@
     (define visited (make-eqv-hashtable))
     (define (succs id) (lower-successors (block-terminator (block-of blocks id))))
     (hashtable-set! visited entry #t)
-    ;; Iterative DFS
     (let ([rpo
            (let loop ([stack (list (cons entry (succs entry)))] [post '()])
              (if (null? stack)
@@ -212,10 +194,8 @@
               (append (hashtable-ref predecessors s '()) (list id))))
           (term-successors (block-terminator (block-of blocks id)))))
       order)
-    ;; Per block, (gen . kill): the uses before any definition in the block, and the
-    ;; definitions, so that live-in = gen + (live-out - kill). That is the fold of the
-    ;; instructions over live-out (induction over the instructions from the end), done
-    ;; once instead of on every visit of the block.
+    ;; Per block, (gen . kill): uses before any definition and definitions, computed once, so
+    ;; live-in = gen + (live-out - kill).
     (define summaries (make-eqv-hashtable))
     (for-each
       (lambda (id)
@@ -231,7 +211,6 @@
                   (uset-union (uset-minus gen defs) (uset-from-list (insn-use-vars (car insns))))
                   (uset-union kill defs)))))))
       order)
-    ;; FIFO worklist as front/back lists.
     (let ([front (reverse order)] [back '()] [queued (make-eqv-hashtable)])
       (for-each (lambda (id) (hashtable-set! queued id #t)) order)
       (let loop ()
@@ -263,7 +242,6 @@
           (loop))))
     live-in)
 
-  ;; Uvars live just after instruction `index' of `block'.
   (define (live-after-index blocks live-in kept id index)
     (let* ([block (block-of blocks id)]
            [term (block-terminator block)]
@@ -320,7 +298,7 @@
           (make-regalloc blocks order order-index live-in loop-headers used registers
             tmp-base cnt-register kept)))))
 
-  ;;; A binary min-heap ordered by LESS?
+  ;; A binary min-heap ordered by LESS?
   (define-record-type heap (fields less? (mutable items) (mutable size)))
   (define (new-heap less?) (make-heap less? (make-vector 16 #f) 0))
   (define (heap-empty? h) (= (heap-size h) 0))
@@ -366,10 +344,8 @@
   (define (linear-scan procedure blocks order order-index live-in kept)
     (define binding (cfg-proc-binding procedure))
     (define params (cfg-proc-params procedure))
-    ;; One interval per uvar: first definition to last use, widened to whole
-    ;; blocks it is live through.  `interval-vars' keeps first-insertion order,
-    ;; the vector holds mutable (start . end) pairs by uvar: the uvars of a
-    ;; procedure are numbered from 0 (see cfg/lower.scm).
+    ;; One interval per uvar, from first definition to last use, widened to the blocks it is
+    ;; live through; kept in first-insertion order. Uvars are numbered from 0 (cfg/lower.scm).
     (define intervals (make-vector 64 #f))
     (define (interval-of var)
       (and (< var (vector-length intervals)) (vector-ref intervals var)))
@@ -421,10 +397,9 @@
                (let ([term (block-terminator block)])
                  (for-each (lambda (v) (extend! v position)) (term-use-vars term))
                  (for-each (lambda (v) (extend! v position)) (kept-at kept (car ids)))
-                 ;; What is live into a successor is live out of this block: defined
-                 ;; in it, or live into it, so the interval already starts before
-                 ;; here. A successor that comes later extends it past here at its
-                 ;; own start, so only a back edge can make this the end.
+                 ;; Live into a successor means live out here, so the interval already starts
+                 ;; earlier. A later successor extends it at its own start, so only a back
+                 ;; edge can make this the end.
                  (for-each
                    (lambda (s)
                      (let ([live (hashtable-ref live-in s #f)]
@@ -440,14 +415,12 @@
            [first-free (if variadic? (+ first-free0 1) first-free0)]
            [registers (make-eqv-hashtable)]
            [in-use (make-eqv-hashtable)]
-           ;; The active intervals: register -> end, and a heap of (end . register) to
-           ;; expire them. A register has one active interval at a time, so a heap entry
-           ;; whose end is no longer the one of its register is stale.
+           ;; Active intervals: register -> end, expired by a heap of (end . register). An
+           ;; entry whose end no longer matches its register is stale.
            [active (make-eqv-hashtable)]
            [expiry (new-heap (lambda (a b) (< (car a) (car b))))]
-           ;; The registers from FIRST-FREE up that were freed, and the first one never
-           ;; used: those in use above FIRST-FREE are always FIRST-FREE..NEXT-UNUSED-1
-           ;; less the freed ones, so the lowest free register is the lower of the two.
+           ;; Freed registers from FIRST-FREE up, and the first never used; those in use are
+           ;; that range less the freed ones, so the lowest free is the lower of the two.
            [freed (new-heap <)]
            [next-unused first-free])
       (define (activate! register end)

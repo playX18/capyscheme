@@ -1,30 +1,8 @@
-;; 0-CFA flow analysis over the graph CPS: the abstract value of every bound
-;; variable is the set of closure FunctionIds that may flow to it.
-;;
-;; Port of crates/capy/src/compiler/cps/flow.rs.
-;;
-;; A Fix member's variable holds its own closure; at App(f, args, cont) every
-;; function in flow(f) may be applied and its parameters receive the argument
-;; flows; at Continue(c, args) the continuation's parameters receive the
-;; argument flows.
-;;
-;; Outputs: per-function call sites (the App terms where its closure may be
-;; applied), closure classes (functions that may reach the same operator
-;; position and must agree on representation), and escape.
-;;
-;; API:
-;;   (flow-analysis graph reify) => analysis      Rust FlowAnalysis::new(&graph, &reify)
-;;                                                REIFY is a reify-info (core compiler cps reify)
-;;   (flow-analysis-function a function) => flow-info or #f
-;;   (flow-info-call-sites info)  => list of TermIds (traversal order)
-;;   (flow-info-escapes? info)    => boolean
-;;   (flow-analysis-class-of a function) => class index or #f
-;;   (flow-analysis-classes a)    => list of classes, each a list of FunctionIds
-;;                                   (classes ordered by first member in reify order)
-;;   (flow-analysis-flow a binder) => ascending list of FunctionIds flowing to BINDER
-;;
-;; The flow sets are ascending lists (Rust BTreeSet); lookup tables are eqv
-;; hashtables and are never iterated, so the results are deterministic.
+;; 0-CFA flow analysis over graph CPS: the abstract value of a bound variable is the set of
+;; closure FunctionIds that may flow to it, an ascending list. `flow-analysis' yields each
+;; function's call sites and escape, and closure classes: functions that may reach the same
+;; operator position and must agree on representation. Hashtables are never iterated, so
+;; results are deterministic.
 (library (core compiler cps flow)
   (export flow-analysis flow-analysis? flow-analysis-function flow-analysis-class-of
     flow-analysis-classes flow-analysis-flow
@@ -43,9 +21,6 @@
   (define (flow-analysis-class-of a f) (hashtable-ref (flow-analysis-class-table a) f #f))
   (define (flow-analysis-flow a binder) (hashtable-ref (flow-analysis-flow-table a) binder '()))
 
-  ;; --- sorted-list sets (BTreeSet<FunctionId>) -------------------------------
-
-  ;; Union of ascending lists A and B (no duplicates).
   (define (set-union a b)
     (cond
       [(null? a) b]

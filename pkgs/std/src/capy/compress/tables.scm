@@ -1,5 +1,4 @@
-;;; The constant tables of DEFLATE (RFC 1951, section 3.2.5) and the condition that both
-;;; directions raise for bad input.
+;;; DEFLATE constant tables (RFC 1951, 3.2.5) and the condition for bad input.
 
 (library (capy compress tables)
   (export length-base length-extra dist-base dist-extra clen-order
@@ -23,8 +22,7 @@
   ;; The order in which the code-length code's lengths are sent.
   (define clen-order '#(16 17 18 0 8 7 9 6 10 5 11 4 12 3 13 2 14 1 15))
 
-  ;; The low N bits of X in reverse order. Huffman codes are defined most significant bit first
-  ;; but are packed into bytes starting from the least significant bit.
+  ;; Huffman codes are defined MSB first but packed into bytes from the LSB.
   (define (reverse-bits x n)
     (let loop ([x x] [n n] [r 0])
       (if (fx=? n 0)
@@ -32,8 +30,7 @@
         (loop (fxarithmetic-shift-right x 1) (fx- n 1)
               (fxior (fxarithmetic-shift-left r 1) (fxand x 1))))))
 
-  ;; Raised for malformed compressed data: a bad header, an invalid code, a checksum mismatch or
-  ;; data that ends too early.
+  ;; Raised for a bad header, an invalid code, a checksum mismatch or truncated data.
   (define-condition-type &compress-error &error
     make-compress-error
     compress-error?)

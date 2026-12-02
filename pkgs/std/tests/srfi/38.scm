@@ -1,4 +1,3 @@
-;;; Adapted from the SRFI 38 smoke test (old Capy port).
 (import (scheme base) (scheme write)
   (srfi 64)
   (srfi 38))

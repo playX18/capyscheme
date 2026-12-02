@@ -1,21 +1,9 @@
-;;; SRFI 113: Sets and bags.
-;;;
-;;; A set is a record holding a SRFI 128 comparator and a list of its distinct elements. A bag
-;;; holds an alist of (element . count) pairs with positive counts. Membership is a linear scan
-;;; with the comparator's equality predicate, so every operation is O(n*m) in the sizes of its
-;;; arguments. Procedures that take a comparator, and the set and bag constructors, use the
-;;; comparator given to them.
-;;;
-;;; The linear-update variants (`set-adjoin!`, `set-union!`, `bag-sum!`, ...) compute the
-;;; functional result and then store its contents in their first argument.
-;;;
-;;; Deviations from the specification:
-;;; - `set-comparator` and `bag-comparator` are not provided: the document names them without
-;;;   giving an argument list.
-;;; - `bag-unfold` and `bag-search!` are provided by analogy with the set procedures.
-;;; - `bag-count` counts occurrences, including repeats, of the elements that satisfy the
-;;;   predicate, and `bag-for-each` and `bag-fold` visit each occurrence once.
-;;; - `set-search!` passes `ignore` no arguments and returns the searched element with the set.
+;;; SRFI 113: Sets and bags over a SRFI 128 comparator, stored as lists, so operations are O(n*m).
+;;; Linear-update variants compute the functional result and store it in the first argument.
+;;; Deviations: no `set-comparator` or `bag-comparator` (no argument list is specified); `bag-unfold`
+;;; and `bag-search!` follow the set procedures; `bag-count`, `bag-for-each` and `bag-fold` visit
+;;; each occurrence; `set-search!` calls `ignore` with no arguments and returns the searched element
+;;; with the set.
 (library (srfi 113)
   (export set set-unfold set? set-contains? set-empty? set-disjoint?
           set-member set-element-comparator
@@ -44,7 +32,7 @@
           bag-unique-size bag-element-count bag-for-each-unique bag-fold-unique
           bag-increment! bag-decrement!
           bag->set bag->alist alist->bag)
-  (import (rnrs) (srfi 128))
+  (import (rnrs) (only (core lists) make-list) (srfi 128))
 
   (define-record-type (%set make-set* set?)
     (fields (immutable cmp %set-cmp)
@@ -54,7 +42,6 @@
     (fields (immutable cmp %bag-cmp)
             (mutable alist %bag-alist %bag-alist-set!)))
 
-  ;; The first pair of LST whose car is equal to X, or #f.
   (define (find-cell =? x lst)
     (let loop ([l lst])
       (cond [(null? l) #f]
@@ -67,13 +54,6 @@
             [(=? x (car l)) (cdr l)]
             [else (cons (car l) (loop (cdr l)))])))
 
-  (define (lst-remove-all =? x lst)
-    (let loop ([l lst])
-      (cond [(null? l) '()]
-            [(=? x (car l)) (loop (cdr l))]
-            [else (cons (car l) (loop (cdr l)))])))
-
-  ;; The elements of LST, keeping the first of each equal group.
   (define (unique =? lst)
     (let loop ([l lst] [acc '()])
       (cond [(null? l) (reverse acc)]
@@ -89,8 +69,6 @@
   (define (beq-of b) (comparator-equality-predicate (%bag-cmp b)))
 
   (define (make-set cmp elems) (make-set* cmp elems))
-
-  ;;; Sets
 
   (define (set comparator . elements) (make-set comparator (unique (comparator-equality-predicate comparator) elements)))
 
@@ -183,8 +161,8 @@
     (%set-elems-set! s (delete-list (eq-of s) xs (%set-elems s)))
     s)
 
-  ;; SUCCESS gets the matching element and two procedures, UPDATE and REMOVE. FAILURE gets
-  ;; INSERT and IGNORE. All four return the new set and an object, as the specification requires.
+  ;; SUCCESS gets the element, UPDATE and REMOVE; FAILURE gets INSERT and IGNORE. All four return the
+  ;; new set and an object, as the specification requires.
   (define (set-search! s x failure success)
     (check-set 'set-search! s)
     (let* ([=? (eq-of s)]
@@ -281,7 +259,6 @@
 
   (define (set->list s) (check-set 'set->list s) (list-copy (%set-elems s)))
 
-  ;; True when every element of A is in B.
   (define (subset? =? a b)
     (let loop ([l (%set-elems a)])
       (or (null? l)
@@ -377,8 +354,6 @@
     (for-each (lambda (x) (bag-increment! b x 1)) (%set-elems s))
     b)
 
-  ;;; Bags
-
   (define (bag-cell b x)
     (let ([=? (beq-of b)])
       (let loop ([l (%bag-alist b)])
@@ -386,7 +361,7 @@
               [(=? x (caar l)) (car l)]
               [else (loop (cdr l))]))))
 
-  ;; A new alist with X's count changed by DELTA. A count that drops to zero or below is removed.
+  ;; A count that drops to zero or below is removed.
   (define (alist-add =? alist x delta)
     (let loop ([l alist] [found #f] [acc '()])
       (cond [(null? l)
@@ -409,13 +384,9 @@
     (for-each (lambda (x) (bag-increment! b x 1)) lst)
     b)
 
-  ;; N copies of X.
-  (define (repeat-elem x n)
-    (let loop ([n n] [acc '()]) (if (<= n 0) acc (loop (- n 1) (cons x acc)))))
-
   (define (bag->list b)
     (check-bag 'bag->list b)
-    (apply append (map (lambda (c) (repeat-elem (car c) (cdr c))) (%bag-alist b))))
+    (apply append (map (lambda (c) (make-list (cdr c) (car c))) (%bag-alist b))))
 
   (define (bag-unfold cmp stop? mapper successor seed)
     (let loop ([s seed] [acc '()])
@@ -591,12 +562,6 @@
 
   (define (bag-copy b) (check-bag 'bag-copy b) (make-bag* (%bag-cmp b) (map (lambda (c) (cons (car c) (cdr c))) (%bag-alist b))))
 
-  (define (bag-counts-compare who b1 b2 ok?)
-    (check-bag who b1)
-    (check-bag who b2)
-    (ok? (bag-sub b1 b2) (bag-sub b2 b1)))
-
-  ;; True when every element of B1 occurs at most as often as in B2.
   (define (bag-sub b1 b2)
     (every-set? (lambda (c) (let ([d (bag-cell b2 (car c))]) (and d (<= (cdr c) (cdr d)))))
                 (%bag-alist b1)))
@@ -624,8 +589,7 @@
 
   (define (bag>? . bs) (apply bag<? (reverse bs)))
 
-  ;; The bag whose element counts are COMBINE applied to the list of each element's counts in
-  ;; B1 and REST. Elements whose combined count is not positive are dropped.
+  ;; COMBINE gets each element's list of counts in B1 and REST; non-positive results are dropped.
   (define (bag-combine who b1 rest combine)
     (check-bag who b1)
     (let* ([bags (cons b1 rest)]

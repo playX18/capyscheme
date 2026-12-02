@@ -1,4 +1,3 @@
-;; Generic dispatch benchmark.
 (import (rnrs) (scheme time) (capy))
 
 (define-class <gd-a> () ())
@@ -17,24 +16,21 @@
 (define-method (gd-pair (x <gd-b>) (y <gd-c>)) 2)
 
 
-;; A slot reader (): a plain accessor on a Scheme instance.
 (define-class <gd-s> () ((v #:init-value 7 #:accessor gd-v)))
 (define gd-slot-obj (make <gd-s>))
 
-;; A next-method chain (/): every method calls next-method.
 (define-class <gd-n> () ())
 (define-class <gd-m> (<gd-n>) ())
 (define-generic gd-chain)
 (define-method (gd-chain (o <gd-n>)) 1)
 (define-method (gd-chain (o <gd-m>)) (+ 1 (next-method)))
 
-;; A sealed, final class with one method (/ candidate).
 (define-class <gd-f> () () #:sealed #t)
 (define-generic gd-sealed)
 (define-method (gd-sealed (o <gd-f>)) 5)
 (define gd-final-obj (make <gd-f>))
 
-;; A generic over six classes (: a compare chain, past the four-shape arms).
+;; Six classes: past the four-shape arms, so a compare chain.
 (define-class <gd-s1> (<gd-a>) ())
 (define-class <gd-s2> (<gd-a>) ())
 (define-class <gd-s3> (<gd-a>) ())
@@ -51,7 +47,6 @@
   (vector (make <gd-a>) (make <gd-s1>) (make <gd-s2>) (make <gd-s3>)
           (make <gd-s4>) (make <gd-s5>)))
 
-;; A sealed chain: a final class under a sealed one, a next-method chain.
 (define-class <gd-sc0> () () #:sealed #t #:allow-subclasses #t)
 (define-class <gd-sc1> (<gd-sc0>) () #:sealed #t)
 (define-generic gd-sealed-chain)
@@ -59,15 +54,13 @@
 (define-method (gd-sealed-chain (o <gd-sc1>)) (+ 1 (next-method)))
 (define gd-sc-obj (make <gd-sc1>))
 
-;; A subclass receiver (): the site profiles on a non-final class and sees
-;; one of its subclasses, which has no method of its own.
+;; The site profiles on a non-final class and sees a subclass with no method of its own.
 (define-class <gd-p> () ())
 (define-class <gd-q> (<gd-p>) ())
 (define-generic gd-sub)
 (define-method (gd-sub (o <gd-p>)) 6)
 (define gd-sub-objs (vector (make <gd-p>) (make <gd-q>)))
 
-;; A taking site: the call's value feeds `+` (the return point takes values).
 (define calls 30000000)
 
 ;; One call site per case, so each site's profile holds its own shape.
@@ -116,8 +109,8 @@
           sum
           (loop (+ i 1) (+ sum (gd-six (vector-ref objs (modulo i n)))))))))
 
-;; The same six shapes at a site whose value is bound, not summed: the
-;; return point takes one value, so the class-test chain serves it ().
+;; The result is bound, not summed: the return point takes one value, so the class-test
+;; chain serves it.
 (define (six-bound objs)
   (let ([n (vector-length objs)])
     (let loop ([i 0] [sum 0])
@@ -192,8 +185,7 @@
 (timed 'area-taking (lambda () (area-taking (vector-ref objs 1))))
 (warm-case (lambda () (gd-sealed-chain gd-sc-obj)))
 (timed 'sealed-chain (lambda () (sealed-chain gd-sc-obj)))
-;; Only the parent is warmed, by the same loop, so the unit compiles with a
-;; one-class cache. The subclass instance is first dispatched in the timed
-;; run, which the subclass arms () serve from that unit.
+;; Only the parent is warmed, so the unit compiles with a one-class cache and the subclass
+;; arms must serve the subclass first dispatched in the timed run.
 (subclass-recv (vector (vector-ref gd-sub-objs 0)) 2000000)
 (timed 'subclass-recv (lambda () (subclass-recv gd-sub-objs calls)))

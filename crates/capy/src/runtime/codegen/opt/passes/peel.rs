@@ -1,37 +1,9 @@
-//! Loop peeling and Generic replication of small loops.
+//! Loop peeling and replication of small loops, after V8's `loop-peeling.cc`.
 //!
-//! **Peeling** copies the first iteration of a loop out of it:
-//!
-//! ```text
-//!   before:  pre -> H -> body -> H ...        (guards run every iteration)
-//!   after:   pre -> H' -> body' -> H -> body -> H ...
-//! ```
-//!
-//! `H'`/`body'` are a clone of the loop whose back edges lead into the
-//! original header, so the clone is exactly the first iteration and the
-//! original loop runs the rest. Every guard that tests a loop-invariant value
-//! now runs in the clone first, and the clone dominates the loop proper, so
-//! [`typeprop`](super::typeprop) removes the loop's copy of the guard, and
-//! the loads that it protected become invariant for [`licm`](super::licm).
-//! The algorithm follows V8's loop peeling (`loop-peeling.cc`).
-//!
-//! Unlike [`version`](super::version), peeling needs no test and no second
-//! loop, and it keeps the original error timing: the first iteration deopts
-//! at the same point it always did. It only helps guards that the first
-//! iteration reaches, which is why the profitability test asks for a guard
-//! whose operands are invariant or computed from invariants.
-//!
-//! OSR entries are redirected to the peeled header, so every way into the loop
-//! passes the peeled guards.
-//!
-//! **Replication** ([`run_unroll`]) is the same cloning with `n` copies
-//! chained back to the original header, for small innermost loops that the
-//! counted 2x [`unroll`](super::unroll) leaves alone. Every copy keeps its
-//! exit test, so no trip count is needed. The gain is fewer back edges and
-//! guards that the copies make redundant for one another.
-//!
-//! A value defined in the loop and read after it goes through exit-block
-//! parameters first ([`lcssa`](super::lcssa)).
+//! Peeling clones the first iteration ahead of the loop, so its guards on
+//! invariants dominate the loop and later passes drop the loop's copies; error
+//! timing is unchanged and OSR entries go to the clone. Replication
+//! ([`run_unroll`]) chains copies that each keep their exit test.
 
 use std::collections::{HashMap, HashSet};
 
@@ -44,11 +16,9 @@ use super::{PassOutcome, is_load};
 use crate::runtime::codegen::opt::ir::func::{Block, Func, Value};
 use crate::runtime::codegen::opt::ir::inst::{Cmp, Op, Terminator};
 
-/// The largest loop, in instructions, that peeling will copy.
 const MAX_PEEL_INSTS: usize = 64;
 /// The largest unrolled body, in instructions, that replication produces.
 const MAX_UNROLLED_INSTS: usize = 96;
-/// The most copies replication makes.
 const MAX_FACTOR: usize = 4;
 /// The largest fully unrolled loop, in instructions, before folding.
 const MAX_FULL_UNROLL_INSTS: usize = 6144;
@@ -68,13 +38,9 @@ pub(super) fn run_unroll(func: &mut Func) -> PassOutcome {
     run_replicate(func)
 }
 
-/// The `unroll_full` pass: a loop that runs a constant number of times
-/// (`(do ([t 0 (fx+ t 1)]) ((fx=? t 64)) ...)`) is replaced by that many
-/// copies of its body. The copies are peeled iterations, each still with its
-/// exit test, so the result stays correct for any trip count; the count only
-/// decides profitability. With the counter a constant in every copy, the
-/// tests, the index arithmetic and the bounds checks fold away, and the
-/// original loop, entered with the counter past the bound, folds to its exit.
+/// The `unroll_full` pass: copies the body of a constant-trip loop that many
+/// times. Each copy keeps its exit test, so the result is correct for any
+/// trip count; the count only decides profitability.
 pub(super) fn run_full(func: &mut Func) -> PassOutcome {
     let dom = func.dom_tree();
     let mut loops = find_loops(func, &dom);
@@ -89,7 +55,6 @@ pub(super) fn run_full(func: &mut Func) -> PassOutcome {
         let Some(trip) = trip_count(func, lp) else {
             continue;
         };
-        // The loop is judged once, whether or not it is unrolled.
         func.unrolled.insert(lp.header);
         let size = loop_size(func, lp);
         if trip == 0
@@ -114,9 +79,6 @@ pub(super) fn run_full(func: &mut Func) -> PassOutcome {
     }
 }
 
-/// How many times the header of `lp` takes its in-loop edge, when the
-/// header branches on comparing a counter that starts at a constant and
-/// moves by a constant step with a constant bound.
 fn trip_count(func: &Func, lp: &Loop) -> Option<i64> {
     let header = lp.header;
     let Some(Terminator::Branch {
@@ -154,8 +116,8 @@ fn trip_count(func: &Func, lp: &Loop) -> Option<i64> {
     if step == 0 {
         return None;
     }
-    // Every edge into the loop passes the same constant start. An OSR entry
-    // starts the counter anywhere; it keeps entering the original loop.
+    // Every edge into the loop must pass the same constant start. An OSR entry
+    // starts the counter anywhere and keeps entering the original loop.
     let mut start = None;
     for pred in func.blocks.keys() {
         if lp.member[pred] || is_osr_block(func, pred) {
@@ -228,10 +190,8 @@ fn loop_size(func: &Func, lp: &Loop) -> usize {
         .sum()
 }
 
-/// The instructions of `lp` that cost code on its hot path. Constants are
-/// rebuilt where they are used and take no space of their own, and the
-/// builder's cold blocks (error and slow-path calls) are copied but never
-/// run.
+/// The instructions of `lp` that cost code on its hot path: constants take no
+/// space of their own, and the builder's cold blocks never run.
 fn peel_size(func: &Func, lp: &Loop) -> usize {
     lp.blocks
         .iter()
@@ -258,11 +218,9 @@ fn run_peel(func: &mut Func) -> PassOutcome {
         if func.peeled.contains(&lp.header) {
             continue;
         }
-        // A loop over the size limit is judged again in a later round, because the
-        // first rounds still hold code that `dce` and `gvn` remove, such
-        // as the branches of an inlined record test that became guards.
-        // Once escape analysis has put virtual objects in the frames the
-        // loop is not cloned any more, so the first judgement then stands.
+        // Judged again in a later round, since early rounds hold code `dce` and `gvn`
+        // remove. Once frames hold virtual objects the loop is no longer cloned, so
+        // the first judgement stands.
         if peel_size(func, lp) > MAX_PEEL_INSTS {
             if no_virtuals {
                 continue;
@@ -333,7 +291,6 @@ fn profitable(func: &Func, lp: &Loop) -> bool {
     let known = |chain: &HashSet<Value>, value: Value| {
         chain.contains(&value) || invariant(func, lp, &inst_block, value)
     };
-    // Reverse postorder visits a definition before its uses.
     for &block in &lp.blocks {
         for &inst in &func.blocks[block].insts {
             let data = &func.insts[inst];
@@ -358,7 +315,6 @@ fn profitable(func: &Func, lp: &Loop) -> bool {
     false
 }
 
-/// The guards that a dominating copy makes redundant.
 fn is_peel_guard(op: Op) -> bool {
     matches!(
         op,
@@ -405,22 +361,19 @@ fn replicable(func: &Func, lp: &Loop, headers: &[Block]) -> bool {
     !unroll::counted(func, lp)
 }
 
-/// Whether `block` is the block an OSR entry starts in.
 fn is_osr_block(func: &Func, block: Block) -> bool {
     func.osr.iter().any(|entry| entry.block == block)
 }
 
-/// Which way into a replicated loop enters the copies.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Entry {
     /// Every entry, OSR ones included, enters the first copy (peeling).
     All,
-    /// Entries other than OSR enter the first copy; an OSR entry, which
-    /// starts the loop at any iteration, keeps entering the original
-    /// (full unrolling).
+    /// Entries other than OSR enter the first copy; an OSR entry starts at any
+    /// iteration and keeps entering the original (full unrolling).
     Normal,
-    /// The entries keep the original header, whose back edges enter the
-    /// copies (replication).
+    /// Entries keep the original header, whose back edges enter the copies
+    /// (replication).
     Original,
 }
 
@@ -433,7 +386,6 @@ fn replicate(func: &mut Func, lp: &Loop, copies: usize, entry: Entry) {
         .collect();
     let heads: Vec<Block> = clones.iter().map(|clone| clone.blocks[&header]).collect();
 
-    // The back edges of each copy go to the next one.
     let next_of = |index: usize| heads.get(index + 1).copied().unwrap_or(header);
     for (index, clone) in clones.iter().enumerate() {
         let target = next_of(index);
@@ -443,7 +395,6 @@ fn replicate(func: &mut Func, lp: &Loop, copies: usize, entry: Entry) {
     }
 
     if entry != Entry::Original {
-        // Enter through the first clone instead of the original header.
         let first = heads[0];
         let blocks: Vec<Block> = func.blocks.keys().collect();
         let inside: HashSet<Block> = clones

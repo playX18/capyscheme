@@ -6,17 +6,15 @@
 
 (library (capy c gen)
   (export generate-library)
-  (import (rnrs) (capy c classify) (only (capy) box set-box! unbox))
+  (import (rnrs) (capy c classify)
+    (only (capy) box set-box! unbox string-prefix? string-contains)
+    (only (core) iota list-head))
 
   (define (assq-ref key alist default)
     (let ([p (assq key alist)]) (if p (cdr p) default)))
 
   (define (section unit key)
     (assq-ref key (cdr unit) '()))
-
-  (define (string-prefix? prefix s)
-    (and (<= (string-length prefix) (string-length s))
-         (string=? prefix (substring s 0 (string-length prefix)))))
 
   (define (string-suffix? suffix s)
     (let ([n (string-length s)] [m (string-length suffix)])
@@ -102,14 +100,7 @@
       (or (path-matches? file header)
           (and (string=? (dirname file) (dirname requested))
                (string-prefix? "_" (basename file)))
-          (string-contains? (string-append (dirname file) "/") "/bits/"))))
-
-  (define (string-contains? s sub)
-    (let ([n (string-length s)] [m (string-length sub)])
-      (let loop ([i 0])
-        (cond [(> (+ i m) n) #f]
-              [(string=? (substring s i (+ i m)) sub) #t]
-              [else (loop (+ i 1))]))))
+          (string-contains (string-append (dirname file) "/") "/bits/"))))
 
   (define (path-matches? path suffix)
     (or (string=? path suffix)
@@ -223,10 +214,6 @@
           (let ([sz (type-size m t)])
             (list (list base sz sz (lower m t) (and (eq? (car t) 'float) sz))))])))
 
-  (define (iota n)
-    (let loop ([i (- n 1)] [acc '()])
-      (if (< i 0) acc (loop (- i 1) (cons i acc)))))
-
   (define (round-up n a) (* a (div (+ n a -1) a)))
 
   (define (natural-layout? ls size align)
@@ -339,7 +326,6 @@
             (list (symbol->string set) `(s:define (,set p v) (rt:c-memory-string-set! p ,off ,n v)))))
         '())))
 
-  ;; Scalar loads and stores go straight to pointer-ref/pointer-set! 
   (define (kind->ffi-type kind)
     (case kind
       [(u8) 'ffi:uint8] [(s8) 'ffi:int8]
@@ -440,9 +426,6 @@
                (let up ([k 0]) (if (> k fast) '() (cons k (up (+ k 1))))))
            (args (rt:c-make-record ,size (s:list ,@setters) args))))))
 
-  (define (list-head l k)
-    (if (zero? k) '() (cons (car l) (list-head (cdr l) (- k 1)))))
-
   (define (record-entries m r report)
     ;; (record ID KIND TAG COMPLETE FIELDS LAYOUT PACKED LOC)
     (let ([name (record-name m r)])
@@ -524,7 +507,6 @@
          (let ([target (strip m (cadr t))])
            (and (eq? (car target) 'int) (eqv? (cadr target) 1)))))
 
-  ;; FFI expression for a parameter
   (define (parameter-expr m ty)
     (let ([t (strip m ty)])
       (cond
@@ -592,8 +574,7 @@
       (substring label 1 (string-length label))
       label))
 
-  ;; Calls that may block the thread they run on, they will run on blocking pool thread(s). 
-  ;; Note that this list is best effort, and not complete. 
+  ;; Calls that may block their thread, so they run on the blocking pool. Not complete.
   (define known-blocking
     '("read" "write" "pread" "pwrite" "readv" "writev" "recv" "recvfrom" "recvmsg" "send"
       "sendto" "sendmsg" "accept" "accept4" "connect" "select" "pselect" "poll" "ppoll"
@@ -651,12 +632,9 @@
   (define (proc-def name params body)
     (list name `(s:define (,(string->symbol name) ,@params) ,body)))
 
-  ;; A `const` (or `constexpr`) object with a constant initializer, such as
-  ;; `static const WGPUBufferUsage WGPUBufferUsage_Vertex = 0x20;`, becomes a Scheme constant:
-  ;; cparse has already evaluated the initializer and converted it to the object's type.
-  ;; Other `static` objects have no symbol to bind and are skipped.
-  ;; `extern` variables: NAME is a procedure returning the value (for scalars), NAME-set!
-  ;; stores it, and NAME-address returns the pointer to it.
+  ;; A `const`/`constexpr` object with a constant initializer (evaluated by cparse) becomes a
+  ;; constant; other `static` objects are skipped. For `extern` variables NAME reads
+  ;; (scalars), NAME-set! stores and NAME-address returns the pointer.
   (define (var-entries m d report)
     ;; (var NAME TYPE STORAGE ASM CONST INIT ATTRS LOC)
     (let ([name (list-ref d 1)] [storage (list-ref d 3)] [init (list-ref d 6)])
@@ -697,10 +675,8 @@
               (report 'skipped name why)
               '()))])))
 
-  ;; The names of an enum's enumerators and helpers over them:
-  ;;   NAME-names               the alist ((enumerator . value) ...)
-  ;;   NAME->symbol / symbol->NAME
-  ;;   NAME-flags->list         only when every value is zero or a power of two
+  ;; Enum helpers: NAME-names (the alist), NAME->symbol, symbol->NAME, and NAME-flags->list
+  ;; only when every value is zero or a power of two.
   (define (enum-helper-entries m e)
     ;; (enum ID TAG UNDER COMPLETE? ((NAME VALUE)...) LOC)
     (let ([name (declared-name m `(enum ,(cadr e)) (caddr e))])
@@ -786,7 +762,6 @@
       [(call) `(,(name-ref (cadr e)) ,@(map sub (cddr e)))]
       [else (unsupported! (string-append "node " (symbol->string (car e))))]))
 
-  ;; Operators over the translated operands ARGS
   (define (fm-op op args)
     (let ([a (car args)] [b (and (pair? (cdr args)) (cadr args))])
       (case op

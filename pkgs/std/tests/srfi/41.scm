@@ -1,17 +1,13 @@
-;;; Adapted from the SRFI 41 smoke test (old Capy port). The old `(srfi 6)` import is dropped
-;;; because string ports come from (scheme base).
 (import (scheme base) (scheme write) (scheme char)
   (srfi 64)
   (srfi 41))
 
 (test-begin "srfi 41")
 
-;; (check name got want), with the SRFI 64 argument order.
 (define-syntax check
   (syntax-rules ()
     ((_ name got want) (test-equal name want got))))
 
-;; Primitives.
 (check "null?" (stream-null? stream-null) #t)
 (check "stream?" (stream? stream-null) #t)
 (check "not-stream?" (stream? '(1 2)) #f)
@@ -44,7 +40,6 @@
 (check "match-non-stream-raises"
        (guard (e (#t 'raised)) (stream-match 42 (_ 'x)) 'x) 'raised)
 
-;; Basic derived operations.
 (check "list round trip" (stream->list (list->stream '(1 2 3))) '(1 2 3))
 (check "list-count" (stream->list 2 (list->stream '(1 2 3))) '(1 2))
 (check "list-non-list-raises"
@@ -142,7 +137,6 @@
        (stream->list (port->stream (open-input-string "hi!")))
        '(#\h #\i #\!))
 
-;; Macros.
 (define-stream test-ones (stream-cons 1 test-ones))
 (check "define-stream-bare"
        (stream->list (stream-take 3 test-ones))

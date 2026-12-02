@@ -24,7 +24,6 @@
     string-downcase
     string-upcase)
   (begin
-    ;; R7RS-small: digit-value of a decimal digit character, #f otherwise.
     (define digit-value
       (lambda (c)
         (if (char-numeric? c)

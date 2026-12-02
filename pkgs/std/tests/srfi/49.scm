@@ -1,4 +1,3 @@
-;;; Tests for SRFI 49 (indentation-sensitive syntax), from the examples in the SRFI summary.
 (import (rnrs) (srfi 64) (srfi 49))
 
 (define (rd s) (indented-read (open-string-input-port s)))

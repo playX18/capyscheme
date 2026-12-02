@@ -1,4 +1,3 @@
-;;; Tests for SRFI 174 (POSIX timespecs), ported from the old smoke test and the specification.
 (import (rnrs)
   (srfi 64)
   (srfi 174))

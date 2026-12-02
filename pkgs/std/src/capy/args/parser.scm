@@ -164,7 +164,6 @@
             (cond
               ((not (string-every letter-or-digit-or-hyphen-or-underscore? name))
                 (error (string-append "Invalid option name '--" name "'."))
-                ;(format #t "Invalid option name '--~a'.~%" name)
                 #f)
               (else
                 (let ((value (if (= index* (string-length cur))

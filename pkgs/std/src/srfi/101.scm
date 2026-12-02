@@ -1,14 +1,8 @@
-;;; SRFI 101: Purely functional random-access pairs and lists.
-;;;
-;;; Okasaki skew-binary random-access lists. cons, car, cdr and pair? are O(1); list-ref,
-;;; list-tail, list-set and list-ref/update are O(log n). A random-access pair is a record,
-;;; disjoint from base pairs and from the empty list, so the library shadows the base list
-;;; procedures and imports the originals under other names.
-;;;
-;;; Deviations from the specification:
-;;; - The #-prefixed reader syntax for random-access lists is not provided. Quoted literals can be
-;;;   built with linear-access-list->random-access-list.
-;;; - length<=? is true iff the chain holds at least k pairs, as the SRFI's examples show.
+;;; SRFI 101: Purely functional random-access pairs and lists (Okasaki skew-binary lists). cons,
+;;; car, cdr and pair? are O(1); list-ref, list-tail, list-set and list-ref/update O(log n). Pairs
+;;; are records, disjoint from base pairs, so the library shadows the base list procedures.
+;;; Deviations: no #-prefixed reader syntax (use linear-access-list->random-access-list);
+;;; length<=? is true iff the chain holds at least k pairs, as the SRFI's examples show.
 
 (define-library (srfi 101)
   (export cons car cdr pair? null? list? list make-list length length<=?
@@ -28,7 +22,7 @@
       %raw-ra?
       (trees ra-trees)
       (tail ra-tail))
-    ;; ---- skew-binary trees: leaf = (leaf x), node = (node x l r) ----
+    ;; skew-binary trees: leaf = (leaf x), node = (node x l r)
     (define (make-leaf x) (base-cons 'leaf (base-cons x '())))
     (define (leaf-value t) (base-car (base-cdr t)))
     (define (make-node x l r)
@@ -87,7 +81,6 @@
             (else (base-cons (base-car trees)
                              (trees-set (base-cdr trees)
                                         (- idx (base-car (base-car trees))) obj)))))
-    ;; drop k heads; returns the remaining object (record, () or tail)
     (define (drop-k trees tail k)
       (cond ((= k 0) (if (base-null? trees) tail (%raw-ra trees tail)))
             ((base-null? trees) (error "list-tail: too short"))
@@ -117,7 +110,6 @@
             ((not (base-null? (ra-tail ra))) (error "length: not a proper list" ra))
             (else (trees-count (ra-trees ra)))))
 
-    ;; ---- the API ----
     (define (%ra-cons x y)
       (cond ((base-null? y)
              (%raw-ra (base-cons (base-cons 1 (make-leaf x)) '()) '()))
@@ -212,7 +204,6 @@
                         (if (base-null? r) out
                             (rloop (base-cdr r) (base-cons (base-car r) out)))))
                      ((not (%raw-ra? x))
-                      ;; improper tail: reverse-cons prefix onto it
                       (let rloop ((r acc) (out x))
                         (if (base-null? r) out
                             (rloop (base-cdr r) (base-cons (base-car r) out)))))
@@ -222,7 +213,7 @@
             ((not (base-pair? la)) (error "not a linear-access list" la))
             (else
              (let loop ((x la) (rev-cars '()))
-               ;; rev-cars is already last-first: cons it head-first back
+               ;; rev-cars is last-first: cons it head-first back
                (cond ((base-null? x)
                       (let build ((es rev-cars) (acc '()))
                         (if (base-null? es) acc

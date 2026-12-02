@@ -91,8 +91,6 @@
            (test/exn (hashtable-update! h1i key/r (lambda (q) q) 'none) &violation)
            (test/exn (hashtable-clear! h1i) &violation)))]))
   
-  ;; ----------------------------------------
-
   (define (run-hashtables-tests)
     
     (let-values ([(kv vv)
@@ -171,6 +169,4 @@
     (test (string-ci-hash "aAaAA") (string-ci-hash (make-string 5 #\A)))
 
     (test (symbol-hash 'a) (symbol-hash 'a))
-
-    ;;
     ))

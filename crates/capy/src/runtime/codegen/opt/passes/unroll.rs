@@ -1,41 +1,19 @@
-//! Unrolling of canonical natural loops.
-//!
-//! A loop whose header is a `Branch` on a comparison of a counter with an
-//! invariant, where every back edge advances the counter by the same `±1`, is
-//! duplicated once. The new hot header `H'` tests the *same* comparison on
-//! the current counter and on the next one (`i + step`) and branches to:
-//!
-//! - the original exit edge when the current iteration would not run;
-//! - a copy of the header and the body when only one iteration remains;
-//! - a copy of the body followed by an unconditional copy of the header and
-//!   a second body copy when two iterations remain.
-//!
-//! The original header stays in place as the one-iteration tail, so an entry
-//! into the middle of a pair (an OSR entry, or a pair cut short by an early
-//! exit) runs the right number of iterations. Each iteration still executes a
-//! copy of the header's instructions, so guards, safepoints and deopt frame
-//! states are preserved; only the second comparison of a full pair is dropped.
-//!
-//! Edges into the header from outside the loop are redirected to `H'`, and an
-//! OSR entry names `H'` from then on. The `i + step` comparison uses the
-//! total `add.i64` when the range analysis proves the counter fits `i32`;
-//! otherwise it uses `add.i64.ovf` with the header's own frame state, so an
-//! overflowing counter simply deopts to the loop header in baseline.
-//!
-//! Loops with calls are not unrolled, and a loop larger than
-//! [`MAX_LOOP_INSTS`] instructions is left alone.
+//! Unrolls canonical counted loops (counter step `±1`) twice: a new header
+//! tests both iterations. The original header stays as the one-iteration
+//! tail, so OSR entries and cut-short pairs run the right count. Each
+//! iteration still runs the header's guards, safepoints and frame states.
 
 use std::collections::HashMap;
 
 use cranelift_entity::{EntityList, SecondaryMap};
 
 use super::PassOutcome;
+use super::clone::FrameCloner;
 use super::forward::def_inst;
 use super::lcssa::form_lcssa;
 use super::loops::{Loop, canon, find_loops, induction_step, outside_uses_loop_values};
 use super::range;
-use super::simplify::edges_mut;
-use crate::runtime::codegen::opt::ir::frame_state::{FrameState, FrameStateData, VirtualObject};
+use crate::runtime::codegen::opt::ir::frame_state::FrameState;
 use crate::runtime::codegen::opt::ir::func::{Block, Func, Value, ValueDef};
 use crate::runtime::codegen::opt::ir::inst::{Cmp, Constant, Edge, Inst, Op, Terminator};
 use crate::runtime::codegen::opt::ir::types::Type;
@@ -50,10 +28,9 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
     let mut work = func.blocks.len();
     for lp in &loops {
         if let Some(mut plan) = plan_loop(func, lp) {
-            // Duplicating the header replaces it on every path into the
-            // loop, so a loop-defined value read outside the loop (`return
-            // sum`) must first go through exit-block parameters. That
-            // retargets the exit edge, so plan again afterwards.
+            // Duplicating the header replaces it on every path in, so values read outside
+            // the loop go through exit-block parameters first. That retargets the exit
+            // edge, so plan again.
             if outside_uses_loop_values(func, lp) {
                 if !form_lcssa(func, lp) {
                     work += lp.blocks.len();
@@ -91,9 +68,7 @@ struct Plan {
     cmp: Cmp,
     counter_is_lhs: bool,
     bound: Value,
-    /// The arm that stays in the loop.
     continue_edge: Edge,
-    /// The arm that leaves the loop.
     exit_edge: Edge,
     /// Whether the header's continuation is the branch's `then` arm.
     continue_is_then: bool,
@@ -115,7 +90,6 @@ pub(super) fn counted(func: &Func, lp: &Loop) -> bool {
 pub(super) struct Counter {
     pub(super) cond: Value,
     pub(super) cmp: Cmp,
-    /// The header parameter that counts.
     pub(super) param: Value,
     /// The int64 view of the counter that the comparison reads.
     pub(super) raw: Value,
@@ -316,10 +290,9 @@ pub(super) fn bound_invariant(
                 Some(block) if lp.member[block] => {
                     let data = &func.insts[inst];
                     let effects = data.op.effects();
-                    // A pure operation of invariant operands is invariant;
-                    // so is a deterministic guard on them (it cannot fail on
-                    // some iterations and not others). Anything that reads
-                    // memory or calls is not.
+                    // Pure operations and deterministic guards on invariant operands are
+                    // invariant (they cannot fail on only some iterations); memory reads and
+                    // calls are not.
                     matches!(data.op, Op::Const(_))
                         || (!data.op.is_call()
                             && effects.writes.is_empty()
@@ -343,7 +316,6 @@ fn apply(func: &mut Func, lp: &Loop, plan: Plan) {
     let body = lp.body();
     let header_params: Vec<Value> = func.params(header).to_vec();
 
-    // The two header copies and the second-check block.
     let (hot, hot_map, hot_frames) = clone_header(func, header);
     let (mid, mid_map, _mid_frames) = clone_header(func, header);
     let check2 = func.new_block();
@@ -377,9 +349,8 @@ fn apply(func: &mut Func, lp: &Loop, plan: Plan) {
     };
     func.set_terminator(hot, hot_term);
 
-    // `check2`: does `i + step` also continue? When it does not, the
-    // one-iteration path enters `mid`, which runs the header once and then
-    // the second body copy.
+    // If `i + step` does not continue, the one-iteration path enters `mid`: the
+    // header once, then the second body copy.
     let raw_hot = resolve(&hot_map, plan.raw);
     let bound_hot = resolve(&hot_map, plan.bound);
     let step_const = func
@@ -462,18 +433,9 @@ fn apply(func: &mut Func, lp: &Loop, plan: Plan) {
 
     // Outside edges (the preheader and the OSR entry) now enter `hot`.
     for block in func.blocks.keys().collect::<Vec<_>>() {
-        if lp.member[block] {
-            continue;
+        if !lp.member[block] {
+            func.retarget(block, header, hot);
         }
-        let Some(mut term) = func.blocks[block].term.take() else {
-            continue;
-        };
-        for edge in edges_mut(&mut term) {
-            if edge.block == header {
-                edge.block = hot;
-            }
-        }
-        func.blocks[block].term = Some(term);
     }
     for entry in &mut func.osr {
         if entry.header == header {
@@ -482,7 +444,6 @@ fn apply(func: &mut Func, lp: &Loop, plan: Plan) {
     }
 }
 
-/// Remaps an edge's arguments, keeping its target.
 fn remap_args(func: &Func, edge: &Edge, resolve: impl Fn(Value) -> Value) -> Vec<Value> {
     func.edge_args(edge).iter().map(|&v| resolve(v)).collect()
 }
@@ -528,7 +489,7 @@ fn clone_header(
     let mut cloner = FrameCloner::default();
     let mut frames = HashMap::new();
     for (inst, old_frame) in pending {
-        let cloned = cloner.clone_frame(func, &map, old_frame);
+        let cloned = cloner.clone_frame(func, &|v| resolve(&map, v), old_frame);
         func.insts[inst].frame = Some(cloned);
         frames.insert(old_frame, cloned);
     }
@@ -579,24 +540,21 @@ fn clone_body(
     }
     let mut cloner = FrameCloner::default();
     for (inst, old_frame) in pending {
-        let cloned = cloner.clone_frame(func, &map, old_frame);
+        let cloned = cloner.clone_frame(func, &|v| resolve(&map, v), old_frame);
         func.insts[inst].frame = Some(cloned);
     }
-    // Terminators last.
     for &block in blocks {
         let new = block_map[&block];
         let Some(mut term) = func.blocks[block].term.clone() else {
             continue;
         };
-        remap_term(
-            func,
-            &mut term,
-            &map,
-            &block_map,
-            header,
-            latch_target,
-            &mut cloner,
-        );
+        cloner.remap_term(func, &mut term, &|v| resolve(&map, v), &|target| {
+            if target == header {
+                latch_target
+            } else {
+                block_map.get(&target).copied().unwrap_or(target)
+            }
+        });
         func.blocks[new].term = Some(term);
     }
     // The entry the header's continue edge names.
@@ -612,143 +570,6 @@ fn clone_body(
         .and_then(|target| block_map.get(&target).copied())
         .expect("a planned loop has a body edge");
     (entry, map)
-}
-
-/// Remaps a cloned block's terminator: values through `map`, targets through
-/// `block_map`, and edges into `header` onto `latch_target`.
-fn remap_term(
-    func: &mut Func,
-    term: &mut Terminator,
-    map: &HashMap<Value, Value>,
-    block_map: &HashMap<Block, Block>,
-    header: Block,
-    latch_target: Block,
-    cloner: &mut FrameCloner,
-) {
-    match term {
-        Terminator::Jump(edge) => remap_one(func, edge, map, block_map, header, latch_target),
-        Terminator::Branch {
-            cond,
-            then,
-            otherwise,
-        } => {
-            *cond = resolve(map, *cond);
-            remap_one(func, then, map, block_map, header, latch_target);
-            remap_one(func, otherwise, map, block_map, header, latch_target);
-        }
-        Terminator::Switch {
-            value,
-            cases,
-            default,
-            ..
-        } => {
-            *value = resolve(map, *value);
-            for (_, edge) in cases.iter_mut() {
-                remap_one(func, edge, map, block_map, header, latch_target);
-            }
-            remap_one(func, default, map, block_map, header, latch_target);
-        }
-        Terminator::Return(value) => *value = resolve(map, *value),
-        Terminator::TailCall {
-            callee,
-            args,
-            frame,
-            ..
-        } => {
-            *callee = resolve(map, *callee);
-            let mapped: Vec<Value> = args
-                .as_slice(&func.pool)
-                .iter()
-                .map(|&v| resolve(map, v))
-                .collect();
-            *args = EntityList::from_slice(&mapped, &mut func.pool);
-            *frame = cloner.clone_frame(func, map, *frame);
-        }
-        Terminator::Deopt { frame } => {
-            *frame = cloner.clone_frame(func, map, *frame);
-        }
-        Terminator::ReturnMany { values } => {
-            for value in values.iter_mut() {
-                *value = resolve(map, *value);
-            }
-        }
-        Terminator::Unreachable => {}
-    }
-}
-
-fn remap_one(
-    func: &mut Func,
-    edge: &mut Edge,
-    map: &HashMap<Value, Value>,
-    block_map: &HashMap<Block, Block>,
-    header: Block,
-    latch_target: Block,
-) {
-    let target = if edge.block == header {
-        latch_target
-    } else {
-        block_map.get(&edge.block).copied().unwrap_or(edge.block)
-    };
-    let args: Vec<Value> = func
-        .edge_args(edge)
-        .iter()
-        .map(|&v| resolve(map, v))
-        .collect();
-    edge.block = target;
-    edge.args = EntityList::from_slice(&args, &mut func.pool);
-}
-
-/// Clones frame states through a value map, sharing one clone per original
-/// within a region.
-#[derive(Default)]
-struct FrameCloner {
-    memo: HashMap<FrameState, FrameState>,
-}
-
-impl FrameCloner {
-    fn clone_frame(
-        &mut self,
-        func: &mut Func,
-        map: &HashMap<Value, Value>,
-        frame: FrameState,
-    ) -> FrameState {
-        if let Some(&cloned) = self.memo.get(&frame) {
-            return cloned;
-        }
-        let data = func.frames[frame].clone();
-        let closure = resolve(map, data.closure);
-        let registers: Vec<(u32, Value)> = data
-            .registers
-            .iter()
-            .map(|&(reg, value)| (reg, resolve(map, value)))
-            .collect();
-        let virtuals = data
-            .virtuals
-            .iter()
-            .map(|object| VirtualObject {
-                alias: resolve(map, object.alias),
-                kind: object.kind,
-                fields: object.fields.iter().map(|&f| resolve(map, f)).collect(),
-            })
-            .collect();
-        let parent = data
-            .parent
-            .map(|parent| self.clone_frame(func, map, parent));
-        let cloned = func.push_frame(FrameStateData {
-            code: data.code,
-            pc: data.pc,
-            closure,
-            registers,
-            parent,
-            call_base: data.call_base,
-            returned: data.returned,
-            rest: data.rest,
-            inline_site: data.inline_site,
-            virtuals,
-        });
-        self.memo.insert(frame, cloned);
-        cloned
-    }
 }
 
 #[cfg(test)]
@@ -807,8 +628,9 @@ mod tests {
             }],
         });
         let map: HashMap<Value, Value> = [(x, x2), (y, y2), (p, p2), (q, q2)].into_iter().collect();
+        let lookup = |v| resolve(&map, v);
         let mut cloner = FrameCloner::default();
-        let cloned = cloner.clone_frame(&mut func, &map, inner);
+        let cloned = cloner.clone_frame(&mut func, &lookup, inner);
         assert_ne!(cloned, inner);
         let data = func.frames[cloned].clone();
         assert_eq!(data.closure, x2);
@@ -826,6 +648,6 @@ mod tests {
         assert_eq!(func.frames[inner].virtuals[0].alias, p);
         assert_eq!(func.frames[parent].virtuals[0].fields, vec![y, x]);
         // A second request for the same frame shares the clone.
-        assert_eq!(cloner.clone_frame(&mut func, &map, inner), cloned);
+        assert_eq!(cloner.clone_frame(&mut func, &lookup, inner), cloned);
     }
 }

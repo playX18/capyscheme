@@ -1,4 +1,3 @@
-;;; Tests for SRFI 107. Ported from the old smoke test; each case is one test-equal.
 (import (rnrs) (srfi 64) (srfi 107) (rnrs eval) (scheme repl))
 
 (define (check name got want)
@@ -6,8 +5,6 @@
 
 (test-begin "srfi 107")
 
-;; Smoke test for SRFI 107 (XML reader syntax).
-;; Run: capy -L . -s test-107.scm
 (define (read-form s)
   (xml-literal-read (open-string-input-port s)))
 

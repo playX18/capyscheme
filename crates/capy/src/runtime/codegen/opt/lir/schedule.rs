@@ -19,7 +19,6 @@ pub fn is_floating(op: Op) -> bool {
         && effects.writes.is_empty()
 }
 
-/// The result of scheduling.
 pub struct Schedule {
     /// The block of each placed floating value. Unplaced values have no use
     /// and are never lowered.
@@ -39,7 +38,6 @@ impl Schedule {
     }
 }
 
-/// Places every floating value of `func` that has a use.
 pub fn schedule(func: &Func<'_>) -> Schedule {
     let dom = func.dom_tree();
     let depth = loop_depths(func, &dom);
@@ -87,9 +85,7 @@ struct Scheduler<'a> {
     depth: &'a SecondaryMap<Block, u32>,
     def_block: &'a SecondaryMap<Inst, Option<Block>>,
     is_floating: &'a SecondaryMap<Value, bool>,
-    /// The earliest legal block of each floating value.
     early: SecondaryMap<Value, Option<Block>>,
-    /// Blocks where each value is read, with one entry per use.
     uses: SecondaryMap<Value, Vec<Block>>,
 }
 
@@ -216,7 +212,6 @@ impl Scheduler<'_> {
     }
 }
 
-/// The lowest common dominator of two reachable blocks.
 fn lca(dom: &DomTree, mut a: Block, b: Block) -> Block {
     while !dom.dominates(a, b) {
         a = dom
@@ -226,12 +221,8 @@ fn lca(dom: &DomTree, mut a: Block, b: Block) -> Block {
     a
 }
 
-/// The loop nesting depth of each reachable block, from natural loops.
-///
-/// A back edge `b -> h` is one whose target dominates its source. The loop
-/// body of `h` is every block that reaches `b` without passing through `h`.
-/// Back edges to one header share a body. Irreducible cycles have no header
-/// that dominates them, so they count for nothing.
+/// Loop nesting depth from natural loops (back edge: target dominates source;
+/// back edges to one header share a body). Irreducible cycles count for nothing.
 fn loop_depths(func: &Func<'_>, dom: &DomTree) -> SecondaryMap<Block, u32> {
     let preds = func.predecessors();
     let mut bodies: BTreeMap<Block, BTreeSet<Block>> = BTreeMap::new();

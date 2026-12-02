@@ -1,5 +1,4 @@
 ;; HMAC (RFC 2104)
-;;
 ;; (hmac-sha256 key message) -> 32-byte bytevector
 ;; (hmac-sha1 key message)   -> 20-byte bytevector
 

@@ -26,8 +26,7 @@ impl<'gc> fmt::Binary for BigInt<'gc> {
 
 impl<'gc> fmt::Display for BigInt<'gc> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // `to_string_with_options` already includes the sign, passing the real
-        // polarity here would print every negative as `--...`.
+        // `to_string_with_options` already includes the sign.
         f.pad_integral(true, "", &self.to_string_with_options(&Default::default()))
     }
 }

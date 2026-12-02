@@ -1,11 +1,6 @@
-;;; Netpbm images (PBM, PGM, PPM) for (capy image).
-;;;
-;;; Reading takes all six formats: P1 and P4 (bitmaps, 1 is black), P2 and P5 (gray), P3 and
-;;; P6 (RGB), plain (ASCII) or raw (binary), with any maxval up to 65535, which is scaled to
-;;; 0-255. Comments (# to the end of the line) may appear anywhere in the header.
-;;;
-;;; Writing makes P6 (`image->ppm`) or P5 (`image->pgm`, the luma), raw by default or plain
-;;; with #:plain? #t. Netpbm has no alpha: it is dropped.
+;;; Netpbm for (capy image). Reads P1-P6 (maxval up to 65535, scaled to 8 bits; header
+;;; comments). Writes P6 (`image->ppm`) or luma P5 (`image->pgm`), plain with #:plain? #t.
+;;; Netpbm has no alpha.
 
 (library (capy image pnm)
   (export pnm->image image->ppm image->pgm pnm-bytes?)
@@ -16,7 +11,7 @@
   (define (bad message . irritants)
     (apply image-format-error 'pnm->image message irritants))
 
-  ;; Whether BV starts like a Netpbm file: P1 to P6 and whitespace.
+  ;; P1 to P6 followed by whitespace.
   (define (pnm-bytes? bv)
     (and (bytevector? bv)
          (>= (bytevector-length bv) 3)
@@ -27,7 +22,7 @@
   (define (space? b) (or (= b 32) (= b 9) (= b 10) (= b 13) (= b 11) (= b 12)))
   (define (digit? b) (<= 48 b 57))
 
-  ;; Skips whitespace and comments from POS; returns the next position.
+  ;; Also skips comments.
   (define (skip bv pos)
     (let loop ([pos pos])
       (cond
@@ -40,7 +35,7 @@
              (eol (+ pos 1))))]
         [else pos])))
 
-  ;; The decimal number at POS (after whitespace): (values number next-position).
+  ;; Returns (values number next-position).
   (define (number bv pos what)
     (let ([pos (skip bv pos)])
       (unless (and (< pos (bytevector-length bv)) (digit? (bytevector-u8-ref bv pos)))
@@ -50,7 +45,6 @@
           (loop (+ pos 1) (+ (* n 10) (- (bytevector-u8-ref bv pos) 48)))
           (values n pos)))))
 
-  ;; The image of the Netpbm file BV.
   (define (pnm->image bv)
     (unless (pnm-bytes? bv) (bad "not a PBM, PGM or PPM file"))
     (let ([kind (- (bytevector-u8-ref bv 1) 48)])
@@ -67,7 +61,7 @@
                         (when (> v maxval) (bad "a sample is larger than maxval" v maxval))
                         (if (= maxval 255) v (div (+ (* v 255) (div maxval 2)) maxval)))])
           (define (put! i c v)
-            ;; Sample C of pixel I: gray samples go to all three channels.
+            ;; gray samples go to all three channels
             (let ([o (* 4 i)])
               (if (= channels 1)
                 (begin (bytevector-u8-set! out o v) (bytevector-u8-set! out (+ o 1) v)
@@ -117,7 +111,7 @@
                                  (if maxval? "255\n" ""))))
 
   (define (plain-body samples per-line)
-    ;; Decimal samples separated by spaces, PER-LINE to a line (lines stay under 70 chars).
+    ;; PER-LINE samples to a line, which keeps lines under 70 chars.
     (let-values ([(port get) (open-string-output-port)])
       (let ([n (bytevector-length samples)])
         (do ([i 0 (+ i 1)]) ((= i n))
@@ -131,14 +125,14 @@
       (bytevector-copy! b 0 out (bytevector-length a) (bytevector-length b))
       out))
 
-  ;; IMG as a PPM file: P6, or P3 with #:plain? #t.
+  ;; P6, or P3 with #:plain? #t.
   (define (image->ppm img #:plain? [plain? #f])
     (unless (image? img) (assertion-violation 'image->ppm "expected an image" img))
     (let ([rgb (image->bytevector img #:channels 3)])
       (concat (header (if plain? "P3" "P6") (image-width img) (image-height img) #t)
               (if plain? (plain-body rgb 15) rgb))))
 
-  ;; IMG as a PGM file of its luma: P5, or P2 with #:plain? #t.
+  ;; The luma: P5, or P2 with #:plain? #t.
   (define (image->pgm img #:plain? [plain? #f])
     (unless (image? img) (assertion-violation 'image->pgm "expected an image" img))
     (let ([gray (image->bytevector img #:channels 1)])

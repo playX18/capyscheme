@@ -300,7 +300,6 @@ impl Unit {
         }
     }
 
-    /// Converts a constant to type `t`.
     pub fn convert(&self, v: ConstVal, t: &Type) -> R<ConstVal> {
         use ConstVal::*;
         let t = self.resolve(t);

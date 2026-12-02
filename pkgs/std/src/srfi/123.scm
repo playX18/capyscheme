@@ -1,20 +1,8 @@
-;;; SRFI 123: Generic accessors.
-;;;
-;;; The getters live in a list of registered types, each with a predicate, a getter, a setter and
-;;; a flag saying whether the type is sparse (a getter with a default). `ref` finds the first
-;;; entry whose predicate accepts the object and calls its getter. A setter is a procedure of the
-;;; object, the field and the new value, and `(setter ref)` returns the setter of `ref`, so
-;;; `((setter ref) obj field value)` is the SRFI's `(set! (ref obj field) value)`.
-;;;
-;;; Non-opaque R6RS records are handled generically: a field named by a symbol is looked up in the
-;;; record type and its ancestors, and read or written with `record-accessor` and `record-mutator`.
-;;; Boxes are R6RS records with the field `*`, as the specification's examples require.
-;;;
-;;; Deviations from the specification:
-;;; - Capy has no SRFI 17 generalized `set!`, so the setters are called as above rather than
-;;;   through `(set! (ref ...) value)`.
-;;; - `box`, `box?`, `unbox` and `set-box!` are provided here (SRFI 111 is not in Capy).
-;;; - `define-record-type` is not provided: the specification does not define it.
+;;; SRFI 123: Generic accessors over a registry of types. Setters are called ((setter ref) obj field
+;;; value). Non-opaque R6RS records are read by field name, inherited fields included; boxes are
+;;; records with the field `*`, as the specification's examples require.
+;;; Deviations: setters are not reached through `(set! (ref ...) value)`; `box`, `box?`, `unbox` and
+;;; `set-box!` are this library's own, not SRFI 111's; `define-record-type` is not provided.
 (library (srfi 123)
   (export ref ref* ~ setter getter-with-setter register-getter-with-setter!
           box box? unbox set-box!)
@@ -27,7 +15,6 @@
 
   ;; Registered types, newest first. Each entry is (predicate getter setter sparse?).
   (define %types '())
-  ;; Pairs of a getter and its setter.
   (define %setters '())
 
   (define (getter-with-setter get set)
@@ -84,7 +71,6 @@
   (getter-with-setter ref (lambda (obj field value) (ref-set! obj field value)))
   (getter-with-setter ref* ref*-set!)
 
-  ;; Pairs: 'car, 'cdr and list indices.
   (register-getter-with-setter!
     pair?
     (getter-with-setter
@@ -143,7 +129,6 @@
                (cons rtd i)
                (find-record-field (record-type-parent rtd) name)))))
 
-  ;; Records are generic: any non-opaque record, with the field named by a symbol.
   (register-getter-with-setter!
     (lambda (obj) (and (record? obj) (not (record-type-opaque? (record-rtd obj)))))
     (getter-with-setter
@@ -157,7 +142,4 @@
             (assertion-violation 'setter "unknown or read-only record field" field))
           ((record-mutator (car found) (cdr found)) obj value))))
     #f)
-
-  ;; Boxes are records, so they have the generic record accessor with the field `*`. The box
-  ;; predicate is registered first so that it is checked before the generic record entry.
   )

@@ -16,11 +16,6 @@
 (define min-depth 4)
 (define max-depth (if (< n (+ 2 min-depth)) (+ 2 min-depth) n))
 (define stretch-depth (+ max-depth 1))
-(define safe-printf
-  (let ([mtx (make-mutex)])
-    (lambda (fmt . args)
-      (with-mutex mtx
-        (apply printf fmt args)))))
 
 (define start (microsecond))
 

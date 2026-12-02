@@ -1,14 +1,8 @@
-//! What the whole-program shaker of the static linker may assume about a native primitive.
-//!
-//! This is the one place the effects of the primitives are written down. The shaker
-//! (`pkgs/std/src/capy/compiler/static/shake.scm`) decides which top-level bindings of a linked program
-//! are dropped when nothing uses them, so it has to know which calls do nothing observable.
-//! Scheme code reads the table with `primitive-effect`. A primitive that is not listed here
-//! has an unknown effect, which the shaker treats as the worst one.
-//!
-//! The entries are claims about the primitives, so they must stay true when a primitive
-//! changes. A primitive that starts to write somewhere, or to retain its argument, has to
-//! leave its list.
+//! Effects of native primitives, as assumed by the static linker's shaker
+//! (`pkgs/std/src/capy/compiler/static/shake.scm`) when dropping unused bindings. Scheme reads
+//! them with `primitive-effect`; an unlisted primitive is treated as the worst case.
+//! The entries are claims that must stay true: a primitive that starts to write somewhere, or to
+//! retain its argument, has to leave its list.
 
 /// What a call of a primitive does, when its result is not used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,7 +21,6 @@ pub enum PrimitiveEffect {
 
 use PrimitiveEffect::*;
 
-/// Primitives that make a new object.
 const FRESH: &[&str] = &[
     "cons",
     "list",
@@ -274,7 +267,6 @@ const PURE: &[&str] = &[
     "rcd-protocol",
 ];
 
-/// Primitives that change one of their arguments.
 const MUTATING: &[(&str, u8)] = &[
     ("set-car!", 0),
     ("set-cdr!", 0),
@@ -303,7 +295,6 @@ const MUTATING: &[(&str, u8)] = &[
     ("r6rs:bytevector-copy!", 2),
 ];
 
-/// Primitives that only change what the loader and the expander do.
 const EXPANDER_STATE: &[&str] = &["set-registry-resolver!", "install-expander-hook!"];
 
 /// The effect of the primitive called `name`, or `None` when nothing is known about it.

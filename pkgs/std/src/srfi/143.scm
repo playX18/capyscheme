@@ -1,12 +1,6 @@
-;;; SRFI 143: Fixnums.
-;;;
-;;; Most of the SRFI's procedures are Capy's R6RS fixnum builtins, re-exported under the SRFI's
-;;; name where the names differ. The R6RS `fxbit-set?`, `fxcopy-bit` and `fxrotate-bit-field`
-;;; take their arguments in a different order, so they are wrapped. `fxquotient` and
-;;; `fxremainder` are the truncating operators, which `quotient` and `remainder` are, while
-;;; R6RS `fxdiv` and `fxmod` round towards negative infinity, so they are not re-exported.
-;;;
-;;; Deviations from the specification: none known.
+;;; SRFI 143: Fixnums, mostly the R6RS builtins; the bit procedures whose argument order differs are
+;;; wrapped. `fxquotient` and `fxremainder` truncate like `quotient` and `remainder`; R6RS `fxdiv`
+;;; and `fxmod` round toward negative infinity, so they are not re-exported.
 (library (srfi 143)
   (export
     fixnum? fx=? fx<? fx>? fx<=? fx>=?

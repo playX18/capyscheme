@@ -1,13 +1,8 @@
 //! Resume tables and the live-code totals.
 //!
-//! A slow path that resumes its frame re-enters compiled code through
-//! [`resume`], which is lock-free: the code block reaches its unit's
-//! immutable [`ResumeTable`] through its owner, set before the entry is
-//! published with `Release`. The unit, and with it the table, lives as long
-//! as its owner
-//! ([`CodeImage`](crate::runtime::objectmodel::CodeImage)) is reachable, and every
-//! live code block with compiled code reaches its owner through
-//! `CodeBlock::machine`, so no resume observes the release.
+//! [`resume`] is lock-free: the unit's owner is set before the entry is published
+//! with `Release`, and live code blocks reach it through `CodeBlock::machine`, so
+//! no resume observes the unit (and its [`ResumeTable`]) released.
 
 use std::sync::atomic::Ordering::{Acquire, Relaxed};
 
@@ -72,10 +67,9 @@ pub(crate) struct CompiledSnapshot {
 /// 4 GiB image, where the miss safely falls back to the interpreter.
 const RESUME_GAP: u32 = u32::MAX;
 
-/// Immutable, dense `pc -> machine address` table of one compiled
-/// procedure, plus the procedure's lazy cells. The unit owns it, and lives
-/// in a heap owner that never moves, so every cell's `origin` can hold its
-/// address ([`bind`](Self::bind)).
+/// Immutable dense `pc -> machine address` table of one compiled procedure, plus
+/// its lazy cells. It lives in a heap owner that never moves, so each cell's
+/// `origin` can hold its address ([`bind`](Self::bind)).
 pub(crate) struct ResumeTable {
     /// The lowest machine address of the image -- offsets are relative to it.
     base: Address,
@@ -91,10 +85,9 @@ pub(crate) struct ResumeTable {
 }
 
 impl ResumeTable {
-    /// Build the table from `pc -> address` rows and the unit's linked
-    /// cells. All addresses belong to one image, so every offset from the
-    /// lowest fits a `u32`. The cells do not know the table yet: call
-    /// [`bind`](Self::bind) once it sits at its final address.
+    /// Build the table from `pc -> address` rows and the unit's linked cells. All
+    /// addresses belong to one image, so offsets fit a `u32`. Call
+    /// [`bind`](Self::bind) once the table sits at its final address.
     pub(crate) fn new(
         rows: Vec<(BytecodePc, Address)>,
         cells: Box<[ErasedCell]>,
@@ -123,17 +116,14 @@ impl ResumeTable {
         }
     }
 
-    /// The section addresses of the unit's code block.
     pub(crate) fn block(&self) -> BlockAddrs {
         self.block
     }
 
-    /// The bytecode-to-machine offsets.
     pub(crate) fn offsets(&self) -> &[u32] {
         &self.offsets
     }
 
-    /// The address the offsets are relative to.
     pub(crate) fn base(&self) -> Address {
         self.base
     }
@@ -154,7 +144,6 @@ impl ResumeTable {
         }
     }
 
-    /// This table's lazy cells.
     pub(crate) fn cells(&self) -> &CellArena {
         &self.cells
     }
@@ -173,7 +162,6 @@ pub(crate) static LIVE_CODE_BYTES: std::sync::atomic::AtomicUsize =
 pub(crate) static LIVE_UNITS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-/// Number of live compiled procedures
 pub fn compiled_count() -> usize {
     super::super::reclaim::drain_if_needed();
     LIVE_UNITS.load(Relaxed)
@@ -310,10 +298,8 @@ pub(crate) fn osr_entry<'gc>(
         return None;
     }
 
-    // The prologue checks the frame room but has no way to fall back, so the
-    // transfer is refused here when the frame does not fit.
-    // SAFETY: the frame is live, so `fp` plus the frame's words is in the stack
-    // allocation or one past it, which `add` allows.
+    // SAFETY: the frame is live, so `fp` plus the frame's words is within the stack
+    // allocation or one past it. The prologue cannot fall back, so check room here.
     if unsafe { fp.add(opt.frame_words as usize) } > ctx.tc().esp.load(Relaxed) {
         return None;
     }

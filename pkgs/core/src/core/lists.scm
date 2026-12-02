@@ -327,4 +327,4 @@
 
   (define take list-head)
 
-  (define drop list-tail)) ;[end]
+  (define drop list-tail))

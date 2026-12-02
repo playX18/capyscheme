@@ -32,7 +32,6 @@ impl Scheme {
         })
     }
 
-    /// Calls `entry_name` in module `mod_name`.
     pub fn call<ARGS, F, R>(&self, mod_name: &str, entry_name: &str, setup: ARGS, finish: F) -> R
     where
         F: for<'gc> Fn(MutationContext<'_>, Result<Value<'gc>, Value<'gc>>) -> R,
@@ -63,12 +62,8 @@ impl Scheme {
         if should_init { scm.boot() } else { scm }
     }
 
-    /// Runs a static bundle, the output of `capyc --static`, without booting the runtime.
-    ///
-    /// `bytes` is the bundle file: a FASL image, optionally after a `#!` line. Instead of
-    /// `boot/main.scm` it is instantiated against the native primitives and registered
-    /// as the `(boot static)` instance, which fills the core table. Its body then runs
-    /// the program with `args` as `(program-arguments)`. The body ends the process by
+    /// Runs a static bundle (`capyc --static`: a FASL image, optionally after a `#!` line)
+    /// without booting the runtime, as the `(boot static)` instance. The program ends by
     /// calling `exit`, so this returns only if it does not.
     pub fn new_static(bytes: &[u8], args: &[String]) -> Self {
         let scm = Self::new_static_runtime();
@@ -76,49 +71,39 @@ impl Scheme {
         scm
     }
 
-    /// The setup half of [`Scheme::new_static`]: a runtime that is not booted, linked against
-    /// the native primitives only. Nothing of the bundle has run yet.
+    /// Builds an unbooted runtime linked against the native primitives only.
     pub fn new_static_runtime() -> Self {
         let (scm, _) = Self::new_runtime();
         scm.enter(crate::runtime::linklet::install_capy_primitive_instance);
         scm
     }
 
-    /// The body half: instantiates the bundle, registers it and runs it. A caller that wants
-    /// the program on the thread scheduler calls this from inside `scheduler::run_main`.
+    /// Instantiates, registers and runs the bundle. To run it on the thread scheduler,
+    /// call from inside `scheduler::run_main`.
     pub fn run_static(&self, bytes: &[u8], args: &[String]) {
         self.enter(|ctx| run_static_bundle(ctx, bytes, args));
     }
 
-    /// Creates the mutator and runs the one-time process init. The flag tells whether this
-    /// call did that init, which is the one that has to boot.
-    fn new_runtime() -> (Self, bool) {
-        // The main thread's `ThreadObject` is allocated below, before `init_once`. A collection
-        // can trace it as soon as it exists (always under `CAPY_GC_HEURISTIC=eager`), and
-        // that needs the layout hooks of classes owned by higher layers.
+    /// Registers the layout hooks and, on the first call, initializes the collector;
+    /// returns whether this was that call.
+    fn init_process() -> bool {
+        // The main thread's `ThreadObject` can be traced before `init_once` finishes, which
+        // needs the layout hooks of classes owned by higher layers.
         crate::runtime::registry::register_builtin_hooks();
-        let mut should_init = false;
-
-        // if VM is not initialized yet, we need to run init code
+        let mut first = false;
         SCM_INITIALIZED.call_once(|| {
-            should_init = true;
+            first = true;
             crate::heap::logging::init_rust_logger();
             let mmtk_builder = crate::heap::logging::mmtk_builder();
-            /*match *mmtk_builder.options.plan {
-                PlanSelector::GenImmix | PlanSelector::StickyImmix | PlanSelector::GenCopy => {
-                    let _ = ALLOWED_GC.set(AllowedGc::Generational).unwrap();
-                }
-
-                PlanSelector::ConcurrentImmix => {
-                    let _ = ALLOWED_GC.set(AllowedGc::Concurrent).unwrap();
-                }
-
-                _ => {
-                    let _ = ALLOWED_GC.set(AllowedGc::Regular).unwrap();
-                }
-            }*/
             GarbageCollector::init(mmtk_builder);
         });
+        first
+    }
+
+    /// Creates the mutator and runs the one-time process init. The flag tells whether this
+    /// call did it, and so must boot.
+    fn new_runtime() -> (Self, bool) {
+        let should_init = Self::init_process();
 
         let scm = Self {
             mutator: {
@@ -146,19 +131,8 @@ impl Scheme {
     }
 
     pub fn new_uninit() -> Self {
-        // `new_uninit` skips `init_once`, but the thread object it allocates
-        // needs the layout hooks of classes owned by higher layers.
-        crate::runtime::registry::register_builtin_hooks();
-        let mut should_init = false;
-
-        // if VM is not initialized yet, we need to run init code
-        SCM_INITIALIZED.call_once(|| {
-            should_init = true;
-
-            crate::heap::logging::init_rust_logger();
-            let mmtk_builder = crate::heap::logging::mmtk_builder();
-            GarbageCollector::init(mmtk_builder);
-        });
+        // `new_uninit` skips `init_once`, but its thread object still needs the layout hooks.
+        Self::init_process();
 
         Self {
             mutator: {
@@ -177,60 +151,12 @@ impl Scheme {
         }
     }
 
-    /*pub fn from_image(image: &[u8]) -> Self {
-        let allowed_gc = match image[0] {
-            0 => AllowedGc::Generational,
-            1 => AllowedGc::Concurrent,
-            2 => AllowedGc::Regular,
-            _ => panic!("Invalid allowed GC type in image"),
-        };
-
-        let _ = ALLOWED_GC.set(allowed_gc).unwrap();
-        SCM_INITIALIZED.call_once(|| {
-            let mut mmtk_builder = MMTKBuilder::new();
-            allowed_gc.adjust_mmtk_options(&mut mmtk_builder.options);
-            GarbageCollector::init(mmtk_builder);
-        });
-
-        let scm = Self {
-            mutator: {
-                let m = Mutator::new(|mc| {
-                    init_weak_sets(mc);
-                    init_weak_tables(mc);
-                    let state = SchemeState::new(mc, ThreadObject::new(mc, None));
-                    mc.init_state(state);
-                });
-                m
-            },
-        };
-
-        //let mut decoder = lz4::Decoder::new(image).expect("Failed to create LZ4 decoder");
-        //let mut image = Vec::new();
-        //std::io::copy(&mut decoder, &mut image).expect("Failed to decompress image");
-
-        scm.enter(|ctx| {
-            let mut reader = ImageReader::new(ctx, image);
-
-            let img = reader.deserialize().expect("Failed to read image");
-
-            let entrypoint = match img.boot(ctx) {
-                ExecutionResult::Ok(entry) => entry,
-                _ => unreachable!(),
-            };
-
-            ctx.state().accumulator.set(entrypoint);
-        });
-
-        scm
-    }*/
-
     fn boot(self) -> Self {
         let scm = self;
         scm.enter(|ctx| {
             crate::runtime::linklet::install_capy_primitive_instance(ctx);
 
-            // Boot procedures run a handful of times: keep the JIT from
-            // tiering them up. Released before the CLI runs.
+            // Boot procedures run a few times: keep the JIT from tiering them up until boot ends.
             #[cfg(all(not(windows), any(target_arch = "x86_64", target_arch = "aarch64")))]
             let _boot_hold = crate::runtime::codegen::jit::BootHold::hold();
 
@@ -241,8 +167,7 @@ impl Scheme {
             let _t = std::time::Instant::now();
 
             let boot_fatal = |msg: &dyn std::fmt::Display| -> ! {
-                // Fatal and final: make sure the message is visible
-                // even under default-off logging before exiting.
+                // Make the message visible even under default-off logging.
                 crate::heap::logging::ensure_max_level(log::LevelFilter::Error);
                 log::error!(target: crate::heap::logging::BOOT_LOG_TARGET, "Failed to boot: {msg}");
                 crate::heap::sync::thread::Thread::begin_process_exit();
@@ -269,8 +194,7 @@ impl Scheme {
             if let ExecutionResult::Err(err) = ran {
                 boot_fatal(&err);
             }
-            // The boot allocates before the collector has every class's hooks, so stress
-            // collections start here.
+            // Boot allocates before every class has collector hooks, so stress GC starts here.
             crate::heap::mutator::arm_gc_stress();
         });
 
@@ -292,13 +216,9 @@ fn static_fatal(message: impl std::fmt::Display) -> ! {
     std::process::exit(70)
 }
 
-/// Keeps a static executable away from artifacts compiled for another link.
-///
-/// The bundle merges the boot linklets into one body and leaves the boot-defined `(#%capy)`
-/// variables (`assertion-violation`, `call/cc`, ...) unbound, while code compiled by the
-/// booted runtime imports exactly those. Code compiled here imports them from `(boot raise)`
-/// and friends instead, which the booted runtime does not export. So the bundle gets its own
-/// compile cache, keyed by its bytes, and does not read the installed `compiled` directories.
+/// Gives a static bundle its own compile cache, keyed by its bytes, and skips installed
+/// `compiled` dirs: booted-runtime artifacts import boot-defined `(#%capy)` variables the
+/// bundle leaves unbound, and vice versa.
 fn isolate_static_artifacts<'gc>(ctx: MutationContext<'gc>, payload: &[u8]) {
     use std::hash::Hasher;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -317,7 +237,6 @@ fn isolate_static_artifacts<'gc>(ctx: MutationContext<'gc>, payload: &[u8]) {
     globals.loc_load_compiled_path().set(ctx, Value::null());
 }
 
-/// Instantiates the static bundle `bytes` and runs its body, see [`Scheme::new_static`].
 fn run_static_bundle<'gc>(ctx: MutationContext<'gc>, bytes: &[u8], args: &[String]) {
     let payload = crate::runtime::fasl::fasl_payload(bytes);
     isolate_static_artifacts(ctx, payload);

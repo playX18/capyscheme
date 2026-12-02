@@ -1,16 +1,8 @@
-;;; SRFI 150: Hygienic ERR5RS record syntax (reduced).
-;;;
-;;; `define-record-type` with optional single inheritance, an omissible constructor or
-;;; predicate, and field names that may be constants as well as identifiers. Instances are
-;;; vectors `#(rtd own-alist parent-instance)` and the type name is bound to a descriptor
-;;; vector, so instances are not R6RS records and do not print as records. Field names are
-;;; resolved at run time, which lets a subtype's constructor name its parent's fields without
-;;; the macro knowing the parent's layout.
-;;;
-;;; Deviations from the specification:
-;;; - Instances are vectors, so `record?`-style inspection from R6RS does not see them.
-;;; - Constructor field names are resolved at run time with `equal?`, so a misspelt name is a
-;;;   run-time error rather than a syntax error.
+;;; SRFI 150: Hygienic ERR5RS records (reduced): single inheritance, optional constructor or
+;;; predicate, constant field names. Field names resolve at run time, so a subtype's constructor can
+;;; name parent fields. Instances are vectors `#(rtd own-alist parent-instance)`.
+;;; Deviations: R6RS `record?` inspection does not see instances; constructor field names are
+;;; matched with `equal?` at run time, so a misspelt name is a run-time, not syntax, error.
 (library (srfi 150)
   (export define-record-type)
   (import (rnrs))

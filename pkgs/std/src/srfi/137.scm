@@ -2,8 +2,6 @@
 ;;;
 ;;; A type descriptor is a tagged vector holding its name and parent. Instances are tagged
 ;;; vectors that carry their descriptor, so each type is disjoint from every other one.
-;;;
-;;; Deviations from the specification: none known.
 
 (define-library (srfi 137)
   (export make-type)

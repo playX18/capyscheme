@@ -1,4 +1,3 @@
-;;; SRFI 151 tests: bitwise operations, from the specification's examples and the old port.
 (import (rnrs) (srfi 64) (srfi 151))
 
 (test-begin "srfi 151")

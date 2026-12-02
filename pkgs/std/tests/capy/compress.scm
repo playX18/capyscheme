@@ -6,8 +6,6 @@
 
 (test-begin "capy compress")
 
-;; ---- Test data --------------------------------------------------------------------------
-
 (define (lcg-bytes n seed)
   (let ([bv (make-bytevector n)])
     (let loop ([i 0] [x seed])
@@ -90,8 +88,6 @@
     (thunk)
     #f))
 
-;; ---- Checksums --------------------------------------------------------------------------
-
 (test-group "checksums"
   (test-equal "crc32 check value" #xCBF43926 (crc32 (string->utf8 "123456789")))
   (test-equal "crc32 empty" 0 (crc32 #vu8()))
@@ -111,8 +107,6 @@
   (test-equal "adler32 of a large run (s2 reductions)" #x86AF0001 (adler32 (make-bytevector 100000 0)))
   (test-equal "adler32-update" (adler32 big)
     (adler32-update (adler32 big 0 12345) big 12345)))
-
-;; ---- Round trips ------------------------------------------------------------------------
 
 (test-group "round trips"
   (for-each
@@ -149,8 +143,6 @@
   (test-equal "the zlib header of level 6" '(#x78 #x9C)
     (let ([z (zlib-compress #vu8(1 2 3))]) (list (bytevector-u8-ref z 0) (bytevector-u8-ref z 1)))))
 
-;; ---- Known streams ----------------------------------------------------------------------
-
 (test-group "known streams"
   ;; "hello" with the fixed code, from zlib.
   (test-equal "fixed-code stream" (string->utf8 "hello")
@@ -167,8 +159,6 @@
                                                (gzip-compress (string->utf8 "hello, hello world"))))))
   (test-equal "gzip with a name and mtime" (string->utf8 "data")
     (gzip-decompress (gzip-compress (string->utf8 "data") #:name "notes.txt" #:mtime 1700000000))))
-
-;; ---- Errors -----------------------------------------------------------------------------
 
 (test-group "errors"
   (let ([gz (gzip-compress (cdr (list-ref samples 5)))]
@@ -208,8 +198,6 @@
   (test-error "bad level" (deflate #vu8(1) #:level 10))
   (test-error "bad format" (compress #vu8(1) #:format 'zip)))
 
-
-;; ---- Ports ------------------------------------------------------------------------------
 
 (define (compress-through-port data format level chunk)
   (let-values ([(sink get) (open-bytevector-output-port)])
@@ -257,8 +245,6 @@
         (let ([bad (bytevector-copy (gzip-compress big))])
           (bytevector-u8-set! bad 5000 (bitwise-xor 255 (bytevector-u8-ref bad 5000)))
           (decompress-through-port bad 'gzip 4096))))))
-
-;; ---- Interoperability with the system gzip ----------------------------------------------
 
 (define (have? program)
   (guard (c [#t #f])

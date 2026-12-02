@@ -11,11 +11,9 @@
     random-source-make-integers
     random-source-make-reals)
 
-;; The generator is xoshiro256**, with its four 64-bit state words in a
-;; 32-byte bytevector in native byte order. The words are bignums half the
-;; time as Scheme integers, so the step uses the u64 procedures of (capy):
-;; the optimizing JIT keeps their operands in raw 64-bit registers, and a
-;; draw allocates only the result it returns.
+;; The generator is xoshiro256**, its four state words in a 32-byte bytevector in native order. It
+;; uses the u64 procedures of (capy) so the optimizing JIT keeps the words in raw registers
+;; instead of bignums, and a draw allocates only its result.
   (import (rnrs)
     (scheme base)
     (only (capy) microsecond tuple-ref tuple tuple?

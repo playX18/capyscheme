@@ -6,19 +6,11 @@
 
   (define symbol-hash-dispatch-min-length 4)
 
-  ;; SwitchNode
   (define-record-type snode
     (fields kind scrutinee value target next (mutable removed) instruction-count))
-  ;; SwitchPrimCall
   (define-record-type pcall (fields prim args instruction-count))
-  ;; SwitchCandidate
   (define-record-type candidate
     (fields kind scrutinee cases default chain-blocks instruction-count))
-
-  (define (take-list l n)
-    (if (= n 0) '() (cons (car l) (take-list (cdr l) (- n 1)))))
-  (define (drop-list l n)
-    (if (= n 0) l (drop-list (cdr l) (- n 1))))
 
   (define (infer-switches procedure)
     (let loop ()
@@ -268,7 +260,7 @@
             (let* ([args (insn-prim-call-args last)]
                    [needed (prim-call-arg-locals args)])
               (call-with-values
-                (lambda () (trailing-const-defs (take-list instructions (- n 1)) needed))
+                (lambda () (trailing-const-defs (list-head instructions (- n 1)) needed))
                 (lambda (constants const-count)
                   (let ([instruction-count (+ 1 const-count)])
                     (and (or (= n instruction-count) allow-prefix)
@@ -295,10 +287,8 @@
                 [(operand-local? (car as)) (loop (cdr as) (cons (operand-local-uvar (car as)) acc))]
                 [else (loop (cdr as) acc)]))))
 
-  ;; Trailing `Const' definitions for locals in `needed', walking back from
-  ;; the end of `instructions'.  Returns (values constants count): constants
-  ;; is an eqv hashtable uvar -> value.  Only trailing constants count: a
-  ;; mutable uvar may be rebound by an earlier non-`Const', which stops the walk.
+  ;; (values constants count) of the trailing `Const' definitions of locals in `needed',
+  ;; constants being uvar -> value. A mutable uvar may be rebound earlier, which stops it.
   (define (trailing-const-defs instructions needed)
     (let ([constants (make-eqv-hashtable)])
       (let loop ([is (reverse instructions)] [count 0])
@@ -343,7 +333,7 @@
            [n (length instructions)])
       (and (>= n 3)
         (or (= n 3) allow-prefix)
-        (let* ([tail (drop-list instructions (- n 3))]
+        (let* ([tail (list-tail instructions (- n 3))]
                [i0 (car tail)] [i1 (cadr tail)] [i2 (caddr tail)])
           (and (insn-prim-call? i0) (insn-prim-call? i1) (insn-prim-call? i2)
             (let ([scrutinee-int (insn-prim-call-dst i0)]
@@ -371,10 +361,8 @@
                   (make-case-integer (char->integer (operand-constant-value (car case-args))))
                   consequent alternative '() 3))))))))
 
-  ;; `char=?' chains through `BranchPrim': `char=?' becomes
-  ;; `(= (char->integer a) (char->integer b))', fused into the branch, so the
-  ;; two conversions sit in the block and the `=' is the terminator.  Either
-  ;; side may be the constant case char.
+  ;; `char=?' becomes `(= (char->integer a) (char->integer b))', so the conversions sit in
+  ;; the block and `=' is the terminator. Either side may be the constant case char.
   (define (switch-char-branch-prim-node instructions prim args consequent alternative
             allow-prefix)
     (and (eq? prim '=)
@@ -385,7 +373,7 @@
       (let* ([lhs (operand-local-uvar (car args))]
              [rhs (operand-local-uvar (cadr args))]
              [n (length instructions)]
-             [tail (drop-list instructions (- n 2))]
+             [tail (list-tail instructions (- n 2))]
              [i0 (car tail)] [i1 (cadr tail)])
         (and (insn-prim-call? i0) (insn-prim-call? i1)
           (eq? (insn-prim-call-prim i0) 'char->integer)
@@ -399,7 +387,7 @@
                  [arg-r (car (insn-prim-call-args i1))]
                  [needed (prim-call-arg-locals (list arg-l arg-r))])
             (call-with-values
-              (lambda () (trailing-const-defs (take-list instructions (- n 2)) needed))
+              (lambda () (trailing-const-defs (list-head instructions (- n 2)) needed))
               (lambda (constants const-count)
                 (let ([instruction-count (+ 2 const-count)])
                   (and (or (= n instruction-count) allow-prefix)
@@ -432,7 +420,7 @@
           (let* ([is (block-instructions b)]
                  [consumed-start (max 0 (- (length is) instruction-count))])
             (for-each (lambda (i) (for-each (lambda (d) (hashtable-set! defs d #t)) (insn-defs i)))
-              (drop-list is consumed-start)))))
+              (list-tail is consumed-start)))))
       defs))
 
   (define (operand-mentions-defs? operand defs)
@@ -451,7 +439,7 @@
           [(eqv? (block-id block) start)
            (let* ([is (block-instructions block)]
                   [keep (max 0 (- (length is) instruction-count))])
-             (exists (lambda (i) (mentions? (insn-uses i))) (take-list is keep)))]
+             (exists (lambda (i) (mentions? (insn-uses i))) (list-head is keep)))]
           [else
            (or (exists (lambda (i) (mentions? (insn-uses i))) (block-instructions block))
              (mentions? (term-uses (block-terminator block))))]))
@@ -470,7 +458,7 @@
                   [keep (- (length is) (candidate-instruction-count cand))])
              (when (< keep 0)
                (error 'infer-switches "switch candidate consumes more than the block instructions"))
-             (block-instructions-set! b (take-list is keep))
+             (block-instructions-set! b (list-head is keep))
              (block-terminator-set! b
                (make-term-switch (candidate-kind cand) (candidate-scrutinee cand)
                  (candidate-cases cand) (candidate-default cand)

@@ -1,4 +1,3 @@
-;;; SRFI 143 tests, ported from the smoke test that came with the old port, in SRFI 64 form.
 (import (scheme base) (scheme char) (scheme file) (scheme write) (srfi 64) (srfi 143))
 
 (test-begin "srfi 143")

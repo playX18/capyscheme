@@ -1,28 +1,11 @@
 ;;; -*- mode: scheme; coding: utf-8; -*-
-;;; The library manager: how a library name is converted into a file and how that
-;;; file is loaded on demand.
-;;;
-;;; A library is named by a list of symbols and non-negative integers, the
-;;; library key, like `(rnrs base)` or `(srfi 1)`. The file of a library is found
-;;; by the loader, which searches `%load-path` for the name of the library
-;;; (`rnrs/base`, `srfi/1`, ...) with each of `%load-extensions`.
-;;;
-;;; - `(resolve-library key)` is the environment of the library: it is the
-;;;   registered one when the library is defined, and the library is loaded from
-;;;   its file otherwise. It is an error when no library is found.
-;;; - `(load-library key)` loads the file of the library and says whether that
-;;;   succeeded.
-;;;
-;;; A library that is being loaded is not loaded again by a cyclic import, and
-;;; one that is defined is not loaded again either. `(core reload)` runs
-;;; a loaded library again, in the environment and the instance it has.
-;;;
+;;; The library manager maps a library key such as `(srfi 1)` to a file, found on `%load-path`
+;;; with `%load-extensions`, and loads it on demand. Libraries already loading (cyclic
+;;; imports) or defined are not loaded again; `(core reload)` reruns loaded ones in place.
 
 (|#%require| (boot prim) (boot control) (boot records) (boot conditions) (boot violations)
   (boot raise) (boot exceptions) (boot environments) (boot linker) (boot units))
 (|#%provide| all-defined)
-
-;;; Load extensions
 
 (define capy:r7rs-load-extensions '())
 (define capy:r6rs-load-extensions '())
@@ -53,10 +36,8 @@
               "capy.sls"
               "sls"
               "sps")])
-  ; Every mode searches both families, with its own family first and the common
-  ; extensions last. The mode still decides the syntax (numeric components,
-  ; SRFI spelling); it does not hide a dependency that a mixed-language program
-  ; legitimately imports.
+    ; Every mode searches both families (own first, common last), so that mixed-language
+    ; programs find their dependencies; the mode only decides syntax.
   (set! capy:r7rs-load-extensions
     (append r7rs r6rs common))
   (set! capy:r6rs-load-extensions
@@ -66,7 +47,6 @@
   (set! capy:all-mode-load-extensions
     (append capy:r7rs-load-extensions capy:r6rs-load-extensions)))
 
-;; The load extensions that apply in MODE.
 (define (capy:mode-load-extensions mode)
   (case mode
     [(r7rs) capy:r7rs-load-extensions]
@@ -77,12 +57,10 @@
         "invalid execution mode"
         mode)]))
 
-;; Is EXT one of the extensions recognized in any mode?
 (define (capy:mode-load-extension? ext)
   (member ext capy:all-mode-load-extensions))
 
-;; Rebuild %load-extensions so the MODE-specific extensions come first,
-;; keeping any extra user-added extensions behind them.
+;; User-added extensions stay behind the MODE ones.
 (define (capy:update-load-extensions! mode)
   (let ([extra (filter (lambda (ext)
                         (not (capy:mode-load-extension? ext)))
@@ -110,17 +88,12 @@
 (define (install-r6rs!)
   (capy:execution-mode 'r6rs))
 
-;; Compatibility is the default: files declare their language with a `#!`
-;; directive or their extension (see `capy:file-declared-language`), and
-;; undeclared files get the permissive mode, which accepts both import styles
-;; and searches both families of source extensions.
+;; The default: files declare their language by `#!` directive or extension; undeclared ones
+;; get the permissive mode (both import styles and extension families).
 (define (install-compat!)
   (capy:execution-mode 'compat))
 
-;;; Source language of a file
-
-;; The language a file's contents are written in, from its extension, when it
-;; has one. A .scm file is written in the ambient language and gives #f.
+;; #f for .scm, which is written in the ambient language.
 (define (capy:string-suffix? s suffix)
   (let ([n (string-length s)]
         [m (string-length suffix)])
@@ -134,7 +107,7 @@
       [(capy:string-suffix? path ".sld") 'r7rs]
       [else #f])))
 
-;; IO and `load` are defined by later files; eval.scm installs them with `$set-library-services!`.
+;; IO and `load` are defined later; eval.scm installs them.
 (define $lm-open-input-file #f)
 (define $lm-read-char #f)
 (define $lm-close-port #f)
@@ -145,9 +118,7 @@
   (set! $lm-close-port close-port)
   (set! $lm-load load))
 
-;; The first 4096 characters of PATH, or #f when it cannot be read. The
-;; directives that select a language are at the top of the file, so this is
-;; enough to see them.
+;; Enough to see the language directives at the top of a file; #f when unreadable.
 (define (capy:read-prefix path)
   (capy:read-file-prefix path))
 
@@ -206,9 +177,7 @@
         (loop (capy:skip-block-comment s (+ i 2) 1))]
       [else i])))
 
-;; The language a leading `#!r6rs` or `#!r7rs` directive declares, or #f. A
-;; `#!/...` line is skipped, as are comments, so a script with a shebang and a
-;; directive is understood.
+;; Skips comments and a `#!/...` line before a `#!r6rs` or `#!r7rs` directive.
 (define (capy:directive-end s start)
   (let find ([j start])
     (if (or (>= j (string-length s))
@@ -244,10 +213,8 @@
                       [(string=? word "r7rs") 'r7rs]
                       [else (loop (capy:skip-space-and-comments s end))]))))]))))))
 
-;; Runs THUNK with PATH's language in effect. In the compatibility mode the
-;; ambient mode is already permissive, so only the reader's lexical mode is
-;; narrowed; with an explicitly pinned R6RS/R7RS mode the file's declaration
-;; wins and the execution mode is switched too.
+;; In compat mode only the reader's lexical mode is narrowed; a pinned R6RS/R7RS mode is
+;; switched to the file's declared language.
 (define (capy:call-with-file-language path fallback thunk)
   (let* ([declared (capy:file-declared-language path)]
          [extension (capy:file-extension-language path)]
@@ -271,32 +238,22 @@
         (%source-reader-mode saved-reader)
         (when switch? (capy:execution-mode mode))))))
 
-;;; Load state
-
-;; The keys of the libraries whose files are being loaded, innermost first. A library that is
-;; defined is known to the registry, so this is all the state there is. It breaks cyclic imports.
+;; Innermost first; breaks cyclic imports.
 (define %libraries-loading '())
 
 (define (library-loading? key)
   (and (member key %libraries-loading) #t))
 
-;; The default resolver of a registry, how the linker finds a library that is not a boot file:
-;; the libmap says where the compiled library is when it lists it, and otherwise it is found in
-;; the load path (the libraries of the user, which are compiled when they have to be).
+;; The libmap locates a compiled library it lists; others are found on the load path.
 (define (default-library-resolver key)
   (or (linker-libmap-load! key)
     ($lm-load (linker-library-source key))))
 
 (set-registry-resolver! (root-library-registry) default-library-resolver)
 
-;; The most recent load failure as (parts . condition), or #f
 (define %last-library-load-failure (make-parameter #f))
 
-;;; Loading
-
-;; Loads the file of the library KEY. Returns #t when the load succeeded. A
-;; failed load is remembered in `%last-library-load-failure`. A library that is being loaded
-;; is not loaded again, and the result is #f.
+;; Returns #f if already loading; failures go to `%last-library-load-failure`.
 (define (load-library key)
   (let ([parts (linker-name->path-parts key)]
         [saved %libraries-loading]
@@ -305,10 +262,8 @@
     (and (not (library-loading? key))
       (let ([loaded? #f])
         (dynamic-wind
-          ;; The library is not part of the unit being expanded when it is needed: loaded
-          ;; from its source, its forms would be expanded in that unit and take names from
-          ;; its counter, so the names in a compiled file would depend on which of its
-          ;; imports the compiler had compiled.
+                    ;; Outside the current unit: otherwise names in a compiled file would depend on
+                    ;; which imports the compiler had to compile.
           (lambda ()
             (set! %libraries-loading (cons key saved))
             (set! saved-unit (current-unit))
@@ -330,12 +285,10 @@
             (current-unit-sink saved-sink)))
         loaded?))))
 
-;; Whether the library KEY is defined
 (define (library-defined? key)
   (env-registered-defined? key))
 
-;; Why the last load of a library failed, as " [reason]" for an error message, or "" when
-;; nothing is known. The failure is forgotten.
+;; " [reason]" or ""; forgets the failure.
 (define (take-library-load-failure-reason)
   (let* ([failure (%last-library-load-failure)]
          [reason (if (and failure (message-condition? (cdr failure)))
@@ -344,10 +297,7 @@
     (%last-library-load-failure #f)
     reason))
 
-;; The environment of the library KEY. The library is loaded when it is not
-;; defined yet. Raises an error when there is no such library, with the reason the
-;; load failed when there is one. A library that is being loaded by a cyclic import
-;; gives its environment as it is so far.
+;; Loads if needed; raises if not found. A cyclic import sees the environment so far.
 (define (resolve-library key)
   (cond
     [(library-defined? key) (ensure-env key)]
@@ -360,11 +310,8 @@
           ($boot-format #f "no library ~a~a" (library-key->string key) (take-library-load-failure-reason))
           key))]))
 
-;; The decl of the library KEY read from its compiled file, which is not run, or #f when the
-;; library has no compiled file or the file has no decl for it. The expander uses it when the
-;; library cannot be loaded (it fails to run, say), to go on with the names the library exports.
-;; The compiled file is the one the libmap lists, or the one the compiler left next to the
-;; source of the library (it may be the file of an earlier version of the source).
+;; Reads the libmap's or the source-adjacent (possibly outdated) compiled file without
+;; running it, so the expander can go on when a library cannot be loaded.
 (define (library-decl-without-loading key)
   (define (decl-of path)
     (and path (file-exists? path)
@@ -382,33 +329,28 @@
                   (and (pair? candidates)
                     (or (decl-of (car candidates)) (loop (cdr candidates)))))))))))))
 
-;; A library key as people write it: the name of a library of `core` or `std`, and
-;; `(json) from github.com/x/json@1` for one of any other package.
+;; `(json) from github.com/x/json@1` for packages other than `core` and `std`.
 (define (library-key->string key)
   (if (linker-package-key? key)
     ($boot-format #f "~a from ~a" (linker-key-name key) (linker-key-package key))
     ($boot-format #f "~a" key)))
 
-;; "; did you mean (import ...)?" for the library NAME, or "".
 (define (library-suggestion-suffix name)
   (let ([hint (import-suggestion-string 'module name)])
     (if hint (string-append "; " hint) "")))
 
-;; The message of an import of a library NAME that the current view does not see.
 (define (library-not-visible-message view name)
   ($boot-format #f "no library ~a is visible from package ~a~a"
     name (linker-view-package view)
     (library-suggestion-suffix name)))
 
-;; Whether the libmap lists a library of the package PACKAGE.
 (define (libmap-package-built? package)
   (let loop ([keys (linker-libmap-keys)])
     (and (pair? keys)
       (or (and (linker-package-key? (car keys)) (eq? (linker-key-package (car keys)) package))
         (loop (cdr keys))))))
 
-;; The message for a library KEY that was not found. With a view current, the name the view gives
-;; the library, and the package that imports it, are part of it.
+;; With a view, includes the view's name for the library and the importing package.
 (define (library-missing-message key view)
   (let ([imported-as (if view
                        (let ([names (linker-view-names view key)])
@@ -429,10 +371,8 @@
         key (join-search-directories %load-path)
         (library-suggestion-suffix key)))))
 
-;; The message of an import of the library KEY that has no environment. When the
-;; file of the library is missing, the directories searched are listed. Otherwise
-;; the file was found but failed to load, and the reason is given. The failure is
-;; forgotten. KEY may be a name no library can have, one the current view does not see.
+;; Lists the searched directories if the file is missing, else the load failure (forgotten).
+;; KEY may be a name the view does not see.
 (define (library-not-found-message key)
   (let* ([failure (%last-library-load-failure)]
          [cause (and failure (cdr failure))]

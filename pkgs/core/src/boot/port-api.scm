@@ -1,11 +1,6 @@
-;;; Public API for Scheme ports:
-;;; current ports, file options and buffer modes, the R6RS open-* and
-;;; R7RS read-*/write-* procedures, string/bytevector conversion, the
-;;; R5RS-style simple I/O procedures, and the kept extensions.
+;;; The public API of Scheme ports: current ports, R6RS and R7RS open/read/write procedures,
+;;; conversions, R5RS simple I/O and extensions.
 
-;;; ---------------------------------------------------------------
-;;; File options and buffer modes (R6RS 8.2.2, 8.2.3).
-;;; ---------------------------------------------------------------
 (|#%require| (boot prim) (boot control) (boot records) (boot conditions) (boot violations) (boot raise) (boot exceptions) (boot expand) (boot interpreter) (boot enums) (boot sys) (boot osdep) (boot ports-core) (boot transcoder) (boot binary-ports) (boot textual-ports) (boot custom-ports) (boot file-ports) (boot console-ports))
 (|#%provide| all-defined)
 
@@ -72,10 +67,6 @@
   (current-error-port (console-error-port))
   (unspecified))
 
-(define (shutdown-io-system)
-  (%ports/flush-all!)
-  (unspecified))
-
 ;;; Buffered output must reach its destination when the process ends,
 ;;; so exit flushes every open fd-backed output port first.
 (define (exit . rest)
@@ -86,9 +77,7 @@
            ((fixnum? (car rest)) (car rest))
            (else 0))))
 
-;;; ---------------------------------------------------------------
 ;;; Standard ports (R6RS 8.2.7, 8.2.10): fresh binary ports.
-;;; ---------------------------------------------------------------
 
 (define (standard-input-port)
   (let* ([fd (osdep/open-console 'input)]
@@ -197,10 +186,9 @@
             (get-output-bytevector p)))))
     (assertion-violation 'string->bytevector "illegal argument(s)" s t)))
 
-;; Fixed-arity entry points (no rest list) over the checked fast path in
-;; textual-ports.scm. `|#%case-lambda|` is the core form in both front ends
-;; (the Rust boot expander and psyntax, which `capyc --static` re-expands
-;; boot files with); the `case-lambda` macro is not visible here.
+;; Fixed-arity entry points (no rest list) over the fast path in textual-ports.scm.
+;; `|#%case-lambda|` is the core form of both the native boot expander and psyntax; the
+;; `case-lambda` macro is not visible here.
 (define read-char
   (|#%case-lambda|
     (lambda ()
@@ -418,5 +406,3 @@
   ($write-hook x p))
 
 ($set-ports-core-hooks! get-char lookahead-char lookahead-u8)
-
-;;; eof

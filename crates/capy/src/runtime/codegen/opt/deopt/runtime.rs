@@ -1,56 +1,9 @@
-//! The runtime half of a deopt exit. The emitter's `deopt_common` stub saves
-//! every register and calls [`capy_opt_deopt`], which rebuilds the baseline
-//! frames and returns the address to resume at.
-//!
-//! An exit is described by a [`DeoptPoint`] in the unit's Tier 2 metadata, indexed
-//! by the exit id the stub passes: where each value lives ([`DeoptLoc`]), where
-//! it goes ([`DeoptDest`]), the frames to build, and the descriptors of the
-//! objects that optimized code never allocated. Frame index 0 is the outermost
-//! frame, the one the optimized code was entered as; the last index is the
-//! innermost, where baseline resumes.
-//!
-//! The steps, in order:
-//!
-//! 1. Read every value location into a buffer. Spill slots overlap the
-//!    bytecode frame that is written, so nothing is written before this.
-//!    Registers come from the save area ([`SaveArea`]); a constant comes from
-//!    the code buffer or the owner image's reference table.
-//! 2. Box the values. Doubles and int32s are immediates in this value
-//!    representation, so boxing allocates nothing. A raw int64 that fits i32 is
-//!    the same, but a wider one allocates a bignum. Sunk objects
-//!    ([`DeoptLoc::Materialize`]) are rebuilt here too: pairs, closures, env
-//!    records, vectors, tuples, class instances and local variable cells, each
-//!    from its field values, fields first, so a nested object exists before its
-//!    parent. Every allocation obeys the Tier 2 non-collecting slow-path
-//!    contract, so no collection runs while the rebuild holds its values in
-//!    plain Rust locals, and nothing needs rooting.
-//!
-//!    For a return into a multiple-value entry, the callee's values sit above
-//!    the optimized frame's spill slots and baseline reads them at
-//!    `r[base + 2..]`. They are read before any frame is written, since an
-//!    inlined frame may cover them.
-//! 3. Write the frames in place. Frame 0 is the optimized frame itself: the
-//!    closure goes to slot 1, the live registers to their bytecode slots, and
-//!    every other register to `undefined`, so no raw spill bits survive. Slot 0,
-//!    the return address, is untouched. Each inlined frame `n` starts at
-//!    `fps[n - 1] + 8 * base`, over its caller's registers from the call's base
-//!    register up, as a call from the interpreter would leave it: the
-//!    interpreter-return marker in slot 0, the caller's resume point in the
-//!    word below, the closure in slot 1, then its registers. The prologue
-//!    reserved room for these (`max_deopt_extent`). The extras of a variadic
-//!    frame (rest vector, or scalar-mode extras and tail) are written where no
-//!    register value already names the slot.
-//! 4. Stage the thread state the way `slow::resume_addr` callers do: the frame
-//!    pointer, the innermost closure, `AC`, and the bytecode ip. For a return
-//!    into a multiple-value entry the frame pointer is the callee's frame and
-//!    `AC` the value count.
-//! 5. Count the exit and invalidate the unit when its budget is spent (a
-//!    lazy exit, which evicts a frame of an invalidated unit, is not counted). An exit
-//!    inside an inlined body is charged to the body's own block, so its next
-//!    compile stops speculating there, and to the root's unit budget. Frames
-//!    still running an invalidated unit exit too and must not count the same
-//!    invalidation twice.
-//! 6. Return the baseline ResumeTable address for the pc, else the interpreter.
+//! The runtime half of a deopt exit: `deopt_common` saves all registers and calls
+//! [`capy_opt_deopt`]. Frame 0 is the outermost frame (the optimized entry); the
+//! last is the innermost, where baseline resumes. All values are read before
+//! any frame is written, since spill slots overlap the bytecode frame.
+//! Rebuilding allocates only on the non-collecting slow path, so values held in
+//! Rust locals need no rooting.
 
 use std::process;
 use std::sync::atomic::Ordering::{Acquire, Relaxed};
@@ -75,13 +28,9 @@ use crate::runtime::objectmodel::{
 };
 use crate::runtime::variable::Variable;
 
-/// Rebuilds the baseline frames for `exit` from the saved registers at
-/// `saved`, and returns the address to resume at.
-///
+/// Rebuilds the baseline frames for `exit` and returns the resume address.
 /// # Safety
-///
-/// Called only from `deopt_common`, with `th` the thread context and `saved`
-/// the save area that stub built on the native stack.
+/// Only from `deopt_common`, with `th` its thread context, `saved` its save area.
 pub(crate) unsafe extern "C" fn capy_opt_deopt(
     th: *const (),
     exit: u64,
@@ -92,10 +41,8 @@ pub(crate) unsafe extern "C" fn capy_opt_deopt(
 }
 
 /// # Safety
-///
 /// Same as [`capy_opt_deopt`].
-// `'gc` is not in the signature: it names the lifetime of the values this
-// function boxes, which live only for the call.
+// `'gc` names the lifetime of the values boxed here, which live only for the call.
 #[allow(clippy::extra_unused_lifetimes)]
 unsafe fn deoptimize<'gc>(
     th: *const (),
@@ -113,17 +60,14 @@ unsafe fn deoptimize<'gc>(
     let save = unsafe { SaveArea::new(saved) };
     let fp = save.sfp() as Slot<'gc>;
 
-    // The unit is named by the image's owner word, which the emitter passes:
-    // after a recompile `optimized` names the new unit while this frame still
-    // runs the old one. The owner slot holds the image.
+    // The unit is named by the image's owner word: after a recompile `optimized`
+    // names the new unit while this frame still runs the old one.
     // SAFETY: the owner word of the image that `exit` belongs to.
     let owner_value = unsafe { *(owner as Slot<'gc>) };
     if !owner_value.is::<CodeImage>() {
         fatal(exit, "its owner word holds no image");
     }
     let owner = owner_value.downcast::<CodeImage>();
-    // The outermost frame's closure is in slot 1, which the optimized frame
-    // never overwrites.
     // SAFETY: slot 1 of a live optimized frame holds its closure.
     let outer_value = unsafe { *fp.add(1) };
     if !outer_value.is::<Closure>() {
@@ -146,8 +90,6 @@ unsafe fn deoptimize<'gc>(
         );
     }
     let frame_size = outer.frame_size as usize;
-
-    // 1. Read every value before any frame word is written.
 
     let mut reader = Reader {
         save,
@@ -173,8 +115,6 @@ unsafe fn deoptimize<'gc>(
         })
         .collect::<Vec<(_, _)>>();
 
-    // Every frame names its closure, and the code block of frame 0 must be
-    // slot 1's.
     let nframes = point.frames.len().max(1);
     let closure_of = |frame: usize| -> Value<'gc> {
         values
@@ -206,8 +146,6 @@ unsafe fn deoptimize<'gc>(
     }
     let innermost = closures[nframes - 1];
     let innermost_block = Closure::code_block(Closure::from_value(innermost));
-    // Where each frame starts: an inlined frame sits at its call's base
-    // register in its caller's frame.
     let mut fps: Vec<Slot<'gc>> = Vec::with_capacity(nframes);
     fps.push(fp);
     for frame in 1..nframes {
@@ -218,11 +156,8 @@ unsafe fn deoptimize<'gc>(
     }
     let innermost_fp = fps[nframes - 1];
 
-    // 2. A return into a multiple-value entry: the callee's values are in
-    //    its frame, at the words above the optimized frame's spill slots,
-    //    and baseline reads them at `r[base + 2..]`. The count is `AC`,
-    //    which the exit stub left in the thread context. They are read
-    //    before any frame is written, since an inlined frame may cover them.
+    // A return into a multiple-value entry: the callee's `AC` values sit above the
+    // spill slots. Read them before writing, since an inlined frame may cover them.
     let mut resume_fp = innermost_fp;
     let mut resume_ac = 0;
     let mut returned_values: Vec<Value<'gc>> = Vec::new();
@@ -245,7 +180,6 @@ unsafe fn deoptimize<'gc>(
         resume_ac = count as u64;
     }
 
-    // 3. Write the outermost frame in place.
     let mut named = vec![false; frame_size];
     let mut rest_area: Option<(u32, Value<'gc>)> = None;
 
@@ -271,8 +205,6 @@ unsafe fn deoptimize<'gc>(
                 rest_tail = Some((base, cnt, from, value));
             }
             DeoptDest::Closure { frame: 0 } => unsafe { *fp.add(1) = value },
-            // r1 is the closure register in the frame state. Its slot is
-            // the closure destination's, so this one only has to match.
             DeoptDest::Register { frame: 0, reg: 1 } => {
                 if value.bits() != closure.bits() {
                     fatal(exit, "the closure register disagrees with slot 1");
@@ -287,14 +219,12 @@ unsafe fn deoptimize<'gc>(
                 unsafe { *fp.add(reg) = value };
                 named[reg] = true;
             }
-            // Inlined frames are written below.
             DeoptDest::Closure { .. } | DeoptDest::Register { .. } => {}
             DeoptDest::RestScalar { .. } | DeoptDest::RestTail { .. } => {}
             DeoptDest::RestArea { .. } => {}
         }
     }
-    // Registers that no value names are dead at this pc. Clear them so
-    // the frame holds no raw bits from spill slots.
+    // Clear registers no value names, so the frame keeps no raw spill bits.
     for (reg, &is_named) in named.iter().enumerate().skip(2) {
         if !is_named {
             // SAFETY: `reg` is inside the frame.
@@ -302,12 +232,9 @@ unsafe fn deoptimize<'gc>(
         }
     }
 
-    // The rest area of a variadic procedure: the elements of the rest vector,
-    // where no value names the register
     if let Some((base, vector)) = rest_area {
-        // The empty-rest fast path binds the canonical empty list instead of
-        // an empty vector, so there is no rest area to restore, and the count
-        // register already says zero.
+        // The empty-rest fast path binds the empty list, not a vector; the count
+        // register already says zero, so there is nothing to restore.
         if !vector.is_null() {
             if !vector.is::<Vector>() {
                 fatal(exit, "the rest vector is not a vector");
@@ -324,10 +251,7 @@ unsafe fn deoptimize<'gc>(
             }
         }
     }
-    // The extras of a scalar-mode variadic procedure: the scalars below the
-    // count, then the tail vector. Where no value names the register, as for
-    // the vector above. The count register says how many extras exist; a dead
-    // one (cleared above) means no instruction can read the area.
+    // Scalar-mode extras: the scalars below the count, then the tail vector.
     let write_extra = |index: usize, base: u32, element: Value<'gc>| {
         let reg = base as usize + index;
         if reg < frame_size && named[reg] {
@@ -347,7 +271,6 @@ unsafe fn deoptimize<'gc>(
     if let Some((base, cnt, from, vector)) = rest_tail {
         // SAFETY: `cnt` is a register of the frame.
         let count = unsafe { *fp.add(cnt as usize) };
-        // The empty-list marker is no vector: there are no further extras.
         if count.is_int32() && !vector.is_null() {
             if !vector.is::<Vector>() {
                 fatal(exit, "the rest tail is not a vector");
@@ -358,16 +281,13 @@ unsafe fn deoptimize<'gc>(
             }
         }
     }
-    // 3. The inlined frames, each over its caller's registers from `base` up
-    //    as a call from the interpreter would leave it: the return marker in
-    //    slot 0, the caller's return point in the slot below, the closure
-    //    in slot 1 and the live registers where the callee reads them.
+    // Inlined frames, laid out as a call from the interpreter would leave them:
+    // return marker in slot 0, caller's return point below it, closure in slot 1.
     for frame in 1..nframes {
         let fp_f = fps[frame];
         let closure_f = closures[frame];
         let block = Closure::code_block(Closure::from_value(closure_f));
         let size = block.frame_size as usize;
-        // The caller resumes at its return point.
         let caller_block = Closure::code_block(Closure::from_value(closures[frame - 1]));
         let resume =
             (caller_block.entrypoint.as_usize() + point.frames[frame - 1].pc as usize) as Ip;
@@ -427,10 +347,8 @@ unsafe fn deoptimize<'gc>(
                 unsafe { *fp_f.add(reg) = Value::undefined() };
             }
         }
-        // The extras of an inlined scalar-mode variadic frame, as for frame 0.
-        // SAFETY (all writes): `inlined_extent` reserved `base +
-        // MAX_INLINED_EXTRAS` words for the frame, and the inliner passes no
-        // more extras than that.
+        // SAFETY (all writes): `inlined_extent` reserved `base + MAX_INLINED_EXTRAS`
+        // words for the frame, and the inliner passes no more extras than that.
         let write_extra = |index: usize, base: u32, element: Value<'gc>| {
             let reg = base as usize + index;
             if reg < size && named_f[reg] {
@@ -481,25 +399,18 @@ unsafe fn deoptimize<'gc>(
         unsafe { *innermost_fp.add(returned_to + i) = value };
     }
 
-    // 4. Stage the thread state, as `slow::stage_control_with` does for a
-    //    resume.
     let ip = (innermost_block.entrypoint.as_usize() + point.pc as usize) as Ip;
-    // The resumed code runs at `resume_fp`: the frame itself, or the callee
-    // frame that a multiple-value entry pops.
+    // A multiple-value entry resumes in the callee frame it pops.
     tc.stack.fp.set(resume_fp);
     tc.cp.set(innermost);
-    // AC carries an argument or value count, which only an entry or a return
-    // point reads. Only a return into a multiple-value entry has one.
     tc.ac.set(resume_ac);
     tc.ip.set(ip);
 
-    // 5. Count the exit and invalidate the unit once its budget is spent.
-    // Frames that still run an invalidated unit exit too, and must not
-    // count the same invalidation twice.
+    // Frames still running an invalidated unit exit too and must not count the same
+    // invalidation twice.
     let already_invalid = opt.invalid.load(Acquire) != 0;
-    // A lazy exit evicts a frame of a unit whose assumptions broke, and so
-    // does any exit of such a unit (a watchpoint helper reports the break as
-    // a failed call); neither says anything about the speculation at its pc.
+    // A lazy exit, or any exit of a broken unit (watchpoint helpers report it as a
+    // failed call), says nothing about speculation at its pc.
     let lazy = point.guard == GuardKind::Lazy
         || opt.invalid.load(Acquire) == super::lazy::ASSUMPTION_BROKEN;
     if lazy && crate::utils::flags::jit_stats() {
@@ -514,9 +425,8 @@ unsafe fn deoptimize<'gc>(
     }
 
     let spent = !lazy && !outdated && {
-        // An exit inside an inlined body counts against the body's own
-        // block, so its next compile stops speculating there. The unit's
-        // budget is the root's.
+        // An exit in an inlined body is charged to that body's block, so it stops
+        // speculating there; the unit budget is the root's.
         if nframes > 1 {
             let mut body = innermost_block
                 .exits
@@ -536,9 +446,8 @@ unsafe fn deoptimize<'gc>(
         spent
     };
     if spent && !already_invalid {
-        // Only the unit that is still the block's current one charges its
-        // recompile budget. A deopt from a superseded unit patches its own
-        // entry and returns `None`.
+        // Only the block's current unit charges the recompile budget; a superseded one
+        // patches its own entry and returns `None`.
         if let Some(generation) = invalidate_optimized(mutator, outer, owner) {
             outer.note_recompile(generation);
         }
@@ -554,7 +463,6 @@ unsafe fn deoptimize<'gc>(
         });
     }
 
-    // 6. The baseline entry for the pc, else the interpreter.
     resume_addr(innermost, ip)
 }
 
@@ -567,7 +475,6 @@ struct Reader<'a, 'gc> {
     owner: Gc<'gc, CodeImage<'gc>>,
     exit: usize,
     ctx: MutationContext<'gc>,
-    /// The descriptor table of this exit; `Materialize(i)` names entry `i`.
     descs: &'a [RematDesc],
     /// The rebuilt object of each descriptor, by descriptor id.
     cache: Vec<Option<Value<'gc>>>,
@@ -576,12 +483,9 @@ struct Reader<'a, 'gc> {
 }
 
 impl<'a, 'gc> Reader<'a, 'gc> {
-    /// The value of `loc` out of the optimized frame or the save area.
-    ///
+    /// The value of `loc` from the optimized frame or save area.
     /// # Safety
-    ///
-    /// `self.fp` is the optimized frame of `self.save`'s exit, with
-    /// `self.frame_size` words of bytecode frame.
+    /// `self.fp` is the frame of `self.save`'s exit, with `self.frame_size` words.
     unsafe fn read(&mut self, loc: &DeoptLoc) -> Value<'gc> {
         let raw = |at: Loc, class: DeoptRegClass| {
             unsafe { raw_at(at, class, self.save, self.fp as *const u64, self.frame_size) }
@@ -609,9 +513,8 @@ impl<'a, 'gc> Reader<'a, 'gc> {
         }
     }
 
-    /// Rebuilds the object named by descriptor `id`, fields first, so nested
-    /// sunk objects exist before their parents. The table is a DAG; a cycle
-    /// is a build bug and aborts.
+    /// Rebuilds sunk object `id`, fields first. The table is a DAG; a cycle is a
+    /// build bug and aborts.
     fn materialize(&mut self, id: u32) -> Value<'gc> {
         let index = id as usize;
         if index >= self.descs.len() {
@@ -638,9 +541,8 @@ impl<'a, 'gc> Reader<'a, 'gc> {
         self.cache[id].unwrap_or_else(|| fatal(self.exit, "a rebuilt object is missing"))
     }
 
-    /// Allocates the object itself from the field values, with the class
-    /// header and layout the runtime constructors use. These allocations are
-    /// LAB bumps on the mutator's non-collecting slow path.
+    /// Allocates the object with the runtime constructors' layout, as LAB bumps on
+    /// the non-collecting slow path.
     fn rebuild(&mut self, desc: &RematDesc) -> Value<'gc> {
         match desc.kind {
             RematKind::Pair => {
@@ -731,11 +633,8 @@ impl<'a, 'gc> Reader<'a, 'gc> {
         }
     }
 
-    /// The raw 64-bit word of a raw-int64 location, for a field whose bit
-    /// pattern matters rather than its signed value.
-    ///
+    /// The raw word of a raw-int64 location, where the bit pattern matters.
     /// # Safety
-    ///
     /// As [`Self::read`].
     unsafe fn read_word(&mut self, loc: &DeoptLoc) -> u64 {
         match loc {
@@ -755,7 +654,6 @@ impl<'a, 'gc> Reader<'a, 'gc> {
         }
     }
 
-    /// The reference slot of `code` in the owner's constant table.
     fn code_slot(&self, code: crate::runtime::codegen::opt::ir::types::CodeRef) -> usize {
         let opt = CodeUnit::of_image(self.owner)
             .and_then(|unit| unit.opt.as_ref())
@@ -768,8 +666,7 @@ impl<'a, 'gc> Reader<'a, 'gc> {
     }
 }
 
-/// The Scheme value of a raw int64 at a deopt: a fixnum when it fits i32,
-/// otherwise a bignum.
+/// A raw int64 as a fixnum when it fits i32, otherwise a bignum.
 fn rebox_i64<'gc>(ctx: MutationContext<'gc>, raw: i64) -> Value<'gc> {
     match i32::try_from(raw) {
         Ok(value) => Value::from_i32(value),
@@ -780,7 +677,6 @@ fn rebox_i64<'gc>(ctx: MutationContext<'gc>, raw: i64) -> Value<'gc> {
     }
 }
 
-/// The value of a constant that a deopt location names.
 fn constant_value<'gc>(
     constant: &Constant,
     root: Gc<'gc, CodeBlock<'gc>>,

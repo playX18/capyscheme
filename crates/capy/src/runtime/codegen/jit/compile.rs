@@ -157,11 +157,8 @@ fn falls_through(instructions: &[(usize, OpcodeId, OperandWidth, usize)], index:
 }
 
 pub(crate) struct CompileRequest<'a, 'gc> {
-    /// The bytecode.
     pub(crate) code: &'a [u8],
-    /// The metadata area, 0 for none.
     pub(crate) md: Address,
-    /// The aux pool.
     pub(crate) pool: &'a [u32],
     /// The procedure's `file:line:col` for the image symbol.
     pub(crate) label: Option<&'a str>,
@@ -170,15 +167,12 @@ pub(crate) struct CompileRequest<'a, 'gc> {
     /// The closure whose entry requested the compile, when known. Only
     /// Tier 2 reads it (to fold globals through its free variables).
     pub(crate) closure: Option<Gc<'gc, crate::runtime::objectmodel::proc::Closure<'gc>>>,
-    /// The mutation scope the build runs in.
     pub(crate) mutation: MutationContext<'gc>,
 }
 
 pub(crate) trait TierCompiler: Send + Sync {
-    /// The tier this compiler produces.
     fn tier(&self) -> Tier;
 
-    /// Compile `req` into `masm`
     fn build<'a, 'gc>(
         &self,
         req: &CompileRequest<'a, 'gc>,
@@ -200,18 +194,10 @@ impl TierCompiler for BaselineCompiler {
         req: &CompileRequest<'a, 'gc>,
         masm: &mut Masm,
     ) -> io::Result<Option<BuiltUnit<'gc>>> {
-        build_image(
-            masm,
-            req.code_block,
-            req.code,
-            req.md,
-            req.pool,
-            req.label,
-        )
+        build_image(masm, req.code_block, req.code, req.md, req.pool, req.label)
     }
 }
 
-/// The compiler for `tier`, if this build has one.
 pub(crate) fn compiler_for(tier: Tier) -> Option<Box<dyn TierCompiler>> {
     match tier {
         Tier::Baseline => Some(Box::new(BaselineCompiler)),
@@ -244,10 +230,8 @@ pub(crate) fn finish_optimized<'gc>(
         Err(()) => Err(()),
     };
     if installed.is_err() {
-        // A failed build may be transient (an install race, a worker panic,
-        // a worker evicted at the wrong moment). Retry it up to
-        // `MAX_RECOMPILES` times instead of dropping the procedure to
-        // baseline forever
+        // A failed build may be transient (install race, worker panic or eviction), so
+        // retry up to `MAX_RECOMPILES` times before leaving the procedure on baseline.
         if flags::jit_stats() {
             OPT_BUILD_FAILURES.fetch_add(1, Relaxed);
         }
@@ -259,7 +243,6 @@ pub(crate) fn finish_optimized<'gc>(
     }
 }
 
-/// Install a finished Tier 2 unit as `code_block`'s optimized code.
 fn install_optimized<'gc>(
     mutator: MutationContext<'gc>,
     code_block: Gc<'gc, CodeBlock<'gc>>,
@@ -366,7 +349,6 @@ fn install_optimized<'gc>(
     unit.image
         .patch_unpublished(owner_at, &slot_addr.to_ne_bytes())?;
 
-    // Register the unit with each global it folded
     for dependency in &dependencies {
         let (variable, folded) = (dependency.variable, dependency.value);
         let variable = variable.downcast::<crate::runtime::variable::Variable>();
@@ -392,7 +374,6 @@ fn install_optimized<'gc>(
         }
     }
 
-    // Register the unit with each class layout it assumed
     for dependency in &class_dependencies {
         let value = dependency.class;
         if dependency.kind == crate::runtime::codegen::opt::ir::func::ClassDepKind::Record {
@@ -469,7 +450,6 @@ fn install_optimized<'gc>(
         }
     }
 
-    // Register generic dependencies.
     for dependency in &generic_dependencies {
         let Some(generic) = crate::runtime::objectmodel::class::generic_descriptor_from_value(
             mutator,
@@ -565,7 +545,6 @@ fn install_optimized<'gc>(
 /// Max cold-cache retirements per block.
 pub(crate) const MAX_COLD_RETRIES: u32 = 6;
 
-/// Retire a cold-generic unit.
 fn retire_cold_unit<'gc>(
     ctx: MutationContext<'gc>,
     code_block: Gc<'gc, CodeBlock<'gc>>,
@@ -579,7 +558,6 @@ fn retire_cold_unit<'gc>(
     let _ = invalidate_optimized(ctx, code_block, owner);
 }
 
-/// Invalidate `code_block`'s optimized code, whose assumption broke.
 pub(crate) fn invalidate_optimized<'gc>(
     ctx: MutationContext<'gc>,
     code_block: Gc<'gc, CodeBlock<'gc>>,
@@ -634,10 +612,8 @@ pub(crate) fn invalidate_optimized<'gc>(
     retired
 }
 
-/// A compiled unit awaiting attachment: built by a [`TierCompiler`] on a
-/// worker (or the requesting mutator when workers are off), then
-/// [`attach`]ed to its code buffer on a mutator thread. An optimized unit
-/// carries its [`OptInfo`] and is installed by `install_optimized` instead.
+/// A compiled unit built by a [`TierCompiler`], awaiting [`attach`] on a mutator
+/// thread. A unit with [`OptInfo`] is installed by `install_optimized` instead.
 pub(crate) struct BuiltUnit<'gc> {
     pub(crate) tier: Tier,
     pub(crate) loaded: LoadedImage,
@@ -663,7 +639,6 @@ pub(crate) struct BuiltUnit<'gc> {
     pub(crate) dependencies: Vec<super::super::unit::Dependency<'gc>>,
     /// Class layout assumptions the install registers. Empty for baseline.
     pub(crate) class_dependencies: Vec<super::super::unit::ClassDependency<'gc>>,
-    /// Generic dependencies.
     pub(crate) generic_dependencies: Vec<super::super::unit::GenericDependency<'gc>>,
 }
 
@@ -673,7 +648,6 @@ pub(crate) fn attach<'gc>(
     built: BuiltUnit<'gc>,
     id: usize,
 ) -> io::Result<()> {
-    // Release what the last collections found dead
     super::super::reclaim::drain();
     let BuiltUnit {
         tier,
@@ -737,7 +711,6 @@ pub(crate) fn attach<'gc>(
     Ok(())
 }
 
-/// Install the code attached to `code_block`'s buffer
 fn publish<'gc>(mutator: MutationContext<'gc>, code_block: Gc<'gc, CodeBlock<'gc>>) -> bool {
     let Some(owner) = code_block.buffer.built.get() else {
         return false;
@@ -772,7 +745,6 @@ fn publish<'gc>(mutator: MutationContext<'gc>, code_block: Gc<'gc, CodeBlock<'gc
     true
 }
 
-/// Mark `code_block` never to compile.
 pub(crate) fn poison(code_block: Gc<'_, CodeBlock<'_>>) {
     code_block.entry.poison();
 }
@@ -782,11 +754,9 @@ fn claim_install(code_block: Gc<'_, CodeBlock<'_>>) -> bool {
     code_block.commit_baseline(code_block.install.generation())
 }
 
-/// Install the code a compile attached to `code_block`'s buffer, if the
-/// compile is done. Returns whether the block has code now (installed here
-/// or before), or is marked never to get any. Never blocks: an unfinished
-/// compile is merely slow, and a lost install race resolves at the next
-/// window.
+/// Install the code attached to `code_block`'s buffer if the compile is done,
+/// without blocking. Returns whether the block has code now or is marked never
+/// to get any.
 pub(crate) fn install<'gc>(
     mutator: MutationContext<'gc>,
     code_block: Gc<'gc, CodeBlock<'gc>>,

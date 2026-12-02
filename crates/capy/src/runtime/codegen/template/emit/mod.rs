@@ -1,4 +1,4 @@
-//! One template per opcode, grouped by type.
+//! One template per opcode.
 mod alloc;
 mod arith;
 pub(crate) mod call;
@@ -16,7 +16,6 @@ use super::super::masm::Masm;
 use super::TemplateContext;
 use crate::bytecode::def::OpcodeId;
 
-/// Emit the template for `op`. Every opcode has one: the match is exhaustive.
 pub fn emit_template<C: TemplateContext>(masm: &mut Masm, context: &mut C, op: OpcodeId) {
     match op {
         OpcodeId::OpNop => entry::op_nop(masm, context),

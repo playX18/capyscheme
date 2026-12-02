@@ -1,11 +1,6 @@
-;;; SRFI 140: Immutable strings.
-;;;
-;;; An istring is an ordinary Scheme string, as with SRFI 135. The operations are the SRFI's,
-;;; written over the R7RS string procedures.
-;;;
-;;; Deviations from the specification:
-;;; - Immutability is by convention: istrings are mutable Scheme strings.
-;;; - `string->istring` copies its argument, as the SRFI requires.
+;;; SRFI 140: Immutable strings, as ordinary strings, over the R7RS string procedures.
+;;; Deviations: immutability is by convention, since istrings are mutable Scheme strings.
+;;; `string->istring` copies its argument, as the SRFI requires.
 
 (define-library (srfi 140)
   (export istring istring? string->istring istring->string
@@ -20,7 +15,7 @@
           istring-map istring-for-each istring-fold istring-fold-right
           istring-any istring-every istring-count
           istring-filter istring-remove istring-replicate istring-join)
-  (import (scheme base) (scheme char))
+  (import (scheme base) (scheme char) (only (rnrs lists) filter))
   (begin
     (define (istring? x) (string? x))
     (define (istring . args)
@@ -143,10 +138,6 @@
       (list->string (filter pred (string->list s))))
     (define (istring-remove pred s)
       (istring-filter (lambda (ch) (not (pred ch))) s))
-    (define (filter pred lst)
-      (cond ((null? lst) '())
-            ((pred (car lst)) (cons (car lst) (filter pred (cdr lst))))
-            (else (filter pred (cdr lst)))))
     (define (istring-replicate s from to)
       (let ((n (string-length s)))
         (if (zero? n) ""

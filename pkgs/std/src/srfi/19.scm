@@ -1,17 +1,9 @@
 ;; SRFI 19: Time Data Types and Procedures, on top of (capy time).
-;;
-;;   (import (srfi 19))
-;;   (date->string (current-date 0) "~Y-~m-~d ~H:~M:~S~z")   ; => "2026-11-25 10:31:07Z"
-;;   (time-difference (current-time) (make-time time-utc 0 0))
-;;   (date->julian-day (make-date 0 0 0 12 1 1 2000 0))       ; => 2451545
-;;   (string->date "2024-02-29 13:05" "~Y-~m-~d ~H:~M")
-;;
-;; Times are normalized with 0 <= nanosecond < 10^9; a negative duration has a negative second.
-;; TAI and monotonic time differ from UTC by the leap seconds of the table below (TAI - UTC is
-;; 10 s in 1972 and 37 s since 2017); before 1972 they are taken as equal. time-monotonic
-;; counts like time-tai, as in the reference implementation, so it converts to dates; for an
-;; interval clock that never jumps use `monotonic-now` of (capy time). The default time zone
-;; offset is the local zone's at the instant converted.
+;; Times keep 0 <= nanosecond < 10^9; a negative duration has a negative second. TAI and monotonic
+;; time differ from UTC by the leap second table below and equal it before 1972. time-monotonic
+;; counts like time-tai (as in the reference implementation), so it converts to dates; for a clock
+;; that never jumps use `monotonic-now` of (capy time). The default zone offset is the local
+;; zone's at the instant converted.
 (library (srfi 19)
   (export
     time-duration time-monotonic time-process time-tai time-thread time-utc
@@ -50,8 +42,6 @@
   (define time-utc 'time-utc)
 
   (define time-types '(time-duration time-monotonic time-process time-tai time-thread time-utc))
-
-  ;; ---- Time objects ----------------------------------------------------------------------
 
   (define-record-type (<time> %make-time time?)
     (fields (mutable type time-type %set-time-type!)
@@ -141,8 +131,6 @@
   (define (add-duration! t d) (assign! t (add-duration t d)))
   (define (subtract-duration! t d) (assign! t (subtract-duration t d)))
 
-  ;; ---- Leap seconds ----------------------------------------------------------------------
-
   ;; (UTC seconds of the day it takes effect . TAI - UTC from then on), newest first.
   (define leap-seconds
     (map (lambda (e) (cons (* 86400 (civil->days (car e) (cadr e) 1)) (caddr e)))
@@ -198,8 +186,6 @@
   (define (time-monotonic->time-utc! t) (assign! t (time-monotonic->time-utc t)))
   (define (time-tai->time-monotonic! t) (assign! t (time-tai->time-monotonic t)))
   (define (time-monotonic->time-tai! t) (assign! t (time-monotonic->time-tai t)))
-
-  ;; ---- Dates -----------------------------------------------------------------------------
 
   (define-record-type (<date> %make-date date?)
     (fields (immutable nanosecond date-nanosecond)
@@ -274,8 +260,6 @@
            [before (mod (- day-of-week-starting-week first) 7)])
       (quotient (- (date-year-day d) before) 7)))
 
-  ;; ---- Julian days -----------------------------------------------------------------------
-
   (define epoch-jd 4881175/2)           ; 2440587.5, the Julian day of 1970-01-01T00:00Z
   (define mjd-offset 4800001/2)         ; JD - MJD
 
@@ -309,8 +293,6 @@
 
   (define (current-julian-day) (time-utc->julian-day (current-time time-utc)))
   (define (current-modified-julian-day) (time-utc->modified-julian-day (current-time time-utc)))
-
-  ;; ---- date->string ----------------------------------------------------------------------
 
   (define (pad n width [c #\0])
     (let ([s (number->string n)])
@@ -383,8 +365,6 @@
                       [(#\5) (emit (date->string d "~Y-~m-~dT~H:~M:~S"))]
                       [else (assertion-violation 'date->string "unknown directive" (substring fmt i (+ i 2)))])
                     (loop (+ i 2)))))))))))
-
-  ;; ---- string->date ----------------------------------------------------------------------
 
   (define (string->date str template)
     (define n (string-length str))

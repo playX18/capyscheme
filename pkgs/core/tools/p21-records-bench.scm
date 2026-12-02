@@ -1,4 +1,4 @@
-;; P2.1 micro benchmark: record field read, mutation, predicate, construction (4 fields).
+;; Micro benchmark: record field read, mutation, predicate, construction (4 fields).
 ;;   cd pkgs && XDG_CACHE_HOME=$(mktemp -d) \
 ;;     ../stage-2/capy-rt -L core/src -s core/tools/p21-records-bench.scm
 ;; P21_N (default 3000000) iterations per measurement, P21_ROUNDS (default 5), median reported.

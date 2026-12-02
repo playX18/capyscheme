@@ -39,6 +39,7 @@
     (rnrs hashtables)
     (capy)
     (capy binary-heap)
+    (only (core) iota)
     (srfi 214))
 
   (define-record-type (<graph> %make-graph graph?)
@@ -73,8 +74,7 @@
     (flexvector-add-back! (graph-adjacency g) #f)
     (- (flexvector-length (graph-node-weights g)) 1))
 
-  ;; Append edge index E to vertex V's adjacency, allocating the node's
-  ;; flexvector on first use.
+  ;; Allocates the vertex's flexvector on first use.
   (define (graph-push-adj! g v e)
     (define adj (graph-adjacency g))
     (define node-adj (flexvector-ref adj v))
@@ -92,7 +92,6 @@
       (unless (graph-directed? g)
         (graph-push-adj! g to e))
       e))
-
 
   (define (graph-vertex-count g)
     (flexvector-length (graph-node-weights g)))
@@ -133,10 +132,8 @@
             (set! result e))))
       result))
 
-  ;; The successor reached by following edge E from vertex V.  For
-  ;; directed edges E only appears in FROM's adjacency (so V = from);
-  ;; undirected edges appear in both endpoints' lists, so the neighbor is
-  ;; the endpoint other than V.
+  ;; Directed edges appear only in FROM's adjacency; undirected ones in both, so the neighbor is
+  ;; the other endpoint.
   (define (graph-successor-of g v e)
     (let ([from (flexvector-ref (graph-edge-from g) e)]
           [to (flexvector-ref (graph-edge-to g) e)])
@@ -212,7 +209,6 @@
       (receive (left right) (split lst)
         (merge (merge-sort-fixnums left) (merge-sort-fixnums right)))))
 
-  ;; Merge sort with an explicit comparator (used for edge lists).
   (define (merge-sort-with cmp lst)
     (define (merge a b)
       (cond
@@ -231,11 +227,6 @@
       (receive (left right) (split lst)
         (merge (merge-sort-with cmp left) (merge-sort-with cmp right)))))
 
-  (define (iota n)
-    (let loop ([i (- n 1)] [acc '()])
-      (if (< i 0) acc (loop (- i 1) (cons i acc)))))
-
-  ;; Tarjan SCC
   (define (tarjan-scc g)
     (define n (graph-vertex-count g))
     (define index (make-vector n #f))
@@ -278,8 +269,7 @@
         (visit v)))
     (map merge-sort-fixnums (reverse sccs)))
 
-  ;; Topological sort (Kahn's algorithm).  Returns the vertex order, or #f
-  ;; when the graph contains a cycle.
+  ;; Kahn's algorithm. Returns #f when the graph has a cycle.
   (define (toposort g)
     (define n (graph-vertex-count g))
     (define indeg (make-vector n 0))
@@ -330,9 +320,7 @@
           (vector-set! parent rb ra))))
     (values find union))
 
-  ;; Connected components of an undirected graph (edges are treated
-  ;; symmetrically).  Returns a list of vertex lists in deterministic
-  ;; discovery order.
+  ;; Treats edges as symmetric; lists of vertices in deterministic discovery order.
   (define (connected-components g)
     (define n (graph-vertex-count g))
     (let-values ([(find union) (make-union-find n)])
@@ -352,13 +340,10 @@
             (vector->list (hashtable-keys roots)))
           out))))
 
-  ;; Kruskal's minimum spanning tree.  Returns the list of edge indices
-  ;; forming an MST (deterministic tie-break by edge index).  Unweighted
-  ;; edges (weight #f) sort after any numeric weight.
+  ;; Kruskal: edge indices of a spanning forest, ties broken by index; #f weights sort last.
   (define (min-spanning-tree g)
     (define n (graph-vertex-count g))
     (define m (graph-edge-count g))
-    ;; Edge comparator: (weight, index); #f weight sorts last.
     (define (edge< a b)
       (let ([wa (graph-edge-weight g a)]
             [wb (graph-edge-weight g b)])
@@ -383,10 +368,8 @@
                     (loop (cdr es) (cons e out) (+ count 1)))
                   (loop (cdr es) out count)))))))))
 
-  ;; Dijkstra's shortest paths from SOURCE.  Returns (values dist pred):
-  ;; dist is a vector of distances (#f for unreachable), pred a vector of
-  ;; predecessors (#f for the source/unreachable).  Unweighted edges
-  ;; (weight #f) count as 1.
+  ;; Returns (values dist pred), vectors holding #f for unreachable vertices (and the source's
+  ;; predecessor). #f weights count as 1.
   (define (dijkstra g source)
     (define n (graph-vertex-count g))
     (define dist (make-vector n #f))
@@ -413,9 +396,7 @@
           (loop))))
     (values dist pred))
 
-  ;; Condensation: one vertex per SCC, an edge per original edge between
-  ;; distinct SCCs (deduplicated).  Returns (values g2 node->scc) where
-  ;; node->scc maps each original vertex to its condensed vertex.
+  ;; One vertex per SCC, deduplicated edges. Returns (values g2 node->scc).
   (define (condensation g)
     (define sccs (tarjan-scc g))
     (define n (graph-vertex-count g))
@@ -440,8 +421,7 @@
                 (graph-add-edge! g2 a b)))))))
     (values g2 node->scc))
 
-  ;; Depth-first preorder from ROOT (recursive; only visits reachable
-  ;; vertices).
+  ;; Recursive; visits only reachable vertices.
   (define (graph-dfs-preorder g root)
     (define seen (make-vector (graph-vertex-count g) #f))
     (define out '())

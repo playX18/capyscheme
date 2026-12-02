@@ -164,7 +164,6 @@ impl Query {
 /// Reserved words (with spelling variants folded together) and preprocessor-special names.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Word {
-    // storage classes and function specifiers
     Typedef,
     Extern,
     Static,
@@ -174,7 +173,6 @@ pub enum Word {
     Constexpr,
     Inline,
     Noreturn,
-    // qualifiers
     Const,
     Volatile,
     Restrict,
@@ -182,7 +180,6 @@ pub enum Word {
     /// Nullability annotations, calling conventions and ARC ownership: no effect on the ABI.
     IgnoredQualifier,
     Extension,
-    // type specifiers
     Void,
     Char,
     Short,
@@ -217,7 +214,6 @@ pub enum Word {
     StaticAssert,
     Sizeof,
     Generic,
-    // statements
     If,
     Else,
     While,
@@ -231,20 +227,16 @@ pub enum Word {
     Return,
     Goto,
     Asm,
-    // constants
     True,
     False,
     Nullptr,
     NullptrT,
     FuncName,
-    // attributes
     Attribute,
     Declspec,
-    // builtins with their own syntax
     BuiltinOffsetof,
     BuiltinVaArg,
     BuiltinTypesCompatible,
-    // preprocessor
     VaArgs,
     VaOpt,
     Defined,

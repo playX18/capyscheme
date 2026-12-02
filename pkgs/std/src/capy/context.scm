@@ -16,16 +16,9 @@
     (only (capy timer) make-timer timer-stop! timer-channel)
     (only (core primitives) current-second))
 
-  ;; Go's context, with a few differences:
-  ;; - Deadlines are absolute times in seconds, as given by (current-second).
-  ;; - context-err returns #f while the context is live, and otherwise the
-  ;;   symbol 'canceled or 'deadline-exceeded.
-  ;; - A deadline runs a timer and a watcher thread. The watcher exits as
-  ;;   soon as the context is cancelled, and the timer is stopped then.
-  ;;
-  ;; Cancelable contexts carry a lock, a done channel, an error and the
-  ;; children to cancel. Value contexts only add a key/value pair and defer
-  ;; everything else to their parent.
+  ;; Like Go's context, but deadlines are absolute (current-second) times, and context-err returns
+  ;; #f while live, else 'canceled or 'deadline-exceeded. A deadline runs a timer and a watcher
+  ;; thread, both stopped on cancel. Value contexts defer everything but their pair to the parent.
   (define-record-type (ctx make-ctx ctx?)
     (fields
       parent
@@ -58,8 +51,7 @@
       [(ctx-cancelable? c) c]
       [else (cancel-ancestor (ctx-parent c))]))
 
-  ;; Register `child` with `parent`, so that cancelling the parent cancels the
-  ;; child. If the parent is already cancelled, the child is cancelled now.
+  ;; Cancelling the parent cancels the child, at once if the parent is already cancelled.
   (define (attach! parent child)
     (let ([err
             (with-mutex (ctx-lock parent)

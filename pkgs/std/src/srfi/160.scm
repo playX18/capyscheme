@@ -1,19 +1,8 @@
-;;; SRFI 160: Homogeneous numeric vector libraries (u8 to f64).
-;;;
-;;; The ten real types share the storage of (srfi 4 internal), so `(srfi 160)` and `(srfi 4)`
-;;; vectors are the same objects. The SRFI 4 constructors, predicates and element accessors are
-;;; re-exported unchanged. The other operations are written once over an accessor record and
-;;; instantiated for each type by `define-type`. Single-vector loops use fixnum indices.
-;;;
-;;; Deviations from the specification:
-;;; - c64 and c128 vectors are not provided.
-;;; - The per-type sub-libraries (srfi 160 u8) and so on are not provided; everything is
-;;;   exported from (srfi 160).
-;;; - Only the core operations are provided: the list, copy, append, fill, comparison, map,
-;;;   for-each, fold, reverse-copy and vector conversion procedures. Unfold, take, drop,
-;;;   segment, search, partition, filter, generator, comparator, write and the rest of the
-;;;   SRFI 160 base list are not provided.
-;;; - Index and range arguments are not checked.
+;;; SRFI 160: Numeric vectors u8 to f64, the same objects as (srfi 4) vectors. Index and range
+;;; arguments are not checked. Deviations: no c64 or c128; no per-type sub-libraries; of the base
+;;; list only the list, copy, append, fill, comparison, map, for-each, fold, reverse-copy and
+;;; vector conversion operations (no unfold, take, search, partition, generators, comparators, write
+;;; and so on).
 (library (srfi 160)
   (export make-u8vector u8vector? u8vector u8vector-length u8vector-ref u8vector-set!
           list->u8vector u8vector->list u8vector-copy u8vector-copy! u8vector-append

@@ -1,5 +1,3 @@
-//! Inlining
-
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -94,7 +92,6 @@ impl<'gc> InlineCx<'gc> {
 /// What a bytecode body contains, as the cost model sees it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct CodeFacts {
-    /// Bytecode instructions.
     size: usize,
     /// `OpLoopHint` headers, i.e. loops.
     loops: u32,
@@ -106,7 +103,6 @@ struct CodeFacts {
     vector_accesses: u32,
 }
 
-/// Scans `code` once for the facts the inliner scores.
 fn code_facts(code: &[u8]) -> CodeFacts {
     let mut facts = CodeFacts::default();
     let mut pc = 0;
@@ -143,10 +139,8 @@ fn code_facts(code: &[u8]) -> CodeFacts {
 /// its hot path (see [`hot_facts`]). Past this the callee is not built at all.
 pub(super) const MAX_HOT_PATH_CALLEE_INSTRUCTIONS: usize = 2 * MAX_CALLEE_INSTRUCTIONS;
 
-/// The size limit for a callee with `facts`. A loop-free, allocation-free
-/// callee is cheap to splice and easy to deopt, so it earns headroom past the
-/// default limit. Anything with a loop, a call, or an allocation keeps the
-/// default.
+/// The size limit for a callee with `facts`. A callee with no loop, call or
+/// allocation is cheap to splice and easy to deopt, so it earns headroom.
 fn size_limit(facts: &CodeFacts) -> usize {
     if facts.loops == 0 && facts.calls == 0 && facts.allocs == 0 {
         MAX_CALLEE_INSTRUCTIONS + 32
@@ -155,15 +149,9 @@ fn size_limit(facts: &CodeFacts) -> usize {
     }
 }
 
-/// The facts of a built callee `body` as its hot path sees them.
-///
-/// The cold region is every block that one of the builder's cold blocks
-/// dominates (an error or slow-path call and what only it reaches), and the
-/// blocks no edge reaches any more (record tests whose misses now deopt).
-/// The size is the bytecode size scaled by the share of the body's
-/// instructions that are hot, so it stays comparable with the limits.
-/// Calls and allocations are the instructions left in the hot blocks: the
-/// primitives the builder lowered inline are no calls.
+/// The facts of `body` over its hot path: blocks not dominated by a cold block (nor
+/// unreachable). Size is the bytecode size scaled by the hot instruction share, to
+/// stay comparable with the limits; calls the builder inlined are not calls.
 fn hot_facts(body: &Func<'_>, bytecode: &CodeFacts) -> CodeFacts {
     let cold = super::scheme_records::cold_region(body, &body.cold_blocks);
     let dom = body.dom_tree();
@@ -281,12 +269,9 @@ fn structural_refusal(
     }
 }
 
-/// The profitability score of one target, or the reason it is not profitable.
-///
-/// `hits` is this target's call count and `min_hits` the bar it must clear
-/// (the site's for monomorphic, the target's for polymorphic). A positive
-/// score means the call is worth replacing; the score itself is only used to
-/// order and explain decisions.
+/// The profitability score of one target, or why it is not profitable. `hits` must
+/// clear `min_hits` (the site's if monomorphic, else the target's). A positive score
+/// means inline; its value only orders and explains decisions.
 fn inline_score(
     hits: u32,
     min_hits: u32,
@@ -550,10 +535,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 limit,
             )
             .and_then(|()| inline_score(target.hits, min_hits, &facts, &caller, self.inline.depth));
-            // A callee refused for its size or score may owe both to code
-            // off its hot path: error checks and record slow paths. A
-            // loop-free one of moderate size is built and judged by its hot
-            // path instead (see `hot_facts`).
+            // A size or score refusal may stem from cold code (error checks, record slow
+            // paths), so a loop-free callee of moderate size is built and judged by its hot
+            // path (see `hot_facts`).
             let by_hot_path = decision.is_err()
                 && facts.loops == 0
                 && target.hits >= min_hits
@@ -896,11 +880,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             let fallback_args = fallback_args.unwrap_or_default();
             let frame = call.1;
             if tail {
-                // A tail site stays a tail call: the enclosing splice makes it
-                // a call on the outer site's frame, which a deopt on return
-                // resumes, where a call here would return to this body's
-                // frame, which has no returned values, and keep the unit's
-                // check after it.
+                // A tail site stays a tail call: the enclosing splice calls it on the outer frame,
+                // which a deopt on return resumes. Calling here would return to this body's frame,
+                // which has no returned values, and keep the unit's check.
                 let args = EntityList::from_slice(&fallback_args, &mut self.func.pool);
                 self.terminate(Terminator::TailCall {
                     callee: raw_callee,
@@ -1108,12 +1090,14 @@ fn spliceable(body: &Func<'_>, expect: Expect) -> Result<(), String> {
 enum Expect {
     /// A tail call: whatever the body returns, the caller returns.
     Tail,
-    /// Exactly one value.
     One,
     /// Exactly this many values (never one).
     Fixed(u32),
     /// At least `fixed` values, and the extras as a list when `list`.
-    Rest { fixed: u32, list: bool },
+    Rest {
+        fixed: u32,
+        list: bool,
+    },
 }
 
 impl Expect {
@@ -1224,7 +1208,6 @@ struct Splice<'a, 'gc> {
     /// Whether the call is in tail position: the callee's own tail calls stay
     /// tail calls instead of becoming calls whose result returns here.
     tail: bool,
-    /// The call's base register.
     base: u32,
     /// Where a `Return` goes.
     cont: Block,
@@ -1287,7 +1270,6 @@ impl<'a, 'gc> Splice<'a, 'gc> {
                 insts.push((inst, new));
             }
         }
-        // Operands and frame states.
         for (old, new) in insts {
             let args: Vec<Value> = src
                 .args(old)
@@ -1547,10 +1529,8 @@ impl<'a, 'gc> Splice<'a, 'gc> {
                 None => (None, None),
             },
         };
-        // The frames of the spliced body are inside an inlined block now. A
-        // nested body already names its own call site; remap its caller code
-        // block into this function. The caller of a top-level spliced frame
-        // is the frame that holds the call.
+        // The spliced frames are inside an inlined block now: remap a nested body's caller
+        // code block. A top-level spliced frame's caller is the frame holding the call.
         let inline_site = match data.inline_site {
             Some(site) => Some(CallSite {
                 call_pc: site.call_pc,

@@ -20,9 +20,6 @@
     (core compiler cps primitives)
     (prefix (core compiler tree-il terms) il:))
 
-  ;; =====================================================================
-  ;; Result types (cps/convert.rs)
-
   (define-record-type (convert-error make-convert-error convert-error?)
     (fields kind arg))
 
@@ -56,8 +53,7 @@
     (function-body (graph-function (graph-function-program-graph p)
                      (graph-function-program-entry p))))
 
-  ;; =====================================================================
-  ;; The converter's term view (expander::core::Term).  Fields by kind:
+  ;; The converter's term view.  Fields by kind:
   ;;
   ;;   lref         a=lvar
   ;;   const        a=value
@@ -80,17 +76,12 @@
   (define-record-type (cterm make-cterm cterm?)
     (fields kind src a b c d))
 
-  ;; expander::core::Proc: name source args(lvars) variadic(lvar|#f) body meta
   (define-record-type (cproc make-cproc cproc?)
     (fields name source args variadic body meta))
 
   (define undefined-value (if #f #f))
 
-  ;; =====================================================================
-  ;; TermConverter: (boot expand) records -> cterms
-
-  ;; Normalize a &term source slot to a 9-vector sourcev or #f
-  ;; (term_sourcev / props_to_sourcev).
+  ;; A &term source slot as a 9-vector sourcev, or #f.
   (define (il-sourcev t)
     (let ([src (il:term-src t)])
       (cond
@@ -110,8 +101,6 @@
         [(and (pair? (car l)) (eq? (caar l) key)) (car l)]
         [else (loop (cdr l))])))
 
-  ;; Convert a Tree IL record into a cterm.  The symbol -> lvar table plays
-  ;; the role of TermConverter::lvars (lookup only).
   (define (convert-il il)
     (define lvars (make-eq-hashtable))
 
@@ -132,7 +121,6 @@
 
     (define (first-or-false l) (if (pair? l) (car l) #f))
 
-    ;; Shared by plain lambdas and by every clause of a case-lambda.
     (define (conv-proc t)
       (let* ([source (il-sourcev t)]
              [args (il:proc-args t)]
@@ -238,8 +226,8 @@
               [(il:values? t)
                 (make-cterm 'values source (conv-list (il:values-values t)) #f #f #f)]
               [(il:sequence? t)
-                ;; Flattened and rebuilt right-nested, like seq_from_slice: the
-                ;; outermost node keeps the source, the others take their head's.
+                ;; Flattened and rebuilt right-nested: the outermost node keeps the source,
+                ;; the others take their head's.
                 (let loop ([cur t] [acc '()])
                   (if (il:sequence? cur)
                     (let ([h (conv (il:sequence-head cur))])
@@ -284,9 +272,6 @@
 
     (conv il))
 
-  ;; =====================================================================
-  ;; The builder (GraphCpsBuilder)
-
   ;; Shape of a continuation variable, recorded at make-cont so attachment
   ;; pop-wraps can forward values unchanged.
   (define-record-type (cont-shape make-cont-shape cont-shape?)
@@ -314,7 +299,6 @@
       (builder-case-group-count-set! cps (+ id 1))
       id))
 
-  ;; A fresh uninterned variable named PREFIX<n>.
   (define (fresh-variable cps prefix)
     (let* ([ix (builder-varcount cps)]
            [var (make-lvar
@@ -540,9 +524,6 @@
 
   (define (cps-func cps proc binding) (make-proc-func cps proc binding #f))
 
-  ;; =====================================================================
-  ;; Entry point (cps_toplevel)
-
   (define (cps-toplevel il)
     (let* ([form (convert-il il)]
            [proc (make-cproc #f (cterm-src form) '() #f form '())]
@@ -551,16 +532,13 @@
            [entry (cps-func cps proc bind)])
       (make-graph-function-program (cps-graph cps) entry)))
 
-  ;; =====================================================================
-  ;; Primitive transformers
-
   (define normal-hints '(Normal Normal))
 
   (define transformers (make-eq-hashtable))
 
   (define (primitive-transformer-ref prim) (hashtable-ref transformers prim #f))
 
-  ;; PrimitiveTable::try_expand: a term id, or #f.
+  ;; A term id, or #f when PRIM has no transformer.
   (define (try-expand-primitive cps owner src prim args k)
     (let ([t (hashtable-ref transformers prim #f)])
       (and t (t cps owner src prim args k))))
@@ -630,8 +608,6 @@
       [(_ prim (cps owner src op args k) body ...)
         (hashtable-set! transformers 'prim
           (lambda (cps owner src op args k) body ...))]))
-
-  (define (list-of-length? l n) (and (list? l) (= (length l) n)))
 
   (define-transformer assertion-violation (cps owner src op args k)
     ;; The direct raise ABI has four fixed payload slots.  Keep larger
@@ -721,9 +697,6 @@
           (let-prim cps owner "bound" 'variable-bound? (list var) src
             (lambda (cps owner bound) (emit-continue cps owner k (list bound) src)))))))
 
-  ;; =====================================================================
-  ;; Globals, prim boxes
-
   ;; Whether META is the decl of a program: the vector #(#%library key ...) of a
   ;; library whose key is (%program ...).
   (define (program-meta? meta)
@@ -794,9 +767,6 @@
                         (emit-if-continue cps if-body is-heap-obj kok '() kinit '() normal-hints #f)
                         (emit-letk cps owner (list kok-cont) if-body #f))))))))
           (emit-letk cps owner (list merge-cont kinit-cont) body #f)))))
-
-  ;; =====================================================================
-  ;; Conversion proper
 
   (define (is-single-valued? exp)
     (case (cterm-kind exp)

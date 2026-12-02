@@ -3,8 +3,6 @@
 ;;; A box is a record that points at a shared cell. Merging two classes points both boxes at
 ;;; one cell, so every box in a class reads and writes the same value. Merging installs the
 ;;; new value in both cells before the boxes are linked.
-;;;
-;;; Deviations from the specification: none known.
 (library (srfi 161)
   (export ubox ubox? ubox-ref ubox-set! ubox=?
           ubox-unify! ubox-union! ubox-link!)
@@ -36,7 +34,6 @@
     (check 'ubox=? b)
     (eq? (ubox-node-cell a) (ubox-node-cell b)))
 
-  ;; Points both classes at one cell holding NEW-VALUE.
   (define (merge! a b new-value)
     (let ((ca (ubox-node-cell a))
           (cb (ubox-node-cell b)))

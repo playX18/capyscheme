@@ -5,7 +5,6 @@
 (define $unit-variable-hook #f)
 (define ($set-unit-variable-hook! proc) (set! $unit-variable-hook proc))
 
-;; The variable NAME of the library KEY has no value where the code at SRC refers to it.
 (define (raise-undefined-variable src name key)
   (raise
     (apply
@@ -109,10 +108,8 @@
                       (set! var (interpret/free-variable key name)))
                     (variable-set! var val)))))]))]
     [(linklet-term? expr)
-      ;; A linklet runs as a procedure over its slot variables.
       (let* ([slots (linklet-term-slots expr)]
              [body-proc (interpret/preprocess (linklet-term-body expr) (cons slots env))])
-        ;; Like a compiled linklet, it returns a linklet object.
         (interpreted-expression src
           (lambda (env0)
             (make-linklet (linklet-term-name expr) (linklet-term-imports expr)
@@ -184,7 +181,7 @@
                     (vector-set! rib i ((car procs) new-env))
                     (loop (+ i 1) (cdr procs)))))))))]
     [(receive? expr)
-      ;; VARS is a formals list (possibly improper: the tail binds the rest values).
+            ;; VARS may be improper: the tail binds the rest values.
       (let* ([vars (receive-vars expr)]
              [names (interpret/listify vars)]
              [nfixed (let count ([x vars] [n 0]) (if (pair? x) (count (cdr x) (+ n 1)) n))]

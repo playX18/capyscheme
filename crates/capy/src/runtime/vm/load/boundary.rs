@@ -22,13 +22,11 @@ fn pair<'gc>(ctx: MutationContext<'gc>, key: &str, value: Value<'gc>) -> Value<'
     Value::cons(ctx, sym(ctx, key), value)
 }
 
-/// `(a b c)` from a slice of names, as a list of symbols.
 fn symbols<'gc>(ctx: MutationContext<'gc>, names: &[&str]) -> Value<'gc> {
     let items: Vec<_> = names.iter().map(|name| sym(ctx, name)).collect();
     list(ctx, &items)
 }
 
-/// The kebab-case spelling of a Rust type name: `PoolReference` is `pool-reference`.
 fn kebab(name: &str) -> String {
     let mut out = String::new();
     for (index, ch) in name.chars().enumerate() {
@@ -107,29 +105,16 @@ fn parse_signature(signature: &str) -> Result<Vec<SigEntry<'_>>, String> {
     Ok(entries)
 }
 
-/// `(%bytecode-isa)`: the instruction set of `bytecode/def.rs` as data.
+/// `(%bytecode-isa)`: the instruction set of `bytecode/def.rs` as an alist.
 ///
-/// An alist:
-///
-/// - `(format-hash . n)`: `bytecode::def::format_hash()`, an exact integer.
-/// - `(num-metadata-kinds . n)`: `NUM_METADATA_KINDS`.
-/// - `(wide16-prefix . 0)`, `(wide32-prefix . 1)`, `(first-opcode . 2)`: the header bytes
-///   of `bytecodegen`, see docs/BYTECODE.md "Encoding".
-/// - `(operand-kinds . ((kind type ...) ...))`: the operand types, `type` being `u32`
-///   (unsigned) or `i32` (signed), e.g. `(register u32)`, `(immediate i32)`.
-/// - `(opcodes . (opcode ...))`, in opcode-number order. Each opcode is
-///   `(name number operands metadata)`:
-///   - `name`: the symbol the disassembler prints, `return-point`.
-///   - `number`: the opcode number. Numbers 0 and 1 are the wide prefixes, the first
-///     opcode is 2. Numbers above 255 have no narrow encoding.
-///   - `operands`: in encoding order, `(name kind)` or `(name kind relative-start)` for a
-///     jump offset, whose value is `target - start of the instruction`. `kind` is a key of
-///     `operand-kinds`.
-///   - `metadata`: `#f`, or `(kind-index (field . type) ...)` when the opcode has a
-///     metadata record, in which case the instruction ends with one more operand, its
-///     metadata id (the index of the record among the instructions of that opcode).
-/// - `(metadata-kinds . ((kind-index opcode-name type-name field ...) ...))`: the metadata
-///   arrays, in `kind-index` order (the order of `metadata-counts` in a program image).
+/// ```text
+/// format-hash, num-metadata-kinds, wide16-prefix . 0, wide32-prefix . 1, first-opcode . 2
+/// operand-kinds  ((kind type ...) ...)   type u32 | i32; see docs/BYTECODE.md "Encoding"
+/// opcodes        ((name number operands metadata) ...)  by number; >255 has no narrow form
+///   operands     ((name kind [relative-start]) ...)  jump value = target - instruction start
+///   metadata     #f | (kind-index (field . type) ...); adds a trailing metadata-id operand
+/// metadata-kinds ((kind-index opcode-name type-name field ...) ...)  kind-index order
+/// ```
 pub fn bytecode_isa<'gc>(ctx: MutationContext<'gc>) -> Result<Value<'gc>, String> {
     let entries = parse_signature(def::BYTECODE_SIGNATURE)?;
     if entries.len() != OpcodeId::COUNT {
@@ -247,7 +232,6 @@ pub fn bytecode_isa<'gc>(ctx: MutationContext<'gc>) -> Result<Value<'gc>, String
     ))
 }
 
-/// `return-point` as `ReturnPoint`.
 fn rust_variant_name(kebab_name: &str) -> String {
     kebab_name
         .split('-')
@@ -345,9 +329,8 @@ fn effects_alist<'gc>(ctx: MutationContext<'gc>, effects: Effects) -> Value<'gc>
     )
 }
 
-/// The `(argc yes-opcode no-opcode)` of a primitive that lowering fuses into a conditional
-/// jump (`fused_jump_kinds` of `bytecode/lower.rs`): the instructions that jump when the
-/// test holds and when it does not.
+/// `(argc yes-opcode no-opcode)` of a primitive that `bytecode/lower.rs` fuses into
+/// a conditional jump (`fused_jump_kinds`).
 fn fused_jump(prim: Primitive) -> Option<(usize, &'static str, &'static str)> {
     use Primitive as P;
     Some(match prim {
@@ -365,9 +348,8 @@ fn fused_jump(prim: Primitive) -> Option<(usize, &'static str, &'static str)> {
     })
 }
 
-/// The dedicated instruction `emit_prim` of `bytecode/lower.rs` selects for `(prim, argc)`:
-/// `(argc, opcode)`. Any other call is `call-primitive0..3` (`call-primitive-n` for more
-/// than three arguments) with the primitive's id.
+/// `(argc . opcode)` that `emit_prim` of `bytecode/lower.rs` selects; other calls use
+/// `call-primitive0..3` or `call-primitive-n` with the primitive's id.
 fn dedicated_opcodes(prim: Primitive) -> &'static [(usize, &'static str)] {
     use Primitive as P;
     match prim {
@@ -403,17 +385,13 @@ fn dedicated_opcodes(prim: Primitive) -> &'static [(usize, &'static str)] {
     }
 }
 
-/// Primitives whose result is `#<unspecified>` after a dedicated instruction that produces
-/// no value.
 fn result_is_unspecified(prim: Primitive) -> bool {
     use Primitive as P;
     matches!(prim, P::SetCar | P::SetCdr | P::VectorSet | P::VariableSet)
 }
 
-/// How the CFG passes treat a primitive outside of instruction selection:
-/// `rest` (the `cfg/rest.scm` rewrite of a rest-list use), `switch` (`cfg/switch.scm` turns a chain of
-/// tests on one value into a switch), `unlowered` (must not reach the bytecode lowering),
-/// `slot`, `case-lambda`.
+/// Special treatment by CFG passes: `rest` (`cfg/rest.scm`), `switch` (`cfg/switch.scm`),
+/// `unlowered` (must not reach bytecode lowering), `slot`, `case-lambda`.
 fn cfg_role(prim: Primitive) -> Vec<(&'static str, &'static str)> {
     use Primitive as P;
     let mut roles = Vec::new();
@@ -442,33 +420,20 @@ fn cfg_role(prim: Primitive) -> Vec<(&'static str, &'static str)> {
     roles
 }
 
-/// `(%primitive-table)`: what the compiler asks of each primitive in
-/// `runtime/prims/def.rs`, as an alist `(name . fields)` in primitive id order..
+/// `(%primitive-table)`: alist `(name . fields)` over `runtime/prims/def.rs` in id order.
 ///
-/// `fields` is an alist:
-///
-/// - `(id . n)`: `Primitive::id()`, the operand of `call-primitive*`.
-/// - `(arity . n)`: the argument count of the direct wrapper, `-1` for a variadic primitive.
-/// - `(branch-fusable . bool)`: `Primitive::is_branch_fusable`, an `if` on a call of it
-///   becomes a `branch-prim` term.
-/// - `(effects . alist)`: `primitive_effects`: `flags`, `depends-on`, `causes` (lists of
-///   symbols), `reads`, `writes` (lists of memory regions: `heap` `variables`
-///   `continuations` `runtime` `unknown`), `effect-free` and `allocation-only` (booleans).
-/// - `(fused-jump argc yes-opcode no-opcode)`: present when the branch lowering fuses the
-///   test into one conditional jump, for calls with `argc` arguments.
-/// - `(opcodes (argc . opcode) ...)`: the dedicated instruction chosen for calls with that
-///   many arguments. `plus` and `minus` with a fixnum constant operand use `add-immediate`
-///   instead, see `immediate`. Other argument counts, and primitives without this field, are
-///   `call-primitive0`..`call-primitive3` or `call-primitive-n`.
-/// - `(immediate . add-immediate)`: `+` (either operand) and `-` (second operand, negated)
-///   with a constant fixnum operand lower to `add-immediate`.
-/// - `(unspecified-result . #t)`: the instruction produces no value; the result is
-///   `#<unspecified>`.
-/// - `(not-branch . #t)`: (`not` only) a branch on it tests the operand's falsiness.
-/// - `(roles (kind . what) ...)`: other passes that treat the primitive specially:
-///   `rest` `cdr`/`ref`/`length`/`null?`/`pair?`/`list?` (rest-list rewrites in `cfg/rest.scm`),
-///   `switch` `eq`/`fixnum`/`numeric`/`char-scrutinee` (`cfg/switch.scm`), `lowering`
-///   `cache-cell`/`slot`/`case-lambda` (`cfg/lower.scm`).
+/// ```text
+/// id, arity (-1 variadic), branch-fusable (an `if` on it becomes `branch-prim`)
+/// effects    flags depends-on causes reads writes effect-free allocation-only
+///            regions: heap variables continuations runtime unknown
+/// fused-jump (argc yes-opcode no-opcode), if lowering fuses the test into a jump
+/// opcodes    (argc . opcode) ...; else call-primitive0..3 / -n. `+`/`-` with a fixnum
+///            constant use add-immediate (`immediate`; `-` negates the second operand)
+/// unspecified-result  no value, result #<unspecified>
+/// not-branch          `not` only: a branch tests the operand's falsiness
+/// roles      (kind . what): rest (cdr ref length null? pair? list?),
+///            switch (eq fixnum numeric char-scrutinee), lowering (cache-cell slot case-lambda)
+/// ```
 pub fn primitive_table<'gc>(ctx: MutationContext<'gc>) -> Value<'gc> {
     let mut entries = Vec::new();
     for prim in Primitive::ALL {

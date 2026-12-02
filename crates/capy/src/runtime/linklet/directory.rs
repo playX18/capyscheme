@@ -1,7 +1,6 @@
 use super::*;
 
 /// An ordered collection of linklets, the top-level result of a file that defines several.
-///
 /// Immutable after construction.
 #[repr(C)]
 pub struct LinkletDirectory<'gc> {
@@ -9,15 +8,8 @@ pub struct LinkletDirectory<'gc> {
     pub linklets: Gc<'gc, Vector<'gc>>,
 }
 
-fn directory_header_word() -> u64 {
-    class_header_word(
-        ClassId::new(builtin_class_ids::LINKLET_DIRECTORY).expect("builtin class id is nonzero"),
-    )
-}
-
 unsafe impl<'gc> Trace for LinkletDirectory<'gc> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`, the caller
-    // guarantees the visitor outlives this call.
+    // SAFETY: every GC-reachable field is traced.
     unsafe fn trace(&mut self, visitor: &mut crate::heap::Visitor) {
         unsafe {
             self.linklets.trace(visitor);
@@ -42,7 +34,7 @@ impl<'gc> LinkletDirectory<'gc> {
             Self {
                 linklets: Vector::from_slice(ctx, linklets),
             },
-            directory_header_word(),
+            builtin_header_word(builtin_class_ids::LINKLET_DIRECTORY),
         )
     }
 }

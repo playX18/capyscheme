@@ -1,13 +1,14 @@
 //! Hash Array Mapped Trie (HAMT) for persistent maps and sets.
 
 use crate::heap::Space;
+use crate::runtime::objectmodel::class::builtin::builtin_header_word;
 use std::mem::{align_of, offset_of, size_of};
 
 use crate::heap::{
     Gc, Trace,
     cell::Lock,
     collection::Visitor,
-    object::{AllocationHooks, ClassId, GcObject, builtin_class_ids, class_header_word},
+    object::{AllocationHooks, GcObject, builtin_class_ids},
     weak::WeakProcessor,
 };
 
@@ -32,9 +33,7 @@ pub enum HamtKind {
 }
 
 fn hamt_node_header_word() -> u64 {
-    class_header_word(
-        ClassId::new(builtin_class_ids::HAMT_NODE).expect("builtin class id is nonzero"),
-    )
+    builtin_header_word(builtin_class_ids::HAMT_NODE)
 }
 
 fn fragment(hash: u32, shift: u32) -> u32 {
@@ -123,8 +122,7 @@ extern "C" fn trace_hamt_node(obj: GcObject, vis: &mut Visitor) {
             TAG_BITMAP => {
                 let header = obj.to_address().as_mut_ref::<HamtBitmapHeader<'static>>();
                 for i in 0..header.child_count as usize {
-                    // Trace the field itself: the visitor records its address
-                    // and the collector writes the forwarded pointer there.
+                    // Trace the field itself: the collector writes the forwarded pointer there.
                     let child = &mut *header.children.as_mut_ptr().add(i);
                     child.trace(vis);
                 }

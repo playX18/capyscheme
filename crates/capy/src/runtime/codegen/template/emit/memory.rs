@@ -1,11 +1,7 @@
-//! Typed memory primitives: `bytevector-<t>-native-ref/set!` and `pointer-ref/<t>`,
-//! `pointer-set!/<t>`.
-//!
-//! Every template computes the element address into `T1` after its checks, then does one sized
-//! load or store. Anything unusual (wrong class, non-fixnum index, out of range, unaligned float,
-//! value that does not fit, NULL pointer) jumps to the slow label, which runs the out-of-line
-//! `prims::memory` code and so raises the same errors. 64-bit integers and `u32` can need a
-//! bignum, so they have no template and go through `prim_direct`.
+//! Typed memory primitives: native bytevector and pointer ref/set. Anything unusual (wrong
+//! class, bad or unaligned index, unfitting value, NULL) takes the slow label into
+//! `prims::memory`, which raises the same errors. 64-bit and `u32` may need a bignum, so
+//! they have no template and go through `prim_direct`.
 
 use onlineasm::onlineasm;
 
@@ -60,7 +56,6 @@ const SETS: &[(Primitive, Space, Elem)] = &[
     (P::PtrF64Set, Pointer, F64),
 ];
 
-/// Emits the two-operand template for `id` when it has one.
 pub fn emit_primitive2<C: TemplateContext>(masm: &mut Masm, context: &mut C, id: i64) -> bool {
     let Some(&(prim, space, elem)) = REFS.iter().find(|(p, ..)| *p as u16 as i64 == id) else {
         return false;
@@ -100,7 +95,6 @@ pub fn emit_primitive2<C: TemplateContext>(masm: &mut Masm, context: &mut C, id:
     true
 }
 
-/// Emits the three-operand template for `id` when it has one.
 pub fn emit_primitive3<C: TemplateContext>(masm: &mut Masm, context: &mut C, id: i64) -> bool {
     let Some(&(prim, space, elem)) = SETS.iter().find(|(p, ..)| *p as u16 as i64 == id) else {
         return false;
@@ -131,8 +125,8 @@ pub fn emit_primitive3<C: TemplateContext>(masm: &mut Masm, context: &mut C, id:
     } else {
         masm.branch_if_not_fixnum(tmp::T3, tmp::T0, slow);
         masm.unbox_int32(tmp::T3, tmp::T3);
-        // Sign-extended, so a negative value is huge as unsigned: one compare covers both
-        // bounds of the unsigned types, and biasing by the minimum covers the signed ones.
+        // Sign-extended, a negative value is huge unsigned: one compare covers both bounds of the
+        // unsigned types, and biasing by the minimum covers the signed ones.
         match elem {
             U8 => onlineasm!(*masm.assembler(); bqaeq {tmp::T3}, 256, {slow};),
             U16 => onlineasm!(*masm.assembler(); bqaeq {tmp::T3}, 65536, {slow};),
@@ -169,7 +163,7 @@ pub fn emit_primitive3<C: TemplateContext>(masm: &mut Masm, context: &mut C, id:
     true
 }
 
-/// Checks the object in `T1` and the index in `T2` and leaves the element address in `T1`.
+/// Checks the object in `T1` and index in `T2`, leaving the element address in `T1`.
 /// Clobbers `T0`, `T2` and `T3`.
 fn address(masm: &mut Masm, space: Space, elem: Elem, slow: onlineasm::Label) {
     match space {

@@ -2,7 +2,6 @@ use mmtk::BarrierSelector;
 use mmtk::util::options::PlanSelector;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-/// GC plans supported by the Capy binding.
 pub const ALLOWED_GC_PLAN_NAMES: &[&str] = &[
     "StickyImmix",
     "ConcurrentImmix",
@@ -26,11 +25,9 @@ pub fn is_allowed_plan(plan: PlanSelector) -> bool {
     )
 }
 
-/// The plan used when the requested one is not allowed.
 pub const FALLBACK_PLAN: PlanSelector = PlanSelector::ConcurrentImmix;
 
-/// Replace a disallowed plan in `builder` with [`FALLBACK_PLAN`] and warn. Runs before
-/// `MMTKBuilder::build`, which is when the plan is fixed. Returns whether it replaced the plan.
+/// Must run before `MMTKBuilder::build` fixes the plan. Returns whether it replaced the plan.
 pub fn apply_plan_fallback(builder: &mut mmtk::MMTKBuilder) -> bool {
     let requested = *builder.options.plan;
     if is_allowed_plan(requested) {
@@ -59,7 +56,6 @@ pub fn barrier_artifact_kind(plan: PlanSelector) -> &'static str {
     }
 }
 
-/// Parse a barrier artifact kind name into a [`BarrierSelector`].
 pub fn parse_barrier_artifact_kind(s: &str) -> Option<BarrierSelector> {
     match s {
         "nobarrier" => Some(BarrierSelector::NoBarrier),

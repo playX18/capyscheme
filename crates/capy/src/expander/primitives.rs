@@ -63,6 +63,19 @@ fn is_interesting_global<'gc>(
     }
 }
 
+/// The `char->integer` terms of a character comparison; `None` below two arguments.
+fn char_codes<'gc>(
+    ctx: MutationContext<'gc>,
+    args: &[TermRef<'gc>],
+    src: Value<'gc>,
+) -> Option<Vec<TermRef<'gc>>> {
+    if args.len() < 2 {
+        return None;
+    }
+    let code = |arg: &TermRef<'gc>| prim_call_term(ctx, sym_char2integer(ctx).into(), [*arg], src);
+    Some(args.iter().map(code).collect())
+}
+
 macro_rules! primitive_expanders {
     ($($name: literal $fname: ident <$gc: lifetime>($ctx : ident, $args: ident, $src: ident) $b: block)*) => {
         $(
@@ -213,8 +226,7 @@ primitive_expanders!(
     }
 
     "apply" ex_apply<'gc>(ctx, args, src) {
-        // TODO(expander): expand apply into a call when possible?
-        // For now, reify into a normal call...
+        // TODO(expander): expand apply into a call when possible.
         let _ = args;
         let _ = src;
         let _ = ctx;
@@ -237,7 +249,6 @@ primitive_expanders!(
             return None;
         };
 
-        // producer can't accept any arguments
         if producer.variadic.is_some() || !producer.args.is_empty() {
             return None;
         }
@@ -284,10 +295,7 @@ primitive_expanders!(
     }
 
     "memv" ex_memv<'gc>(ctx, args, src) {
-        /*
-            (memv key '(v1 v2 v3)) =>
-            (or (eqv? key v1) (eqv? (key v2) (eqv? key v3)))
-        */
+        // `(memv key '(v1 v2 v3))` => `(or (eqv? key v1) (eqv? key v2) (eqv? key v3))`
         if args.len() != 2 {
             return None;
         }
@@ -864,83 +872,24 @@ primitive_expanders!(
     }
 
     "char=?" ex_char_eq<'gc>(ctx, args, src) {
-        if args.len() < 2 {
-            return None;
-        }
-
-        // replace with `(= (char->integer arg0) ...)`
-        let mut int_args = Vec::with_capacity(args.len());
-        for arg in args {
-            int_args.push(prim_call_term(ctx, sym_char2integer(ctx).into(), [
-                *arg
-            ], src));
-        }
-
+        let int_args = char_codes(ctx, args, src)?;
         Some(prim_call_term(ctx, sym_number_eq(ctx).into(), &int_args, src))
     }
 
     "char<?" ex_char_lt<'gc>(ctx, args, src) {
-        if args.len() < 2 {
-            return None;
-        }
-
-        // replace with `(< (char->integer arg0) ...)`
-        let mut int_args = Vec::with_capacity(args.len());
-        for arg in args {
-            int_args.push(prim_call_term(ctx, sym_char2integer(ctx).into(), [
-                *arg
-            ], src));
-        }
-
-        ex_num_lt(ctx, &int_args, src)
+        ex_num_lt(ctx, &char_codes(ctx, args, src)?, src)
     }
 
     "char<=?" ex_char_le<'gc>(ctx, args, src) {
-        if args.len() < 2 {
-            return None;
-        }
-
-        // replace with `(<= (char->integer arg0) ...)`
-        let mut int_args = Vec::with_capacity(args.len());
-        for arg in args {
-            int_args.push(prim_call_term(ctx, sym_char2integer(ctx).into(), [
-                *arg
-            ], src));
-        }
-
-        ex_num_le(ctx, &int_args, src)
+        ex_num_le(ctx, &char_codes(ctx, args, src)?, src)
     }
 
     "char>?" ex_char_gt<'gc>(ctx, args, src) {
-        if args.len() < 2 {
-            return None;
-        }
-
-        // replace with `(> (char->integer arg0) ...)`
-        let mut int_args = Vec::with_capacity(args.len());
-        for arg in args {
-            int_args.push(prim_call_term(ctx, sym_char2integer(ctx).into(), [
-                *arg
-            ], src));
-        }
-
-        ex_num_gt(ctx, &int_args, src)
+        ex_num_gt(ctx, &char_codes(ctx, args, src)?, src)
     }
 
     "char>=?" ex_char_ge<'gc>(ctx, args, src) {
-        if args.len() < 2 {
-            return None;
-        }
-
-        // replace with `(>= (char->integer arg0) ...)`
-        let mut int_args = Vec::with_capacity(args.len());
-        for arg in args {
-            int_args.push(prim_call_term(ctx, sym_char2integer(ctx).into(), [
-                *arg
-            ], src));
-        }
-
-        ex_num_ge(ctx, &int_args, src)
+        ex_num_ge(ctx, &char_codes(ctx, args, src)?, src)
     }
 
     "char->integer" ex_char_to_integer<'gc>(ctx, args, src) {
@@ -1427,10 +1376,9 @@ primitive_expanders!(
     }
 
     "core-hash-set!" ex_core_hash_set<'gc>(ctx, args, src) {
-        // The primitive stores into the plain tables and answers #f for the rest (generic
-        // tables run Scheme handlers, bad arguments raise), which the procedure handles:
-        //   (let ([t a] [k b] [v c])
-        //     (if (%core-hash-try-set! t k v) #<unspecified> (core-hash-set! t k v)))
+        // The primitive stores into plain tables and answers #f otherwise (generic tables run Scheme
+        // handlers, bad arguments raise), which the procedure handles:
+        // `(if (%core-hash-try-set! t k v) #<unspecified> (core-hash-set! t k v))`
         if args.len() != 3 {
             return None;
         }

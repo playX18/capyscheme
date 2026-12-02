@@ -1,21 +1,7 @@
-;;; Text rendering of diagnostics, in the style of rustc:
-;;;
-;;;   error[unbound-variable]: unbound variable `lenght`
-;;;     --> src/app/main.scm:12:4
-;;;      |
-;;;   12 |   (lenght xs)
-;;;      |    ^^^^^^ not bound in this scope
-;;;      |
-;;;      = help: a binding with a similar name exists: `length`
-;;;
-;;; Primary labels are underlined with `^`, secondary ones with `-`. A label that spans several
-;;; lines is drawn with `/` and `|` in a margin left of the source. Columns are code points and
-;;; tabs are expanded to four spaces. With a painter that has colors off, the output is
-;;; deterministic and plain.
-;;;
-;;; The source text comes from the SOURCE argument: a string (the text of every file), a
-;;; procedure from a file name to its text or #f, or #f to read the files from disk. A file
-;;; without text is shown as its `-->` line only.
+;;; Renders diagnostics as text, in rustc's style. Primary labels are underlined with `^`,
+;;; secondary with `-`; multi-line ones are drawn with `/` and `|` in a margin. Columns are code
+;;; points, tabs expand to four spaces. SOURCE is a string (every file's text), a procedure from
+;;; file name to text or #f, or #f to read from disk; a file without text shows only `-->`.
 
 (library (capy diagnostics render)
   (export render-diagnostic
@@ -23,14 +9,11 @@
     diagnostics-summary-line
     render-diagnostics-summary)
   (import (rnrs)
+    (only (capy) string-split)
     (core diagnostics)
     (capy term paint))
 
   (define tab-width 4)
-
-  ;; ---------------------------------------------------------------------------------------
-  ;; Small helpers
-  ;; ---------------------------------------------------------------------------------------
 
   (define (spaces n) (make-string (max n 0) #\space))
 
@@ -39,22 +22,7 @@
 
   (define (digits n) (string-length (number->string n)))
 
-  (define (string-rtrim s)
-    (let loop ([n (string-length s)])
-      (if (and (> n 0) (char=? (string-ref s (- n 1)) #\space))
-        (loop (- n 1))
-        (substring s 0 n))))
-
-  (define (list-sort-by less? l) (list-sort less? l))
-
-  (define (split-lines text)
-    (let loop ([i 0] [start 0] [out '()])
-      (cond
-        [(= i (string-length text))
-          (list->vector (reverse (cons (substring text start i) out)))]
-        [(char=? (string-ref text i) #\newline)
-          (loop (+ i 1) (+ i 1) (cons (substring text start i) out))]
-        [else (loop (+ i 1) start out)])))
+  (define (split-lines text) (list->vector (string-split text #\newline)))
 
   (define (strip-cr s)
     (let ([n (string-length s)])
@@ -62,8 +30,7 @@
         (substring s 0 (- n 1))
         s)))
 
-  ;; The line with tabs expanded, and a vector mapping each code point column (0 .. length) to
-  ;; its display column.
+  ;; Returns the expanded line and a vector from code point column (0..length) to display column.
   (define (expand-tabs line)
     (let* ([n (string-length line)]
            [cmap (make-vector (+ n 1) 0)])
@@ -82,7 +49,7 @@
         (file-exists? file)
         (call-with-input-file file get-string-all))))
 
-  ;; A procedure file -> vector of lines (or #f), caching per file.
+  ;; file -> vector of lines or #f, cached.
   (define (make-line-source source)
     (define cache '())
     (lambda (file)
@@ -98,12 +65,8 @@
             (set! cache (cons (cons file lines) cache))
             lines)])))
 
-  ;; ---------------------------------------------------------------------------------------
-  ;; Labels
-  ;; ---------------------------------------------------------------------------------------
-
-  ;; The rendering form of a label: #(line col end-line end-col style text), with the end
-  ;; inclusive of its last line and exclusive in its column.
+  ;; A rendering label is #(line col end-line end-col style text), end inclusive in its line and
+  ;; exclusive in its column.
   (define (rl-line l) (vector-ref l 0))
   (define (rl-col l) (vector-ref l 1))
   (define (rl-end-line l) (vector-ref l 2))
@@ -129,17 +92,13 @@
         [primary (list (make-label primary 'primary ""))]
         [else '()])))
 
-  ;; The files mentioned by the labels, in order of first appearance; the primary file first.
+  ;; The primary file first, then by first appearance.
   (define (label-files labels primary)
     (let loop ([ls labels] [out (if (and primary (span-file primary)) (list (span-file primary)) '())])
       (cond
         [(null? ls) (reverse out)]
         [(member (span-file (label-span (car ls))) out) (loop (cdr ls) out)]
         [else (loop (cdr ls) (cons (span-file (label-span (car ls))) out))])))
-
-  ;; ---------------------------------------------------------------------------------------
-  ;; Rendering
-  ;; ---------------------------------------------------------------------------------------
 
   (define (severity-name s)
     (case s
@@ -159,8 +118,7 @@
   (define (label-style-of severity style)
     (if (eq? style 'primary) (severity-style severity) '(bold blue)))
 
-  ;; Writes the lines of one file's snippet. LABELS are rendering labels of that file, LINES the
-  ;; vector of the file's lines. W is the gutter width.
+  ;; LABELS are one file's rendering labels, LINES its lines, W the gutter width.
   (define (render-snippet painter port severity lines labels w)
     (define blue '(bold blue))
     (define (gutter-blank) (string-append (spaces w) " |"))
@@ -194,7 +152,6 @@
         (and t (<= (rl-col l) (first-nonblank-col t)))))
     (define (display-col cmap col)
       (vector-ref cmap (min col (- (vector-length cmap) 1))))
-    ;; Lines to show.
     (define shown
       (let ([set '()])
         (define (add! n) (unless (memv n set) (set! set (cons n set))))
@@ -216,7 +173,7 @@
               [(and (pair? out) (= (- (car ls) (car out)) 2))
                 (loop (cdr ls) (cons (car ls) (cons (+ (car out) 1) out)))]
               [else (loop (cdr ls) (cons (car ls) out))])))))
-    ;; The margin cells for a row on line N. KIND is `source` or `under`.
+    ;; KIND is `source` or `under`.
     (define (margin-string n kind)
       (let ([buf (make-string margin-width #\space)])
         (for-each
@@ -248,7 +205,7 @@
                   (paint painter
                     (label-style-of severity (rl-style (list-ref multis (quotient i 2))))
                     (string c)))))))))
-    ;; A row drawn on a character buffer: CELLS is a list of (position char style).
+    ;; CELLS is a list of (position char style).
     (define (paint-cells buf cells)
       (let loop ([i 0] [out ""])
         (if (= i (string-length buf))
@@ -259,7 +216,6 @@
                 (if cell
                   (paint painter (caddr cell) (string (cadr cell)))
                   (string (string-ref buf i)))))))))
-    ;; The underline rows of the single-line labels of line N.
     (define (render-single-rows n cmap margin)
       (define singles
         (list-sort (lambda (a b) (< (rl-col a) (rl-col b)))
@@ -277,7 +233,7 @@
           (define (start-of l) (+ margin-width (display-col cmap (rl-col l))))
           (define (end-of l) (+ margin-width (display-col cmap (max (rl-end-col l) (+ (rl-col l) 1)))))
           (define (emit buf cells)
-            ;; buf: plain template; the margin cells are painted separately
+            ;; the margin cells are painted separately
             (let* ([plain (paint-cells buf cells)]
                    [tail (substring-painted plain buf cells)])
               (emit-gutter (string-append (row-prefix) tail))))
@@ -294,7 +250,6 @@
           (let* ([rightmost (car (reverse singles))]
                  [buf (base)]
                  [cells '()])
-            ;; marks of every label
             (for-each
               (lambda (l)
                 (let ([ch (if (eq? (rl-style l) 'primary) #\^ #\-)]
@@ -341,7 +296,6 @@
                               (tl (+ i 1) (cons (list (+ p i) (string-ref (rl-text l) i) style) cs)))
                             (emit b cs))))
                       (loop (reverse (cdr (reverse with-text)))))))))))))
-    ;; The rows that close and open multi-line labels on line N.
     (define (render-ml-start-rows n cmap)
       (for-each
         (lambda (l)
@@ -383,7 +337,6 @@
                   (string-append row
                     (if (string=? text "") "" (string-append " " (paint painter style text)))))))))
         multis))
-    ;; The rows themselves.
     (emit-blank)
     (let loop ([ls shown] [prev #f])
       (unless (null? ls)
@@ -404,11 +357,7 @@
               (render-ml-end-rows n cmap)))
           (loop (cdr ls) n)))))
 
-  ;; ---------------------------------------------------------------------------------------
-  ;; Diagnostics
-  ;; ---------------------------------------------------------------------------------------
-
-  ;; Writes D to PORT, followed by a blank line. See the top of this file for SOURCE.
+  ;; Followed by a blank line. See the file header for SOURCE.
   (define (render-diagnostic d painter port . maybe-source)
     (define source (if (pair? maybe-source) (car maybe-source) #f))
     (define lines-of (make-line-source source))
@@ -416,7 +365,7 @@
     (define primary (diagnostic-primary d))
     (define labels (diagnostic-render-labels d))
     (define files (label-files labels primary))
-    ;; per-file rendering labels, only those with a usable span
+    ;; only labels with a usable span
     (define (file-labels f)
       (filter values
         (map (lambda (l)
@@ -428,7 +377,6 @@
         (map (lambda (l) (max (span-line (label-span l)) (span-end-line (label-span l))))
           labels)))
     (define w (digits max-line))
-    ;; header
     (let ([style (severity-style severity)])
       (put-string port (paint painter style (severity-name severity)))
       (when (diagnostic-code d)
@@ -436,7 +384,6 @@
           (paint painter style (string-append "[" (symbol->string (diagnostic-code d)) "]"))))
       (put-string port (paint painter '(bold) (string-append ": " (diagnostic-message d))))
       (newline port))
-    ;; snippets
     (let loop ([fs files] [first? #t])
       (unless (null? fs)
         (let* ([f (car fs)]
@@ -464,7 +411,6 @@
           (when lines
             (render-snippet painter port severity lines ls w))
           (loop (cdr fs) #f))))
-    ;; notes, helps, suggestions
     (let* ([notes (diagnostic-notes d)]
            [helps (diagnostic-helps d)]
            [suggestions (diagnostic-suggestions d)]
@@ -489,7 +435,7 @@
     (for-each (lambda (r) (render-diagnostic r painter port source))
       (diagnostic-related d)))
 
-  ;; D as a string without colors.
+  ;; Without colors.
   (define (diagnostic->string d . maybe-source)
     (call-with-string-output-port
       (lambda (out)
@@ -498,9 +444,8 @@
   (define (plural n one many)
     (string-append (number->string n) " " (if (= n 1) one many)))
 
-  ;; The closing line of a build: NAME is what was being compiled, such as "(app main)".
-  ;;   error: could not compile (app main) due to 3 previous errors; 1 warning emitted
-  ;; Without errors it is a warning line, and without either it is #f.
+  ;; The closing line of a build, e.g. "error: could not compile (app main) due to ...". Warnings
+  ;; only give a warning line, and neither gives #f.
   (define (diagnostics-summary-line name errors warnings)
     (cond
       [(> errors 0)
@@ -513,7 +458,7 @@
         (string-append "warning: " name " generated " (plural warnings "warning" "warnings"))]
       [else #f]))
 
-  ;; Writes the summary line, painted, to PORT; returns #f when there is nothing to report.
+  ;; Returns #f when there is nothing to report.
   (define (render-diagnostics-summary name errors warnings painter port)
     (let ([line (diagnostics-summary-line name errors warnings)])
       (and line

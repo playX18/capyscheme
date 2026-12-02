@@ -34,11 +34,11 @@
     (only (scheme base) cond-expand)
     (core foreign)
     (only (capy c) c-include)
-    (only (capy) term/nonblocking! make-bytevector/nonmoving))
+    (only (capy) term/nonblocking! make-bytevector/nonmoving string-split)
+    (only (srfi 13) string-join))
 
-  ;; Generated bindings. Each header is generated separately, with only the
-  ;; names listed, so each generated library stays small. Only getaddrinfo may
-  ;; block; the other groups turn blocking off.
+  ;; Each header is generated separately with only the listed names, to keep libraries small.
+  ;; Only getaddrinfo may block; the other groups turn blocking off.
 
   (c-include "sys/socket.h"
     #:include '("AF_UNSPEC" "AF_UNIX" "AF_INET" "AF_INET6" "SOCK_STREAM" "SOCK_DGRAM"
@@ -50,7 +50,6 @@
                 "sockaddr_storage")
     #:blocking #f
     #:prefix socket:)
-
 
   (cond-expand
     [linux
@@ -109,8 +108,6 @@
     #:blocking #f
     #:prefix strh:)
 
-  ;; Constants and functions under the names the rest of (capy net) uses.
-
   (define BSD-SOCKETS? (cond-expand [macos #t] [else #f]))
 
   (define AF_UNSPEC socket:AF_UNSPEC)
@@ -127,9 +124,8 @@
   (define SO_SNDBUF socket:SO_SNDBUF)
   (define SO_RCVBUF socket:SO_RCVBUF)
   (define SO_ERROR socket:SO_ERROR)
-  ;; macOS has no MSG_NOSIGNAL, so sockets there are told not to raise SIGPIPE
-  ;; (SO_NOSIGPIPE, set on every socket) and sends pass no flags. Elsewhere
-  ;; sends pass MSG_NOSIGNAL. Only one of the two is ever used.
+  ;; macOS lacks MSG_NOSIGNAL, so sockets there set SO_NOSIGPIPE and sends pass no flags;
+  ;; elsewhere sends pass MSG_NOSIGNAL.
   (define SO_NOSIGPIPE (cond-expand [macos socket:SO_NOSIGPIPE] [else 0]))
   (define SEND-FLAGS (cond-expand [macos 0] [else socket:MSG_NOSIGNAL]))
   (define SHUT_RD socket:SHUT_RD)
@@ -180,7 +176,7 @@
   (define c-gai-strerror netdb:gai_strerror)
   (define c-strerror strh:strerror)
 
-  ;; Conditions. Each one carries the errno it came from, when there is one.
+  ;; Each carries its errno, when there is one.
   (define-condition-type &net-error &error
     make-net-error-condition net-error?
     (errno net-error-errno))
@@ -232,7 +228,7 @@
       [(unix) AF_UNIX]
       [else AF_UNSPEC]))
 
-  ;; Numeric IPv4: "a.b.c.d" to 4 bytes, or #f.
+  ;; "a.b.c.d" to 4 bytes, or #f.
   (define (parse-ipv4 s)
     (define n (string-length s))
     (let loop ([i 0] [cur #f] [parts '()])
@@ -262,14 +258,6 @@
       [(char<=? #\a (char-downcase c) #\f) (- (char->integer (char-downcase c)) 87)]
       [else #f]))
 
-  (define (split-on s ch)
-    (let loop ([i (- (string-length s) 1)] [end (string-length s)] [acc '()])
-      (cond
-        [(< i 0) (cons (substring s 0 end) acc)]
-        [(char=? (string-ref s i) ch)
-         (loop (- i 1) i (cons (substring s (+ i 1) end) acc))]
-        [else (loop (- i 1) end acc)])))
-
   (define (find-double-colon s start)
     (let loop ([i start])
       (cond
@@ -277,12 +265,12 @@
         [(and (char=? (string-ref s i) #\:) (char=? (string-ref s (+ i 1)) #\:)) i]
         [else (loop (+ i 1))])))
 
-  ;; A list of 16-bit group values, or #f.
+  ;; A list of 16-bit groups, or #f.
   (define (parse-ipv6-groups str)
     (cond
       [(string=? str "") '()]
       [else
-        (let loop ([pieces (split-on str #\:)] [acc '()])
+        (let loop ([pieces (string-split str #\:)] [acc '()])
           (cond
             [(null? pieces) (reverse acc)]
             [else
@@ -297,7 +285,7 @@
   (define (zero-groups n)
     (if (<= n 0) '() (cons 0 (zero-groups (- n 1)))))
 
-  ;; Numeric IPv6 text to 16 bytes, or #f. Scope ids are not accepted.
+  ;; 16 bytes or #f; scope ids are not accepted.
   (define (parse-ipv6 s)
     (define dc (find-double-colon s 0))
     (define groups
@@ -330,20 +318,10 @@
       (number->string (bytevector-u8-ref bv (+ off 2))) "."
       (number->string (bytevector-u8-ref bv (+ off 3)))))
 
-  (define (join-strings strs sep)
-    (cond
-      [(null? strs) ""]
-      [else
-        (let loop ([rest (cdr strs)] [acc (car strs)])
-          (if (null? rest)
-            acc
-            (loop (cdr rest) (string-append acc sep (car rest)))))]))
-
-  ;; RFC 5952 text: lowercase, the longest run of two or more zero groups
-  ;; becomes "::".
+  ;; RFC 5952: lowercase, the longest run of two or more zero groups becomes "::".
   (define (format-ipv6 bv off)
     (define (group i) (bytevector-u16-ref bv (+ off (* 2 i)) 'big))
-    ;; The longest run of zero groups, as (start . length), or #f.
+    ;; (start . length), or #f.
     (define (longest-zero-run)
       (let loop ([i 0] [run-start 0] [run-len 0] [best #f])
         (let ([best-len (if best (cdr best) 0)])
@@ -363,10 +341,10 @@
     (let ([run (longest-zero-run)])
       (if run
         (string-append
-          (join-strings (hexes 0 (car run)) ":")
+          (string-join (hexes 0 (car run)) ":")
           "::"
-          (join-strings (hexes (+ (car run) (cdr run)) 8) ":"))
-        (join-strings (hexes 0 8) ":"))))
+          (string-join (hexes (+ (car run) (cdr run)) 8) ":"))
+        (string-join (hexes 0 8) ":"))))
 
   (define (swap16 v)
     (let ([bv (make-bytevector 2 0)])
@@ -448,9 +426,7 @@
   (define (gai-error who rc)
     (raise-net-error who #f (pointer->string (c-gai-strerror rc))))
 
-  ;; Resolve `host` through getaddrinfo (blocking). Returns numeric
-  ;; net-addresses in the order the resolver gives them. Only the Internet
-  ;; families are returned.
+  ;; Blocking getaddrinfo; Internet-family net-addresses in resolver order.
   (define (lookup-addresses who host port socktype passive?)
     (define hints-bv (make-bytevector/nonmoving netdb:sizeof-addrinfo 0))
     (define hints (bytevector->pointer hints-bv))
@@ -488,7 +464,6 @@
       (set-int-option! fd SOL_SOCKET SO_NOSIGPIPE 1 who))
     fd)
 
-  ;; int option values and the socklen_t that goes with them
   (define (set-int-option! fd level name value who)
     (define buf (make-bytevector/nonmoving 4 0))
     (define p (bytevector->pointer buf))

@@ -353,7 +353,7 @@ impl Preprocessor {
             if frame.conds.last().is_some_and(|c| !c.active) {
                 continue;
             }
-            frame.note_token();
+            frame.note_other();
             return Some(t);
         }
     }
@@ -770,10 +770,6 @@ impl Frame {
             other_seen: false,
             system,
         }
-    }
-
-    fn note_token(&mut self) {
-        self.note_other();
     }
 
     /// Something other than the guard wrapper is present at file scope.

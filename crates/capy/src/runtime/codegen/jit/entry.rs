@@ -1,10 +1,8 @@
 //! Entering a callee, shared by both contexts.
 //!
-//! [`emit_enter_callee`] jumps to the closure's machine entry. An
-//! interpreted closure lands in `interpreter_enter`, which is the only place
-//! that loads the entrypoint/`MD`, checks the block's `entry` and heals
-//! `closure.code` ([`emit_interpreter_entry`]), a healed closure of compiled
-//! code goes direct.
+//! An interpreted closure lands in `interpreter_enter`, the only place that
+//! checks the block's `entry` and heals `closure.code`
+//! ([`emit_interpreter_entry`]); a healed closure goes direct.
 
 use onlineasm::{Label, VReg, onlineasm};
 
@@ -15,10 +13,9 @@ use crate::{
     utils::flags,
 };
 
-/// Enter the closure in `CP`, whose frame `SFP` points at: one indirect
-/// jump through its machine entry. Shared by both contexts, which is what
-/// keeps their call paths identical. Without the JIT nothing heals, so
-/// every machine entry is `interpreter_enter`.
+/// Enter the closure in `CP`, whose frame `SFP` points at, by an indirect jump
+/// through its machine entry. Without the JIT nothing heals, so every machine
+/// entry is `interpreter_enter`.
 pub(crate) fn emit_enter_callee(masm: &mut Masm) {
     let code_at = masm.assembler().mem(regs::CP, sabi::CLOSURE_CODE as i32);
     onlineasm!(*masm.assembler();
@@ -65,10 +62,9 @@ pub(crate) fn emit_jump_compiled_entry(
     );
 }
 
-/// The interpreter entry for the closure in `CP`: `PC`/`CONSTANT_POINTER` from its code
-/// block's bytecode entry, `MD`, then, when the JIT is on, its compiled
-/// code when it has some (healing `closure.code` so its next call goes
-/// direct), else the `fallthrough`. Only `interpreter_enter` runs this.
+/// The interpreter entry for the closure in `CP`: load `PC`/`CONSTANT_POINTER`/`MD`,
+/// then enter its compiled code if any (healing `closure.code`), else
+/// `fallthrough`. Only `interpreter_enter` runs this.
 pub(crate) fn emit_interpreter_entry(masm: &mut Masm, fallthrough: impl FnOnce(&mut Masm)) {
     let (cp, pc, constant_pointer, md) = (regs::CP, regs::PC, regs::CONSTANT_POINTER, regs::MD);
     let block = masm.assembler().mem(cp, sabi::CLOSURE_CODE_BLOCK as i32);

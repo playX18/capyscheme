@@ -32,19 +32,16 @@ pub enum ClassTableError {
     NotMetaclass(ClassId),
     /// A redefinition named a metaclass other than the class's current one.
     MetaclassChanged(ClassId),
-    /// A redefinition named a superclass that is the class itself or one of
-    /// its subclasses.
+    /// A redefinition named the class itself or a subclass as a superclass.
     Cycle(ClassId),
     /// A forward-reference resolution named a class that is not a placeholder.
     NotForwardReference(ClassId),
-    /// A class names as a direct superclass a sealed class that takes no
-    /// subclasses
+    /// A direct superclass is sealed against subclasses.
     SealedSuperclass(ClassId),
     /// No class precedence list exists: the local precedence orders of these
     /// classes (the ones not yet placed) conflict (CLHS 4.3.5).
     InconsistentPrecedence(Vec<ClassId>),
-    /// A precedence list given for a class is not a reordering of its computed one: it must hold
-    /// the same classes, once each, starting with the class itself.
+    /// A given precedence list is not a reordering of the computed one, class first.
     BadPrecedenceOverride(ClassId),
 }
 
@@ -75,20 +72,16 @@ enum ClassSlot<'gc> {
     Class(Gc<'gc, ClassDescriptor<'gc>>),
 }
 
-// SAFETY: GC trace for `ClassSlot`, all reachable heap fields are visited
+// SAFETY: `trace` visits every heap field.
 unsafe impl Trace for ClassSlot<'_> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, visitor: &mut Visitor) {
         if let Self::Class(class) = self {
-            // SAFETY: Preconditions verified by the surrounding code
             unsafe { class.trace(visitor) };
         }
     }
 
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, weak_processor: &mut WeakProcessor) {
         if let Self::Class(class) = self {
-            // SAFETY: Preconditions verified by the surrounding code
             unsafe { class.process_weak_refs(weak_processor) };
         }
     }
@@ -111,15 +104,11 @@ impl<'gc> ClassPage<'gc> {
 
 // SAFETY: GC trace for `ClassPage`, all reachable heap fields are visited
 unsafe impl Trace for ClassPage<'_> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, visitor: &mut Visitor) {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe { self.slots.trace(visitor) };
     }
 
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, weak_processor: &mut WeakProcessor) {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe { self.slots.process_weak_refs(weak_processor) };
     }
 }
@@ -127,9 +116,8 @@ unsafe impl Trace for ClassPage<'_> {
 pub(crate) struct ClassTableInner<'gc> {
     pages: ArrayRef<'gc, Lock<Option<ClassPage<'gc>>>>,
     pub(crate) max_id: u32,
-    /// Class precedence lists chosen by a `compute-class-precedence-list` method, by class id.
-    /// Each is a reordering of the list the CLOS algorithm computes; `collect_dynamic_hierarchy`
-    /// uses it while that stays true and falls back to the computed list when it does not.
+    /// Lists chosen by a `compute-class-precedence-list` method. Each is used only while it
+    /// remains a reordering of the CLOS list, else the computed one applies.
     pub(crate) cpl_overrides: std::cell::RefCell<HashMap<ClassId, Vec<ClassId>>>,
 }
 
@@ -140,15 +128,11 @@ struct ClassRedefinitionState {
 
 // SAFETY: GC trace for `ClassTableInner`, all reachable heap fields are visited
 unsafe impl Trace for ClassTableInner<'_> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, visitor: &mut Visitor) {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe { self.pages.trace(visitor) };
     }
 
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, weak_processor: &mut WeakProcessor) {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe { self.pages.process_weak_refs(weak_processor) };
     }
 }
@@ -183,15 +167,11 @@ struct DynamicClassRedefinition<'a> {
 
 // SAFETY: GC trace for `ClassTable`, all reachable heap fields are visited
 unsafe impl Trace for ClassTable<'_> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, visitor: &mut Visitor) {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe { self.inner.get_mut().trace(visitor) };
     }
 
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, weak_processor: &mut WeakProcessor) {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe { self.inner.get_mut().process_weak_refs(weak_processor) };
     }
 }
@@ -217,14 +197,7 @@ pub(crate) fn is_type_class_registered(id: ClassId) -> bool {
     unsafe { table.fetch_unchecked().lookup(id).is_some() }
 }
 
-/// The layout family of the class registered under `id`, or
-/// [`LayoutFamily::None`] when there is none (or the table is not up yet).
-///
-/// Needs no mutation context: it reads the global table, the same way
-/// [`primitive_layout_hooks_for_class_id`] does, and returns a copied value so
-/// no GC pointer escapes.
 /// Whether the class registered under `id` is a forward-reference placeholder.
-/// Like [`registered_layout_family`], reads the global table.
 pub(crate) fn registered_is_forward_reference(id: ClassId) -> bool {
     let Some(table) = CLASS_TABLE.get() else {
         return false;
@@ -237,6 +210,8 @@ pub(crate) fn registered_is_forward_reference(id: ClassId) -> bool {
         })
 }
 
+/// The layout family registered under `id`, `None` if absent or the table is not up. Reads
+/// the global table without a mutation context.
 pub(crate) fn registered_layout_family(id: ClassId) -> LayoutFamily {
     let Some(table) = CLASS_TABLE.get() else {
         return LayoutFamily::None;
@@ -345,12 +320,8 @@ fn normalized_dynamic_direct_supers(
     normalized
 }
 
-/// The metaclass descriptor for `metaclass` (`<class>` when `None`), which must
-/// have the `Class` layout family.
-/// Refuse each of `supers` that takes no subclasses (see
-/// `ClassFlags::no_subclasses`). A redefinition checks only the supers it
-/// adds, so a class that already had a super keeps it when that super is
-/// sealed later.
+/// Refuse any of `supers` that takes no subclasses. A redefinition checks only the supers it
+/// adds, so a class keeps a super sealed later.
 fn check_subclassable<'gc>(
     inner: &ClassTableInner<'gc>,
     supers: &[ClassId],
@@ -368,6 +339,7 @@ fn check_subclassable<'gc>(
     Ok(())
 }
 
+/// The descriptor of `metaclass` (`<class>` when `None`), which must have the `Class` family.
 fn resolve_metaclass<'gc>(
     inner: &ClassTableInner<'gc>,
     metaclass: Option<ClassId>,
@@ -395,11 +367,8 @@ fn superclass_cpls(inner: &ClassTableInner<'_>, cpl: &[ClassId]) -> Vec<(ClassId
         .collect()
 }
 
-/// The inherited slots and the class precedence list of class `id` with the
-/// given direct supers. Uses the CLOS algorithm unless `CAPY_CLASS_CPL=legacy`.
-/// The default initargs of a class with id `id`, own `direct` ones and class
-/// precedence list `cpl`: its own first, then each superclass's direct ones
-/// in precedence order, a key once (the first one named wins).
+/// The class's own default initargs, then each superclass's direct ones in precedence order;
+/// the first naming a key wins.
 fn merged_default_initargs<'gc>(
     inner: &ClassTableInner<'gc>,
     id: ClassId,
@@ -458,8 +427,8 @@ fn collect_dynamic_hierarchy<'gc>(
     Ok((inherited_slots, cpl))
 }
 
-/// The pre-CLOS hierarchy: a depth-first, first-occurrence merge of the supers'
-/// precedence lists, and every super's slots appended in order.
+/// Pre-CLOS hierarchy: depth-first first-occurrence merge of the supers' precedence lists,
+/// with their slots appended in order.
 fn legacy_hierarchy<'gc>(
     inner: &ClassTableInner<'gc>,
     id: ClassId,
@@ -480,12 +449,8 @@ fn legacy_hierarchy<'gc>(
     (inherited_slots, cpl)
 }
 
-/// The direct supers of `class` as the precedence algorithm sees them. The
-/// pending class (`pending.0`, not yet registered, or registered under the old
-/// definition on redefinition) uses the supers it is being given. A registered
-/// class uses its own direct supers. A builtin class has its single super
-/// recorded there too, so builtin chains are read as local precedence orders
-/// unchanged.
+/// The direct supers the precedence algorithm sees: the pending class (`pending.0`) uses
+/// those it is being given, registered and builtin classes their own.
 fn local_supers(
     inner: &ClassTableInner<'_>,
     class: ClassId,
@@ -501,17 +466,9 @@ fn local_supers(
     }
 }
 
-/// The class precedence list of `class` with the given direct supers, by the
-/// CLHS 4.3.5 topological sort. `Err` carries the classes that could not be
-/// placed.
-///
-/// The output starts with `class`. Among the classes with no unplaced
-/// predecessor, the one picked is the direct superclass of the rightmost placed
-/// class that has such a superclass, which keeps a class next to its subclass
-/// where the local orders allow it. The fallback when no placed class has a
-/// direct super among the candidates is the earliest discovered candidate;
-/// that case is not reached by any valid local ordering I know of, so it only
-/// keeps the sort total.
+/// Class precedence list by the CLHS 4.3.5 topological sort, `class` first; ties favour a
+/// direct super of the rightmost placed class, else the earliest discovered candidate.
+/// `Err` carries the classes that could not be placed.
 pub(crate) fn clos_cpl(
     inner: &ClassTableInner<'_>,
     class: ClassId,
@@ -523,7 +480,7 @@ pub(crate) fn clos_cpl(
     }
     let pending = (class, unique_supers.as_slice());
 
-    // S_C: the class and all its superclasses, in discovery order.
+    // `class` and all its superclasses, in discovery order.
     let mut order: Vec<ClassId> = Vec::new();
     let mut index: HashMap<ClassId, usize> = HashMap::new();
     let mut stack = vec![class];
@@ -539,7 +496,7 @@ pub(crate) fn clos_cpl(
     }
     let n = order.len();
 
-    // R: local precedence edges c -> d1 -> d2 -> ... -> dn for each class c.
+    // Local precedence edges c -> d1 -> ... -> dn for each class c.
     let mut preds = vec![0u32; n];
     let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n];
     for &c in &order {
@@ -554,7 +511,6 @@ pub(crate) fn clos_cpl(
         }
     }
 
-    // Topological sort with the CLOS tie-break.
     let mut out: Vec<usize> = Vec::with_capacity(n);
     let mut placed = vec![false; n];
     let mut candidates: Vec<usize> = (0..n).filter(|&i| preds[i] == 0).collect();
@@ -588,19 +544,9 @@ pub(crate) fn clos_cpl(
     Ok(out.into_iter().map(|i| order[i]).collect())
 }
 
-/// Inherited slots for a class with precedence list `cpl` (the class first).
-///
-/// Slots are taken from the superclasses, most general first (reverse CPL), and
-/// a slot is kept once per definition, keyed by `(owner, name)`: a diamond
-/// inherits the root's slot through both branches, and it must occupy one
-/// position. Each kept slot's index is then its position in the result, since
-/// instance storage is indexed by it.
-///
-/// Single inheritance is unchanged: the reverse CPL of a chain is its
-/// ancestors root-first, each contributing its own direct slots, which is the
-/// order and the indices the old append-the-supers' slots produced. Slots with
-/// the same name but different owners (a subclass shadowing a superclass slot)
-/// are both kept, as before.
+/// Inherited slots, most general superclass first, one per `(owner, name)` so a diamond
+/// takes one position. A slot's index is its position here, which instance storage uses.
+/// Same-named slots with different owners are both kept.
 fn inherited_slots_for_cpl<'gc>(
     inner: &ClassTableInner<'gc>,
     cpl: &[ClassId],
@@ -803,10 +749,8 @@ impl<'gc> ClassTable<'gc> {
         Ok(descriptor)
     }
 
-    /// Register a forward-reference placeholder named `name`: a class with no
-    /// superclasses and no slots, whose metaclass is
-    /// `<forward-referenced-class>`. Its subclasses are unfinalized until
-    /// [`Self::resolve_forward_reference`] replaces it.
+    /// Register a placeholder with no supers or slots, of `<forward-referenced-class>`. Its
+    /// subclasses are unfinalized until [`Self::resolve_forward_reference`].
     pub fn register_forward_reference(
         &self,
         ctx: MutationContext<'gc>,
@@ -817,8 +761,7 @@ impl<'gc> ClassTable<'gc> {
             let id = inner.next_free_dynamic_id()?;
             let (inherited_slots, cpl) = collect_dynamic_hierarchy(&inner, id, &[])?;
             let superclass_cpls = superclass_cpls(&inner, &cpl);
-            let forward_id = ClassId::new(builtin_class_ids::FORWARD_REFERENCED_CLASS)
-                .expect("builtin class id is nonzero");
+            let forward_id = builtin_id(builtin_class_ids::FORWARD_REFERENCED_CLASS);
             let metaclass = inner
                 .lookup(forward_id)
                 .ok_or(ClassTableError::MissingId(forward_id))?;
@@ -863,10 +806,8 @@ impl<'gc> ClassTable<'gc> {
         Ok(descriptor)
     }
 
-    /// Replace the forward-reference placeholder `placeholder` by the class
-    /// `target` in every direct subclass of the placeholder. Each subclass is
-    /// redefined with its own declaration, so its precedence list, layout and
-    /// (through the usual fan-out) its descendants' follow `target`.
+    /// Replace `placeholder` by `target` in each direct subclass, redefining it so precedence
+    /// lists and layouts of it and its descendants follow.
     pub fn resolve_forward_reference(
         &self,
         ctx: MutationContext<'gc>,
@@ -948,10 +889,8 @@ impl<'gc> ClassTable<'gc> {
         )
     }
 
-    /// Install `cpl` as the precedence list of the class `id`, which must be a reordering of the
-    /// list computed for it (the same classes, once each, the class first). The class is
-    /// redefined with its own declaration, so layout and descendants follow. A list equal to the
-    /// computed one removes any earlier choice.
+    /// Install `cpl`, a reordering of the computed list, redefining the class so layout and
+    /// descendants follow. The computed list removes an earlier choice.
     pub fn install_precedence_list(
         &self,
         ctx: MutationContext<'gc>,
@@ -966,7 +905,6 @@ impl<'gc> ClassTable<'gc> {
             let previous = inner.cpl_overrides.borrow_mut().remove(&id);
             let (_, computed) = collect_dynamic_hierarchy(&inner, id, &supers)?;
             if cpl == computed {
-                // No choice to record.
             } else if is_reordering(&cpl, &computed) {
                 inner.cpl_overrides.borrow_mut().insert(id, cpl);
             } else {
@@ -1031,8 +969,7 @@ impl<'gc> ClassTable<'gc> {
             direct_slots,
             direct_default_initargs,
         )?;
-        // Subclasses whose precedence list or inherited layout moved are
-        // redefined in place, so their instances migrate on touch.
+        // Subclasses whose precedence or layout moved are redefined, so instances migrate on touch.
         let mut changed = vec![(old, descriptor)];
         changed.extend(self.refresh_subclasses(ctx, &redefinition, &descendants)?);
         Self::invalidate_class_change(ctx, &changed);
@@ -1062,10 +999,8 @@ impl<'gc> ClassTable<'gc> {
         found
     }
 
-    /// Redefine each class of `ids` whose precedence list or inherited slots
-    /// changed, in an order where every superclass in `ids` comes first.
-    /// Returns (old, new) for each redefined class. Classes that are not
-    /// malleable are skipped (their layout stays as it was).
+    /// Redefine, superclasses first, each of `ids` whose precedence list or inherited slots
+    /// changed; non-malleable ones keep their layout. Returns (old, new) pairs.
     fn refresh_subclasses(
         &self,
         ctx: MutationContext<'gc>,
@@ -1164,9 +1099,8 @@ impl<'gc> ClassTable<'gc> {
         order
     }
 
-    /// Redefinition's side effects on dispatch: every generic with a method
-    /// on a class in the old or new precedence list of a changed class is
-    /// invalidated once, with `ClassChanged` naming that class.
+    /// Invalidate once, with `ClassChanged`, every generic with a method on a class in a changed
+    /// class's old or new precedence list.
     fn invalidate_class_change(
         ctx: MutationContext<'gc>,
         changed: &[(Gc<'gc, ClassDescriptor<'gc>>, Gc<'gc, ClassDescriptor<'gc>>)],
@@ -1232,8 +1166,7 @@ impl<'gc> ClassTable<'gc> {
                 return Err(ClassTableError::NotMalleable(spec.id));
             }
             check_subclassable(&inner, direct_supers, old.direct_supers())?;
-            // The metaclass of a class is fixed: a redefinition keeps it unless
-            // it names the same one.
+            // A redefinition may name only the current metaclass.
             if let Some(requested) = options.metaclass
                 && requested != old.metaclass_id()
             {
@@ -1297,15 +1230,10 @@ impl<'gc> ClassTable<'gc> {
         }
         self.link_direct_subclasses(ctx, descriptor);
         redefinition.epoch.set(redefinition.epoch.get() + 1);
-        // The descriptor keeps its class id, so slot caches keyed on the old
-        // layout would still hit an obsolete instance (which carries the old
-        // stamp): clear only this class's caches so it misses, touches and
-        // migrates. Other classes keep theirs. (The caller owes the grace
-        // period.)
+        // Same id, so caches on the old layout would still hit obsolete instances: clear this class's
+        // so they miss and migrate. The caller owes the grace period.
         super::generic::fire_class_slot_protocol(ctx, old);
-        // Optimized units that allocated instances of the old descriptor
-        // inline assumed it stays the table's current layout; invalidate
-        // them. The old descriptor is dead, so the set is not renewed.
+        // Invalidate units that inline-allocated the old descriptor. It is dead: no renewal.
         let set = old.redefinition_wp();
         crate::runtime::watchpoint::WatchpointSet::fire(set, ctx);
 

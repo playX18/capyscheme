@@ -22,7 +22,6 @@
   (pair-up (let-values ([(a . more) (four x)]) more) x))
 (define (none-used x)
   (pair-up (let-values ([(a b c d) (four x)]) 'none) x))
-;; The callee is known at the call and returns one value.
 (define (one x) (values x))
 (define (one-unused x)
   (pair-up (let-values ([(a) (one x)]) 'none) x))

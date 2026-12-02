@@ -1,10 +1,6 @@
-;;; A debug adapter: the Debug Adapter Protocol over the standard input and output, for
-;;; editors. `capy --dap` runs it.
-;;;
-;;; The program runs on a thread of its own while this one reads requests. A stopped program
-;;; waits for a command; the frames it stopped with are plain data, which the requests for
-;;; frames, variables and evaluation read here. What the program writes to its current output
-;;; and error ports is sent as `output` events.
+;;; Debug Adapter Protocol over stdin/stdout (`capy --dap`). The program runs on its own thread
+;;; while this one reads requests; a stopped program waits for a command, and its frames are
+;;; plain data read here. The program's current output and error are sent as `output` events.
 
 (library (capy debug dap)
   (export run-dap)
@@ -14,6 +10,7 @@
       term/nonblocking!)
     (only (core parameters) parameterize)
     (only (capy concurrency) go make-channel channel-send channel-recv make-mutex with-mutex)
+    (only (capy path) path-file-name)
     (capy json)
     (capy json-rpc)
     (capy debug))
@@ -23,7 +20,7 @@
   (define write-lock (make-mutex))
   (define sequence 0)
 
-  ;; Writes the message FIELDS, numbered. Both threads send.
+  ;; Messages are numbered. Both threads send.
   (define (send! fields)
     (with-mutex write-lock
       (set! sequence (+ sequence 1))
@@ -46,15 +43,12 @@
   (define (event! name body)
     (send! `((type . "event") (event . ,name) (body . ,body))))
 
-  ;; ---- the program ----
-
   (define program #f)
   (define stop-on-entry? #f)
   (define commands (make-channel 16))
   ;; the stop the program waits at, or #f while it runs
   (define current #f)
-  ;; The values whose parts the client may ask for, by reference number, as long as the
-  ;; program is stopped.
+  ;; Values by reference number whose parts the client may request while the program is stopped.
   (define handles (make-eqv-hashtable))
   (define last-handle 0)
 
@@ -113,22 +107,12 @@
             (event! "exited" `((exitCode . ,status)))
             (event! "terminated" '())))))
 
-  ;; ---- requests ----
-
   (define (frames) (if current (stop-frames current) '()))
 
-  ;; The frame with the id ID: its position, counted from 1.
+  ;; Frame ids count from 1.
   (define (frame-by-id id)
     (let ([fs (frames)])
       (and (integer? id) (< 0 id (+ 1 (length fs))) (list-ref fs (- id 1)))))
-
-  (define (basename path)
-    (let loop ([i (- (string-length path) 1)])
-      (cond
-        [(< i 0) path]
-        [(char=? (string-ref path i) #\/)
-          (substring path (+ i 1) (string-length path))]
-        [else (loop (- i 1))])))
 
   (define (stack-trace)
     (let loop ([fs (frames)] [i 1] [acc '()])
@@ -140,7 +124,7 @@
                     (name . ,(frame-name f))
                     (line . ,(frame-line f))
                     (column . ,(+ 1 (frame-column f)))
-                    (source . ((name . ,(basename (frame-file f))) (path . ,(frame-file f)))))
+                    (source . ((name . ,(path-file-name (frame-file f))) (path . ,(frame-file f)))))
               acc))))))
 
   (define (variable name value)
@@ -183,7 +167,7 @@
         (channel-send commands command))
       (fail! request "the program is not stopped")))
 
-  ;; Answers REQUEST. Returns #f when the session is over.
+  ;; Returns #f when the session is over.
   (define (handle-request request)
     (let ([command (json-ref request 'command)]
           [arguments (json-ref request 'arguments '())])

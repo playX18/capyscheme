@@ -1,13 +1,7 @@
-//! Replacing live objects during a full-heap pause.
-//!
-//! Redefining a record type replaces every record of the old type. The heap is
-//! asked to do two things, each in a stop-the-world pause that traces the whole
-//! heap:
-//!
-//! - a census ([`census`]): report every live tuple whose first slot holds one
-//!   of a set of descriptors
-//! - a rewrite ([`rewrite`]): make every reference to an old object a reference
-//!   to its replacement, after copying the fields they share
+//! Replacing live objects, as record type redefinition requires. Each request runs in a
+//! stop-the-world pause that traces the whole heap: [`census`] reports live tuples whose
+//! first slot is one of a set of descriptors, and [`rewrite`] redirects references from
+//! old objects to replacements after copying their shared fields.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
@@ -30,38 +24,27 @@ const REWRITE: u8 = 2;
 
 /// What the pause in progress does. Changed only while the world is stopped.
 static PHASE: AtomicU8 = AtomicU8::new(IDLE);
-/// Old object address to replacement address, during a rewrite pause.
 static REPLACEMENTS: AtomicPtr<HashMap<usize, usize>> = AtomicPtr::new(std::ptr::null_mut());
-/// The descriptors a census looks for, by address, during a census pause.
 static TARGETS: AtomicPtr<HashSet<u64>> = AtomicPtr::new(std::ptr::null_mut());
-/// The tuples the census pause found so far.
 static FOUND: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 static STATE: Mutex<State> = Mutex::new(State::new());
 /// Held by the one thread that has a request in flight.
 static REQUESTER: Mutex<()> = Mutex::new(());
 
-/// How many collections a request waits for a full-heap pause.
 const ATTEMPTS: usize = 16;
 
-/// A field to copy from an old object to its replacement.
 #[derive(Clone, Copy)]
 pub(crate) struct FieldCopy {
-    /// The slot of the old tuple.
     pub from: usize,
-    /// The slot of the new tuple.
     pub to: usize,
 }
 
 struct State {
     request: u8,
     served: bool,
-    /// The descriptors of a census, or the old objects of a rewrite.
     old: Vec<Value<'static>>,
-    /// The replacements of a rewrite, parallel to `old`.
     new: Vec<Value<'static>>,
-    /// The fields to copy, parallel to `old`.
     copies: Vec<Vec<FieldCopy>>,
-    /// What the census found.
     found: Vec<Value<'static>>,
 }
 
@@ -96,24 +79,20 @@ pub(crate) fn census(descriptors: Vec<Value<'static>>) -> bool {
     run()
 }
 
-/// The `index`th tuple of the last census, `None` past the end.
 pub(crate) fn found(index: usize) -> Option<Value<'static>> {
     STATE.lock().found.get(index).copied()
 }
 
-/// How many tuples the last census found.
 pub(crate) fn found_count() -> usize {
     STATE.lock().found.len()
 }
 
-/// Drops the roots of the last census.
 pub(crate) fn release_found() {
     STATE.lock().found = Vec::new();
 }
 
-/// Replaces `old[i]` by `new[i]` everywhere, after copying `copies[i]` from one
-/// to the other. Returns `false`, changing nothing, when no full-heap pause
-/// could be had.
+/// Replaces `old[i]` by `new[i]` everywhere, after copying `copies[i]`. Returns `false`,
+/// changing nothing, when no full-heap pause could be had.
 pub(crate) fn rewrite(
     old: Vec<Value<'static>>,
     new: Vec<Value<'static>>,
@@ -134,7 +113,6 @@ pub(crate) fn rewrite(
     run()
 }
 
-/// Collects until a pause has served the pending request.
 fn run() -> bool {
     for _ in 0..ATTEMPTS {
         Thread::enter_native();
@@ -153,7 +131,6 @@ fn run() -> bool {
     served
 }
 
-/// Whether the pause that is starting traces the whole heap.
 fn pause_traces_everything() -> bool {
     let plan = crate::heap::GarbageCollector::get().mmtk.get_plan();
     if let Some(concurrent) = plan.concurrent() {
@@ -179,15 +156,12 @@ pub(crate) fn world_stopped() {
         REWRITE => {
             let mut replacements = HashMap::with_capacity(state.old.len());
             for ((old, new), copies) in state.old.iter().zip(&state.new).zip(&state.copies) {
-                // SAFETY: the world is stopped, the caller of `rewrite` checked
-                // that both are tuples and that every index is in bounds, and a
-                // full-heap pause traces the new tuple's slots afterwards, so
-                // the copies need no barrier.
+                // SAFETY: the world is stopped, `rewrite`'s caller checked tuples and bounds,
+                // and the full-heap pause traces the new slots afterwards, so no barrier.
                 unsafe {
                     let source = old.bits() as usize as *const u64;
                     let target = new.bits() as usize as *mut u64;
                     for copy in copies {
-                        // Slot `i` follows the length word.
                         target
                             .add(1 + copy.to)
                             .write(source.add(1 + copy.from).read());
@@ -228,7 +202,6 @@ pub(crate) fn world_resuming() {
     state.served = true;
 }
 
-/// Reports the objects of the request in flight as roots.
 pub(crate) fn scan_roots(factory: &mut impl RootsWorkFactory<ObjectSlot>) {
     let mut state = STATE.lock();
     let State {
@@ -254,13 +227,11 @@ pub(crate) fn scan_roots(factory: &mut impl RootsWorkFactory<ObjectSlot>) {
     factory.create_process_roots_work(slots.set.into_iter().collect());
 }
 
-/// Whether the pause in progress replaces objects.
 #[inline(always)]
 pub(crate) fn rewriting() -> bool {
     PHASE.load(Ordering::Relaxed) == REWRITE
 }
 
-/// The replacement of `object`, when the pause in progress replaces it.
 pub(crate) fn replacement(object: ObjectReference) -> Option<ObjectReference> {
     if !rewriting() {
         return None;
@@ -273,8 +244,7 @@ pub(crate) fn replacement(object: ObjectReference) -> Option<ObjectReference> {
     ObjectReference::from_raw_address(unsafe { mmtk::util::Address::from_usize(new) })
 }
 
-/// Records `object` when a census is looking for it. Called for every object the
-/// collector scans, before its slots are updated.
+/// Records `object` for a census. Must run before the object's slots are updated.
 #[inline]
 pub(crate) fn scanned(object: GcObject) {
     if PHASE.load(Ordering::Relaxed) != CENSUS {
@@ -294,7 +264,7 @@ fn census_visit(object: GcObject) {
     };
     // SAFETY: the class says this is a tuple.
     let tuple = unsafe { object.to_address().as_ref::<Tuple<'static>>() };
-    if tuple.len() > 0 && targets.contains(&tuple.as_slice()[0].bits()) {
+    if !tuple.is_empty() && targets.contains(&tuple.as_slice()[0].bits()) {
         FOUND.lock().push(object.to_address().as_usize());
     }
 }

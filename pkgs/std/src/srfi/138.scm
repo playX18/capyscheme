@@ -1,14 +1,7 @@
-;;; SRFI 138: Compiling Scheme programs to executables.
-;;;
-;;; The library parses compile-r7rs options and writes a POSIX shell wrapper that runs
-;;; `capy -s` on the program. Capy compiles to bytecode on first load, so no separate
-;;; compilation step is needed. The wrapper is written without the executable bit, which
-;;; R7RS cannot set.
-;;;
-;;; Deviations from the specification:
-;;; - The `-D` features are recorded as a comment only, since Capy's feature set is fixed.
-;;; - The wrapper assumes `capy` is on the PATH.
-;;; - The executable bit is not set. Use `chmod +x` on the output.
+;;; SRFI 138: Compiling to executables: parses compile-r7rs options and writes a POSIX shell wrapper
+;;; running `capy -s` on the program; Capy compiles on first load.
+;;; Deviations: `-D` features are only recorded as a comment (the feature set is fixed); `capy` must
+;;; be on the PATH; R7RS cannot set the executable bit, so run `chmod +x` on the output.
 
 (define-library (srfi 138)
   (export compile-r7rs-program parse-compile-r7rs-options
@@ -60,7 +53,6 @@
                    (error "compile-r7rs: only one pathname allowed" (car args))
                    (loop (cdr args) ds pre app out (car args)))))))
 
-    ;; Generate the executable wrapper script text.
     (define (%wrapper-text src-path defines prepends appends)
       (define (%flag dir) (string-append " -L \"" dir "\""))
       (define (%app dir) (string-append " -A \"" dir "\""))
@@ -77,10 +69,8 @@
        (apply string-append (map %app appends))
        " -s \"" src-path "\" \"$@\"\n"))
 
-    ;; Compile src-path (.scm) to outfile (default "a.out").
-    ;; prepends/appends are directory lists; defines are recorded.
-    ;; Returns the output pathname. With no source, does nothing
-    ;; and returns #f (libraries are precompiled at install time).
+    ;; OUTFILE defaults to "a.out" and is returned. With no source, does nothing and returns #f
+    ;; (libraries are precompiled at install time).
     (define (compile-r7rs-program src-path outfile prepends appends defines)
       (if (not src-path)
           #f

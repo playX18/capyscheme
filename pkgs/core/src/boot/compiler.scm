@@ -1,4 +1,4 @@
-(|#%require| (boot prim) (boot control) (boot records) (boot conditions) (boot violations) (boot raise) (boot exceptions) (boot expand) (boot interpreter) (boot enums) (boot sys) (boot osdep) (boot ports-core) (boot transcoder) (boot binary-ports) (boot textual-ports) (boot custom-ports) (boot file-ports) (boot console-ports) (boot port-api) (boot print) (boot format) (boot log) (boot match-syntax) (boot units) (boot psyntax-exp) (boot str2num) (boot num2str) (boot reader) (boot environments) (boot eval) (boot namespace) (boot time) (boot base))
+(|#%require| (boot prim) (boot control) (boot records) (boot conditions) (boot violations) (boot raise) (boot exceptions) (boot expand) (boot interpreter) (boot enums) (boot sys) (boot osdep) (boot ports-core) (boot transcoder) (boot binary-ports) (boot textual-ports) (boot custom-ports) (boot file-ports) (boot console-ports) (boot port-api) (boot print) (boot format) (boot log) (boot match-syntax) (boot units) (boot psyntax-exp) (boot str2num) (boot reader) (boot environments) (boot linker) (boot eval) (boot namespace) (boot time) (boot base))
 (|#%provide| all-defined)
 
 
@@ -12,7 +12,6 @@
   (core compiler tree-il))
 
 
-;; Per-pass timing for the Scheme-side compile pipeline.
 (define (%profile-phase name thunk)
   (let ([flag (getenv "CAPY_PROFILE_PASSES")])
     (if (and flag (not (equal? flag "")))
@@ -72,7 +71,6 @@
       [(char=? (car chars) #\,) (loop (cdr chars) '() (flush))]
       [else (loop (cdr chars) (cons (car chars) cur) acc)])))
 
-;; Returns the list of selected dump names ("ir" "gcps" "ssa" "noopt"), with "all" expanded.
 (define (dump-selection selections)
   (let* ([env (getenv "CAPY_COMPILE_DUMP")]
          [words (append (if env (split-on-commas env) '())
@@ -90,9 +88,8 @@
   (let* ([dir (let ([d (or (getenv "CAPY_COMPILE_DUMP_DIR") (getenv "CAPY_DUMP_DIR"))])
                 (if (and d (not (equal? d ""))) d "capy-dumps"))]
          [_ (create-directory* dir)]
-         [slash (let loop ([i (- (string-length destination) 1)])
-                  (cond [(< i 0) #f] [(char=? (string-ref destination i) #\/) i] [else (loop (- i 1))]))]
-         [stem (if slash (substring destination (+ slash 1) (string-length destination)) destination)])
+         [stem (substring destination (string-length (linker-path-directory destination))
+                 (string-length destination))])
     (string-append dir "/" stem suffix)))
 
 (define (write-dump destination suffix proc)
@@ -105,7 +102,6 @@
     (lambda (port)
       (pretty-print (tree-il->scheme code) port))))
 
-;; Writes the dumps selected by SELECTED of the compilation of CODE to DESTINATION.
 (define (dump-compilation! selected destination code)
   (when (member "ir" selected)
     (write-il-dump destination ".ir.scm" code))
@@ -119,7 +115,6 @@
       (when (and (member "ssa" selected) (text 'ssa))
         (write-dump destination ".ssa.txt" (lambda (port) (display (text 'ssa) port)))))))
 
-;; The extension of the compiled artifact, as `%compile` named it.
 (define (artifact-name path)
   (let loop ([i (- (string-length path) 1)])
     (cond
@@ -128,8 +123,7 @@
       [(char=? (string-ref path i) #\.) (string-append (substring path 0 i) ".fasl")]
       [else (loop (- i 1))])))
 
-;; Compiles the preprocessed Tree IL CODE to the artifact OUTPUT-FILE, and returns the load
-;; thunk of the program, or the path of the artifact when LOAD-THUNK? is false.
+;; Returns the program's load thunk, or the artifact path when LOAD-THUNK? is #f.
 (define (compile-code-to-artifact code output-file load-thunk? dump-options)
   (let ([selected (dump-selection dump-options)])
     (when (pair? selected)
@@ -194,8 +188,7 @@
       (lambda ()
         (%runtime-stats-end-compilation))))
 
-;; The load thunk of the top-level forms FORMS of the file FILENAME, read as syntax, compiled
-;; in the namespace ENV and kept only in memory.
+;; The forms are compiled in ENV and kept only in memory.
 (define (compile-forms-to-thunk forms env filename)
   (unless (ensure-pipeline!)
     (error 'compile-forms-to-thunk "the compiler is not loaded" filename))

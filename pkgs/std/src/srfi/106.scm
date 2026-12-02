@@ -1,23 +1,9 @@
-;;; SRFI 106: Basic socket interface.
-;;;
-;;; Built on (capy net). A stream socket is a `conn' or a `listener', and a datagram
-;;; socket is a `packet-conn'. The socket record keeps which of these it is.
-;;; The flag values are lists of symbols, and the flag syntaxes expand to them.
-;;; Flags are combined with `socket-merge-flags' and `socket-purge-flags'.
-;;;
-;;; Deviations from the specification:
-;;; - `make-server-socket' binds to all IPv4 addresses ("0.0.0.0"), or "::" when
-;;;   the family is inet6. `make-server-socket/host' takes the address to bind to.
-;;; - Non-standard: `socket-local-port' returns the port a server or datagram
-;;;   socket is bound to, so that port 0 can be used.
-;;; - Datagram sockets: a client datagram socket is connected to the peer. A server
-;;;   datagram socket can receive with `socket-recv' (from any peer) but cannot
-;;;   send, and `socket-accept' and the stream-only operations are errors.
-;;; - Message flags: `peek' and `oob' are errors. `wait-all' makes socket-recv
-;;;   read until it has the full count or the peer closes.
-;;; - The message-type syntax passes its name to `%message-type-value', which must
-;;;   be exported for the expansions to work.
-;;; - Address-info flags are accepted and recorded, but `numerichost' is not checked.
+;;; SRFI 106: Basic socket interface, on (capy net). Flags are lists of symbols. Deviations:
+;;; `make-server-socket' binds "0.0.0.0" ("::" for inet6); `make-server-socket/host' takes the
+;;; address. Extension: `socket-local-port'. Client datagram sockets are connected; server ones can
+;;; only receive (stream operations and accept are errors). Message flags `peek' and `oob' are
+;;; errors; `wait-all' reads the full count or to EOF. `numerichost' is accepted but unchecked.
+;;; `%message-type-value' must stay exported for the `message-type' expansion.
 (define-library (srfi 106)
   (export make-client-socket make-server-socket make-server-socket/host
           socket? socket-accept socket-send socket-recv
@@ -37,7 +23,6 @@
                 udp-bind udp-connect udp-send udp-recv packet-conn?
                 packet-conn-close packet-conn-local-address))
   (begin
-    ;; Flag syntaxes. Each expands to a list of symbols.
 
     (define-syntax address-family
       (syntax-rules (inet inet6 unspec)
@@ -70,7 +55,6 @@
         ((ip-protocol tcp) '(ipproto-tcp))
         ((ip-protocol udp) '(ipproto-udp))))
 
-    ;; The name is passed as a quoted symbol, so no hyphenated literal is needed in a pattern.
     (define-syntax message-type
       (syntax-rules ()
         ((message-type name) (%message-type-value 'name))))
@@ -82,9 +66,8 @@
             ((eq? name 'wait-all) '(msg-waitall))
             (else (error "message-type: unknown name" name))))
 
-    ;; `read` and `write` are compared as symbols: as `syntax-rules` literals they would only
-    ;; match where the caller binds them as this library does, and a program that imports
-    ;; (rnrs) or (scheme write) binds `write` differently.
+    ;; `read` and `write` are compared as symbols: as `syntax-rules` literals they would not match in a
+    ;; program that binds them differently, as (rnrs) and (scheme write) do for `write`.
     (define-syntax shutdown-method
       (lambda (x)
         (syntax-case x ()
@@ -97,9 +80,7 @@
                    (else (syntax-violation 'shutdown-method
                            "expected read, write or both" x))))))))
 
-    ;; Flag lists.
-
-    ;; Each flag list is a list of symbols; the result has each symbol once, in order.
+    ;; The result has each symbol once, in order.
     (define (%flag-union . flags)
       (let loop ((names (apply append flags)) (acc '()))
         (cond ((null? names) (reverse acc))
@@ -115,8 +96,6 @@
           (cond ((null? fs) (reverse acc))
                 ((memq (car fs) drop) (loop (cdr fs) acc))
                 (else (loop (cdr fs) (cons (car fs) acc)))))))
-
-    ;; Sockets.
 
     ;; KIND is 'client (a conn), 'server (a listener), 'packet (a packet-conn).
     (define-record-type <socket>
@@ -205,7 +184,6 @@
                (conn-write-all (%stream 'socket-send s) bv)
                (bytevector-length bv)))))
 
-    ;; Reads up to SIZE bytes. Returns an empty bytevector at end of stream.
     (define (socket-recv s size . maybe-flags)
       (unless (and (integer? size) (not (negative? size)))
         (error "socket-recv: size must be a non-negative integer" size))
@@ -247,7 +225,6 @@
         ((packet) (packet-conn-close (%socket-handle s)))
         (else (conn-close (%socket-handle s)))))
 
-    ;; The local port of a server or datagram socket.
     (define (socket-local-port s)
       (unless (socket? s) (error "socket-local-port: not a socket" s))
       (case (%socket-kind s)

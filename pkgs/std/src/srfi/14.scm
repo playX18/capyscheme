@@ -254,11 +254,6 @@
     ;;; See the end of the file for porting and performance-tuning notes.
     ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-    #;(define-record-type :char-set
-       (make-char-set s)
-       char-set?
-       (s char-set:s))
-
     ;; r6rs records
     (define-record-type (:char-set make-char-set char-set?)
       (fields

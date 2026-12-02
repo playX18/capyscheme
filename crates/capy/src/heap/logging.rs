@@ -21,26 +21,18 @@ use crate::{
 
 const GC_LOG_FILTER: &str = "capy::gc=debug";
 const GC_TRACE_LOG_FILTER: &str = "mmtk=trace,capy::gc=trace";
-/// Target of the JIT decision log (`CAPY_JIT_LOG*`).
 pub(crate) const JIT_LOG_TARGET: &str = "capy::jit";
-/// Target of the per-resume trace; a child of [`JIT_LOG_TARGET`] so
-/// `CAPY_JIT_LOG_RESUME` can raise it alone.
+/// A child of [`JIT_LOG_TARGET`] so `CAPY_JIT_LOG_RESUME` can raise it alone.
 pub(crate) const JIT_RESUME_LOG_TARGET: &str = "capy::jit::resume";
-/// Target of inline-cache invalidation logging (`CAPY_IC_LOG`).
 pub(crate) const IC_LOG_TARGET: &str = "capy::ic";
-/// Target of closure-sharing decisions (`CAPY_SHARE_DUMP`).
 pub(crate) const SHARE_LOG_TARGET: &str = "capy::share";
-/// Target of dump-file confirmations; always on at `Info`.
 pub(crate) const DUMP_LOG_TARGET: &str = "capy::dump";
-/// Target of fatal boot errors; always on at `Error`.
 pub(crate) const BOOT_LOG_TARGET: &str = "capy::boot";
-/// Target of the GC log lines (summaries, trigger decisions).
 pub(crate) const GC_LOG_TARGET: &str = "capy::gc";
 /// Target of the `*_STATS` exit reporters, which span several modules.
 pub(crate) const STATS_LOG_TARGET: &str = "capy::stats";
 
-/// Directives the flags ask for, as `(target, level)`. They stand in for
-/// `RUST_LOG` so the flags keep working on their own.
+/// These stand in for `RUST_LOG` so the flags work on their own.
 fn flag_directives() -> Vec<(&'static str, log::LevelFilter)> {
     let mut out = Vec::new();
     if flags::jit_log_resume() {
@@ -64,7 +56,6 @@ fn flag_directives() -> Vec<(&'static str, log::LevelFilter)> {
     out
 }
 
-/// Any `*_STATS` exit report requested.
 fn stats_logging_requested() -> bool {
     flags::jit_stats()
         || flags::template_alloc_stats()
@@ -73,10 +64,8 @@ fn stats_logging_requested() -> bool {
         || flags::prim_stats()
 }
 
-/// Raise the global max level to at least `level` (never lower it).
-/// Emitters whose gate is known only when they fire (dump confirmations,
-/// fatal boot errors) call this before logging, because the logger's static
-/// filters were built before their gate could be evaluated.
+/// Raises (never lowers) the max level, for emitters whose gate is only known when they
+/// fire: the static filters were built before it could be evaluated.
 pub(crate) fn ensure_max_level(level: log::LevelFilter) {
     if log::max_level() < level {
         log::set_max_level(level);
@@ -123,10 +112,8 @@ fn rust_log_mentions_mmtk() -> bool {
 }
 
 fn parse_log_filters(builder: &mut env_logger::Builder) {
-    // Static directives first: unmatched targets are denied, so every
-    // module that logs behind a runtime gate needs a directive. These run
-    // before the user filters below, so an explicit `RUST_LOG` directive
-    // for the same module wins; a blanket level never overrides them.
+    // Unmatched targets are denied, so runtime-gated modules need a directive. These come
+    // first so an explicit `RUST_LOG` module directive wins; a blanket level does not.
     builder.filter_module(GC_LOG_TARGET, log::LevelFilter::Debug);
     builder.filter_module("capy::heap::logging", log::LevelFilter::Info);
     builder.filter_module(DUMP_LOG_TARGET, log::LevelFilter::Info);
@@ -142,8 +129,7 @@ fn parse_log_filters(builder: &mut env_logger::Builder) {
         builder.parse_filters(GC_TRACE_LOG_FILTER);
     } else if flags::is_set(FlagId::rust_log) {
         match flags::rust_log() {
-            // `RUST_LOG=""`: silence everything but explicit module
-            // directives, as before.
+            // `RUST_LOG=""` silences everything but explicit module directives.
             None => {
                 builder.parse_filters("mmtk=off");
             }

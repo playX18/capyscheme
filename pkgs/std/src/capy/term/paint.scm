@@ -1,12 +1,6 @@
-;;; Styled text for command line tools, in the way of cargo: a green bold "Compiling", a red
-;;; "error".
-;;;
-;;;   (let ([painter (make-painter (parse-color-mode "auto") (current-error-port))])
-;;;     (put-string (current-error-port) (paint painter '(bold red) "error")))
-;;;
-;;; A painter decides once whether colors are used: always (mode `always`), never (`never`), or
-;;; when the port is a terminal, `NO_COLOR` is not set (to anything but the empty string) and
-;;; `TERM` is not `dumb` (mode `auto`). Without colors `paint` returns the text as it is.
+;;; Styled text for command line tools: (paint (make-painter 'auto port) '(bold red) "error").
+;;; Mode `always` or `never`, or `auto`: colors only if the port is a terminal, `NO_COLOR` is
+;;; unset or empty and `TERM` is not `dumb`. Without colors `paint` returns the text unchanged.
 
 (library (capy term paint)
   (export parse-color-mode
@@ -21,8 +15,7 @@
   (define-record-type (painter %make-painter painter?)
     (fields enabled?))
 
-  ;; The mode named by the string S, "auto", "always" or "never", as a symbol; an error for
-  ;; anything else.
+  ;; "auto", "always" or "never" as a symbol; else an error.
   (define (parse-color-mode s)
     (cond
       [(member s '("auto" "always" "never")) (string->symbol s)]
@@ -32,7 +25,7 @@
     (let ([value (getenv name)])
       (and value (not (string=? value "")))))
 
-  ;; A painter for output to PORT. MODE is `auto`, `always` or `never`.
+  ;; MODE is `auto`, `always` or `never`.
   (define (make-painter mode port)
     (%make-painter
       (case mode
@@ -60,8 +53,8 @@
       [(white) 37]
       [else (error 'paint "unknown style" style)]))
 
-  ;; The string TEXT in the styles STYLES, a list of `bold`, `dim`, `italic`, `underline`,
-  ;; `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan` and `white`.
+  ;; STYLES: `bold`, `dim`, `italic`, `underline`, `black`, `red`, `green`, `yellow`, `blue`,
+  ;; `magenta`, `cyan`, `white`.
   (define (paint painter styles text)
     (if (and (painter-enabled? painter) (pair? styles))
       (string-append "\x1b;["

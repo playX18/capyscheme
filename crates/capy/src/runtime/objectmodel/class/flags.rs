@@ -1,26 +1,16 @@
 use crate::heap::{Trace, Visitor, WeakProcessor};
 
-/// The native layout a metaobject class's instances share.
-///
-/// Standard metaobjects have a fixed Rust struct, and user subclasses of one
-/// reuse that struct. The family lets a value test recognize such instances
-/// by their class's family rather than by a builtin id.
+/// The native layout shared by a metaobject class's instances. User subclasses reuse the Rust
+/// struct, so value tests recognize them by family rather than builtin id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum LayoutFamily {
-    /// Not a metaobject (ordinary instances, builtins).
     None = 0,
-    /// `ClassDescriptor`.
     Class = 1,
-    /// `GenericDescriptor`.
     Generic = 2,
-    /// `MethodDescriptor`.
     Method = 3,
-    /// Slot definition objects (`SlotDescriptor` and accessors).
     SlotDefinition = 4,
-    /// `EqlSpecializer` objects.
     EqlSpecializer = 5,
-    /// Method combination objects.
     MethodCombination = 6,
 }
 
@@ -60,7 +50,7 @@ impl ClassFlags {
     /// The class is a forward-reference placeholder, or has one among its
     /// superclasses: it has no instances until the reference is resolved.
     const UNFINALIZED: u32 = 1 << 4;
-    /// The class is final: a class may not name it as a direct superclass
+    /// The class is final: a class may not name it as a direct superclass.
     const NO_SUBCLASSES: u32 = 1 << 5;
 
     pub const fn empty() -> Self {
@@ -111,7 +101,6 @@ impl ClassFlags {
         }
     }
 
-    /// Whether defining a subclass of this class is refused.
     pub const fn no_subclasses(self) -> bool {
         self.0 & Self::NO_SUBCLASSES != 0
     }
@@ -143,12 +132,10 @@ impl ClassFlags {
 
 // SAFETY: GC trace for `ClassFlags`, all reachable heap fields are visited
 unsafe impl Trace for ClassFlags {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, visitor: &mut Visitor<'_>) {
         let _ = visitor;
     }
 
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, weak_processor: &mut WeakProcessor) {
         let _ = weak_processor;
     }

@@ -9,10 +9,8 @@
       current-output-port
       current-error-port))
 
-  ;;; With the SRFI-39 and R7RS semantics, we have to bypass a call to the
-  ;;; conversion procedure, which is done by passing the no-conversion symbol
-  ;;; as an extra argument.  That extra argument is recognized only by real
-  ;;; parameters, so we have to be careful.
+  ;;; SRFI-39 and R7RS require bypassing the conversion procedure, done by passing the
+  ;;; no-conversion symbol as an extra argument that only real parameters recognize.
 
   (define-syntax parameterize
     (syntax-rules ()
@@ -59,5 +57,3 @@
                             (swap! tE tP 'no-conversion)
                             ...))))))))
           (parameterize-aux () ((p1 e1) ...) b1 b2 ...))))))
-
-;;; eof

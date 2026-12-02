@@ -26,7 +26,6 @@ pub struct Annotation<'gc> {
     pub end_point: (u32, u32),
 }
 
-// SAFETY: `gc` for `Annotation` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for Annotation<'gc> {
     const CLASS_IDS: &'static [u32] = &[builtin_class_ids::ANNOTATION];
     const TYPE_NAME: &'static str = "#<annotation>";
@@ -147,10 +146,6 @@ impl<'a, 'gc> TreeSitter<'a, 'gc> {
     pub fn text_of(&self, node: &Node) -> &str {
         node.utf8_text(self.text.as_bytes())
             .expect("Failed to get text from node")
-    }
-
-    pub fn is_symbol_of(&self, node: &Node, symbol: &str) -> bool {
-        node.kind() == "symbol" && self.text_of(node) == symbol
     }
 
     /// Comments, and the directives the reader knows. A known directive is
@@ -406,7 +401,6 @@ impl<'a, 'gc> TreeSitter<'a, 'gc> {
                             vec.push(byte as u8);
                             current = current.cdr();
                         }
-                        // SAFETY: Mutable access is exclusive and goes through GC write barrier
                         unsafe {
                             bv.as_slice_mut_unchecked().copy_from_slice(&vec);
                         }
@@ -524,86 +518,32 @@ impl<'a, 'gc> TreeSitter<'a, 'gc> {
                             Some('b') => result.push('\u{08}'), // backspace
                             Some('v') => result.push('\u{0B}'), // vertical tab
                             Some('f') => result.push('\u{0C}'), // form feed
-                            Some('x') => {
-                                // Hex escape sequence \xHH
+                            Some(kind @ ('x' | 'u' | 'U')) => {
+                                let digits = match kind {
+                                    'x' => 2,
+                                    'u' => 4,
+                                    _ => 6,
+                                };
                                 let mut hex_digits = String::new();
-                                for _ in 0..2 {
-                                    if let Some(hex_ch) = chars.next() {
-                                        if hex_ch.is_ascii_hexdigit() {
+                                for _ in 0..digits {
+                                    match chars.next() {
+                                        Some(hex_ch) if hex_ch.is_ascii_hexdigit() => {
                                             hex_digits.push(hex_ch);
-                                        } else {
+                                        }
+                                        _ => {
                                             return Err(LexicalError::InvalidSyntax {
                                                 span: src.0,
                                             });
                                         }
-                                    } else {
-                                        return Err(LexicalError::InvalidSyntax { span: src.0 });
                                     }
                                 }
-                                if let Ok(code_point) = u32::from_str_radix(&hex_digits, 16) {
-                                    if let Some(unicode_char) = char::from_u32(code_point) {
-                                        result.push(unicode_char);
-                                    } else {
-                                        return Err(LexicalError::InvalidSyntax { span: src.0 });
-                                    }
-                                } else {
+                                let Some(unicode_char) = u32::from_str_radix(&hex_digits, 16)
+                                    .ok()
+                                    .and_then(char::from_u32)
+                                else {
                                     return Err(LexicalError::InvalidSyntax { span: src.0 });
-                                }
-                            }
-                            // \uHHHH
-                            // Character code given by four hexadecimal digits. For example \u0100 for a capital A with macron (U+0100).
-                            Some('u') => {
-                                let mut hex_digits = String::new();
-                                for _ in 0..4 {
-                                    if let Some(hex_ch) = chars.next() {
-                                        if hex_ch.is_ascii_hexdigit() {
-                                            hex_digits.push(hex_ch);
-                                        } else {
-                                            return Err(LexicalError::InvalidSyntax {
-                                                span: src.0,
-                                            });
-                                        }
-                                    } else {
-                                        return Err(LexicalError::InvalidSyntax { span: src.0 });
-                                    }
-                                }
-                                if let Ok(code_point) = u32::from_str_radix(&hex_digits, 16) {
-                                    if let Some(unicode_char) = char::from_u32(code_point) {
-                                        result.push(unicode_char);
-                                    } else {
-                                        return Err(LexicalError::InvalidSyntax { span: src.0 });
-                                    }
-                                } else {
-                                    return Err(LexicalError::InvalidSyntax { span: src.0 });
-                                }
-                            }
-
-                            // \UHHHHHH
-                            // Character code given by six hexadecimal digits. For example \U010402.
-                            Some('U') => {
-                                let mut hex_digits = String::new();
-                                for _ in 0..6 {
-                                    if let Some(hex_ch) = chars.next() {
-                                        if hex_ch.is_ascii_hexdigit() {
-                                            hex_digits.push(hex_ch);
-                                        } else {
-                                            return Err(LexicalError::InvalidSyntax {
-                                                span: src.0,
-                                            });
-                                        }
-                                    } else {
-                                        return Err(LexicalError::InvalidSyntax { span: src.0 });
-                                    }
-                                }
-                                if let Ok(code_point) = u32::from_str_radix(&hex_digits, 16) {
-                                    if let Some(unicode_char) = char::from_u32(code_point) {
-                                        result.push(unicode_char);
-                                    } else {
-                                        return Err(LexicalError::InvalidSyntax { span: src.0 });
-                                    }
-                                } else {
-                                    return Err(LexicalError::InvalidSyntax { span: src.0 });
-                                }
+                                };
+                                result.push(unicode_char);
                             }
                             Some(other) => {
                                 return Err(LexicalError::InvalidCharacter {

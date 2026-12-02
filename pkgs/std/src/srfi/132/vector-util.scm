@@ -8,8 +8,7 @@
 ;;; of code than copyright notice?
 
 (define (vector-portion-copy vec start end)
-  (let* ((len (vector-length vec))
-         (new-len (- end start))
+  (let* ((new-len (- end start))
          (new (make-vector new-len)))
     (do ((i start (+ i 1))
          (j 0 (+ j 1)))
@@ -18,13 +17,6 @@
 
 (define (vector-copy vec)
   (vector-portion-copy vec 0 (vector-length vec)))
-
-(define (vector-portion-copy! target src start end)
-  (let ((len (- end start)))
-    (do ((i (- len 1) (- i 1))
-         (j (- end 1) (- j 1)))
-      ((< i 0))
-      (vector-set! target i (vector-ref src j)))))
 
 (define (has-element list index)
   (cond

@@ -4,11 +4,8 @@ use std::ops::{Deref, DerefMut, Index};
 #[cfg(doc)]
 use crate::heap::Gc;
 
-/// An (interiorly-)mutable reference inside a GC'd object graph.
-///
-/// This type can only exist behind a reference, it is typically obtained by calling
-/// [`Gc::write`] on a [`Gc`] pointer or by using the [`field!`] projection macro
-/// on a pre-existing `&Write<T>`.
+/// An (interiorly-)mutable reference inside a GC'd object graph, only ever behind a reference;
+/// obtain it with [`Gc::write`] or the [`field!`] projection macro on a `&Write<T>`.
 #[non_exhaustive]
 #[repr(transparent)]
 pub struct Write<T: ?Sized> {
@@ -35,13 +32,9 @@ impl<T: ?Sized> DerefMut for Write<T> {
 }
 
 impl<T: ?Sized> Write<T> {
-    /// Asserts that the given reference can be safely written to.
-    ///
+    /// Asserts that the reference can be safely written to.
     /// # Safety
-    /// In order to maintain the invariants of the garbage collector, no new [`Gc`] pointers
-    /// may be adopted by the referenced value as a result of the interior mutability enabled
-    /// by this wrapper, unless [`Gc::write`] is invoked manually on the parent [`Gc`]
-    /// pointer during the current arena callback.
+    /// No new [`Gc`] pointers may be adopted through it unless [`Gc::write`] is called on the parent.
     #[inline(always)]
     pub unsafe fn assume(v: &T) -> &Self {
         // SAFETY: `Self` is `repr(transparent)`.
@@ -121,35 +114,14 @@ pub trait Unlock {
     /// This will typically be a cell-like type providing some sort of interior mutability.
     type Unlocked: ?Sized;
 
-    /// Provides unsafe access to the unlocked type, *without* triggering a write barrier.
-    ///
+    /// Unlocked access *without* a write barrier.
     /// # Safety
-    ///
-    /// In order to maintain the invariants of the garbage collector, no new `Gc` pointers
-    /// may be adopted by as a result of the interior mutability afforded by the unlocked value,
-    /// unless the write barrier for the containing `Gc` pointer is invoked manually before
-    /// collection is triggered.
+    /// No new `Gc` pointers may be adopted through it unless the parent barrier runs before collection.
     unsafe fn unlock_unchecked(&self) -> &Self::Unlocked;
 }
 
-/// Macro for named field projection behind [`Write`] references.
-///
-/// # Usage
-///
-/// ```
-/// # use capy::heap::barrier::{field, Write};
-/// struct Container<T> {
-///     field: T,
-/// }
-///
-/// fn project<T>(v: &Write<Container<T>>) -> &Write<T> {
-///     field!(v, Container, field)
-/// }
-/// ```
-///
-/// # Limitations
-///
-/// This macro only support structs with named fields, tuples and enums aren't supported.
+/// Named field projection behind [`Write`] references. Supports only structs with named fields,
+/// not tuples or enums.
 #[doc(inline)]
 pub use crate::__field as field;
 
@@ -158,13 +130,9 @@ pub use crate::__field as field;
 #[doc(hidden)]
 macro_rules! __field {
     ($value:expr, $type:path, $field:ident) => {
-        // SAFETY:
-        // For this to be sound, we need to prevent deref coercions from happening, as they may
-        // access nested `Gc` pointers, which would violate the write barrier invariant. This is
-        // guaranteed as follows:
-        // - the destructuring pattern, unlike a simple field access, cannot call `Deref`.
-        // - similarly, the `__from_ref_and_ptr` method takes both a reference (for the lifetime)
-        //   and a pointer, causing a compilation failure if the first argument was coerced.
+        // SAFETY: no deref coercion, which could reach nested `Gc`s past the barrier, can happen: a
+        // destructuring pattern never calls `Deref`, and `__from_ref_and_ptr` takes a reference and a
+        // pointer, so a coerced first argument fails to compile.
         match $value {
             &$crate::heap::barrier::Write {
                 __inner: $type { ref $field, .. },
@@ -176,13 +144,9 @@ macro_rules! __field {
     };
 
     ($value:expr, $type:path, $field:ident[$index: expr]) => {
-        // SAFETY:
-        // For this to be sound, we need to prevent deref coercions from happening, as they may
-        // access nested `Gc` pointers, which would violate the write barrier invariant. This is
-        // guaranteed as follows:
-        // - the destructuring pattern, unlike a simple field access, cannot call `Deref`.
-        // - similarly, the `__from_ref_and_ptr` method takes both a reference (for the lifetime)
-        //   and a pointer, causing a compilation failure if the first argument was coerced.
+        // SAFETY: no deref coercion, which could reach nested `Gc`s past the barrier, can happen: a
+        // destructuring pattern never calls `Deref`, and `__from_ref_and_ptr` takes a reference and a
+        // pointer, so a coerced first argument fails to compile.
         match $value {
             &$crate::heap::barrier::Write {
                 __inner: $type { ref $field, .. },
@@ -197,13 +161,9 @@ macro_rules! __field {
     };
 
     (unsafe_array $value: expr, $type:path, $field:ident[$index: expr; $len: expr]) => {
-        // SAFETY:
-        // For this to be sound, we need to prevent deref coercions from happening, as they may
-        // access nested `Gc` pointers, which would violate the write barrier invariant. This is
-        // guaranteed as follows:
-        // - the destructuring pattern, unlike a simple field access, cannot call `Deref`.
-        // - similarly, the `__from_ref_and_ptr` method takes both a reference (for the lifetime)
-        //   and a pointer, causing a compilation failure if the first argument was coerced.
+        // SAFETY: no deref coercion, which could reach nested `Gc`s past the barrier, can happen: a
+        // destructuring pattern never calls `Deref`, and `__from_ref_and_ptr` takes a reference and a
+        // pointer, so a coerced first argument fails to compile.
         match $value {
             &$crate::heap::barrier::Write {
                 __inner: $type { ref $field, .. },
@@ -234,10 +194,9 @@ macro_rules! __unlock {
     };
 }
 
-/// A marker trait for types that can be indexed when behind a write barrier.
-///
+/// Marker for types indexable behind a write barrier.
 /// # Safety
-/// You must ensure that `T::Output` is safe to convert to `Write<T::Output>`.
+/// `T::Output` must be safe to convert to `Write<T::Output>`.
 pub unsafe trait IndexWrite<I>: Index<I> {}
 
 impl<I, T: IndexWrite<I>> std::ops::Index<I> for Write<T> {
@@ -250,12 +209,9 @@ impl<I, T: IndexWrite<I>> std::ops::Index<I> for Write<T> {
     }
 }
 
-/// A marker trait for types that can be cheaply converted to other references when behind a write
-/// barrier.
-///
+/// Marker for cheap reference conversion behind a write barrier.
 /// # Safety
-///
-/// You must ensure that `T` is safe to convert to `Write<T>`.
+/// `T` must be safe to convert to `Write<T>`.
 pub unsafe trait AsRefWrite<T: ?Sized>: AsRef<T> {}
 
 impl<T, U: AsRefWrite<T>> AsRef<Write<T>> for Write<U> {

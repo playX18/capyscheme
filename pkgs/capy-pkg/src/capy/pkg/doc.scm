@@ -5,55 +5,19 @@
   (import (rnrs)
     (rnrs arithmetic bitwise)
     (rnrs hashtables)
-    (only (capy) file-exists? file-directory? create-directory* delete-directory* canonicalize-path-string)
+    (only (capy) file-exists? file-directory? create-directory* delete-directory* canonicalize-path-string string-prefix? string-split)
     (capy libmap)
     (capy path)
     (capy pkg graph)
     (capy pkg manifest)
-    (capy pkg ui))
-
-  ;;; Text
-
-  (define (string-prefix? s prefix)
-    (let ([n (string-length s)] [m (string-length prefix)])
-      (and (>= n m) (string=? (substring s 0 m) prefix))))
-
-  (define (join strings separator)
-    (let loop ([strings strings] [out ""])
-      (cond [(null? strings) out]
-        [(string=? out "") (loop (cdr strings) (car strings))]
-        [else (loop (cdr strings) (string-append out separator (car strings)))])))
-
-  (define (written datum)
-    (call-with-string-output-port (lambda (port) (write datum port))))
-
-  (define (split-lines text)
-    (let loop ([i 0] [start 0] [out '()])
-      (cond
-        [(= i (string-length text)) (reverse (cons (substring text start i) out))]
-        [(char=? (string-ref text i) #\newline) (loop (+ i 1) (+ i 1) (cons (substring text start i) out))]
-        [else (loop (+ i 1) start out)])))
-
-  (define (trim-left s)
-    (let loop ([i 0])
-      (if (and (< i (string-length s)) (char-whitespace? (string-ref s i)))
-        (loop (+ i 1))
-        (substring s i (string-length s)))))
-
-  (define (trim s)
-    (let loop ([end (string-length s)])
-      (if (and (> end 0) (char-whitespace? (string-ref s (- end 1))))
-        (loop (- end 1))
-        (trim-left (substring s 0 end)))))
+    (capy pkg ui)
+    (only (capy pkg util) string-join string-trim-left string-trim written))
 
   (define (read-text path)
     (guard (e [#t ""])
       (call-with-input-file path get-string-all)))
 
-  ;;; The source of a library
-
-  ;; What the source says about a name: the text above it, its signatures (a list of strings) and
-  ;; its docstring, each a string or #f.
+    ;; Each field is a string or #f, except SIGNATURES, a list of strings.
   (define-record-type entry (fields comment signatures docstring))
 
   (define definers
@@ -61,9 +25,8 @@
       "define-integrable" "define-inline" "define-constant" "define-generic" "define-class"
       "define-method"))
 
-  ;; "define-record-type" of the line "(define-record-type point ...)", or #f.
   (define (definer-of line)
-    (let ([line (trim-left line)])
+    (let ([line (string-trim-left line)])
       (and (> (string-length line) 1) (char=? (string-ref line 0) #\()
         (let loop ([i 1])
           (if (and (< i (string-length line))
@@ -72,7 +35,6 @@
             (let ([word (substring line 1 i)])
               (and (member word definers) word)))))))
 
-  ;; The text of a comment line without its semicolons and the space after them.
   (define (comment-text line)
     (let loop ([i 0])
       (cond
@@ -82,29 +44,25 @@
         [else (substring line i (string-length line))])))
 
   (define (comment-line? line)
-    (let ([line (trim-left line)])
+    (let ([line (string-trim-left line)])
       (and (> (string-length line) 0) (char=? (string-ref line 0) #\;))))
 
-  ;; The comment lines that end just above the line I of the vector LINES, as one text, or #f. A
-  ;; comment that is followed by a blank line is not about what comes after it.
+    ;; A comment followed by a blank line is not about what comes after it.
   (define (comment-above lines i)
     (let loop ([j (- i 1)] [out '()])
       (if (and (>= j 0) (comment-line? (vector-ref lines j)))
-        (loop (- j 1) (cons (comment-text (trim-left (vector-ref lines j))) out))
-        (and (pair? out) (trim (join out "\n"))))))
+        (loop (- j 1) (cons (comment-text (string-trim-left (vector-ref lines j))) out))
+        (and (pair? out) (string-trim (string-join out "\n"))))))
 
-  ;; The comment block at the top of the file, if the first library form follows it.
   (define (head-comment lines)
     (let loop ([j 0] [out '()])
       (cond
         [(and (< j (vector-length lines)) (comment-line? (vector-ref lines j)))
-          (loop (+ j 1) (cons (comment-text (trim-left (vector-ref lines j))) out))]
-        [(and (< j (vector-length lines)) (string=? (trim (vector-ref lines j)) "") (null? out))
+          (loop (+ j 1) (cons (comment-text (string-trim-left (vector-ref lines j))) out))]
+        [(and (< j (vector-length lines)) (string=? (string-trim (vector-ref lines j)) "") (null? out))
           (loop (+ j 1) out)]
-        [else (and (pair? out) (trim (join (reverse out) "\n")))])))
+        [else (and (pair? out) (string-trim (string-join (reverse out) "\n")))])))
 
-  ;; The name a definition form defines: `(define (f . x) ...)`, `(define f ...)`,
-  ;; `(define-record-type (point ...) ...)`.
   (define (defined-name form)
     (and (pair? form) (pair? (cdr form))
       (let ([target (cadr form)])
@@ -132,7 +90,6 @@
                   (written (cons name (cdr (car clause))))))
             clauses)))))
 
-  ;; The `entry` for a definition form, with the comment text above it.
   (define (form-entry form kind comment)
     (let ([name (defined-name form)])
       (cond
@@ -153,10 +110,9 @@
             #f)]
         [else (make-entry comment '() #f)])))
 
-  ;; name -> entry for the definitions in TEXT. The first definition of a name wins, unless it has
-  ;; no comment and a later one has.
+    ;; The first definition of a name wins, unless it has no comment and a later one has.
   (define (scan-definitions text)
-    (let* ([lines (list->vector (split-lines text))]
+    (let* ([lines (list->vector (string-split text #\newline))]
            [table (make-eq-hashtable)]
            ;; the offset of each line
            [offsets (let loop ([i 0] [offset 0] [out '()])
@@ -168,7 +124,7 @@
           (let ([kind (definer-of (vector-ref lines i))])
             (when kind
               (let* ([line (vector-ref lines i)]
-                     [indent (- (string-length line) (string-length (trim-left line)))]
+                     [indent (- (string-length line) (string-length (string-trim-left line)))]
                      [form (guard (e [#t #f])
                             (read (open-string-input-port
                                     (substring text (+ (vector-ref offsets i) indent) (string-length text)))))]
@@ -181,14 +137,13 @@
           (loop (+ i 1))))
       table))
 
-  ;; library name -> comment above its `(library ...)` form, for the libraries in TEXT.
   (define (scan-libraries text)
-    (let* ([lines (list->vector (split-lines text))]
+    (let* ([lines (list->vector (string-split text #\newline))]
            [out '()])
       (let loop ([i 0])
         (when (< i (vector-length lines))
           (let ([line (vector-ref lines i)])
-            (when (or (string-prefix? line "(library ") (string-prefix? line "(define-library "))
+            (when (or (string-prefix? "(library " line) (string-prefix? "(define-library " line))
               (let ([form (guard (e [#t #f])
                            (read (open-string-input-port
                                    (let offset ([j 0] [pos 0])
@@ -210,10 +165,6 @@
 
   (define (last-pair* x) (if (pair? (cdr x)) (last-pair* (cdr x)) x))
 
-  ;;; The libraries of the package
-
-  ;; A library of the package: its name, its exports `(name kind origin entry)` and the text above
-  ;; the library form.
   (define-record-type doc-library (fields name key exports comment))
 
   (define (key-name key)
@@ -222,10 +173,8 @@
   (define (key-package key)
     (and (pair? key) (eq? (car key) '|#%pkg|) (cadr key)))
 
-  (define (name-text name) (written name))
-
-  ;; The knowns of a decl are only there for what the compiler could prove, so a definition with
-  ;; the head of a procedure `(define (f x) ...)` is a procedure too.
+    ;; A decl's knowns cover only what the compiler could prove, so a `(define (f x) ...)` head
+    ;; makes a procedure too.
   (define (kind-of export knowns entry)
     (let ([known (assq (car export) knowns)])
       (cond
@@ -235,7 +184,6 @@
         [(and known (eq? (cadr known) 'constant)) "constant"]
         [else "variable"])))
 
-  ;; "1 argument", "2 to 3 arguments", "1 or more arguments" from an arity mask
   (define (arity-text mask)
     (define (arguments n) (string-append (number->string n) (if (= n 1) " argument" " arguments")))
     (let ([first (let loop ([i 0]) (if (bitwise-bit-set? mask i) i (loop (+ i 1))))])
@@ -251,14 +199,11 @@
 
   (define (origin-text origin)
     (let ([key (car origin)])
-      (string-append "re-exported from " (name-text (key-name key))
+      (string-append "re-exported from " (written (key-name key))
         (if (key-package key) (string-append " (package " (symbol->string (key-package key)) ")") ""))))
 
-  ;; The libraries of PKG that the build compiled, with what the decls and the sources say.
-  ;; The libraries of the package of MANIFEST among ENTRIES, the `(key source fasl ...)` entries of
-  ;; a libmap with absolute paths. The libraries of a package build have keys `(#%pkg NAME . lib)`;
-  ;; the ones of the toolchain have plain keys, so a package of the toolchain (`capy doc` in its
-  ;; own workspace) is told apart by its sources alone.
+    ;; ENTRIES are libmap `(key source fasl ...)` entries with absolute paths. Package builds key
+    ;; libraries `(#%pkg NAME . lib)`; toolchain keys are plain, told apart by source path.
   (define (package-libraries manifest entries)
     (let* ([name (manifest-name manifest)]
            [source-root (string-append (canonicalize-path-string (manifest-source-directory manifest)) "/")]
@@ -267,10 +212,10 @@
                   (lambda (e)
                     (and (memq (key-package (car e)) (list name #f))
                       (cadr e) (caddr e)
-                      (string-prefix? (cadr e) source-root)))
+                      (string-prefix? source-root (cadr e))))
                   entries)])
       (list-sort
-        (lambda (a b) (string<? (name-text (doc-library-name a)) (name-text (doc-library-name b))))
+        (lambda (a b) (string<? (written (doc-library-name a)) (written (doc-library-name b))))
         (filter values
           (map
             (lambda (e)
@@ -297,8 +242,6 @@
                         (and found (cdr found))))))))
             mine)))))
 
-  ;;; Output
-
   (define (html-escape s)
     (apply string-append
       (map (lambda (c)
@@ -307,16 +250,15 @@
               [else (string c)]))
         (string->list s))))
 
-  ;; "capy.path": a name as a file name
   (define (file-stem name)
-    (join (map (lambda (part)
+    (string-join (map (lambda (part)
                 (list->string
                   (map (lambda (c) (if (or (char-alphabetic? c) (char-numeric? c) (memv c '(#\- #\_))) c #\_))
                     (string->list (if (symbol? part) (symbol->string part) (number->string part)))))) name)
       "."))
 
   (define (first-line text)
-    (let ([lines (split-lines text)])
+    (let ([lines (string-split text #\newline)])
       (if (null? lines) "" (car lines))))
 
   (define style
@@ -337,7 +279,6 @@
       body "</body></html>\n"))
 
   (define (entry-lines export)
-    ;; the lines that name the export: its signatures, or its name
     (let ([entry (cadddr export)])
       (if (and entry (pair? (entry-signatures entry)))
         (entry-signatures entry)
@@ -360,7 +301,7 @@
   (define (html-library lib pkg-text)
     (string-append
       "<p class=\"note\"><a href=\"index.html\">" (html-escape pkg-text) "</a></p>\n"
-      "<h1><code>" (html-escape (name-text (doc-library-name lib))) "</code></h1>\n"
+      "<h1><code>" (html-escape (written (doc-library-name lib))) "</code></h1>\n"
       (if (doc-library-comment lib)
         (string-append "<pre>" (html-escape (doc-library-comment lib)) "</pre>\n")
         "")
@@ -392,7 +333,7 @@
         (map
           (lambda (lib)
             (string-append "<li><a href=\"" (file-stem (doc-library-name lib)) ".html\"><code>"
-              (html-escape (name-text (doc-library-name lib))) "</code></a>"
+              (html-escape (written (doc-library-name lib))) "</code></a>"
               (if (doc-library-comment lib)
                 (string-append " &mdash; " (html-escape (first-line (doc-library-comment lib))))
                 "")
@@ -403,7 +344,7 @@
   (define (markdown-library lib pkg-text)
     (string-append
       "[" pkg-text "](index.md)\n\n"
-      "# `" (name-text (doc-library-name lib)) "`\n\n"
+      "# `" (written (doc-library-name lib)) "`\n\n"
       (if (doc-library-comment lib) (string-append (doc-library-comment lib) "\n\n") "")
       "## Exports\n\n"
       (if (null? (doc-library-exports lib))
@@ -426,7 +367,7 @@
       (apply string-append
         (map
           (lambda (lib)
-            (string-append "- [`" (name-text (doc-library-name lib)) "`](" (file-stem (doc-library-name lib)) ".md)"
+            (string-append "- [`" (written (doc-library-name lib)) "`](" (file-stem (doc-library-name lib)) ".md)"
               (if (doc-library-comment lib)
                 (string-append " - " (first-line (doc-library-comment lib)))
                 "")
@@ -436,11 +377,7 @@
   (define (write-text! path text)
     (call-with-output-file path (lambda (port) (put-string port text))))
 
-  ;; Writes the documentation of PKG (a `package` of `(capy pkg graph)`, built, with the libmap
-  ;; LIBMAP-PATH) into DIRECTORY, in FORMAT (`html` or `markdown`). Returns the number of
-  ;; libraries.
-  ;; Writes the documentation of the package of MANIFEST, whose libraries are among ENTRIES (see
-  ;; `package-libraries`), into DIRECTORY. Returns how many libraries it documented.
+    ;; Returns how many libraries it documented.
   (define (generate-docs! manifest entries directory format)
     (let* ([pkg-name (symbol->string (manifest-name manifest))]
            [pkg-version (string-append "v" (manifest-version manifest))]
@@ -460,7 +397,7 @@
         (lambda (lib)
           (write-text! (path-join directory (string-append (file-stem (doc-library-name lib)) extension))
             (if html?
-              (html-page (name-text (doc-library-name lib)) (html-library lib pkg-text))
+              (html-page (written (doc-library-name lib)) (html-library lib pkg-text))
               (markdown-library lib pkg-text))))
         libs)
       (length libs))))

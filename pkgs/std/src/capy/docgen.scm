@@ -2,31 +2,9 @@
   (export document-modules docgen-main)
   (import (core) (core sorting) (capy) (srfi 13) (srfi 180))
 
-  ;; Extract structured documentation for libraries.
-  ;;
-  ;; Walks explicitly requested modules at runtime (so native procedures,
-  ;; whose documentation is attached as closure metadata by capy-derive,
-  ;; are covered) and merges in `;;` comment blocks read from the
-  ;; libraries' source files (module headers and per-definition comments,
-  ;; which never reach the runtime: the expander drops the library doc
-  ;; string and comments are not values).
-
-  (define (join-strings parts sep)
-    (if (null? parts)
-      ""
-      (let loop ((out (car parts)) (rest (cdr parts)))
-        (if (null? rest)
-          out
-          (loop (string-append out sep (car rest)) (cdr rest))))))
-
-  (define (split-lines str)
-    (let ((len (string-length str)))
-      (let loop ((i 0) (start 0) (out '()))
-        (if (>= i len)
-          (reverse (cons (substring str start len) out))
-          (if (char=? (string-ref str i) #\newline)
-            (loop (+ i 1) (+ i 1) (cons (substring str start i) out))
-            (loop (+ i 1) start out))))))
+  ;; Extracts documentation for libraries: walks the requested modules at runtime (covering native
+  ;; procedures, whose doc capy-derive attaches) and merges `;;` comment blocks from the source
+  ;; files, since comments never reach the runtime.
 
   (define (trailing-space? c)
     (or (char=? c #\space) (char=? c #\newline)
@@ -47,11 +25,7 @@
           (rtrim (substring str i len))
           (left (+ i 1))))))
 
-
-  ;; capy-derive appends the same GC-contract footer to every native
-  ;; procedure's documentation. It is identical on all of them, so it
-  ;; carries no per-procedure information and is dropped here. Returns
-  ;; the user-written part, or the whole string when no footer is found.
+  ;; capy-derive appends this GC-contract footer to every native procedure's doc; it is dropped.
   (define native-footer-markers
     (list "# GC contract (`#[scheme]`)" "# Safety (`#[scheme(unsafe)]`)"))
 
@@ -64,7 +38,7 @@
             (rtrim (substring doc 0 pos))
             (loop (cdr markers)))))))
 
-  ;; Rust `///` lines keep one leading space in the doc attribute.
+  ;; `///` doc lines keep one leading space in the doc attribute.
   (define (strip-one-leading-space line)
     (if (and (> (string-length line) 0)
              (char=? (string-ref line 0) #\space))
@@ -72,8 +46,8 @@
       line))
 
   (define (clean-native-doc doc)
-    (let ((cleaned (join-strings (map strip-one-leading-space
-                                      (split-lines (strip-native-footer doc)))
+    (let ((cleaned (string-join (map strip-one-leading-space
+                                      (string-split (strip-native-footer doc) #\newline))
                                  "\n")))
       (if (equal? (trim cleaned) "") 'null cleaned)))
 
@@ -95,10 +69,9 @@
                 (else #f))))))
 
   (define (module-relpath mod-name)
-    (string-append (join-strings (map segment->string mod-name) "/") ".scm"))
+    (string-append (string-join (map segment->string mod-name) "/") ".scm"))
 
-  ;; First load-path entry holding the module's file, or #f for
-  ;; programmatically defined modules (e.g. (capy) itself).
+  ;; #f for programmatically defined modules, such as (capy) itself.
   (define (module-file-path mod-name)
     (let ((rel (module-relpath mod-name)))
       (let loop ((dirs (if (list? %load-path) %load-path '())))
@@ -109,7 +82,7 @@
               cand
               (loop (cdr dirs))))))))
 
-  ;; A full-line `;;` comment's text, or #f when the line is not one.
+  ;; The text of a full-line `;;` comment, else #f.
   (define (comment-text line)
     (let ((len (string-length line)))
       (let skip ((i 0))
@@ -149,15 +122,11 @@
               (loop (+ i 1))
               #f))))))
 
-  ;; `  (define (name ...`, `  (define name ...`, or
-  ;; `  (define-syntax name ...` -> name, else #f.
-  ;; Only `define` and `define-syntax` are covered: other defining forms
-  ;; (record types, define-values) create bindings the runtime already
-  ;; reports, and guessing their generated names from text would
-  ;; misattribute comments.
+  ;; Only `define` and `define-syntax`: other defining forms create bindings the runtime already
+  ;; reports, and guessing their generated names would misattribute comments.
   (define (define-target-name line)
     (let ((len (string-length line)))
-      ;; Read a token starting at/after i; returns (token . end) or #f.
+      ;; Returns (token . end) or #f.
       (define (token-at i)
         (let blanks ((k i))
           (if (and (< k len)
@@ -185,28 +154,22 @@
                           (let ((nm (if (and (< (cdr kw) len)
                                              (char=? (string-ref line (cdr kw))
                                                      #\())
-                                        ;; `(define (name ...`
                                         (token-at (+ (cdr kw) 1))
-                                        ;; `(define name ...`
                                         (token-at (cdr kw)))))
                             (and nm (string->symbol (car nm)))))))))))))
 
-  ;; Returns ((module-doc . string-or-#f) (defs . ((name . doc) ...))).
-  ;; The first comment block (or single-line docstring) before the first
-  ;; form documents the module; a comment block directly above a
-  ;; `(define ...)` line documents that binding. Blank lines end a block.
+  ;; Returns ((module-doc . doc) (defs . ((name . doc) ...))). The first comment block or docstring
+  ;; before the first form documents the module; a block above a `define` documents it.
   (define (scan-file path)
     (define first-block #f)
     (define docstring #f)
     (define defs '())
     (define pending '())
     (define seen-form? #f)
-    ;; Comments preceding the first form document the module (the
-    ;; usual header style, blank lines included). Later blocks belong to
-    ;; the definition beneath them.
+    ;; Comments before the first form document the module; later blocks the definition below.
     (define (note-block!)
       (when (and (not seen-form?) (pair? pending))
-        (set! first-block (join-strings (reverse pending) "\n"))))
+        (set! first-block (string-join (reverse pending) "\n"))))
     (call-with-input-file path
       (lambda (in)
         (let loop ()
@@ -217,10 +180,7 @@
                 (cond (text
                        (set! pending (cons text pending))
                        (loop))
-                      ;; Blank lines never break a block: a comment
-                      ;; paragraph, a blank line, then the definition is
-                      ;; the usual style. A non-comment line still ends
-                      ;; the block (attaching it or dropping it).
+                      ;; Blank lines never break a block; a non-comment line ends it.
                       ((blank-line? line)
                        (note-block!)
                        (loop))
@@ -236,7 +196,7 @@
                                     (not (assq name defs)))
                            (set! defs
                                  (cons (cons name
-                                             (join-strings
+                                             (string-join
                                               (reverse pending) "\n"))
                                        defs)))
                          (set! seen-form? #t)
@@ -250,13 +210,11 @@
             ((equal? (car rest) mod-name) #t)
             (else (loop (cdr rest))))))
 
-  ;; A value that no exported binding can have, so a real #f is not
-  ;; mistaken for a missing export.
+  ;; No exported binding can have this value, so a real #f is not mistaken for a missing export.
   (define unbound-sentinel (list 'unbound))
 
-  ;; Exported (name . value) pairs of the public interface of ENV, walked
-  ;; directly. R6RS and R7RS libraries keep their exports in the
-  ;; environment; only some libraries expose them through the instance.
+  ;; (name . value) pairs of ENV's public interface. R6RS and R7RS libraries keep exports in the
+  ;; environment, not always in the instance.
   (define (env-binding-values env)
     (let ((out '()))
       (let ((public (guard (c (#t #f)) (env-public-interface env))))
@@ -313,13 +271,8 @@
              (let ((found (assq name static-defs)))
                (if found (cdr found) 'null))))))
 
-  ;; --- Signatures -------------------------------------------------------
-  ;;
-  ;; The runtime does not store lambda lists, so a signature is read from
-  ;; the defining form at the source location capy already records. Scheme
-  ;; definitions keep their keyword and optional entries; native
-  ;; procedures get the parameter names of the Rust function. Both paths
-  ;; fall back to (name ...) when the source cannot be parsed.
+  ;; The runtime stores no lambda lists, so signatures are read from the defining form at the
+  ;; recorded source location (parameter names for natives), falling back to (name ...).
 
   (define source-lines-cache '())
 
@@ -347,8 +300,7 @@
             ((>= i n) rest)
             (else (loop (+ i 1) (cdr rest))))))
 
-  ;; A definition and its parameter list fit in a few lines. Capping the
-  ;; read keeps signature extraction linear on files with many exports.
+  ;; Capping the read keeps signature extraction linear on files with many exports.
   (define (take-lines n lines)
     (let loop ((i 0) (rest lines) (out '()))
       (cond ((or (>= i n) (null? rest)) (reverse out))
@@ -360,12 +312,8 @@
   (define (default-signature name)
     (string-append "(" name " ...)"))
 
-  ;; --- A small reader for definition headers ---------------------------
-  ;;
-  ;; Reading the whole `(define ...)` with `read` would pull in the body,
-  ;; which can be hundreds of lines. These helpers read only the tokens
-  ;; of the header: the name and the parameter list, including keyword
-  ;; entries like #:greeting [g "hello"].
+  ;; Reads only a definition's header (name and parameters, including keyword entries), since
+  ;; `read` on the whole form would pull in the body.
 
   (define (ws-char? c)
     (or (char=? c #\space) (char=? c #\newline)
@@ -449,9 +397,8 @@
                            (char=? c #\tab)
                            (char=? c #\()))))))))
 
-  ;; A procedure's recorded line is usually the lambda or the first body
-  ;; line, not the `(define ...` that owns it. Walk back a short window
-  ;; to find the enclosing definition.
+  ;; A procedure's recorded line is usually the lambda or first body line, so walk back a short
+  ;; window to the enclosing definition.
   (define (define-line-before line lines)
     (let* ((start (max 1 (- line 40)))
            (window (take-lines (+ (- line start) 1) (lines-from start lines))))
@@ -472,16 +419,16 @@
   (define (render-tokens tokens)
     (let loop ((rest tokens) (prev #f) (out '()))
       (cond
-        ((null? rest) (join-strings (reverse out) " "))
+        ((null? rest) (string-join (reverse out) " "))
         (else
          (let ((x (car rest)))
            (loop (cdr rest)
                  x
                  (cons (render-token x (and prev (keyword-token? prev))) out)))))))
 
-  ;; The (name . signature) of the form at LINE, parsed from its header.
+  ;; (name . signature), parsed from the header.
   (define (scheme-signature-at file line)
-    (let* ((text (join-strings (take-lines 12 (lines-from line (file-lines file)))
+    (let* ((text (string-join (take-lines 12 (lines-from line (file-lines file)))
                                "\n"))
            (i (skip-ws text 0)))
       (if (or (>= i (string-length text))
@@ -526,8 +473,7 @@
 
   (define signature-map-cache '())
 
-  ;; All signatures defined in FILE, keyed by name. Macros have no runtime
-  ;; source vector, so this is how their keyword signatures are found.
+  ;; Macros have no runtime source vector, so this is how their keyword signatures are found.
   (define (module-signature-map path)
     (let ((hit (assoc path signature-map-cache)))
       (if hit
@@ -598,16 +544,7 @@
       (cond
         ((or (string=? name "") (string=? name "_"))
          (string-append "arg" (number->string index)))
-        (else (join-strings (split-on-char name #\_) "-")))))
-
-  (define (split-on-char str char)
-    (let loop ((i 0) (start 0) (out '()))
-      (cond
-        ((>= i (string-length str))
-         (reverse (cons (substring str start i) out)))
-        ((char=? (string-ref str i) char)
-         (loop (+ i 1) (+ i 1) (cons (substring str start i) out)))
-        (else (loop (+ i 1) start out)))))
+        (else (string-join (string-split name #\_) "-")))))
 
   (define (rust-param->signature raw index)
     (let* ((colon (string-find-char raw #\: 0))
@@ -647,7 +584,7 @@
               (string-append "(" name
                              (if (null? params)
                                ""
-                               (string-append " " (join-strings params " ")))
+                               (string-append " " (string-join params " ")))
                              ")")))))))
 
   (define (fn-line? line)
@@ -656,7 +593,6 @@
            (not (starts-with? t "#"))
            (string-contains t "fn "))))
 
-  ;; The line number of the first `fn` line at or after N.
   (define (next-fn-line n lines)
     (let loop ((ls lines) (line-no n))
       (cond ((null? ls) #f)
@@ -664,16 +600,15 @@
             (else (loop (cdr ls) (+ line-no 1))))))
 
   (define (rust-name name)
-    (join-strings (split-on-char name #\-) "_"))
+    (string-join (string-split name #\-) "_"))
 
   (define (matches-any? needles line)
     (cond ((null? needles) #f)
           ((string-contains line (car needles)) #t)
           (else (matches-any? (cdr needles) line))))
 
-  ;; The signature and defining line of the native procedure NAME in FILE.
-  ;; The runtime's source vector points at the containing module, so the
-  ;; file is searched for the #[scheme(name = ...)] attribute instead.
+  ;; The runtime's source vector points at the containing module, so the file is searched for the
+  ;; #[scheme(name = ...)] attribute. Returns the signature and defining line.
   (define (native-info file name)
     (let* ((lines (file-lines file))
            (needles (list (string-append "name = \"" name "\"")
@@ -688,7 +623,7 @@
            (if found
              (list (rust-signature-text
                     name
-                    (join-strings (take-lines 24 (cdr found)) "\n"))
+                    (string-join (take-lines 24 (cdr found)) "\n"))
                    (car found))
              #f)))
         (else
@@ -700,12 +635,12 @@
                      (string-contains (car ls) (string-append rust "(")))
                 (list (rust-signature-text
                        name
-                       (join-strings (take-lines 24 ls) "\n"))
+                       (string-join (take-lines 24 ls) "\n"))
                       n))
                (else (loop (cdr ls) (+ n 1))))))))))
 
-  ;; Returns (signature source-alist); the source line is corrected for
-  ;; native definitions, where the runtime records the module instead.
+  ;; Returns (signature source-alist); the source line is corrected for natives, where the runtime
+  ;; records the module.
   (define (export-signature kind src name module-path)
     (cond
       ((equal? kind "value") (list 'null src))
@@ -761,10 +696,9 @@
                  out)))
 
   (define (module-display-name doc)
-    (join-strings (vector->list (cdr (assq 'name doc))) " "))
+    (string-join (vector->list (cdr (assq 'name doc))) " "))
 
-  ;; Scan results keyed by file path, so several modules sharing one
-  ;; file (or repeated walks) scan it only once.
+  ;; Several modules may share a file; scan it once.
   (define (cached-scan path static-cache-box)
     (let ((hit (assoc path (car static-cache-box))))
       (if hit
@@ -800,8 +734,7 @@
                  subs)))
 
   (define (document-module mod-name visited static-cache-box)
-    ;; Autoload brings in requested libraries that are not loaded yet,
-    ;; so every resolvable module documents on demand.
+    ;; Autoload loads requested libraries, so any resolvable module can be documented.
     (let* ((env (guard (c (#t #f)) (resolve-env mod-name)))
            (inst (guard (c (#t #f))
                    (library-instance (current-library-registry) mod-name))))
@@ -835,24 +768,21 @@
             (cons 'modules (list->vector (reverse modules))))))
 
   (define (module-path-string mod-name)
-    (string-append "(" (join-strings (map segment->string mod-name) " ") ")"))
+    (string-append "(" (string-join (map segment->string mod-name) " ") ")"))
 
-  ;; Requested modules that produced no documentation entry, e.g.
-  ;; because the name does not resolve. Containers that resolved are
-  ;; never reported even when empty.
+  ;; Requested modules with no documentation entry; resolved but empty containers are not reported.
   (define (missing-modules mod-names doc)
     (let ((found (map (lambda (m)
-                        (join-strings (vector->list (cdr (assq 'name m))) " "))
+                        (string-join (vector->list (cdr (assq 'name m))) " "))
                       (vector->list (cdr (assq 'modules doc))))))
       (let loop ((rest mod-names) (out '()))
         (if (null? rest)
           (reverse out)
-          (let ((want (join-strings (map segment->string (car rest)) " ")))
+          (let ((want (string-join (map segment->string (car rest)) " ")))
             (loop (cdr rest)
                   (if (member want found) out (cons (car rest) out))))))))
 
-  ;; module-paths: list of strings like "(core lists)".
-  ;; output-path: file to write, or #f for stdout.
+  ;; module-paths: strings like "(core lists)"; output-path: a file, or #f for stdout.
   (define (docgen-main module-paths output-path)
     (let ((mods (map parse-module-path module-paths)))
       (if (and (pair? mods) (not (memq #f mods)))
@@ -862,7 +792,7 @@
               (format (current-error-port)
                       "capy-docgen: could not resolve module~a: ~a~%"
                       (if (null? (cdr missing)) "" "s")
-                      (join-strings (map module-path-string missing) " "))
+                      (string-join (map module-path-string missing) " "))
               (exit 1)))
           (if (and (string? output-path) (not (equal? output-path "")))
             (call-with-output-file output-path

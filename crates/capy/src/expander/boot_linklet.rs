@@ -1,10 +1,7 @@
-//! Boot files expanded as linklets.
-//!
-//! A file whose leading forms are `(|#%require| spec ...)` and/or
-//! `(|#%provide| all-defined | sym ...)` is expanded as one linklet named
-//! `(<dir> <file>)`, for example `pkgs/core/src/boot/prim.scm` is `(boot prim)`.
-//! Free identifiers resolve to the file's own exports, then to its imports.
-//! Anything else is a compile error.
+//! Boot files expanded as linklets: a file with leading `(|#%require| spec ...)` and/or
+//! `(|#%provide| all-defined | sym ...)` forms is one linklet named `(<dir> <file>)`, e.g.
+//! `pkgs/core/src/boot/prim.scm` is `(boot prim)`. Free identifiers resolve to the file's own
+//! exports, then its imports; anything else is a compile error.
 
 use std::{
     collections::{HashMap, HashSet},

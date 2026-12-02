@@ -1,29 +1,9 @@
-;;; A comment-preserving formatter for Scheme source, built on the CST reader.
-;;;
-;;;   (format-text "(define (f x)\n(+ x 1))\n")  => "(define (f x)\n  (+ x 1))\n"
-;;;
-;;; The formatter normalises indentation and trailing whitespace and leaves everything else
-;;; alone: it never joins or splits lines and never moves a token, so comments (`;`, `#| |#`,
-;;; `#;`), strings, characters and the spacing inside a line come through exactly as written.
-;;; The lines of a multi-line string, block comment or datum comment are left as they are.
-;;; Formatting is idempotent. Text that does not read without errors is returned unchanged.
-;;;
-;;; The indentation of a line that starts with a token is decided by the innermost list that
-;;; contains it, the head of that list and how many elements precede the token:
-;;;
-;;;   * a data list (quoted, quasiquoted or a vector) lines its elements up with the first one;
-;;;   * a list whose head is not a symbol lines up with its first element too;
-;;;   * a list headed by a symbol with a rule N in the indentation table is a body form: its
-;;;     first N arguments are indented by 4 and the rest (the body) by 2 from the open paren;
-;;;   * any other call lines its arguments up with the first one, or indents by 1 when there is
-;;;     none yet.
-;;;
-;;; The table is an alist of (name . N), where N is a non-negative integer or `align` (the
-;;; default for calls). `default-indent-rules` is the built-in table; the rules of the
-;;; `indent-rules` option and then those of the parameter `current-indent-rules` come before it.
-;;;
-;;; Edits are lists (start-line start-col end-line end-col new-text) in the coordinates of the
-;;; CST reader: lines from 1, columns from 0 in code points.
+;;; Comment-preserving Scheme formatter: (format-text "(define (f x)\n(+ x 1))\n"). Only
+;;; indentation and trailing whitespace change (multi-line tokens are left alone); it is
+;;; idempotent, and unreadable text is returned unchanged. Data lists align elements; a head with
+;;; rule N indents its first N arguments by 4 and the body by 2; other calls align arguments.
+;;; Rules: (name . N or `align`): `indent-rules` option, `current-indent-rules`, then defaults.
+;;; Edits are (start-line start-col end-line end-col new-text), lines from 1, columns from 0.
 
 (library (capy format)
   (export format-text
@@ -66,10 +46,8 @@
     (let ([p (and (pair? options) (assq key options))])
       (if p (cdr p) default)))
 
-  ;; ---- Items: the tokens of a document, as spans of its text ----
-
-  ;; kind is one of ws comment block dcomment directive open close dot abbrev atom string char;
-  ;; extra is the bracket kind of an open, the symbol of an abbreviation, or #t for an identifier.
+  ;; kind: ws comment block dcomment directive open close dot abbrev atom string char; extra:
+  ;; an open's bracket kind, an abbreviation's symbol, or #t for an identifier.
   (define (make-item kind start end extra) (vector kind start end extra))
   (define (item-kind i) (vector-ref i 0))
   (define (item-start i) (vector-ref i 1))
@@ -105,9 +83,8 @@
       (for-each add! (cst-document-trailing doc))
       (reverse acc)))
 
-  ;; The vector of items covering the text of DOC, or #f when the tokens do not account for
-  ;; it. The lexer reports a datum comment at the position of its last token and a directive
-  ;; without its `#!`: those two items start where the previous token ended.
+  ;; #f when the tokens do not account for the text. The lexer reports a datum comment at its last
+  ;; token and a directive without `#!`: those start where the previous token ended.
   (define (document-items doc starts)
     (define text (cst-document-text doc))
     (define len (string-length text))
@@ -155,8 +132,6 @@
                         (loop (cdr tokens) e (cons item (cons (make-item 'ws prev s #f) out)))]
                       [else #f])))]))])))
 
-  ;; ---- Indentation ----
-
   (define-record-type (<frame> make-frame frame?)
     (fields
       (immutable col frame-col)
@@ -168,7 +143,7 @@
       (mutable arg-col frame-arg-col set-frame-arg-col!)
       (mutable arg-ident? frame-arg-ident? set-frame-arg-ident?!)))
 
-  ;; The column of a line that starts with the Nth element (from 0) of the list of F.
+  ;; N counts elements from 0.
   (define (indent-for f table n)
     (cond
       [(not f) 0]
@@ -188,11 +163,8 @@
             [(= n 1) (+ (frame-col f) 1)]
             [else (frame-arg-col f)]))]))
 
-  ;; ---- The formatter ----
-
-  ;; The new lines of DOC (strings without their newline), as a vector, or #f when DOC cannot
-  ;; be formatted. The blank lines in BLANK-TARGETS (line numbers from 1) get the indentation a
-  ;; form there would have, instead of being emptied.
+  ;; Returns the new lines (no newlines) as a vector, or #f. Blank lines in BLANK-TARGETS (from 1)
+  ;; get a form's indentation instead of being emptied.
   (define (format-lines doc table blank-targets)
     (define text (cst-document-text doc))
     (define len (string-length text))
@@ -326,8 +298,7 @@
               (vector-set! out li (if cr? (string-append body "\r") body))))
           out))))
 
-  ;; The new lines with the blank ones at the end dropped and a newline at the end: the lines of
-  ;; the text that `format-text` returns.
+  ;; Drops trailing blank lines and ends with a newline.
   (define (normalize-end lines)
     (let loop ([k (- (vector-length lines) 1)])
       (cond
@@ -355,15 +326,7 @@
   (define (->document x)
     (if (cst-document? x) x (cst-read-document x "format")))
 
-  (define (split-lines text)
-    (let loop ([i 0] [start 0] [acc '()])
-      (cond
-        [(>= i (string-length text)) (list->vector (reverse (cons (substring text start i) acc)))]
-        [(char=? (string-ref text i) #\newline)
-          (loop (+ i 1) (+ i 1) (cons (substring text start i) acc))]
-        [else (loop (+ i 1) start acc)])))
-
-  ;; ---- Edits ----
+  (define (split-lines text) (list->vector (string-split text #\newline)))
 
   (define (common-prefix a b)
     (let ([n (min (string-length a) (string-length b))])
@@ -378,7 +341,7 @@
           (loop (+ i 1))
           i))))
 
-  ;; The edit that turns the line OLD (number LINE, from 1) into NEW, or #f.
+  ;; #f when nothing changes.
   (define (line-edit line old new)
     (if (string=? old new)
       #f
@@ -386,8 +349,7 @@
              [q (common-suffix old new (- (min (string-length old) (string-length new)) p))])
         (list line p line (- (string-length old) q) (substring new p (- (string-length new) q))))))
 
-  ;; The edits turning the vector of lines OLD into NEW. Only the lines for which KEEP? holds
-  ;; are edited; the lines the end of the text gains or loses are edited when TAIL? is true.
+  ;; Only lines satisfying KEEP? are edited; lines gained or lost at the end only if TAIL?.
   (define (lines->edits old new keep? tail?)
     (let* ([m (vector-length old)] [k (vector-length new)] [common (min m k)])
       (append
@@ -409,10 +371,7 @@
                        (if (= i k) acc (loop (+ i 1) (string-append acc "\n" (vector-ref new i))))))))]
           [else '()]))))
 
-  ;; ---- API ----
-
-  ;; Formats X (a string or a CST document) and returns the new text. OPTIONS is an alist;
-  ;; `indent-rules` adds indentation rules.
+  ;; X is a string or CST document; the `indent-rules` option adds indentation rules.
   (define format-text
     (case-lambda
       [(x) (format-text x '())]
@@ -445,8 +404,7 @@
           (lambda (l) (<= first l last)) #f)
         '())))
 
-  ;; The edits that format the lines of the range START..END (pairs (line . col)), widened to
-  ;; the top-level forms that it touches.
+  ;; Formats START..END, pairs (line . col), widened to the top-level forms they touch.
   (define format-range
     (case-lambda
       [(x start end) (format-range x start end '())]
@@ -462,9 +420,8 @@
                   (loop (cdr forms) (min lo (cst-form-start-line f)) (max hi (cst-form-end-line f)))
                   (loop (cdr forms) lo hi))))))]))
 
-  ;; The edits after the character CH was typed at POS, a pair (line . col) just after it: a
-  ;; newline indents the new line and cleans the one before; a closing paren or bracket indents
-  ;; its line.
+  ;; After typing CH, with POS (line . col) just after it: a newline indents the new line and cleans
+  ;; the previous one; a closing delimiter indents its line.
   (define format-on-type
     (case-lambda
       [(x pos ch) (format-on-type x pos ch '())]

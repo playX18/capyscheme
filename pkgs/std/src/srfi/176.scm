@@ -1,12 +1,6 @@
-;;; SRFI 176: Version flag.
-;;;
-;;; Only the Scheme-level part of the specification is provided: `version-alist` returns the
-;;; version properties as an association list, each element a list whose car is the property
-;;; name. The -V command-line flag belongs to the implementation's executable, not to a library.
-;;;
-;;; Deviations from the specification:
-;;; - The -V flag, the -:version runtime option and the LOSE output format are not provided.
-;;; - Only the properties command, scheme.id, languages and release are reported.
+;;; SRFI 176: Version flag, Scheme-level part: `version-alist` lists the version properties.
+;;; Deviations: no -V flag, -:version runtime option or LOSE output; only command, scheme.id,
+;;; languages and release are reported.
 (library (srfi 176)
   (export version-alist)
   (import (rnrs) (only (capy) implementation-version))

@@ -1,9 +1,5 @@
-//! Helpers to work with Scheme records from Rust.
-//!
-//! This module does not on its own expose any functions to Scheme code but
-//! merely provides utilities for other parts of the VM to work with records.
-//!
-//! A record instance is a tuple whose first slot holds its [`Rtd`]
+//! Rust helpers for Scheme records. A record instance is a tuple whose first slot
+//! holds its [`Rtd`]
 use crate::{
     runtime::{
         prelude::*,
@@ -31,7 +27,6 @@ impl<'gc> Value<'gc> {
         self.is::<Tuple>() && self.downcast::<Tuple>()[0].get() == sym_type_record(ctx).into()
     }
 
-    /// The type descriptor of a record instance, or `None` for any other value.
     pub fn record_rtd(&self) -> Option<Gc<'gc, Rtd<'gc>>> {
         let tuple = self.try_as::<Tuple>()?;
         if tuple.is_empty() {
@@ -45,7 +40,6 @@ impl<'gc> Value<'gc> {
         self.downcast::<Tuple>()[2].get()
     }
 
-    /// Whether this is an instance of `rtd` or of one of its subtypes.
     pub fn is_record_of(&self, rtd: Gc<'gc, Rtd<'gc>>) -> bool {
         self.record_rtd().is_some_and(|own| own.is_subtype_of(rtd))
     }

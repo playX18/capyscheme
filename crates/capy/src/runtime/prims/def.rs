@@ -1,7 +1,6 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u16)]
 pub enum Primitive {
-    // Low-level / memory
     ClassIdp,
     Refptr,
     UsizeToValue,
@@ -10,7 +9,6 @@ pub enum Primitive {
     IsImmediate,
     IsHeapObject,
 
-    // Modules / variables
     VariableBound,
     VariableRef,
     VariableSet,
@@ -18,7 +16,6 @@ pub enum Primitive {
     CapyVariable,
     IsVariable,
 
-    // Pairs / lists
     SetCar,
     SetCdr,
     Cons,
@@ -38,7 +35,6 @@ pub enum Primitive {
     Cdr,
     Length,
 
-    // Vectors / tuples
     IsVector,
     IsBytevector,
     Vector,
@@ -52,7 +48,6 @@ pub enum Primitive {
     TupleSet,
     IsTuple,
 
-    // Arithmetic / math
     FxEq,
     Ash,
     Logand,
@@ -88,7 +83,6 @@ pub enum Primitive {
     Remainder,
     Modulo,
 
-    // Predicates / equality
     IsProcedure,
     IsString,
     IsBoolean,
@@ -107,7 +101,6 @@ pub enum Primitive {
     IsInexact,
     IsExact,
 
-    // Misc / control
     Not,
     MakeTuple,
     MakeVector,
@@ -125,27 +118,22 @@ pub enum Primitive {
     MakeSyntax,
     DefaultRetk,
 
-    // Fixnum / flonum type predicates
     IsFixnum,
     IsFlonum,
 
-    // Fixnum operations (R6RS): type-check, then operate
     FxAdd,
     FxSub,
     FxMul,
 
-    // Fixnum operations returning #f on overflow
     FxAddOvf,
     FxSubOvf,
     FxMulOvf,
 
-    // Fixnum comparisons (R6RS)
     FxLt,
     FxLe,
     FxGt,
     FxGe,
 
-    // Fixnum bitwise / shift
     FxAnd,
     FxIor,
     FxXor,
@@ -153,7 +141,6 @@ pub enum Primitive {
     FxAshl,
     FxAshr,
 
-    // Fixnum unary predicates / minmax
     FxZero,
     FxPositive,
     FxNegative,
@@ -162,7 +149,6 @@ pub enum Primitive {
     FxMin,
     FxMax,
 
-    // Flonum operations
     FlAdd,
     FlSub,
     FlMul,
@@ -173,7 +159,6 @@ pub enum Primitive {
     FlGe,
     FlEq,
 
-    // Flonum unary predicates / minmax / math
     FlZero,
     FlPositive,
     FlNegative,
@@ -197,13 +182,11 @@ pub enum Primitive {
     FlSqrt,
     FlAtan,
 
-    // Instance slots: lowered to `get_slot`/`put_slot` with an out-of-line
-    // call to the real procedure, never to a generic `prim`.
+    // Lowered to `get_slot`/`put_slot` calling the real procedure, never a generic `prim`.
     SlotRef,
     SlotSet,
 
-    // Continuation attachments (`attachment-set`/`attachment-get` IR):
-    // emitted only by `with-continuation-mark` lowering, never by user code.
+    // Emitted only by `with-continuation-mark` lowering, never by user code.
     AttachmentPush,
     AttachmentPop,
     AttachmentSet,
@@ -211,7 +194,6 @@ pub enum Primitive {
     AttachmentConsumeReify,
     UpdateMark,
 
-    // Typed memory access: bytevector elements and foreign memory.
     BvU8Set,
     BvS8Ref,
     BvS8Set,
@@ -954,9 +936,8 @@ impl Primitive {
         }
     }
 
-    /// Whether `(if (prim args...) ...)` becomes a `branch-prim` term. This
-    /// holds for a predicate or comparison that never needs its result as a
-    /// value.
+    /// Whether `(if (prim args...) ...)` becomes a `branch-prim` term: a predicate or
+    /// comparison never needed as a value.
     pub fn is_branch_fusable(self) -> bool {
         use Primitive as P;
         matches!(
@@ -1006,7 +987,7 @@ impl Primitive {
         )
     }
 
-    /// Primitive number used by the `prim` instruction.
+    /// Operand of the `prim` instruction.
     pub const fn id(self) -> u16 {
         self as u16
     }

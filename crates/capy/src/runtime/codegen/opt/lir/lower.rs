@@ -18,18 +18,14 @@ use crate::runtime::codegen::opt::ir::types::Type;
 use crate::runtime::prims::calls::PRIM_ARITY;
 use crate::utils::flags;
 
-/// The most arguments a runtime helper takes in registers.
 const MAX_HELPER_ARGS: usize = 4;
 const MAX_PRIM_ARGS: usize = 3;
 
-/// The payload word that holds a vector's (or bytevector's) length.
 const VECTOR_LENGTH_FIELD: u32 = 0;
 /// `Str::length`, in payload words
 const STRING_LENGTH_FIELD: u32 = (crate::runtime::sabi::STRING_LENGTH / size_of::<usize>()) as u32;
-/// The payload word that holds a bytevector's contents pointer.
 const BYTEVECTOR_CONTENTS_FIELD: u32 = 1;
 
-/// Lowers `func` to LIR.
 pub fn lower(func: &Func<'_>, name: &str) -> Result<LirFunc, String> {
     let sched = schedule::schedule(func);
     let lir = Lowerer::new(func, &sched).run()?;
@@ -44,13 +40,11 @@ struct Lowerer<'a> {
     func: &'a Func<'a>,
     sched: &'a Schedule,
     out: LirFunc,
-    /// The LIR block of each reachable IR block.
     blocks: SecondaryMap<Block, Option<LBlock>>,
     /// The register of each lowered value. An alias shares its operand's. For
     /// a two-limb `Int128` value this is the low limb's register; the high
     /// limb is in `int128_hi`.
     vregs: SecondaryMap<Value, Option<VReg>>,
-    /// The high-limb register of each lowered `Int128` value.
     int128_hi: SecondaryMap<Value, Option<VReg>>,
     /// Immediate constants are rebuilt in each block that uses them, so they
     /// never live across a call or take a spill slot. There is one register per
@@ -178,12 +172,9 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// A constant a frame state names that the deopt rebuilds from the code
-    /// (`constant_value` in the deopt runtime) instead of reading a location.
-    /// Its register gets no definition, slot or livemask bit, so a constant
-    /// baseline still needs after a call costs nothing across the call.
-    /// Raw block addresses are not Scheme values, and table and pool
-    /// constants already live in pinned registers.
+    /// A constant deopt rebuilds from the code (`constant_value` in the deopt
+    /// runtime): its register has no definition, slot or livemask bit. Excludes raw
+    /// block addresses and table/pool constants (already in pinned registers).
     fn frame_immediate(&self, value: Value) -> Option<Constant> {
         self.immediate(value).filter(|c| {
             matches!(
@@ -203,7 +194,6 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Whether `value` is always a tagged fixnum.
     fn number_store_fixnum(
         &self,
         value: Value,
@@ -228,7 +218,6 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Whether `value` is always a fixnum or a one-limb `BIGINT`.
     fn number_store_number(
         &self,
         value: Value,
@@ -253,7 +242,6 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Every incoming edge of `block` passes a value that `check` accepts.
     fn number_store_edges(
         &self,
         block: Block,
@@ -282,10 +270,8 @@ impl<'a> Lowerer<'a> {
         found
     }
 
-    /// The register of immediate `c` in the current block, emitting its
-    /// `Const` at the first use. One register per distinct constant, so two
-    /// IR values that materialize `0L` cost one `mov`, and the constants the
-    /// lowering synthesizes after the passes are shared too.
+    /// The register of immediate `c` in the current block, one per distinct constant,
+    /// emitting its `Const` at first use.
     fn const_vreg(&mut self, c: Constant) -> VReg {
         if let Some(&vreg) = self.const_cache.get(self.cur_block).and_then(|m| m.get(&c)) {
             return vreg;
@@ -351,7 +337,6 @@ impl<'a> Lowerer<'a> {
         values.iter().map(|&value| self.ensure(value)).collect()
     }
 
-    /// Emits the operands and frame of `inst`, then the instruction itself.
     fn lower_inst(&mut self, inst: Inst) -> Result<(), String> {
         let func = self.func;
         for &arg in func.args(inst) {
@@ -366,7 +351,6 @@ impl<'a> Lowerer<'a> {
     fn ensure_frame(&mut self, frame: FrameState) -> Result<(), String> {
         let func = self.func;
         for value in func.frame_values(frame) {
-            // An alias of a virtual object has no runtime value.
             if self.frame_immediate(value).is_some() || func.virtual_of(frame, value).is_some() {
                 continue;
             }
@@ -375,11 +359,9 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
-    /// The register that stands for `value` in the frame state `frame`. An
-    /// alias of one of the state's virtual objects gets a marker register of
-    /// its own. It has no runtime value, and its descriptor holds the fields
-    /// this state gives it. Two names of one alias share the marker, so the
-    /// deopt allocates the object once (F3).
+    /// The register for `value` in `frame`. A virtual alias gets a marker register
+    /// with this state's fields; names of one alias share it, so deopt allocates the
+    /// object once (F3).
     fn frame_vreg(
         &mut self,
         frame: FrameState,
@@ -477,7 +459,6 @@ impl<'a> Lowerer<'a> {
         self.define_as(inst, VRepr::of_type(func.value_type(value)))
     }
 
-    /// A fresh register for the result of `inst`
     fn define_as(&mut self, inst: Inst, repr: VRepr) -> Result<VReg, String> {
         let func = self.func;
         let value = func.insts[inst]
@@ -704,9 +685,6 @@ impl<'a> Lowerer<'a> {
                 self.push(LirInst::BoxDouble { dst, src });
             }
             Op::Box(Repr::Int64) => {
-                // Tags a fixnum when the value fits i32 and otherwise
-                // allocates a one-limb bignum in the emitter's deferred
-                // allocation block.
                 let src = self.reg(args[0])?;
                 let dst = self.define_as(inst, VRepr::Tagged)?;
                 self.push(LirInst::BoxInt64 { dst, src });
@@ -1309,9 +1287,8 @@ impl<'a> Lowerer<'a> {
                 self.push(LirInst::UntagChar { dst, src });
             }
             Op::VectorLength => {
-                // The length word is read as is, then checked to fit an int32.
-                // The register is an int32 from the start. The range checks
-                // below run before any use, and they compare full words.
+                // The length word is int32 from the start; the range checks below compare full
+                // words and run before any use.
                 let vector = self.reg(args[0])?;
                 let dst = self.define_as(inst, VRepr::RawInt)?;
                 self.push(LirInst::LoadField {
@@ -1322,9 +1299,7 @@ impl<'a> Lowerer<'a> {
                 self.check_int32_range(dst, frame, GuardKind::Range)?;
             }
             Op::CheckIndexRaw => {
-                // A raw i64 index: one unsigned 64-bit compare rejects a
-                // negative value (a huge word) and an out-of-range one, then
-                // the low 32 bits feed the load.
+                // One unsigned 64-bit compare rejects negative and out-of-range raw indexes.
                 let vector = self.reg(args[0])?;
                 let index = self.reg(args[1])?;
                 let len = self.out.new_vreg(VRepr::RawBits, None);
@@ -1350,8 +1325,6 @@ impl<'a> Lowerer<'a> {
                 self.push(LirInst::Select { dst, cond, a, b });
             }
             Op::CheckBound { len, raw } => {
-                // The bounds check of `CheckIndex` or `CheckIndexRaw` against
-                // a constant length.
                 let index = self.reg(args[0])?;
                 let length = self.const_vreg(Constant::Int32(len as i32));
                 if raw {
@@ -1381,7 +1354,6 @@ impl<'a> Lowerer<'a> {
                 }
             }
             Op::CheckIndex => {
-                // The index must be a fixnum with 0 <= index < length.
                 let vector = self.reg(args[0])?;
                 let index = self.reg(args[1])?;
                 let exit = self.exit(frame, GuardKind::Fixnum)?;
@@ -1392,7 +1364,7 @@ impl<'a> Lowerer<'a> {
                 });
                 let dst = self.define_as(inst, VRepr::RawInt)?;
                 self.push(LirInst::UntagInt { dst, src: index });
-                // The raw length word, which is not yet known to fit an int32.
+                // The raw length word is not yet known to fit an int32.
                 let len = self.out.new_vreg(VRepr::RawBits, None);
                 self.push(LirInst::LoadField {
                     dst: len,
@@ -1457,9 +1429,7 @@ impl<'a> Lowerer<'a> {
                 self.push(LirInst::StoreElement { vector, index, src });
             }
             Op::LoadBytevectorU8 => {
-                // A bytevector stores its data behind the contents pointer,
-                // not inline past the length word, so the address is
-                // `contents + index` rather than a fixed element offset.
+                // Bytevector data is behind the contents pointer, not inline.
                 let vector = self.reg(args[0])?;
                 let index = self.reg(args[1])?;
                 let base = self.out.new_vreg(VRepr::RawBits, None);
@@ -1852,7 +1822,6 @@ impl<'a> Lowerer<'a> {
             }
             _ => None,
         };
-        // A call returns a Scheme value in RV, so its IR type must be one too.
         let rv = if func.insts[inst].result.is_some() {
             Some(self.define_as(inst, VRepr::Tagged)?)
         } else {
@@ -1879,13 +1848,9 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
-    /// Whether a frame call with `frame` gets a lazy return exit. The unit
-    /// must have a dependency that can break, and the frame must describe the
-    /// call's own return point: `returned` with the count in `AC`, so that
-    /// baseline resumes there with the callee's values as a return from the
-    /// interpreter would leave them. A call whose result is not the return
-    /// point's (one of several calls a generic dispatch makes) has no such
-    /// frame and keeps the post-call check instead.
+    /// Whether a call gets a lazy return exit: the unit has a breakable dependency
+    /// and the frame describes the call's own return point (`returned`, count in
+    /// `AC`). Other calls keep the post-call check.
     fn lazy_return_frame(&self, frame: Option<FrameState>) -> bool {
         let func = self.func;
         if !crate::runtime::codegen::jit::config::opt().lazy_deopt || !func.may_invalidate() {
@@ -1947,12 +1912,9 @@ impl<'a> Lowerer<'a> {
                 check,
                 ..
             } => {
-                // The caller's frame is replaced, so its frame state is
-                // never rebuilt and its values are not needed. A profile
-                // `check` enters that block after a runtime code comparison;
-                // a callee whose type names its code block (a fresh closure
-                // or a checked value) enters it directly. Everything else
-                // goes through the generic tail-call protocol.
+                // The caller's frame is replaced, so it needs no state. A profile `check`
+                // enters its block after a runtime code comparison (directly when the callee's
+                // type names it); otherwise use the generic tail-call protocol.
                 let (target, checked) = match check {
                     Some(code) => (CallTarget::Known(*code), true),
                     None => match func.value_type(*callee) {
@@ -1989,7 +1951,6 @@ impl<'a> Lowerer<'a> {
     }
 }
 
-/// The raw integer an IR value is a constant of, if it is one.
 fn constant_i64(func: &Func<'_>, value: Value) -> Option<i64> {
     let ValueDef::Inst(inst) = func.value_def(value) else {
         return None;

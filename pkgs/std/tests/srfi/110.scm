@@ -1,4 +1,3 @@
-;;; Tests for SRFI 110. Ported from the old smoke test; each case is one test-equal.
 (import (rnrs) (srfi 64) (srfi 110))
 
 (define (check name got want)
@@ -9,8 +8,6 @@
 (define (rd s)
   (sweet-read (open-string-input-port s)))
 
-;; Smoke test for SRFI 110 (sweet-expressions).
-;; Run: capy -L . -s test-110.scm
 (check "fibfast"
         (rd "define fibfast(n)\n  if {n < 2}\n    n\n    fibup n 2 1 0\n")
         '(define (fibfast n) (if (< n 2) n (fibup n 2 1 0))))

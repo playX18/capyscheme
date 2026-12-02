@@ -1,26 +1,17 @@
-;;; SRFI 131: ERR5RS record syntax.
-;;;
-;;; `define-record-type` expands into R6RS procedural record operations: the type is a record
-;;; type descriptor made by `make-record-type-descriptor`, accessors and mutators are
-;;; `record-accessor` and `record-mutator`, and the predicate is `record-predicate`. Subtypes
-;;; therefore inherit the parent's predicate, and the parent's accessors work on child records.
-;;; A constructor takes the fields it names (or all fields, parent's first, for a bare
-;;; constructor name) and stores #f in the others.
-;;;
-;;; Deviations from the specification: none known in the syntax. The record type descriptors are
-;;; ordinary R6RS descriptors, so they are not sealed or opaque.
+;;; SRFI 131: ERR5RS record syntax over R6RS procedural records, so subtypes inherit the parent's
+;;; predicate and accessors. A constructor takes the fields it names (all, parent's first, for a bare
+;;; name) and stores #f in the others.
+;;; Deviations: none in the syntax; the descriptors are ordinary R6RS ones, not sealed or opaque.
 (library (srfi 131)
   (export define-record-type)
   (import (except (rnrs) define-record-type))
 
-  ;; The index of NAME in NAMES, which are the own fields of a type.
   (define (own-index name names)
     (let loop ([l names] [i 0])
       (cond [(null? l) (assertion-violation 'define-record-type "unknown field" name)]
             [(eq? (car l) name) i]
             [else (loop (cdr l) (+ i 1))])))
 
-  ;; The field names of RTD and its ancestors, parent's first.
   (define (all-field-names rtd)
     (if rtd
         (append (all-field-names (record-type-parent rtd))

@@ -1,11 +1,6 @@
-;;; SRFI 94: Type-Restricted Numerical Functions.
-;;;
-;;; The real-valued procedures check their arguments and raise an error where the result would
-;;; not be real, or the integer procedures where the result would not be an exact integer. The
-;;; rest delegate to the host procedures of (scheme base), (scheme inexact) and (scheme complex).
-;;;
-;;; Deviations from the specification:
-;;; - Errors are raised as (cons (quote srfi-94-error) irritants), not as SRFI 34 conditions.
+;;; SRFI 94: Type-restricted numerical functions, raising where a result would not be real (or an
+;;; exact integer for integer procedures).
+;;; Deviation: errors are raised as (cons 'srfi-94-error irritants), not SRFI 34 conditions.
 
 (define-library (srfi 94)
   (export real-exp real-ln real-log real-sin real-cos real-tan
@@ -62,7 +57,6 @@
             (atan* (%real 'atan y) (%real 'atan (car rest))))))
 
     (define %pi (acos -1))
-    ;; Two-argument arctangent: angle of the point (x, y).
     (define (atan* y x)
       (cond ((positive? x) (base:atan (/ y x)))
             ((negative? x)

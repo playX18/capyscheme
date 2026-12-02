@@ -1,8 +1,5 @@
-//! Stack traces and other debugging entry points.
-//!
-//! The Scheme stack holds real frames, so a backtrace is a walk over it:
-//! each frame names its closure, and each return address maps to a source
-//! location through the source map of the code block it points into.
+//! Stack traces and other debugging entry points. The Scheme stack holds real frames, so
+//! a backtrace walks them, mapping return addresses to sources through code source maps.
 
 use crate::{
     bytecode::disasm,
@@ -18,34 +15,26 @@ use crate::{
         vm::{control, thunks::make_io_error},
     },
 };
-/// Frames reported by a backtrace when the caller names no limit.
 const BACKTRACE_LIMIT: usize = 1024;
 
-/// The innermost `limit` frames, each
-/// `#(source procedure arguments name definition-source variables)`.
-/// `procedure` is `#f` for a procedure inlined into its caller. Arguments are
-/// not recoverable from a frame, so the list is empty; with `-g` the variables
-/// have them, see `frame_variables`.
+/// The innermost `limit` frames as `#(source procedure arguments name definition-source variables)`.
+/// `procedure` is `#f` if inlined. `arguments` is empty (unrecoverable from a frame);
+/// with `-g` the variables have them, see `frame_variables`.
 fn backtrace_frames<'gc>(ctx: MutationContext<'gc>, limit: usize) -> Vec<Value<'gc>> {
     // SAFETY: the stack state is current whenever native code runs.
     let frames = unsafe { stack::backtrace(ctx, limit) };
     describe_frames(ctx, frames, limit)
 }
 
-/// Note the frame `fp`, which raises `condition` at the instruction `ip`, for
-/// `%raise-frames`.
-///
+/// Notes the frame raising `condition` at `ip`, for `%raise-frames`.
 /// # Safety
-///
-/// `ip` is the instruction of the running frame `fp`, and nothing of the frame
-/// has been overwritten.
+/// `ip` is the running frame `fp`'s instruction and nothing of the frame is overwritten.
 pub(crate) unsafe fn note_raise<'gc>(
     ctx: MutationContext<'gc>,
     fp: stack::Slot<'gc>,
     ip: stack::Ip,
     condition: Value<'gc>,
 ) {
-    // SAFETY: the caller's contract.
     unsafe {
         let procedure = *fp.add(1);
         let Some(closure) = procedure.try_as::<Closure>() else {
@@ -72,8 +61,7 @@ pub(crate) unsafe fn note_raise<'gc>(
     }
 }
 
-/// Each of `frames` as a vector, an inlined procedure having one of its own, up
-/// to `limit` of them. The frames are live.
+/// Frames as vectors, one per inlined procedure too, up to `limit`. The frames must be live.
 fn describe_frames<'gc>(
     ctx: MutationContext<'gc>,
     frames: Vec<stack::BacktraceFrame<'gc>>,
@@ -125,8 +113,7 @@ fn describe_frames<'gc>(
                 out.push(Vector::from_slice(ctx, &fields).into());
             }
         };
-        // A procedure the compiler inlined has a frame of its own, with the
-        // call it was inlined at as the source of the next one.
+        // An inlined procedure gets its own frame, sourced at the inline call site.
         while let Some(link) = inlining_of(source) {
             push(source, no, link.name, link.definition, no);
             source = if valid_stacktrace_source(link.call) {
@@ -223,7 +210,6 @@ pub(crate) struct Inlining<'gc> {
     definition: Value<'gc>,
 }
 
-/// The field of a source vector holding its inlining link.
 const SOURCE_INLINING: usize = 9;
 
 pub(crate) fn inlining_of<'gc>(source: Value<'gc>) -> Option<Inlining<'gc>> {
@@ -242,7 +228,6 @@ pub(crate) fn inlining_of<'gc>(source: Value<'gc>) -> Option<Inlining<'gc>> {
     })
 }
 
-/// The innermost `limit` frames as a list, see `backtrace_frames`.
 pub(crate) fn backtrace_list<'gc>(ctx: MutationContext<'gc>, limit: usize) -> Value<'gc> {
     backtrace_frames(ctx, limit)
         .into_iter()
@@ -322,8 +307,7 @@ pub mod debug_ops {
         Value::null()
     }
 
-    /// The complete flag list with defaults and descriptions, as printed by
-    /// `capy --help-flags` (served pre-boot; `--help` only points at it).
+    /// The complete flag list with defaults and descriptions, as printed by `capy --help-flags`.
     #[scheme(name = "%flags-help")]
     pub fn flags_help() -> Value<'gc> {
         Str::new(ctx, crate::utils::flags::help_text(), true).into()
@@ -364,12 +348,11 @@ pub mod debug_ops {
         // SAFETY: the captured stack is intact while Scheme runs, and the
         // walk only reads return addresses.
         let depth = unsafe { stack::continuation_depth(continuation) };
-        (depth).into_value(ctx)
+        depth.into_value(ctx)
     }
 
-    /// The continuation holding frame `n` of `k`, counting the top frame
-    /// as 0 and linked to the frames below it, or `#f` when `k` holds
-    /// fewer than `n + 1` frames (`S_single_continuation`).
+    /// The continuation holding frame `n` of `k` (top is 0) and the frames below, or `#f`
+    /// when `k` has fewer than `n + 1` frames (`S_single_continuation`).
     #[scheme(name = "%single-continuation")]
     pub fn single_continuation(k: Value<'gc>, n: usize) -> Value<'gc> {
         if !control::is_reified_continuation_value(k) {
@@ -392,8 +375,7 @@ pub mod debug_ops {
         if single == Value::new(false) {
             return single;
         }
-        // The split piece is multi-shot, wrap it as `call/cc` does, with
-        // the captured winders and marks.
+        // The split piece is multi-shot: wrap it as `call/cc` does.
         let proc = control::make_closure_reified_cc(ctx, [single, winders, marks]);
         proc.into()
     }
@@ -446,10 +428,9 @@ pub mod debug_ops {
             })
     }
 
-    /// The frames of the procedure in which an instruction raised `condition`,
-    /// as `shadow-stack` returns frames. Empty unless `condition` is the last
-    /// one an instruction raised on this thread. `shadow-stack` has the callers:
-    /// calling the exception handler replaces the frame that raised.
+    /// Frames of the procedure whose instruction raised `condition`, as `shadow-stack` returns
+    /// them (callers excluded: the handler call replaced the frame). Empty unless it is the
+    /// last condition an instruction raised on this thread.
     #[scheme(name = "%raise-frames")]
     pub fn raise_frames(condition: Value<'gc>) -> Value<'gc> {
         let raised = ctx.state().raised.get();

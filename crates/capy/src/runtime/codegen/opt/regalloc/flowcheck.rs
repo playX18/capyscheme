@@ -1,10 +1,6 @@
-//! A value-flow checker for allocations.
-//!
-//! The structural checks in [`super::check`] ask where a value *should* be at
-//! each operand. This one asks how it gets there: it replays the resolved moves
-//! and the instructions over the control-flow graph, tracking which vreg each
-//! location holds, and rejects any use that does not find its vreg where the
-//! allocation says it lives.
+//! A value-flow checker for allocations. [`super::check`] verifies where a
+//! value should be at each operand; this replays moves and instructions over
+//! the CFG and rejects any use that does not find its vreg there.
 
 use std::collections::HashMap;
 
@@ -57,9 +53,8 @@ pub(crate) fn check(
                 continue;
             };
             for e in term.edges().into_iter().filter(|e| e.block == b) {
-                // Crossing an edge renames each argument to its parameter: the
-                // move put the value where the parameter lives, but the state
-                // still calls it by the argument's name.
+                // Crossing an edge renames each argument to its parameter: the state still
+                // calls the moved value by the argument's name.
                 let mut st = out.clone();
                 let target_pos = num.from(b);
                 for (i, &arg) in e.args.iter().enumerate() {
@@ -228,9 +223,8 @@ fn simulate(
         let g = base + data.insts.len() as u32;
         apply_moves(&mut state, g)?;
 
-        // The arguments of an edge are consumed by the edge moves, which run
-        // before the terminator: their delivery is checked at the target
-        // block, through the parameter rename, not here.
+        // Edge arguments are consumed by the edge moves before the terminator, so
+        // their delivery is checked at the target via the parameter rename.
         let edge_args: Vec<VReg> = term
             .edges()
             .iter()

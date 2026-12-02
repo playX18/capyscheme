@@ -1,4 +1,3 @@
-;;; Tests for SRFI 190 (coroutine generators).
 (import (rnrs)
   (srfi 64)
   (srfi 190))

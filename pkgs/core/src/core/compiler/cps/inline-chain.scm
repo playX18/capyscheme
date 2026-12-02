@@ -1,13 +1,7 @@
-;; Where inlined code came from, for backtraces and debuggers.
-;;
-;; In a debug build a source vector of inlined code has a tenth field, the link
-;; `#(name call-source definition-source)`: the code ran in the procedure `name`,
-;; which was called at `call-source` and inlined there. `call-source` has a link
-;; of its own when the caller was inlined too. Passes that copy source vectors
-;; keep the chain, and so does the compiled file.
-;;
-;; Only the debug levels that inline, 2 and 3, record chains. The instructions
-;; are those of a build without debug information.
+;; Where inlined code came from, for backtraces and debuggers. In debug levels 2 and 3 the
+;; source vector of inlined code has a tenth field, `#(name call-source definition-source)`;
+;; `call-source` links further when the caller was inlined too. Passes and compiled files keep
+;; the chain. The instructions are those of a build without debug information.
 (library (core compiler cps inline-chain)
   (export record-inlining!)
   (import (core) (capy) (core compiler cps graph))
@@ -38,10 +32,9 @@
           (vector name call def)))
       extended))
 
-  ;; Records that the terms under LINK are the body of the procedure NAME,
-  ;; defined at DEF, inlined at the call whose source is CALL. Continuations
-  ;; are part of that body. Procedures bound inside it are not: their frames
-  ;; are their own.
+  ;; Records that the terms under LINK are the body of the procedure NAME (defined at DEF),
+  ;; inlined at the call at source CALL. Continuations are part of that body; procedures
+  ;; bound inside it are not, as their frames are their own.
   (define (record-inlining! g link name call def)
     (when (and name (record-chains?))
       (let ([relocated (make-eq-hashtable)])

@@ -9,12 +9,8 @@
 
 (define whence:seek-set 0)
 (define whence:seek-cur 1)
-(define whence:seek-end 2)
 
-;;; A file port handler over a file descriptor.  Position support
-;;; depends on whether the descriptor can be seeked (regular files can,
-;;; pipes and terminals cannot); get-position returns #f when lseek
-;;; fails, which makes port-has-port-position? false.
+;;; get-position returns #f when lseek fails (pipes, terminals), so such ports have no position.
 
 (define (%file-handler fd)
   (define (read! buffer start count)
@@ -159,11 +155,8 @@
 (define (absolute-path-string? filename)
   (osdep/absolute-path-string? filename))
 
-;;; Creates a fresh temporary file whose name is derived from the
-;;; template (the mkstemp convention appends a random suffix), and
-;;; returns two values: a binary input/output port over the file and
-;;; the file name.  The caller is responsible for closing the port and
-;;; deleting the file.
+;;; The name is TEMPLATE plus a random suffix (mkstemp convention). Returns a binary
+;;; input/output port and the name; the caller closes the port and deletes the file.
 
 (define (make-temporary-file-port template)
   (if (not (string? template))
@@ -175,5 +168,3 @@
       (%ports/make-port name 'input-output #f 'block (%file-handler fd)
         (list 'fd fd))
       name)))
-
-;;; eof

@@ -72,15 +72,16 @@ impl<'gc> BigInt<'gc> {
         }
     }
 
+    pub fn try_as_i32(&self) -> Option<i32> {
+        self.try_as_i64().and_then(|v| i32::try_from(v).ok())
+    }
+
     pub fn try_as_i64(&self) -> Option<i64> {
         if self.count() > 1 {
             return None;
         }
 
-        // A zero-limb value is zero. Normal constructions produce a single
-        // zero limb instead, but the Karatsuba split can hand back an empty
-        // half, so treat both spellings alike rather than indexing `words[0]`
-        // past the payload.
+        // Karatsuba splits can produce a zero-limb value, which is also zero.
         if self.count() == 0 {
             return Some(0);
         }
@@ -159,8 +160,7 @@ impl<'gc> BigInt<'gc> {
     }
 
     pub fn is_zero(&self) -> bool {
-        // An empty value is zero as well. It is not produced by the normal
-        // constructors, but a Karatsuba half may be empty.
+        // A Karatsuba half may be empty, which is also zero.
         self.count() == 0 || (self.count() == 1 && self[0] == 0)
     }
 

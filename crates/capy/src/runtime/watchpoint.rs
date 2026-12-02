@@ -1,35 +1,8 @@
-//! # Watchpoint sets
-//!
-//! A `WatchpointSet` holds the dependents of one assumption: sites or caches
-//! whose correctness relies on it. The set is in one of three states:
-//!
-//! - clear: no dependent has registered, and firing only changes the state
-//! - watched: at least one dependent is registered
-//! - invalidated: the assumption is false for good. Nothing registers again,
-//!   and the set is never reset
-//!
-//! [`WatchpointSet::add`] registers a dependent and refuses once the set is
-//! invalidated. [`WatchpointSet::fire`] invalidates the set and clears every
-//! live dependent. Dependents whose owner has been collected are skipped, and
-//! they are dropped on a later `add` once more than half of the list is dead.
-//!
-//! Firing leaves the thread owing a grace period: a reader may still be
-//! running with an entry it loaded before the clear. The invalidating
-//! operation calls [`grace`] last, once it holds no unrooted `Gc`.
-//!
-//! ## Adding an assumption
-//!
-//! The set is not tied to what it guards. To watch a new assumption:
-//!
-//! 1. add a [`Dependent`] variant for the kind of cache that depends on it,
-//!    with its arms in `same`, `is_dead` and `clear`
-//! 2. store a `Gc<WatchpointSet>` on the object that owns the assumption
-//! 3. have fillers read the set before their lookup, [`WatchpointSet::add`]
-//!    before publishing, and recheck [`WatchpointSet::is_invalid`] after.
-//! 4. have writers mutate first, then [`WatchpointSet::fire`] (renewing the
-//!    set if the assumption can hold again), then call [`grace`].
-//!
-//! See [`ClassTable::fire_all_slot_protocol`](crate::runtime::objectmodel::class::table::ClassTable::fire_all_slot_protocol) for an example.
+//! A `WatchpointSet` holds the dependents of one assumption (clear, watched or invalidated
+//! for good). To guard one: add a [`Dependent`] variant (`same`, `is_dead`, `clear`). Fillers
+//! read the set, look up, [`WatchpointSet::add`], publish, recheck `is_invalid`; writers mutate,
+//! then [`WatchpointSet::fire`] (renew the set if it may hold again) and call [`grace`] last,
+//! holding no unrooted `Gc`: readers may still use entries loaded before the clear.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -47,11 +20,8 @@ use crate::runtime::objectmodel::{CodeBlock, CodeBuffer, CodeImage, Value};
 /// Total dependents cleared by fires so far, for tests and `CAPY_IC_LOG`.
 pub static DEPENDENTS_CLEARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Not yet depended on: firing is a state change only.
 const CLEAR: u8 = 0;
-/// At least one dependent registered.
 const WATCHED: u8 = 1;
-/// The assumption is false for good, so nothing may register.
 const INVALIDATED: u8 = 2;
 
 /// Which slot operation a [`Dependent::BytecodeSite`] caches.
@@ -62,7 +32,6 @@ pub enum SiteOp {
     PutSlot,
 }
 
-/// A site or cache that depends on a set
 #[derive(Clone, Copy, Trace)]
 #[collect(no_drop)]
 pub enum Dependent<'gc> {
@@ -84,7 +53,6 @@ pub enum Dependent<'gc> {
 }
 
 impl<'gc> Dependent<'gc> {
-    /// The `get_slot`/`put_slot` site `metadata_id` of `buffer`.
     pub fn site(buffer: Gc<'gc, CodeBuffer<'gc>>, metadata_id: u32, op: SiteOp) -> Self {
         Self::BytecodeSite {
             buffer: Gc::downgrade(buffer),
@@ -93,12 +61,10 @@ impl<'gc> Dependent<'gc> {
         }
     }
 
-    /// The slot-access cache of `generic`.
     pub fn generic_slot_cache(generic: Gc<'gc, GenericDescriptor<'gc>>) -> Self {
         Self::GenericSlotCache(Gc::downgrade(generic))
     }
 
-    /// The optimized code `image` of `block`.
     pub fn code(block: Gc<'gc, CodeBlock<'gc>>, image: Gc<'gc, CodeImage<'gc>>) -> Self {
         Self::Code {
             block: Gc::downgrade(block),
@@ -106,7 +72,6 @@ impl<'gc> Dependent<'gc> {
         }
     }
 
-    /// Whether both name the same site or cache.
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (
@@ -136,8 +101,8 @@ impl<'gc> Dependent<'gc> {
         }
     }
 
-    /// Keep what this dependent names alive through the collection that is
-    /// running, for a copy of it that goes into a new object.
+    /// Keep what this dependent names alive through the running collection, for a copy
+    /// going into a new object.
     fn carried(self, ctx: MutationContext<'gc>) -> Self {
         match self {
             Self::BytecodeSite { buffer, .. } => {
@@ -162,9 +127,8 @@ impl<'gc> Dependent<'gc> {
         }
     }
 
-    /// Empty the cache this dependent names. Returns whether it broke the
-    /// assumption of an optimized unit for the first time, whose live frames
-    /// must then be evicted.
+    /// Empties the named cache. True if it broke an optimized unit's assumption for the
+    /// first time, whose live frames must then be evicted.
     fn clear(&self, ctx: MutationContext<'gc>) -> bool {
         match self {
             Self::BytecodeSite {
@@ -204,9 +168,8 @@ thread_local! {
     static GRACE_OWED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Wait until every thread has left any cache hit that started before the
-/// fires so far (a no-op when this thread fired nothing). Call last in an
-/// invalidating operation.
+/// Wait until every thread has left cache hits begun before the fires so far (no-op if
+/// this thread fired nothing). Call last in an invalidating operation.
 pub fn grace<'gc>(ctx: MutationContext<'gc>, result: Value<'gc>) -> Value<'gc> {
     if !GRACE_OWED.with(|owed| owed.replace(false)) {
         return result;
@@ -237,9 +200,8 @@ impl<'gc> WatchpointSet<'gc> {
 
     #[inline]
     fn state_atomic(&self) -> &AtomicU8 {
-        // SAFETY: `Lock<u8>` is `repr(transparent)` over `Cell<u8>`, which
-        // has the layout of `u8`, and the state is only accessed through
-        // this view.
+        // SAFETY: `Lock<u8>` is `repr(transparent)` over `Cell<u8>`, laid out as `u8`, and
+        // the state is only accessed through this view.
         unsafe { &*(self.state.as_ptr() as *const AtomicU8) }
     }
 
@@ -250,28 +212,24 @@ impl<'gc> WatchpointSet<'gc> {
         self.state_atomic().load(Ordering::Acquire) == INVALIDATED
     }
 
-    /// Number of registered dependents (including dead ones not yet
-    /// compacted).
+    /// Counts registered dependents, dead uncompacted ones included.
     pub fn dependent_count(&self) -> usize {
         self.dependents.get().len()
     }
 
-    /// Register `dependent`. Returns `false`, registering nothing, when the
-    /// set is (or becomes, while registering) invalidated. The caller then
-    /// drops its fill, or clears it if already published.
+    /// Registers `dependent`. `false` if the set is, or becomes meanwhile, invalidated;
+    /// the caller then drops its fill, or clears it if published.
     pub fn add(this: Gc<'gc, Self>, ctx: MutationContext<'gc>, dependent: Dependent<'gc>) -> bool {
         for _ in 0..=FILL_RETRIES {
             if this.is_invalid() {
                 return false;
             }
             let current = this.dependents.get();
-            // A site that refills (a polymorphic one thrashing) registers
-            // once.
+            // A thrashing polymorphic site that refills registers once.
             if current.iter().any(|d| d.same(&dependent)) {
                 return !this.is_invalid();
             }
-            // Drop dead dependents when more than half are, so a long-lived
-            // set does not keep every buffer's tombstone.
+            // Compact when more than half are dead, so long-lived sets drop tombstones.
             let dead = current.iter().filter(|d| d.is_dead()).count();
             let keep: Vec<Dependent<'gc>> = current
                 .iter()
@@ -293,8 +251,8 @@ impl<'gc> WatchpointSet<'gc> {
                 .compare_exchange(current, appended, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
-                // Fire reads the dependents after setting the state, so a
-                // set invalidated before this check may have missed us.
+                // `fire` reads dependents after setting the state, so a set invalidated before this
+                // check may have missed us.
                 let _ = this.state_atomic().compare_exchange(
                     CLEAR,
                     WATCHED,
@@ -307,14 +265,12 @@ impl<'gc> WatchpointSet<'gc> {
         false
     }
 
-    /// Break the assumption: invalidate the set for good and clear every
-    /// registered dependent. Returns how many were cleared. The caller runs
-    /// [`grace`] (one call covers any number of fires).
+    /// Invalidates the set for good and clears every dependent; returns the count.
+    /// The caller runs [`grace`] (once covers any number of fires).
     pub fn fire(this: Gc<'gc, Self>, ctx: MutationContext<'gc>) -> usize {
         GRACE_OWED.with(|owed| owed.set(true));
-        // The state is set before the dependents are read, so an `add` that
-        // registered before this point is in the list, and one that checks
-        // after it sees the invalidation.
+        // State is set before dependents are read: an earlier `add` is in the list, a later
+        // check sees the invalidation.
         this.state_atomic().swap(INVALIDATED, Ordering::AcqRel);
         let dependents = this.dependents.get();
         let mut cleared = 0;
@@ -325,9 +281,8 @@ impl<'gc> WatchpointSet<'gc> {
                 cleared += 1;
             }
         }
-        // Frames still running the invalidated units leave lazily: their
-        // return addresses into them are patched now (this thread) or at
-        // the next yieldpoint (the others).
+        // Frames in invalidated units leave lazily: return addresses are patched now (this
+        // thread) or at the next yieldpoint (others).
         if evict {
             crate::runtime::codegen::opt::deopt::lazy::evict();
         }

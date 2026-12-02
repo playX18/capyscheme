@@ -1,6 +1,3 @@
-//! Physical and currently-available memory, used to size the starting heap.
-
-/// Machine memory at one point in time, in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SystemMemory {
     pub(crate) total: usize,
@@ -8,8 +5,6 @@ pub(crate) struct SystemMemory {
     pub(crate) available: usize,
 }
 
-/// Returns the current memory figures, or `None` when the platform is not
-/// supported or the figures cannot be read.
 pub(crate) fn system_memory() -> Option<SystemMemory> {
     imp::system_memory()
 }
@@ -19,8 +14,7 @@ mod imp {
     use super::SystemMemory;
     use std::ffi::{CString, c_void};
 
-    /// Reads a sysctl integer.  Values are read into a zeroed `u64`, which
-    /// covers both 32-bit counters and 64-bit sizes on little-endian hosts.
+    /// A zeroed `u64` covers 32-bit and 64-bit sysctls on little-endian hosts.
     fn sysctl_u64(name: &str) -> Option<u64> {
         let name = CString::new(name).ok()?;
         let mut value: u64 = 0;

@@ -1,50 +1,16 @@
-;;; Whole-program static linker.
-;;;
-;;; `(static-link file out options)` compiles the program FILE together with every linklet it
-;;; depends on, the boot linklets included, into ONE linklet written to OUT.
-;;;
-;;; How it works
-;;; ------------
-;;; 1. Collect. The program is expanded by psyntax to its linklet term, `(%program <file>)`.
-;;;    Every other linklet it depends on is found through the linker: the keys of its import
-;;;    groups, the libraries its meta imports and, for a boot file, the keys of its `|#%require|`
-;;;    header. A depth-first walk gives the order the linklets run in. The linklets of a library
-;;;    come from the `.wpo` file next to its compiled file when that is fresh (the tree-IL the
-;;;    compiler kept, see `library-wpo-linklets` in boot/eval.scm), otherwise the source is
-;;;    expanded again. `--static-report` says which one each came from.
-;;;
-;;; 2. Merge. Every linklet exports its definitions as slots. In the merged term those become
-;;;    ordinary lexical variables of one `letrec*`:
-;;;      - an import slot is replaced by the variable of the providing linklet, found in the
-;;;        export table of the provider.
-;;;      - a definition (`global-set` on an own export slot, once, at the top level of the
-;;;        body) is a binding of the `letrec*`, and any other `global-set` of a variable is an
-;;;        `lset` on a variable that is initialised to void.
-;;;      - every other top-level form is an effect binding, in order.
-;;;    So the existing `fix-letrec` sees calls between linklets as direct calls.
-;;;
-;;; 3. Shaking (capy compiler static shake). Every top-level binding and effect is classified
-;;;    pure, impure or "attached" to the variables it changes (an effect lattice with
-;;;    allocation analysis, to a fixpoint). Impure bindings are live. The rest
-;;;    is live only when a variable it uses or changes is.
-;;;
-;;; 4. Closed vs. open. If no entry of the expander is live the link is closed: the expander
-;;;    and the library tables are gone. Otherwise the program uses `eval`, `load`, etc, and
-;;;    the link is open, which registers every linklet with the library tables.
-;;;    `--static-report` shows what stays and why, `--static-why NAME` the chain that keeps
-;;;    NAME, `--static-mode` forces a mode and `--static-no-shake` keeps everything.
-;;;    `--static-size` can show you which part of the program uses what amount of bytes.
-;;;
-;;; 5. Prelude and entry. After the linklets, `initialize-io-system` runs. The program body
-;;;    itself is a thunk run by `with-exception-handler`, whose handler prints the condition and
-;;;    exits.
-;;;
+;;; Whole-program static linker: `(static-link file out options)` merges the program FILE and
+;;; every linklet it depends on, boot included, into one `letrec*` linklet written to OUT.
+;;; Linklets come from fresh `.wpo` files or re-expanded sources and are shaken by effects
+;;; (capy compiler static shake). The link is closed (no expander or library tables) unless
+;;; an expander entry is live, as with `eval` or `load`; then every linklet is registered.
 
 (library (capy compiler static)
   (export static-link)
   (import (rnrs)
     (rnrs hashtables)
     (capy)
+    (only (srfi 1) filter-map)
+    (only (srfi 13) string-join string-suffix?)
     (core pretty-print)
     (core compiler tree-il terms)
     (only (core compiler tree-il) tree-il->scheme)
@@ -56,7 +22,6 @@
     (capy compiler static effects)
     (capy compiler static shake))
 
-  ;;; Access to the boot internals that (capy) does not export
   (define (boot-ref key name)
     (instance-ref (library-instance (root-library-registry) key) name))
 
@@ -92,9 +57,8 @@
   ;; and load/eval
   (define expander-keys '((boot psyntax-exp) (boot eval)))
   
-  ;; The bindings that expand or compile code at run time. The bundle is open when one is live
-  ;; 
-  ;; NOTE: `syntax->datum` is special cased to NOT require psyntax loaded
+  ;; The bindings that expand or compile code at run time; the bundle is open when one is
+  ;; live. `syntax->datum` is special cased not to require psyntax.
   (define expander-entries
     '(macroexpand compile-tree-il compile-file load %load load-program %eval eval expand-file-units))
 
@@ -120,10 +84,9 @@
            [sibling (string-append (directory-of self) "capy-rt")])
       (if (file-executable? sibling) sibling self)))
 
-  ;; Writes OUT, the launcher with the bundle in the file TMP embedded (`--exe`). The launcher
-  ;; loads libcapy from its own directory, so a copy goes next to OUT when there is none. The
-  ;; copy is taken from next to the launcher, or from ../lib of it (an install).
-  ;; Returns the size of OUT.
+  ;; Writes OUT, the launcher with the bundle in TMP embedded (`--exe`), and returns its size.
+  ;; The launcher loads libcapy from its own directory, so a copy (from next to the launcher,
+  ;; or ../lib in an install) goes next to OUT if there is none.
   (define (write-executable! out tmp)
     (let* ([launcher (launcher-path)]
            [lib-name (string-append (dll-prefix) "capy" (dll-suffix))]
@@ -163,9 +126,6 @@
           (format (current-error-port) ";; copied the native extension ~a next to ~a~%" (caddr key) out)))
       entries))
 
-  ;;; Fully static executables (`--static-native`)
-
-  ;; The Strings of TEXT between white space.
   (define (words text)
     (let loop ([i 0] [start #f] [out '()])
       (define (flush) (if start (cons (substring text start i) out) out))
@@ -174,18 +134,11 @@
         [(memv (string-ref text i) '(#\space #\newline #\tab #\return)) (loop (+ i 1) #f (flush))]
         [else (loop (+ i 1) (or start i) out)])))
 
-  (define (join-strings strings separator)
-    (if (null? strings)
-      ""
-      (fold-left (lambda (out s) (string-append out separator s)) (car strings) (cdr strings))))
-
-  ;; S as one word of a shell command.
   (define (shell-quote s)
     (string-append "'"
       (apply string-append (map (lambda (c) (if (char=? c #\') "'\\''" (string c))) (string->list s)))
       "'"))
 
-  ;; S as a C string literal.
   (define (c-string s)
     (string-append "\""
       (apply string-append
@@ -275,11 +228,11 @@
                      runtime-libs
                      ;; `--exe` adds a section to a copy of this file, which needs room among the load commands
                      (if (macos?) (list "-Wl,-headerpad,0x1000") '()))]
-                 [status (system (string-append (join-strings (map shell-quote arguments) " ")
+                 [status (system (string-append (string-join (map shell-quote arguments) " ")
                                   " > " (shell-quote log) " 2>&1"))])
             (unless (eqv? status 0)
               (error 'static-link
-                (string-append "linking the executable failed (" (join-strings arguments " ") ")\n"
+                (string-append "linking the executable failed (" (string-join arguments " ") ")\n"
                   (if (file-exists? log) (call-with-input-file log (lambda (port) (get-string-all port))) ""))
                 out)))
           (write-executable launcher tmp out)
@@ -296,10 +249,8 @@
 
   (define (key->string key) (format #f "~s" key))
 
-  ;; The name of a binding as a symbol. A linklet expanded from its source names its
-  ;; private definitions with the identifiers of the source, and the tables of the
-  ;; shaker (`expander-state-procs`, the effect tables) and `--static-why` look the
-  ;; names up as symbols.
+  ;; The name of a binding as a symbol. Linklets expanded from source name private definitions
+  ;; with identifiers, while the shaker's tables and `--static-why` look up symbols.
   (define (binding-name id)
     (if (symbol? id)
       id
@@ -307,13 +258,6 @@
         (if (symbol? datum) datum id))))
 
   (define (make-equal-hashtable) (make-hashtable equal-hash equal?))
-
-  (define (filter-map f ls)
-    (let loop ([ls ls] [out '()])
-      (cond
-        [(null? ls) (reverse out)]
-        [(f (car ls)) => (lambda (v) (loop (cdr ls) (cons v out)))]
-        [else (loop (cdr ls) out)])))
 
   (define (last-pair ls)
     (if (pair? (cdr ls)) (last-pair (cdr ls)) ls))
@@ -352,7 +296,6 @@
     (fields key (mutable term) file boot? (mutable state) (mutable origin)))
 
   (define (node-exports n) (linklet-term-exports (node-term n)))
-  (define (node-imports n) (linklet-term-imports (node-term n)))
   (define (node-meta n) (linklet-term-meta (node-term n)))
 
   (define (boot-meta? meta) (and (pair? meta) (eq? (car meta) '|#%boot|)))
@@ -371,7 +314,6 @@
     (define exe? (and (memq 'exe options) #t))
     (define static-native? (and (memq 'static-native options) #t))
     (define dump-tree-il? (and (memq 'tree-il options) #t))
-    (define dump-bytecode? (and (memq 'bytecode options) #t))
     (define dry-run? (and (memq 'dry-run options) #t))
     (define why-names (filter-map (lambda (o) (and (pair? o) (eq? (car o) 'why) (cdr o))) options))
     (define shake-options (append (if verbose? '(trace-unknown) '()) (if (memq 'no-shake options) '(no-shake) '())))
@@ -379,7 +321,6 @@
       (let ([t (make-eq-hashtable)])
         (for-each (lambda (s) (hashtable-set! t s #t)) interesting-primitive-names)
         t))
-    (define (list-head l n) (if (or (= n 0) (null? l)) '() (cons (car l) (list-head (cdr l) (- n 1)))))
 
     (define nodes (make-equal-hashtable))
     (define missing (make-equal-hashtable))
@@ -389,8 +330,6 @@
     (define (note fmt . args)
       (when verbose?
         (apply format (current-error-port) fmt args)))
-
-    ;;; Expanding
 
     (define (expand-file path env)
       (note ";; static: expanding ~a (~a mode)~%" path (capy-execution-mode))
@@ -411,19 +350,13 @@
 
     (define (clone-env env) (env-clone env))
 
-    ;; Expanding psyntax-exp.scm in the running expander corrupts it for every expansion that
-    ;; follows (even in a copy of the environment), so it is expanded last, after the
-    ;; dependencies are discovered. 
-    ;; Limitation: the cause is not understood; the workaround is this ordering.
+    ;; Expanding psyntax-exp.scm in the running expander corrupts all later expansions, so it is
+    ;; expanded last, after dependency discovery. The cause is not understood.
     (define deferred-stems '("psyntax-exp"))
     (define pending-deferred '())     ; ((key . path) ...)
 
     (define (deferred-path? path)
       (exists (lambda (stem) (string-suffix? (string-append "/" stem ".scm") path)) deferred-stems))
-
-    (define (string-suffix? suffix str)
-      (let ([n (string-length str)] [m (string-length suffix)])
-        (and (>= n m) (string=? (substring str (- n m) n) suffix))))
 
     ;; Loads the file PATH of the library KEY. A file whose compiled file has a current
     ;; `.wpo` file is taken from it, the others (the files that were not compiled with
@@ -476,10 +409,9 @@
         (note ";; static: ~a~%" (car wpo))
         (register-linklets! (car wpo) #f (cdr wpo) 'wpo)))
 
-    ;; The node of the library KEY. KEY is a canonical key: the decls and the linklet imports
-    ;; hold nothing else. The library comes from its `.wpo` file when it has a current one
-    ;; (found through the libmap, or next to the compiled file in the load path), otherwise
-    ;; from the source file in the load path. A library of a package has no source file there.
+    ;; The node of the library with canonical key KEY, taken from its current `.wpo` file (via
+    ;; the libmap or beside the compiled file), else from source on the load path. A library of
+    ;; a package has no source file there.
     (define (find-node key strict?)
       (or (hashtable-ref nodes key #f)
         (and (not (hashtable-ref missing key #f))
@@ -494,8 +426,6 @@
             (error 'static-link (string-append "no linklet found for " (key-text key)) key))
           (set! skipped-keys (cons key skipped-keys))
           #f)))
-
-    ;;; The program
 
     (define program-node
       (capy-call-with-file-language file (capy-execution-mode)
@@ -512,7 +442,7 @@
               (hashtable-set! nodes (node-key n) n)
               n)))))
 
-    ;;; Dependencies of a node: a list of (key . strict?).
+    ;; Dependencies of a node: a list of (key . strict?).
     (define (node-dependencies n)
       (define t (node-term n))
       (define meta (if t (linklet-term-meta t) '()))
@@ -532,7 +462,6 @@
         (map (lambda (k) (cons k #f)) (filter ok? (meta-import-keys meta)))
         (map (lambda (k) (cons k #t)) (filter ok? (unique-keys group-keys)))))
 
-    ;;; The (capy) environment
     (define prim-names
       (let ([table (make-eq-hashtable)])
         (for-each (lambda (sym) (hashtable-set! table sym #t))
@@ -579,7 +508,6 @@
         (reverse order)))
 
     (define (plan open?)
-      ;;; Order
       (define order (visit-all! open?))
       (let ([program-last (and (pair? order) (eq? (car (last-pair order)) program-node))])
         (unless program-last
@@ -588,7 +516,6 @@
         (filter (lambda (e) (and (node? e) (not (eq? e program-node)))) order))
       (define all-nodes (append dep-nodes (list program-node)))
 
-      ;;; Primitive precedence
       (define shadow-owner (make-eq-hashtable))   ; name -> node
       (for-each
         (lambda (n)
@@ -600,7 +527,6 @@
               (node-exports n))))
         dep-nodes)
 
-      ;;; Targets
       ;; A target says what a slot of some linklet stands for:
       ;;   (lvar name)      a lexical variable of the merged letrec*
       ;;   (prim sym slot)  a variable of the (#%capy) instance
@@ -670,7 +596,6 @@
             (hashtable-set! own-slot-tables n table)))
         all-nodes)
 
-      ;;; Splitting the bodies
       ;; A body is flattened to the `fix` bindings of the local definitions and the top-level
       ;; forms, in order.
       (define (split-body n)
@@ -701,7 +626,6 @@
               (hashtable-ref (hashtable-ref own-slot-tables n #f) (global-set-slot form) #f)
               (cons tg (global-set-value form))))))
 
-      ;;; Counting the assignments of every variable
       (define total-sets (make-eq-hashtable))
       (define spine-sets (make-eq-hashtable))
       (define (bump! table name) (hashtable-set! table name (+ 1 (hashtable-ref table name 0))))
@@ -734,7 +658,6 @@
       (define (lvar-term src name lvar)
         (make-lref src name lvar))
 
-      ;;; Rewriting
       (define (target-ref t tg)
         (case (car tg)
           [(lvar) (lvar-term (term-src t) (global-ref-name t) (cadr tg))]
@@ -761,12 +684,9 @@
               => (lambda (shadow) (target-ref t shadow))]
             [else (target-ref t tg)])))
 
-      ;; A `.wpo` file holds the tree-IL after the primitives were resolved, so a name that
-      ;; is a primitive only to the expander (call/cc, call-with-current-continuation,
-      ;; call/1cc: the boot defines them) is a `primref` or a `primcall` there. Left alone,
-      ;; the bundle looks the name up in the primitive instance when it runs, and nothing
-      ;; defines it there. It refers to the boot linklet that defines it, as the global
-      ;; reference of an expanded source does.
+      ;; A `.wpo` file holds resolved primitives, so a name that is primitive only to the expander
+      ;; (call/cc, call/1cc) is a primref there. Refer it to the boot linklet that defines it:
+      ;; the primitive instance lacks it at run time.
       (define native-names
         (let ([table (make-eq-hashtable)])
           (for-each (lambda (s) (hashtable-set! table s #t)) (native-primitive-names))
@@ -845,16 +765,6 @@
             (vector-ref split 3))
           (reverse out)))
 
-      (define (trace-binding key mark)
-        (let ([bv (string->utf8 (string-append mark (format #f "~s" key) "\n"))])
-          (make-sbinding #f '%effect (effect-name)
-            (make-application #f (origin-term 'syscall:write)
-              (list (make-constant #f 2) (make-constant #f bv)
-                (make-constant #f (bytevector-length bv)) (make-constant #f 0))))))
-
-      ;; The bindings of the dependencies in order
-      ;; Open mode registers every linklet as a library instance, like the boot does when it
-      ;; instantiates one, so that `eval`, `environment` and the library manager find them
       (define (prim-term name)
         (unless (hashtable-ref prim-names name #f)
           (error 'static-link "the registration needs a primitive that does not exist" name))
@@ -872,11 +782,9 @@
           [(lvar) (lvar-term #f name (cadr tg))]
           [else (make-global-ref #f capy-key (cadr tg) (caddr tg))]))
           
-      ;; The registration of the node N: the bindings that make its instance, fill it and
-      ;; register it, and the one that fills the variables that are assigned after their
-      ;; definition (or #f). Filling copies the value of a variable into the instance, so
-      ;; those are filled at the end, after every top-level assignment; the others are as
-      ;; they are once defined.
+      ;; Returns the bindings that make, fill and register the instance of node N, and the one that
+      ;; fills variables assigned after their definition (or #f): filling copies values, so those
+      ;; are filled after every top-level assignment.
       (define (registered? n)
         (and (not (equal? (node-key n) static-key))
           (or (boot-meta? (node-meta n)) (library-decl? (node-meta n)))))
@@ -921,13 +829,9 @@
               (make-sbinding #f '%effect (effect-name)
                 (sequence (map fill (cdr later)) (fill (car later))))))))
 
-      ;; The bindings of the dependencies in order. Open mode registers every linklet as a
-      ;; library instance, like the boot does when it instantiates one, so that `eval`,
-      ;; `environment` and the library manager find them. A linklet is registered right
-      ;; after its bindings, so that its variables are not live to the end of the program
-      ;; (they were, and for a big program the compiler has every one of them live in every
-      ;; block); the ones up to the last boot linklet after it, since registering needs
-      ;; the boot.
+      ;; Open mode registers every linklet as a library instance, like the boot. Registration
+      ;; follows its bindings so they do not stay live to the program's end; those up to the last
+      ;; boot linklet are registered after it, since registering needs the boot.
       (define dep-entries (filter (lambda (e) (not (eq? e program-node))) order))
       (define last-boot
         (let loop ([es dep-entries] [i 0] [last -1])
@@ -958,7 +862,6 @@
                     (loop (cdr es) (+ i 1) out pending late))))))))
       (define program-bindings (node-bindings program-node))
 
-      ;;; The entry
       (define handler-arg '%static-condition)
       (define handler
         (let ([c (make-lref #f 'condition handler-arg)]
@@ -977,7 +880,6 @@
           (origin-term 'with-exception-handler)
           (origin-term 'exit)))
 
-      ;;; Shaking
       (define all-bindings (append void-bindings dep-bindings program-bindings))
       (define observers
         (filter-map
@@ -1032,11 +934,9 @@
                    (make-application #f (origin-term 'exit) (list (make-constant #f 0))))])
           (build-letrec* (filter live? (append void-bindings dep-bindings)) final)))
 
-      ;; Value references to primitives that have to be native procedures: a name that is not
-      ;; defined by a boot linklet is looked up in the primitive instance when it runs. A boot
-      ;; linklet defines a `(#%capy)` name either by exporting it (see `shadow-target`) or by
-      ;; assigning the `(#%capy)` variable, as `(define (call/cc f) ...)` in `boot/control.scm`
-      ;; does; such a name is as good as a native one.
+      ;; Primitives referenced by value must be native procedures unless a boot linklet defines
+      ;; them, by exporting (see `shadow-target`) or by assigning the `(#%capy)` variable, as
+      ;; `call/cc` in boot/control.scm does.
       (define (audit-primitives!)
         (let ([native (make-eq-hashtable)]
               [bad (make-eq-hashtable)])
@@ -1072,8 +972,6 @@
       (vector open? dep-nodes order capy-slot-order
         build-body all-bindings shaken expander-live?
         audit-primitives! program-bindings blocker-chain))
-
-    ;;; Choosing the mode
 
     ;; Discover every file first, then expand the expander's own.
     (define t-start (current-jiffy))
@@ -1269,8 +1167,6 @@
 
     (when dry-run? (exit 0))
 
-    ;;; The linklet
-
     (define body ((vector-ref chosen 4)))
     ((vector-ref chosen 8))
 
@@ -1298,10 +1194,9 @@
         (unless (null? bad)
           (error 'static-link "the bundle refers to primitives that are not native and that no boot linklet defines"
             (map cadr bad)))))
-    ;; The native extensions the program loads by key: the key is a constant of the code that
-    ;; loads it (`(load-native-extension '(|#%native| <package-id> <name>))`). An executable gets
-    ;; the shared libraries beside it, in lib/<package-id>/<name>.<dll>, where the key is looked up
-    ;; when it has no libmap (`load-native-extension` in boot/linker.scm).
+    ;; Native extensions the program loads by constant key. An executable gets their shared
+    ;; libraries in lib/<package-id>/<name>.<dll> beside it, where `load-native-extension` in
+    ;; boot/linker.scm looks without a libmap.
     (define native-entries
       (let ([found '()])
         (walk body
@@ -1329,7 +1224,6 @@
           (pretty-print (tree-il->scheme body) port)
           (newline port))))
 
-    ;;; Compile and write.
     (define tmp (string-append out ".part.fasl"))
     (define (remove-part!)
       (when (file-exists? tmp) (delete-file tmp)))

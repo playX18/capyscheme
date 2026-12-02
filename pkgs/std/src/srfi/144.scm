@@ -1,13 +1,6 @@
-;;; SRFI 144: Flonums.
-;;;
-;;; The procedures that Capy's `(rnrs arithmetic flonums)` already provides (fl+, flsqrt,
-;;; flfloor, fl=?, flnan? and so on) are imported and re-exported under the same names. The
-;;; SRFI-only ones (the constants, flsign-bit, fladjacent, flcopysign, the special functions
-;;; and the bit-level operations) are written here. The exact binary scaling used by the
-;;; frexp-style and bit-level procedures is done with exact integers, so it needs no bit access
-;;; from the host.
-;;;
-;;; Deviations from the specification: none known.
+;;; SRFI 144: Flonums. What `(rnrs arithmetic flonums)` provides is re-exported; the SRFI-only
+;;; constants, bit-level operations and special functions are written here. Binary scaling uses
+;;; exact integers, so no bit access is needed from the host.
 
 (define-library (srfi 144)
   (export flonum flonum? fladjacent flcopysign make-flonum
@@ -48,10 +41,8 @@
       flacos flatan flsqrt fl=? fl<? fl>?
       fl<=? fl>=?))
   (begin
-    ;; ---- exact binary scaling (no bit access, no conversions) ----
-    ;; %pow2: exact n with 2^n representable -> that flonum exactly.
-    ;; (expt scales exactly with an inexact integral exponent; the
-    ;; exact-exponent path rounds on some hosts for negative n.)
+    ;; Exact n with 2^n representable -> that flonum. expt scales exactly with an inexact integral
+    ;; exponent; the exact-exponent path rounds on some hosts for negative n.
     (define (%pow2 n) (expt 2.0 (* n 1.0)))
     ;; %ilog2: positive finite flonum -> exact k, 2^k <= ax < 2^(k+1).
     ;; Bisection on exact integers; the bounds 2^-1075 (= 0.0) and
@@ -96,7 +87,6 @@
                 (let* ((M (* f 9007199254740992.0))
                        (r0 (%fmod-small M (expt 2.0 (- (+ nb 53) n)))))
                   (%f2i (* r0 (expt 2.0 (- n 53)))))))))
-    ;; ---- constants ----
     (define fl-pi 3.141592653589793)
     (define fl-e 2.718281828459045)
     (define fl-1/e 0.36787944117144233)
@@ -144,9 +134,6 @@
     (define fl-integer-exponent-nan 2147483647)
     ;; least normal flonum 2^-1022 = 2^52 * fl-least (exact scaling)
     (define %min-normal 2.2250738585072014e-308)
-    ;; ---- self-contained transcendental functions ----
-    ;; Newton square root through frexp: 6 iterations on [0.5, 1)
-    ;; then exact power-of-two scaling; bit-exact on perfect squares.
     (define (%nsqrt x)  ; x > 0 finite
       ;; fold odd exponents into the mantissa so one exact scaling
       ;; finishes; 10 Newton steps from 1.0 settle [0.5, 2) fully
@@ -237,7 +224,6 @@
              (let ((s (if (negative? t) -1.0 1.0)))
                (* s (- fl-pi/2 (%natan-small (/ 1.0 (abs t)))))))
             (else (%natan-small t))))
-    ;; ---- constructors / predicates ----
         (define (flonum number)
       (cond ((and (real? number) (inexact? number)) (+ number 0.0))
             ((real? number) (* number 1.0))
@@ -250,12 +236,10 @@
       (and (flonum? x) (%finite? x) (not (= x 0.0))
            (< (abs x) %min-normal)))
     (define (flsubnormal? x) (fldenormalized? x))
-                        ;; ---- arithmetic ----
                             (define (fl+* x y z) (+ (* x y) z))
         (define (flabsdiff x y) (abs (- x y)))
     (define (flposdiff x y) (max (- x y) 0.0))
     (define (flsgn x) (flcopysign 1.0 x))
-                    ;; round-half-to-even, independent of host `round` tie behavior
                 (define (flexp2 x) (expt 2.0 x))
     (define (flexp-1 x)
       (if (< (abs x) 1e-5)
@@ -317,7 +301,6 @@
                          (r (- x (* qf y)))
                          (s (if (negative? (/ x y)) -1 1)))
                     (values r (* s (%int-lowbits qf 3)))))))
-    ;; ---- sign/exponent/fraction accessors ----
     ;; sign via 1/x so -0.0 reports 1 and +0.0 reports 0
     (define (flsign-bit x)
       (if (or (< x 0.0) (and (= x 0.0) (< (/ 1.0 x) 0.0))) 1 0))
@@ -327,7 +310,6 @@
     (define (make-flonum x n) (* (+ x 0.0) (expt 2.0 n)))
     (define (flinteger-fraction x)
       (let ((i (truncate x))) (values i (- x i))))
-    ;; logb: unbiased exponent as flonum
     (define (flexponent x)
       (cond ((%nan? x) +nan.0)
             ((%infinite? x) +inf.0)
@@ -372,7 +354,6 @@
             ((= x y) y)
             ((< x y) (%next-up x))
             (else (- (%next-up (- x))))))
-    ;; ---- special functions ----
     ;; Lanczos g=7 coefficients
     (define %lg-c
       #(0.9999999999998099 676.5203681218851 -1259.1392167224028
@@ -412,7 +393,6 @@
       (let* ((ax (abs x))
              (t (/ 1.0 (+ 1.0 (* 0.3275911 ax))))
              (e (%nexp (- (* ax ax))))
-             ;; poly = a1 + t(a2 + t(a3 + t(a4 + t a5)))
              (poly (+ 0.254829592
                       (* t (+ -0.284496736
                                (* t (+ 1.421413741
@@ -421,7 +401,7 @@
              (y (- 1.0 (* poly t e))))
         (* (if (negative? x) -1.0 1.0) y)))
     (define (flerfc x) (- 1.0 (flerf x)))
-    ;; Jn by convergent series (accurate for moderate |x|)
+    ;; J0 by convergent series (accurate for moderate |x|)
     (define (%bessel-j0 x)
       (let ((x2 (/ (* x x) 4.0)))
         (let loop ((k 0) (term 1.0) (acc 0.0))
@@ -468,13 +448,11 @@
     ;; Y0 by DLMF 10.8.1 series; Y1 by termwise differentiation
     ;; (Y1 = -Y0'); Yn, n>1, by forward recurrence (stable for Y).
     (define (%y0-series x)
-      ;; x > 0; returns (values Y0)
       (let* ((j0 (%bessel-j0 x))
              (x2 (/ (* x x) 4.0))
              (head (* (/ 2.0 fl-pi) (+ (%nlog (/ x 2.0)) fl-euler) j0)))
         (let loop ((k 1) (term (/ (* (/ 2.0 fl-pi) x2) 1.0))
                    (harm 1.0) (acc head) (fact 1))
-          ;; term_k = (2/pi)(-1)^{k+1} H_k (x2)^k/(k!)^2, harm=H_k
           (let ((signed (* (if (even? k) -1.0 1.0) term harm)))
             (let ((nacc (+ acc signed)))
               (if (and (> k 10) (< (abs signed) (* 1e-15 (+ 1.0 (abs nacc)))))
@@ -488,16 +466,10 @@
       (let* ((j0 (%bessel-j0 x))
              (j1 (%bessel-j1 x))
              (x2 (/ (* x x) 4.0))
-             ;; derivative of head (2/pi)(ln(x/2)+g)J0:
-             ;; (2/pi)((1/x)J0 - (ln(x/2)+g)J1)
              (dhead (* (/ 2.0 fl-pi)
                        (- (/ j0 x) (* (+ (%nlog (/ x 2.0)) fl-euler) j1))))
-             ;; derivative of term_k (k>=1):
-             ;; (2/pi)(-1)^{k+1} H_k * d/dx[(x2)^k]/(k!)^2
-             ;;   = (2/pi)(-1)^{k+1} H_k * 2k x^{2k-1}/(4^k (k!)^2)
              (base (/ 2.0 fl-pi)))
         (let loop ((k 1) (powdiv (/ x 4.0)) (harm 1.0) (dacc dhead))
-          ;; powdiv_k = x^{2k-1}/(4^k (k!)^2)
           (let* ((signed (* base (if (even? k) -1.0 1.0) harm 2.0 k powdiv))
                  (ndacc (+ dacc signed)))
             (if (and (> k 12) (< (abs signed) (* 1e-14 (+ 1.0 (abs ndacc)))))
@@ -513,7 +485,6 @@
               ((and ni (= ni 0)) (%y0-series x))
               ((and ni (= ni 1)) (%y1-from-series x))
               ((and ni (> ni 1))
-             ;; forward recurrence Y_{k+1} = (2k/x)Y_k - Y_{k-1}
              (let loop ((k 1) (yprev (%y0-series x)) (ycurr (%y1-from-series x)))
                (if (= k ni)
                    ycurr

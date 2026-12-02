@@ -1,19 +1,7 @@
-;; Merge nested non-interleaved `Fix'/`Letk' groups.
-;;
-;; Port of crates/capy/src/compiler/cps/fixmerge.rs.
-;;
-;; Environment sharing is per-site, so lambdas and reified continuations bound
-;; at the same point must be one group.  The TreeIL fixing-letrec passes emit a
-;; separate single-member Fix/Letk node per lambda (Fix(f, Fix(g, Fix(h, body))))
-;; and this pass merges such chains into one Fix group.  Non-reified
-;; continuations stay in a trailing Letk.  Runs after `reify-graph!'.
-;;
-;; API:
-;;   (merge-nested-groups! graph root)   ROOT is a Subterm (term link), e.g.
-;;                                       (function-body (graph-function g entry))
-;;                                       / (program root link).  Rust:
-;;                                       merge_nested_groups(&mut graph, root).
-;; The Rust debug logging (dump_groups) is not ported.
+;; Merge nested non-interleaved `Fix'/`Letk' groups: environment sharing is per-site, so
+;; lambdas and reified continuations bound at one point must be one group (non-reified
+;; continuations stay in a trailing Letk). `(merge-nested-groups! graph root)', where root
+;; is a term link, runs after `reify-graph!'.
 (library (core compiler cps fixmerge)
   (export merge-nested-groups!)
   (import (core) (capy) (core compiler cps graph))

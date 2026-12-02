@@ -8,20 +8,16 @@ use crate::runtime::codegen::opt::regalloc::{PhysReg, RegFile, Scratch};
 /// The first FPR id. `PhysReg(FPR_BASE + n)` is `xmmN`.
 pub const FPR_BASE: u16 = 32;
 
-/// The temporary for a spilled FPR operand or result: `xmm7`.
 pub(crate) const FPR_TEMP: VReg = r::ft7;
 
-/// `CP`, the closure/code pointer role, which is `t3` (rcx).
 pub const CP: PhysReg = PhysReg(1);
-/// `AC`, the accumulator role, which is `t2` (rdx).
 pub const AC: PhysReg = PhysReg(2);
-/// `RV`, the return value role, which is `t0` (rax).
 pub const RV: PhysReg = PhysReg(0);
-/// `PC`, the program counter role, which is `t4` (r8). It is reclaimed.
+/// `t4` (r8), reclaimed.
 pub const PC: PhysReg = PhysReg(8);
-/// `CONSTANT_POINTER`, which is `csr1` (r12). It is reclaimed.
+/// `csr1` (r12), reclaimed.
 pub const CONSTANT_POINTER: PhysReg = PhysReg(12);
-/// `MD`, which is `csr2` (r13). It is reclaimed.
+/// `csr2` (r13), reclaimed.
 pub const MD: PhysReg = PhysReg(13);
 
 /// The helper argument registers, in `PhysRole::OpArg` order: `a1..a4` of
@@ -52,15 +48,11 @@ const POOL_EXTRA_SLOW_CLOBBERS: [PhysReg; 7] = [
     PhysReg(FPR_BASE + 15),
 ];
 
-/// The assembler's scratch registers: r11 and xmm7 (`ft7`). They are never
-/// allocated.
 pub const SCRATCH: Scratch = Scratch {
     gpr: PhysReg(11),
     fpr: PhysReg(FPR_BASE + 7),
 };
 
-/// The allocatable register file and the scratch pair. The register
-/// allocator takes both.
 pub fn reg_file() -> (RegFile, Scratch) {
     let gprs = vec![CP, AC, RV, PC, CONSTANT_POINTER, MD];
     let mut fprs: Vec<PhysReg> = (0..7).map(|n| PhysReg(FPR_BASE + n)).collect();
@@ -90,7 +82,6 @@ pub(crate) fn fits_immediate(value: i64) -> bool {
 
 pub fn vreg(reg: PhysReg) -> Option<VReg> {
     Some(match reg.0 {
-        // General-purpose registers.
         0 => r::t0,
         1 => r::t3,
         2 => r::t2,
@@ -106,8 +97,6 @@ pub fn vreg(reg: PhysReg) -> Option<VReg> {
         13 => r::csr2,
         14 => r::csr3,
         15 => r::csr4,
-        // xmm0 to xmm6 are spelled `ft0..ft6`. xmm7 is the scratch and
-        // xmm8 the hard-coded second spilled-float temporary.
         n @ 32..=38 => {
             return Some(match n - FPR_BASE {
                 0 => r::ft0,
@@ -119,7 +108,6 @@ pub fn vreg(reg: PhysReg) -> Option<VReg> {
                 _ => r::ft6,
             });
         }
-        // xmm9 to xmm15, allocatable.
         n @ 41..=47 => match n - FPR_BASE {
             9 => r::ft9,
             10 => r::ft10,

@@ -1,17 +1,9 @@
-;;; SRFI 193: Command line.
-;;;
-;;; Capy's R6RS `command-line` depends on how the program was started: `capy FILE.scm ARG ...`
-;;; gives ("capy" FILE ARG ...), while `capy-rt -s FILE` and `capy test` give (FILE ARG ...).
-;;; This library finds the script as the first or second element that names an existing file;
-;;; the command line is then the file name and the arguments that follow it, as the
-;;; specification's examples show. With no script it is ("") and there are no arguments.
-;;; A relative script path is made absolute against the current directory, with "." and ".."
-;;; segments removed; the directory part keeps its trailing slash.
-;;;
-;;; Deviations from the specification:
-;;; - command-name removes only the directory part and a trailing ".scm" extension.
-;;; - script-file is computed from the current directory when the script was given as a
-;;;   relative path; symbolic links are not resolved, but ".." segments are removed lexically.
+;;; SRFI 193: Command line. The script is the first or second element of `command-line` naming an
+;;; existing file (`capy FILE` puts "capy" first, `capy-rt -s` and `capy test` do not).
+;;; With no script the command line is ("").
+;;; Deviations: command-name removes only the directory and a trailing ".scm". A relative
+;;; script path is resolved against the current directory; ".." is removed lexically and
+;;; symbolic links are not resolved. The directory part keeps its trailing slash.
 (library (srfi 193)
   (export command-line command-name command-args script-file script-directory)
   (import (except (rnrs) command-line)

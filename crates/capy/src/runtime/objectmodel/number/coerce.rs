@@ -5,9 +5,7 @@ impl<'gc> Number<'gc> {
         if let Number::Fixnum(i) = self {
             Some(i)
         } else if let Number::BigInt(b) = self {
-            b.try_as_i64()
-                .filter(|&v| v >= i32::MIN as i64 && v <= i32::MAX as i64)
-                .map(|v| v as i32)
+            b.try_as_i32()
         } else {
             None
         }
@@ -354,13 +352,7 @@ impl<'gc> Number<'gc> {
 
     pub fn normalize_integer(&self) -> Self {
         match self {
-            Self::BigInt(n) => n.try_as_i64().map_or(*self, |v| {
-                if v >= i32::MIN as i64 && v <= i32::MAX as i64 {
-                    Number::Fixnum(v as i32)
-                } else {
-                    *self
-                }
-            }),
+            Self::BigInt(n) => n.try_as_i32().map_or(*self, Number::Fixnum),
             _ => *self,
         }
     }

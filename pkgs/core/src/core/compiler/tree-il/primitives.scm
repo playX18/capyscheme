@@ -291,7 +291,6 @@
       table))
 
   (define (resolve-primitives x m)
-    (define local-definitions (make-eq-hashtable))
     (post-order
       (lambda (x)
         (define src (term-src x))
@@ -381,10 +380,7 @@
     (make-values src args))
   (define-primitive-expansion* call-with-values (src args)
     (cond
-      ;; (call-with-values (lambda ()  ...) (lambda (x ...) ...))
-      ;; =>
-      ;; (receive (x ...) ...
-      ;;      ...)
+      ;; (call-with-values (lambda () ...) (lambda (x ...) ...)) => (receive (x ...) ...)
       [(and
           (= (length args) 2)
           (proc? (car args))
@@ -477,7 +473,6 @@
       [(and (null? args) accept-zero?)
         (make-constant src #t)]
       [(null? (cdr args))
-        ;; (seq args[0] #t) for side effect
         (make-sequence src (car args) (make-constant src #t))]
       [(null? (cddr args))
         (define lhs (car args))
@@ -487,7 +482,6 @@
             (make-primcall src predicate (list lhs rhs))
             (make-constant src #f)
             (make-constant src #t))
-          ;; valid comparison, no need to extend further
           (make-primcall src predicate (list lhs rhs)))]
       [else
         (define nargs (length args))
@@ -544,7 +538,7 @@
           (car args))]
       [(and (null? (cdr args)) (not one?))
         #f]
-      [(null? (cddr args)) ;; (op arg1 arg2)
+      [(null? (cddr args))
         (make-primcall src op args)]
       [else
         (fold-call-args
@@ -1003,11 +997,9 @@
   (define-primitive-expansion unspecified () (unspecified))
   (define-primitive-expansion unspecified? (x) (unspecified? x))
 
-  ;; The hash table and fluid natives become primitives that run no Scheme. A table the
-  ;; primitives cannot handle alone (a generic table with Scheme handlers, a string table
-  ;; given a non-string key, a non-table) goes to the procedure, which keeps every
-  ;; condition and handler call as before.
-  ;;   (let ([t a] [k b] ...) (if (%core-hash-plain? t k) (%prim t k ...) (procedure t k ...)))
+  ;; Hash table and fluid natives become primitives that run no Scheme. A table they cannot
+  ;; handle (generic, a string table given a non-string key, a non-table) goes to the
+  ;; procedure: (if (%core-hash-plain? t k) (%prim t k ...) (procedure t k ...))
   (define (expand-guarded-hash-lookup src procedure prim args)
     (let* ([vars (map (lambda (a) (fresh-symbol " hash")) args)]
            [uses (lambda () (map (lambda (v) (make-lref src v v)) vars))])
@@ -1062,15 +1054,11 @@
               [args (primcall-args x)]
               [expand (hashtable-ref *primitive-expanders* (primcall-prim x) #f)])
           (cond
-            ;; The multi-entry case-lambda marker is consumed by the Rust
-            ;; lowering, which needs the clause `&proc` terms intact.
+            ;; The lowering needs the clause `&proc` terms of the case-lambda marker intact.
             [(eq? (primcall-prim x) '%case-lambda) x]
-            ;; if expander exists and returns a term, use it.
             [(and expand (apply expand src args))
               =>
               (lambda (term) term)]
-            ;; expander does not exist or failed to expand,
-            ;; expand to full application.
             [else (make-application src
                    (make-primref src (primcall-prim x))
                    args)]))]

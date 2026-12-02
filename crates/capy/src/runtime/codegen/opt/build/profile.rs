@@ -12,7 +12,6 @@ use crate::runtime::interp::profile::{CALL_IC_CASES, CallLinkInfo, GenericCacheE
 use crate::runtime::objectmodel::{CodeBlock, CodeBuffer, Value as SchemeValue};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-/// Which profile word a metadata field holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProfileKind {
     Arith,
@@ -56,7 +55,6 @@ macro_rules! profile_fields_table {
 
 def::for_each_metadata!(profile_fields_table);
 
-/// The instruction at `pc` of `buffer`
 pub fn decode(buffer: &CodeBuffer<'_>, pc: usize) -> DecodedInstruction {
     let entry = buffer.code().as_ptr();
     let md = buffer.metadata();
@@ -74,7 +72,6 @@ pub fn decode(buffer: &CodeBuffer<'_>, pc: usize) -> DecodedInstruction {
     }
 }
 
-/// Every profile word of the instruction at `pc`
 pub fn profile_words(buffer: &CodeBuffer<'_>, pc: usize) -> Vec<(ProfileKind, u32)> {
     if buffer.metadata().is_null() {
         return Vec::new();
@@ -101,7 +98,6 @@ pub fn return_shape(buffer: &CodeBuffer<'_>, pc: usize) -> ValueShape {
         .unwrap_or(ValueShape::Never)
 }
 
-/// One callee of a call site
 #[derive(Clone, Copy)]
 pub struct CallTarget<'gc> {
     pub callee: Gc<'gc, CodeBlock<'gc>>,
@@ -115,17 +111,13 @@ pub enum CallShape<'gc> {
     /// callee recorded (by the interpreter or the call IC stub), `None` when
     /// the site never called a procedure.
     Mono(Option<CallTarget<'gc>>),
-    /// Two or more callees: the ones the site recorded, ordered by how often
-    /// they were entered (hottest first).
+    /// Two or more recorded callees, hottest first.
     Poly(Vec<CallTarget<'gc>>),
     /// [`LINK_MEGA`]: more callees than the stub holds.
     Mega,
 }
 
-/// The call shape of the call-like instruction at `pc`, or `None` when `pc`
-/// is not a call.
-///
-/// The inliner reads it to pick the callee(s) to inline
+/// The call shape of the instruction at `pc`, or `None` when `pc` is not a call.
 pub fn call_shape<'gc>(buffer: &CodeBuffer<'gc>, pc: usize) -> Option<CallShape<'gc>> {
     if buffer.metadata().is_null() {
         return None;
@@ -142,7 +134,6 @@ pub fn call_shape<'gc>(buffer: &CodeBuffer<'gc>, pc: usize) -> Option<CallShape<
     ) {
         return None;
     }
-    // A call-like op has its link as metadata field 0.
     let addr = insn.metadata_addr(metadata_kind(insn.op), 0);
     // SAFETY: `addr` is this site's `CallLinkInfo` in the live metadata area,
     // which never moves.
@@ -150,7 +141,6 @@ pub fn call_shape<'gc>(buffer: &CodeBuffer<'gc>, pc: usize) -> Option<CallShape<
     let site_hits = link.hits.load(Relaxed);
     Some(match link.polymorphic.load(Relaxed) {
         LINK_MEGA => CallShape::Mega,
-        // Read all recorded callees.
         _ => {
             let mut targets = observed_targets(link, site_hits);
             match targets.len() {
@@ -162,7 +152,7 @@ pub fn call_shape<'gc>(buffer: &CodeBuffer<'gc>, pc: usize) -> Option<CallShape<
     })
 }
 
-/// Cached EMF entry.
+/// The cached effective method function of the site at `pc`.
 pub fn generic_emf_at<'gc>(buffer: &CodeBuffer<'gc>, pc: usize) -> Option<GenericCacheEntry<'gc>> {
     if buffer.metadata().is_null() {
         return None;
@@ -186,7 +176,6 @@ pub fn generic_emf_at<'gc>(buffer: &CodeBuffer<'gc>, pc: usize) -> Option<Generi
     link.read_generic().filter(|entry| entry.emf.is_some())
 }
 
-/// Observed targets.
 fn observed_targets<'gc>(link: &CallLinkInfo, site_hits: u32) -> Vec<CallTarget<'gc>> {
     let mut targets: Vec<CallTarget<'gc>> = link.cases[..CALL_IC_CASES]
         .iter()
@@ -220,33 +209,25 @@ fn observed_targets<'gc>(link: &CallLinkInfo, site_hits: u32) -> Vec<CallTarget<
 /// How Tier 2 lowers one arithmetic or comparison site, from its profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArithPlan {
-    /// Both operands were only ever fixnums, so the site uses the int32 path.
-    /// Any other operand kind, or an int32 overflow, deopts before the
-    /// instruction.
+    /// Both operands only ever fixnums: the int32 path, deopting before the
+    /// instruction on any other kind or on overflow.
     Fixnum,
-    /// Both operands were only ever flonums, so the site uses the double path.
-    /// Any other operand kind deopts before the instruction.
+    /// Both operands only ever flonums: the double path, deopting otherwise.
     Flonum,
-    /// Each operand seen only as a fixnum or a flonum, with both kinds
-    /// observed across the site. The site has an inline path for each pair. A fixnum pair
-    /// whose result leaves the int32 range takes the generic helper.
+    /// Fixnums and flonums mixed: an inline path per pair. A fixnum pair whose
+    /// result leaves the int32 range takes the generic helper.
     Dual,
-    /// The site saw exact integers only (fixnums and/or bignums) and at least
-    /// one bignum, but no flonum, ratnum or complex. Each operand is widened
-    /// to i64 through a fixnum test or `check.bigint.fits64`
+    /// Exact integers only, with at least one bignum. Each operand is widened to
+    /// i64 through a fixnum test or `check.bigint.fits64`.
     Wide,
-    /// The site saw exact rationals (with or without fixnum/bignum integers)
-    /// and no flonum, complex or non-number. Both operands are lifted to
-    /// `n/d` i64 components. A rational's fields load directly when they are
-    /// fixnums, an integer becomes `n/1`, and a bignum component or integer
-    /// operand deopts.
+    /// Exact rationals, possibly with integers. Operands are lifted to `n/d` i64
+    /// pairs; a bignum component or integer operand deopts.
     Rational,
     /// The same site, but it observed a rational operand with a `BIGINT`
     /// component.
     RationalWide,
-    /// Anything else, such as a side never observed, a non-number, ratnum or
-    /// complex operand, no profile at all, or a blocked pc. The generic helper runs
-    /// the operation, and it deopts only on a non-number.
+    /// Anything else, no profile, or a blocked pc: the generic helper, which
+    /// deopts only on a non-number.
     Generic,
 }
 
@@ -262,10 +243,8 @@ pub fn plan_for(word: Option<u32>) -> ArithPlan {
         _ => {
             let lhs = word & NUMBER_KIND_MASK;
             let rhs = (word >> ARITH_RHS_SHIFT) & NUMBER_KIND_MASK;
-            // An exact-rational site has at least one rational side, and
-            // the other side is an exact integer (fixnum or bignum). A flonum,
-            // complex or non-number side keeps the generic plan so the double
-            // and generic paths are still available.
+            // At least one rational side and the other an exact integer. Other kinds
+            // stay generic, which keeps the double paths available.
             if lhs != 0 && rhs != 0 {
                 let kinds = lhs | rhs;
                 let inexact = NUMBER_FLONUM | NUMBER_COMPLEX | NUMBER_NON_NUMBER;
@@ -280,18 +259,12 @@ pub fn plan_for(word: Option<u32>) -> ArithPlan {
             let ints = NUMBER_FIXNUM | NUMBER_BIGNUM;
             let numeric = NUMBER_FIXNUM | NUMBER_FLONUM;
             if lhs != 0 && rhs != 0 {
-                // A site that saw exact integers on both sides including a
-                // bignum gets the wide path; the fixnum-only site (both
-                // operands fixnum) already returned above, and a flonum side
-                // keeps its own plan.
                 let kinds = lhs | rhs;
                 if kinds & NUMBER_BIGNUM != 0 && kinds & !ints == 0 {
                     return ArithPlan::Wide;
                 }
-                // Each side is a fixnum or a flonum, and the site is not
-                // fixnum/fixnum or flonum/flonum (those returned above). That is
-                // the mixed plan. This must sit outside the exact-integer guard,
-                // or a fixnum/flonum pair can never select it.
+                // Mixed fixnum/flonum. Must stay outside the exact-integer guard, or a
+                // fixnum/flonum pair can never select it.
                 if lhs & !numeric == 0 && rhs & !numeric == 0 {
                     return ArithPlan::Dual;
                 }

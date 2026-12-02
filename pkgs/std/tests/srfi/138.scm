@@ -1,4 +1,3 @@
-;;; SRFI 138 tests: option parsing and the wrapper text that compile-r7rs-program writes.
 (import (scheme base) (scheme file) (scheme write) (srfi 64) (srfi 138))
 
 (test-begin "srfi 138")

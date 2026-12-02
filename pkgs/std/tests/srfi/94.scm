@@ -1,4 +1,3 @@
-;;; Ported from the SRFI 94 smoke test, with the error cases of the SRFI document.
 (import (except (scheme base) abs quotient remainder modulo)
         (except (scheme inexact) log atan)
         (srfi 64)

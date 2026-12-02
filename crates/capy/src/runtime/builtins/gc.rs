@@ -1,5 +1,7 @@
+use crate::heap::object::builtin_class_ids;
 use crate::prelude::*;
-use crate::runtime::objectmodel::ephemeron::{Ephemeron, ephemeron_header_word};
+use crate::runtime::objectmodel::class::builtin::builtin_header_word;
+use crate::runtime::objectmodel::ephemeron::Ephemeron;
 use crate::runtime::stats::{
     CompilationBreakdownPhase, begin_compilation_breakdown, end_compilation_breakdown,
     runtime_stats_enabled as stats_enabled, runtime_stats_snapshot, set_runtime_stats_enabled,
@@ -28,14 +30,9 @@ pub mod gc {
         value.is::<Ephemeron>()
     }
 
-    /// Creates a new SRFI-124 Ephemeron pair. If `key` is not a heap-allocated object,
-    /// error is raised. If `(eq? key value)` is #t then the ephemeron pair is effectively
-    /// a weak reference.
-    ///
-    /// On GC cycle, if `key` is not reachable from root set, both `key` and `value`
-    /// are set to `#f`. Otherwise `value` is traced normally.
-    ///
-    /// NOTE: value does not keep key alive if it has references to it.
+    /// Creates an SRFI-124 ephemeron; `key` must be heap-allocated. If the key becomes
+    /// unreachable both fields turn `#f`, else `value` is traced; a value referring
+    /// to the key does not keep it alive.
     #[scheme(name = "make-ephemeron")]
     pub fn make_ephemeron(key: Value<'gc>, value: Value<'gc>) -> Value<'gc> {
         if !key.is_cell() {
@@ -48,7 +45,7 @@ pub mod gc {
 
         let ephemeron = Ephemeron { key, value };
 
-        Value::from(ctx.allocate_with(ephemeron, ephemeron_header_word()))
+        Value::from(ctx.allocate_with(ephemeron, builtin_header_word(builtin_class_ids::EPHEMERON)))
     }
 
     /// Returns key of the ephemeron. If the key is not reachable, returns #f.
@@ -79,9 +76,8 @@ pub mod gc {
         ephemeron.value
     }
 
-    /// A no-op function that is required by SRFI-124. We can't reliably
-    /// provide reference barrier as a native procedure. GC can only happen in
-    /// between function calls or continuation jumps, so this function does nothing.
+    /// A no-op required by SRFI-124: GC only happens between calls and continuation
+    /// jumps, so a native procedure needs no reference barrier.
     #[scheme(name = "reference-barrier")]
     pub fn reference_barrier(_x: Value<'gc>) -> Value<'gc> {
         Value::undefined()

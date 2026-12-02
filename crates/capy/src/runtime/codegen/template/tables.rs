@@ -53,7 +53,6 @@ def::for_each_opcode!(op_len_table);
 
 macro_rules! opcode_names {
     ($(($Op:ident, $snake:ident),)*) => {
-        /// Snake-case name of an opcode byte (`op_add`), or `op_invalid`.
         pub fn opcode_name(byte: u8) -> &'static str {
             match byte {
                 $(x if x == OpcodeId::$Op as u8 => stringify!($snake),)*
@@ -61,9 +60,7 @@ macro_rules! opcode_names {
             }
         }
 
-        /// Parse a `CAPY_TEMPLATE_BAIL` value: opcode names with or without the
-        /// `op_` prefix, comma-separated, forcing those handlers back to
-        /// bail. Split from the env read so tests need no env mutation.
+        /// Parses a `CAPY_TEMPLATE_BAIL` value: comma-separated opcode names, `op_` optional.
         pub fn parse_bail_filter_str(raw: &str) -> [bool; 256] {
             let mut forced = [false; 256];
             if raw.is_empty() {
@@ -95,7 +92,6 @@ macro_rules! opcode_names {
 
 def::for_each_opcode!(opcode_names);
 
-/// Parse the `CAPY_TEMPLATE_BAIL` flag.
 pub fn parse_bail_filter() -> [bool; 256] {
     parse_bail_filter_str(flags::template_bail().unwrap_or_default())
 }

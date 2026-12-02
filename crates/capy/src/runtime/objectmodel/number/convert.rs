@@ -110,11 +110,8 @@ impl<'gc> IntoNumber<'gc> for i128 {
 
 impl<'gc> IntoNumber<'gc> for Gc<'gc, BigInt<'gc>> {
     fn into_number(self, _ctx: MutationContext<'gc>) -> Number<'gc> {
-        if let Some(i) = self
-            .try_as_i64()
-            .filter(|&v| v >= i32::MIN as i64 && v <= i32::MAX as i64)
-        {
-            Number::Fixnum(i as i32)
+        if let Some(i) = self.try_as_i32() {
+            Number::Fixnum(i)
         } else {
             Number::BigInt(self)
         }

@@ -1,4 +1,3 @@
-;;; Script mode
 (library (capy pkg script)
   (export script-dependencies
     prepare-script!
@@ -6,17 +5,16 @@
   (import (rnrs)
     (only (capy) file-exists? create-directory* canonicalize-path-string)
     (capy crypto sha256)
+    (only (capy encoding hex) bytevector->hex-string)
     (capy path)
     (capy pkg build)
     (capy pkg git)
     (capy pkg manifest)
     (capy pkg ui)
-    (capy pkg util))
+    (only (capy pkg util) write-file-atomically! written))
 
   ;; The name of the package the frontmatter makes; it is the view the script runs in.
   (define script-package-name 'capy-script)
-
-  ;;; Reading the frontmatter
 
   ;; The first 64 KiB of the file, or #f when it cannot be read as text.
   (define (read-head path)
@@ -33,8 +31,7 @@
       (and (<= (+ start n) (string-length text))
         (string=? (substring text start (+ start n)) prefix))))
 
-  ;; The text between `#|capy` and its closing `|#`, or #f if the file does not start with the
-  ;; block (a `#!` line may come first). Blocks nest, as in the reader.
+    ;; A `#!` line may precede the `#|capy` block. Blocks nest, as in the reader.
   (define (frontmatter-text path text)
     (let* ([start (if (starts-with? text "#!" 0)
                    (let skip ([i 0])
@@ -64,8 +61,7 @@
           (let ([x (read port)])
             (if (eof-object? x) (reverse out) (loop (cons x out))))))))
 
-  ;; The dependency specs of the frontmatter of the script PATH, as `(NAME CLAUSE ...)` lists with
-  ;; their paths made absolute; '() when the script has no frontmatter or no dependencies.
+    ;; `(NAME CLAUSE ...)` lists with absolute paths.
   (define (script-dependencies path)
     (let* ([head (read-head path)]
            [block (and head (frontmatter-text path head))])
@@ -85,7 +81,7 @@
             '()
             (map (lambda (spec) (absolute-paths spec directory)) (cdr (car forms))))))))
 
-  ;; A `(path "DIR")` clause of SPEC is relative to the script: it is made absolute.
+    ;; `path` clauses are relative to the script.
   (define (absolute-paths spec directory)
     (if (and (pair? spec) (list? spec))
       (cons (car spec)
@@ -95,11 +91,6 @@
                 clause))
           (cdr spec)))
       spec))
-
-  ;;; The package of a script
-
-  (define (written datum)
-    (call-with-string-output-port (lambda (port) (write datum port))))
 
   (define (scripts-directory)
     (path-join (capy-cache-directory) "scripts"))
@@ -117,7 +108,7 @@
     (unless (and (file-exists? path) (string=? text (call-with-input-file path get-string-all)))
       (write-file-atomically! path (lambda (port) (put-string port text)))))
 
-;; The manifest is checked on its own first, so that a mistake in the block is reported as one.
+  ;; Checked on its own first, so that a mistake in the block is reported as one.
   (define (check-manifest! script manifest-path)
     (guard (e [(and (message-condition? e) (not (driver-error? e)))
                 (let* ([message (condition-message e)]
@@ -128,11 +119,10 @@
                   (fail (string-append script ": the dependencies in the #|capy block are wrong: " message)))])
       (read-manifest manifest-path)))
 
-  ;; Builds the dependencies of the script PATH (see `script-dependencies`: not '()) and returns the
-  ;; `build-result`. SETTINGS-FOR is a procedure from the root directory to the build settings.
+    ;; DEPENDENCIES must be non-empty. BUILD-SETTINGS-FOR maps the root directory to settings.
   (define (prepare-script! path dependencies build-settings-for)
     (let* ([text (manifest-text dependencies)]
-           [hash (substring (bytevector->hex (sha256 (string->utf8 (written dependencies)))) 0 32)]
+           [hash (substring (bytevector->hex-string (sha256 (string->utf8 (written dependencies)))) 0 32)]
            [directory (path-join (scripts-directory) hash)])
       (create-directory* (path-join directory "src"))
       (write-text! (path-join directory "package.scm") text)

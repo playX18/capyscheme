@@ -394,7 +394,6 @@ fn fix_scc<'gc>(
 ) -> TermRef<'gc> {
     match binds {
         [(name, init)] => {
-            // SCC with just one binding
             if unreferenced(name) {
                 // (seq <init> ...) for side-effects
                 Term::seq(ctx, *init, body, src)
@@ -639,7 +638,6 @@ impl<'a, 'gc> ComputeFreeVariables<'gc, 'a> {
     }
 }
 
-/// Convert let* to nested let
 fn remove_letstar<'gc>(ctx: MutationContext<'gc>, t: TermRef<'gc>) -> TermRef<'gc> {
     t.post_order(ctx, |ctx, x| match &x.kind {
         TermKind::Let(l) if l.style == LetStyle::LetStar => {

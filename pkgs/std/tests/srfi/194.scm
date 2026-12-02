@@ -1,4 +1,3 @@
-;;; Tests for SRFI 194, adapted from the old smoke test, in SRFI 64 form.
 (import (rnrs) (scheme base) (srfi 64) (srfi 194) (srfi 158))
 
 (test-begin "srfi 194")
@@ -10,7 +9,6 @@
 (define (all? pred xs)
   (or (null? xs) (and (pred (car xs)) (all? pred (cdr xs)))))
 
-;; A source seeded deterministically: substream SS of seed S.
 (define (with-seed s ss thunk)
   (let ((g (make-random-source-generator s)))
     (let loop ((i 0) (src #f))

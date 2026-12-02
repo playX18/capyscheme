@@ -1,53 +1,4 @@
-;; The graph-CPS optimizer: worklist driver, passes, and SSA conversion.
-;;
-;; Port of crates/capy/src/compiler/cps/optimize.rs.
-;;
-;; API:
-;;   (optimize-graph-func-to-ssa program dump-graph?) => optimized-program
-;;       PROGRAM is a <graph-function-program> (core compiler cps convert).
-;;       Mirrors optimize_graph_func_to_ssa: optimize the graph, reify, merge
-;;       nested groups, run the stage/flow analyses, lower to CFG/SSA.
-;;       (`ctx' is dropped.)  The result is a record:
-;;         (optimized-program-ssa p)        the cfg program (lower-graph result)
-;;         (optimized-program-graph-cps p)  the optimized-graph dump string when
-;;                                          DUMP-GRAPH? was true, else #f
-;;         (optimized-program-stats p)      an optimization-stats
-;;   (optimize-graph graph entry root gas) => optimization-stats
-;;       GAS is a fixnum or #f for unlimited.
-;;   default-gas  (= 42000)
-;;   optimization-stats: (optimization-stats-ref stats 'name) with names
-;;       iterations gas-used ran-out-of-gas dead-bindings-processed
-;;       dead-letvals-removed eta-continuations eta-functions
-;;       constant-branches-simplified identical-branches-simplified
-;;       known-prim-propagations singleton-calls-inlined
-;;       singleton-continuations-inlined contifications scc-contifications
-;;       dom-contifications contified-functions scc-contified-functions
-;;       dom-contified-functions loops-introduced loop-self-calls
-;;       loops-accumulated accumulated-self-calls
-;;
-;; Calls made to the other pipeline libraries (exact arguments):
-;;   (reify-graph! graph entry)                 => reify-info
-;;   (merge-nested-groups! graph root-link)     root-link = entry body link
-;;   (make-stage-analysis graph (reify-info-functions reify))
-;;   (flow-analysis graph reify)
-;;   (lower-graph graph reify #f)               share plan: not ported (the
-;;                                              Rust sharing call is `false &&')
-;;
-;; Not ported (no effect on the compiled output):
-;;   * ProfileScope instrumentation (compiler.lower.gcps.*): the driver wraps
-;;     phases itself.
-;;   * The CAPY_GCPS_DUMP_CONTIFY dump files (dump_contification and friends).
-;;   * verbose_log! tracing.
-;;   * analyze_sharing / share.rs (hard-disabled in Rust).
-;;
-;; Flags are read from the environment (CAPY_GCPS_CONTIFY, CAPY_GCPS_INLINE,
-;; CAPY_GCPS_INLINE_MAX, CAPY_GCPS_INLINE_SMALL, CAPY_GCPS_INLINE_PRODUCT,
-;; CAPY_GCPS_LOOPS, CAPY_GCPS_ACCUMULATE) with the same defaults as flags.rs.
-;;
-;; Determinism: the OptimizerState SecondaryMaps are eqv hashtables keyed by
-;; fixnum ids, used only for lookup; no table is ever iterated.  The worklist
-;; queues and the pending-function-binder set come from
-;; (core compiler cps worklist), which keeps Rust's orders.
+;; The graph-CPS optimizer: worklist driver, passes, and lowering to CFG/SSA.
 (library (core compiler cps optimize)
   (export
     optimize-graph-func-to-ssa optimize-graph default-gas
@@ -74,8 +25,7 @@
 
   (define default-gas 42000)
 
-  ;; Run the stage and flow analyses the Rust pipeline runs before the (disabled)
-  ;; sharing analysis.  Their results are not used by lower-graph.
+  ;; The stage and flow analyses run, but lower-graph does not use their results.
   (define run-sharing-analyses? #t)
 
  
@@ -111,7 +61,6 @@
   (define-record-type (optimized-program make-optimized-program optimized-program?)
     (fields ssa stats graph-cps))
 
-  ;; ContifyMode: 'Off 'Scc 'Dom 'DomThenScc
   ;; The debug levels 0 and 1 compile the program as written: no inlining and no
   ;; optimization of the graph, so every procedure keeps its frame and its variables.
   (define (keep-frames?)
@@ -156,7 +105,6 @@
         (let ([function (read-function-link g (car links))])
           (loop (cdr links) (if function (cons (cons (car links) function) acc) acc))))))
 
-  ;; Fix / Letk accessors
   (define (kind-functions kind) (if (k-fix? kind) (k-fix-functions kind) (k-letk-functions kind)))
   (define (kind-fix-body kind) (if (k-fix? kind) (k-fix-body kind) (k-letk-body kind)))
   (define (group-kind? kind) (or (k-fix? kind) (k-letk? kind)))
@@ -217,7 +165,6 @@
         (stat-set! stats 'accumulated-self-calls (loop-stats-accumulated-self-calls loops))
         stats)))
 
-  ;; optimize_graph_program: inline, optimize, inline again.  Returns stats.
   (define (phase-timed name thunk)
     (let ([flag (getenv "CAPY_PROFILE_PASSES")])
       (if (and flag (not (equal? flag "")))
@@ -1142,7 +1089,6 @@
       (or (entity-set-contains? local binder)
           (binder-is-available-for-contification? st g site-term binder availability))))
 
-  ;; Rust folds with `&=' (no short circuit); the result is the same.
   (define (expr-free-occurrences-available? st g expr local site-term availability)
     (let ([available #t])
       (for-each-free-var-of-expr g expr

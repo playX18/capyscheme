@@ -214,11 +214,9 @@
         [_
           (syntax-violation 'define-syntax/who "invalid syntax" x)])))
 
-;; The thread layer. SRFI 226 threads are the runtime's own threads: they run
-  ;; in parallel on the scheduler's workers, and each keeps its own dynamic
-  ;; environment (continuation marks, parameterization, exception handlers) in a
-  ;; thread parameter. The reference implementation's green-thread scheduler,
-  ;; which swapped one global environment on every switch, is not needed.
+  ;; The thread layer. SRFI 226 threads are the runtime's own, run in parallel on the scheduler's
+  ;; workers; each keeps its dynamic environment (marks, parameterization, handlers) in a thread
+  ;; parameter.
 
   ;; A mutex that the thread that locked it must unlock. `%condition-wait!`
   ;; releases and re-acquires it around the wait, like the host primitive.
@@ -403,8 +401,6 @@
             (assert (symbol? name))
             (p name)]))))
 
-  ;; Continuation prompt tags
-
   (define-record-type (%continuation-prompt-tag make-continuation-prompt-tag continuation-prompt-tag?)
     (nongenerative)
     (sealed #t)
@@ -579,8 +575,6 @@
     (lambda (key default)
       (marks-ref (current-marks) key (lambda () default))))
 
-  ;; Winders
-
   (define-record-type winder
     (nongenerative)
     (sealed #t)
@@ -601,8 +595,6 @@
         0
         (fx+ (winder-height (car winders)) 1))))
 
-  ;; Mark set frames
-
   (define-record-type mark-set-frame
     (nongenerative)
     (sealed #t)
@@ -615,15 +607,11 @@
                    (continuation-prompt-tag? tag)))
           (p tag marks)))))
 
-  ;; Continuation mark sets
-
   (define-record-type continuation-mark-set
     (nongenerative)
     (sealed #t)
     (opaque #f)
     (fields frames))
-
-  ;; Metacontinuations
 
   (define-record-type metacontinuation-frame
     (nongenerative)
@@ -697,8 +685,6 @@
                             (cons (make-mark-set-frame tag marks) (f mk)))))))]))))]
       [(mk prompt-tag)
         (take-mark-set-frames mk prompt-tag #f)]))
-
-  ;; Trampoline
 
   ;; A continuation belongs to the thread that captured it, so the base of a
   ;; thread's trampoline is per-thread too. A thread parameter cannot hold #f;
@@ -812,10 +798,8 @@
             (unless (symbol=? (thread-current-state thread) (thread-state terminated))
               (thread-end-exception-set! thread (make-uncaught-exception-condition con))))))))
 
-  ;; SRFI 18 says that the handler should be called tail-called
-  ;; by (some) primitives.  This doesn't make much sense with the
-  ;; R[67]RS semantics.  In fact, SRFI 18's `raise' seems to be
-  ;; R[67]RS's `raise-continuable'.
+  ;; SRFI 18 says some primitives should call the handler in tail position, which does not fit
+  ;; R[67]RS: SRFI 18's `raise' seems to be R[67]RS's `raise-continuable'.
   (define %raise
     (lambda (con)
       (let f ([con con])
@@ -873,8 +857,6 @@
           (current-marks marks)
           (current-winders winders)
           (thunk)))))
-
-  ;; Continuation prompts
 
   (define call-with-continuation-prompt
     (case-lambda
@@ -934,8 +916,6 @@
                   "lost prompt with the given tag during abort of the current continuation"
                   prompt-tag))
               (f)))))))
-
-  ;; Continuations
 
   (define make-composable-continuation
     (lambda (mk k marks winders prompt-tag)
@@ -1111,8 +1091,6 @@
     (lambda (thunk)
       (call-in-empty-marks (continuation-barrier-tag) #f thunk)))
 
-  ;; Dynamic-wind
-
   (define/who dynamic-wind
     (lambda (pre-thunk thunk post-thunk)
       (unless (procedure? pre-thunk)
@@ -1199,8 +1177,6 @@
              (lambda () (call-with-continuation-barrier (lambda () protected-expr)))
              (lambda () (values) cleanup-expr ...))]
         [_ (syntax-violation who "invalid syntax" stx)])))
-
-  ;; Continuation marks
 
   (define-syntax/who with-continuation-mark
     (lambda (stx)
@@ -1396,8 +1372,6 @@
                         (f (cdr frames)))
                       values)))))))]))
 
-  ;; Parameter objects
-
   (define-record-type parameterization
     (nongenerative)
     (sealed #t)
@@ -1536,8 +1510,6 @@
         [_
           (syntax-violation who "invalid syntax" stx)])))
 
-  ;; The temporarily syntax
-
   (define-syntax/who temporarily
     (lambda (x)
       (syntax-case x ()
@@ -1550,8 +1522,6 @@
                             (let ([t (p)]) (p y) (set! y t))
                             ...)])
                 (dynamic-wind swap (lambda () b1 b2 ...) swap))))])))
-
-  ;; Current input/output/error port
 
   (define/who current-input-port
     (make-parameter
@@ -1648,8 +1618,6 @@
         (rnrs:write obj (current-output-port))]
       [(obj port)
         (rnrs:write obj port)]))
-
-  ;; Exceptions
 
   (define handler-stack-continuation-mark-key
     (let ([mark-key (make-continuation-mark-key 'exception-handler)])
@@ -1769,8 +1737,6 @@
   (define current-thread-storage
     (lambda ()
       (thread-storage (current-thread))))
-
-  ;; Threads
 
   (define-enumeration thread-state
     (new runnable terminated)
@@ -2054,8 +2020,6 @@
       (unless (procedure? thunk)
         (assertion-violation who "not a thunk" thunk))
       (%thread-interrupt! (thread-%thread thread) thunk)))
-
-  ;; Promises
 
   (define force-continuation-mark-key
     (let ([mark-key (make-continuation-mark-key 'force)])

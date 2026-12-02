@@ -1,25 +1,6 @@
-;; Pattern views over the TreeIL intermediate representation.
-;;
-;; The TreeIL term records live in (boot expand): a family of record types
-;; rooted at &term.  This library has two jobs:
-;;
-;;   * re-export the record interface (type tags, predicates, accessors and
-;;     constructors) so compiler passes can build and inspect terms without
-;;     depending on the boot module directly;
-;;
-;;   * attach an srfi-257 match pattern to each record type so that `match'
-;;     can destructure terms directly, e.g. a <let> term matches
-;;
-;;       (~let src style ids lhs rhs body)
-;;
-;;     with @var{src} bound to the source location, @var{style} to the
-;;     binding kind, and the remaining variables to the corresponding
-;;     record fields.
-;;
-;; The pattern variables follow the field order of the underlying record
-;; exactly. Renaming a field here would silently change what every
-;; `match' clause in the compiler sees, so the field names are part of the
-;; stable interface.
+;; Pattern views over the TreeIL records of (boot expand): re-exports them and attaches
+;; srfi-257 match patterns, e.g. (~let src style ids lhs rhs body). Pattern variables follow
+;; the record field order, so reordering fields changes every `match' clause in the compiler.
 
 (library (core compiler tree-il terms)
   (export
@@ -96,6 +77,7 @@
     proc-body
     proc-meta
     proc-ids
+    split-formals
     make-proc
     proc?
 
@@ -177,6 +159,19 @@
     ~syntax-error
     ~wcm)
   (import (capy) (core pattern-match))
+
+  ;; Splits a possibly improper binder list (the dotted tail is the rest parameter) and
+  ;; `ids', its display names as a proper list, into fixed and variadic parts.
+  (define (split-formals args ids)
+    (if (list? args)
+      (values args #f ids #f)
+      (let loop ([a args] [i ids] [fixed '()] [fixed-ids '()])
+        (if (pair? a)
+          (loop (cdr a) (cdr i) (cons (car a) fixed) (cons (car i) fixed-ids))
+          (values (reverse fixed)
+            a
+            (reverse fixed-ids)
+            (if (pair? i) (car i) #f))))))
 
   (define-record-match-pattern
     (~term src)

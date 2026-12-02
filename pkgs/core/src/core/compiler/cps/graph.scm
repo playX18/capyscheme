@@ -1,129 +1,8 @@
-;; The mutable graph CPS: entity arenas over terms, exprs and functions.
-;;
-;; Port of crates/capy/src/compiler/cps/graph.rs.
-;;
-;; Representation (mirrors cranelift_entity::PrimaryMap):
-;;
-;;   * Every entity kind (term links, expr links, parent links, function
-;;     links, free occurrences, union-find points, bound vars, terms, exprs,
-;;     functions) lives in a growable vector owned by the <graph>.  An
-;;     entity id is the fixnum index of its slot; ids are handed out in
-;;     creation order, so numbering is deterministic.
-;;   * `Option<Id>` is the id or #f.  `Option<BoundVar>` and friends likewise.
-;;   * `EntityList<T>` (FreeVars, BoundVars, FunctionLinks) is an immutable
-;;     Scheme list of ids.  `free-vars-slice` & co. return that list itself.
-;;     "Pushing" returns a new list: (free-vars-push vars var) => vars'.
-;;   * `Term`, `Expr`, `Function`, `BoundVarData`, `FreeOccPayload`, `UfNode`
-;;     are mutable records.  They are REFERENCES, not copies: unlike Rust's
-;;     `let data = graph[f];` (a Copy), holding a record and then mutating
-;;     the graph is visible through it.  Use `function-copy`, `term-copy`,
-;;     `expr-copy` where a snapshot is required.
-;;   * `TermKind` is a set of record types, one per variant (k-let-val, k-fix,
-;;     k-letk, k-if, k-branch-prim, k-continue, k-app, k-raise), each with a
-;;     match pattern (~k-let-val binder expr body) for (core pattern-match).
-;;     A term's kind is replaced wholesale with `term-kind-set!`.
-;;   * `ExprKind` is k-literal / k-prim-call with patterns ~k-literal and
-;;     ~k-prim-call.
-;;   * `Parent` is a fixnum: (parent-term id) / (parent-func id), inspected with
-;;     parent-term? parent-func? parent-id.
-;;   * `BranchHint` is one of the symbols Normal Hot Cold; a hints pair is a
-;;     two element list.  `RaiseKind` is the symbol of the Rust variant name
-;;     (AssertionViolation, WrongNumberOfArguments, ...), see raise-kind->code.
-;;   * `Primitive` (branch-prim's `prim`) is the primitive name symbol.
-;;   * `Atom`: a constant is any Scheme value that is not an <lvar>; a local is
-;;     an <lvar>.  See lvar? / atom-local?.
-;;   * `ActiveLinkStatus`: the active term link id, or #f for TermIsDead.
-;;
-;; Exported API (Rust name -> Scheme name; snake_case -> kebab-case):
-;;
-;;   Local variables (LVarRef)
-;;     make-lvar lvar? lvar-name lvar-id lvar-copy atom-local? atom-constant?
-;;
-;;   Branch hints / raise kinds
-;;     branch-hint? raise-kind->code code->raise-kind raise-kind-name
-;;
-;;   Entity sets (cranelift EntitySet)
-;;     make-entity-set entity-set-insert! entity-set-remove!
-;;     entity-set-contains? entity-set-clear! entity-set->list entity-set-count
-;;
-;;   Parent
-;;     parent-term parent-func parent-term? parent-func? parent-id
-;;
-;;   Term kinds (variants of TermKind)
-;;     k-let-val  (make-k-let-val binder expr body)  accessors k-let-val-binder
-;;                k-let-val-expr k-let-val-body       (Known<Subexpr> = binder + expr)
-;;     k-fix      (make-k-fix functions body)         k-fix-functions k-fix-body
-;;     k-letk     (make-k-letk functions body)        k-letk-functions k-letk-body
-;;     k-if       (make-k-if test then else hints)    k-if-test k-if-then k-if-else k-if-hints
-;;     k-branch-prim (make-k-branch-prim op consequent alternative vars)
-;;                k-branch-prim-op -consequent -alternative -vars
-;;     k-continue (make-k-continue cont vars)         k-continue-cont k-continue-vars
-;;     k-app      (make-k-app func vars cont)         k-app-func k-app-vars k-app-cont
-;;     k-raise    (make-k-raise kind vars)            k-raise-kind k-raise-vars
-;;     predicates k-let-val? k-fix? k-letk? k-if? k-branch-prim? k-continue? k-app? k-raise?
-;;     patterns   ~k-let-val ~k-fix ~k-letk ~k-if ~k-branch-prim ~k-continue ~k-app ~k-raise
-;;     BranchOp   make-branch-op branch-op? branch-op-prim branch-op-nargs
-;;                branch-op-ntrue branch-op-hints
-;;
-;;   Expr kinds
-;;     k-literal (make-k-literal value) k-literal-value k-literal?
-;;     k-prim-call (make-k-prim-call prim vars) k-prim-call-prim k-prim-call-vars k-prim-call?
-;;     patterns ~k-literal ~k-prim-call
-;;
-;;   Node records
-;;     Term:  make-cps-term cps-term? term-uplink term-kind term-source
-;;            term-uplink-set! term-kind-set! term-source-set! term-copy
-;;     Expr:  make-cps-expr cps-expr? expr-uplink expr-kind expr-source
-;;            expr-uplink-set! expr-kind-set! expr-source-set! expr-copy
-;;     Function: make-function function? function-name function-source function-var
-;;            function-vars function-variadic function-cont function-is-variadic
-;;            function-body function-is-rec function-is-cold function-is-noinline
-;;            function-is-reified function-meta function-case-group, and for each
-;;            field a setter function-<field>-set!; function-copy
-;;     BoundVarData: bound-var-data-var bound-var-data-occ
-;;     FreeOccPayload: free-occ-payload-point -owner -prev -next
-;;     UfNode: uf-node-parent uf-node-descriptor
-;;
-;;   Graph (new-*: allocate and return the new id)
-;;     make-graph graph? graph-stats
-;;     graph-term graph-expr graph-function graph-bound-var graph-free-occ
-;;     graph-point                                (Index<..> for every entity kind)
-;;     graph-term-set! graph-expr-set! graph-function-set!   (IndexMut whole-slot)
-;;     new-term-link read-term-link set-term-link! clear-term-link!
-;;     new-expr-link read-expr-link set-expr-link! clear-expr-link!
-;;     new-parent-link read-parent-link set-parent-link! clear-parent-link!
-;;     new-function-link read-function-link set-function-link! clear-function-link!
-;;     new-bound-var set-bound-var-occ! bound-var-occ binder-is-dead?
-;;     new-point find-root find-root-const free-binder-rooted
-;;     function-binder-rooted union-to! point-descriptor point-descriptor-const
-;;     set-point-descriptor! points-equal?
-;;     free-binder free-owner set-free-owner! new-free-occ free-occ-singleton
-;;     free-occ-next free-occ-prev set-free-occ-next! set-free-occ-prev!
-;;     free-occ-is-singleton? free-occ-append! free-occ-merge! free-occ-remove!
-;;     remove-free-occ! free-occ->list for-each-occurrence collect-occurrences
-;;     free-occ-is-singleton-verified? binder-is-singleton-or-dead?
-;;     new-free-occ-for-binder merge-free-lists! subst-binders!
-;;     subst-var-for-bound! subst-var-for-var! subst-var-for-var-points!
-;;     subst-var-for-binders!
-;;     new-free-vars free-vars-slice branch-operands (=> 3 values) free-vars-push
-;;     clear-free-vars new-bound-vars bound-vars-slice bound-vars-push
-;;     new-function-links function-links-slice live-functions direct-continue
-;;     (=> (cont . args) or #f) function-links-push
-;;     free-vars-of-expr push-free-vars-of-expr for-each-free-var-of-expr
-;;     expr-free-vars-contain-any? direct-free-vars-of-term
-;;     push-direct-free-vars-of-term for-each-direct-free-var-of-term
-;;     subexprs-of for-each-subexpr subterms-of for-each-subterm
-;;     get-active-link-for replace-active-subterm! backpatch-subterms!
-;;     backpatch-subexprs! backpatch-function!
-;;     new-term new-expr new-function exprs-iter (=> list of expr ids)
-;;     term-links expr-links parent-links function-links   (=> arena vectors, see
-;;     arena->list)
-;;     display-term display-expr display-function pretty-term pretty-expr
-;;     pretty-function (the latter are the debug renderers; for dump text use
-;;     (core compiler cps pretty))
-;;     entity-display-name
-;;
-;;   Misc: arena? arena-length arena-ref arena->list
+;; The mutable graph CPS: entity arenas over terms, exprs and functions. An entity id is the
+;; index of its slot in a vector of the <graph>, handed out in creation order; a missing id
+;; is #f, and lists of ids are immutable. Node records are references, not copies: use
+;; `function-copy', `term-copy', `expr-copy' for a snapshot. A parent is a tagged fixnum
+;; (`parent-term', `parent-func'); an atom is an <lvar> (local) or else a constant.
 (library (core compiler cps graph)
   (export
     make-lvar lvar? lvar-name lvar-id lvar-copy atom-local? atom-constant?
@@ -180,6 +59,7 @@
     free-occ-next free-occ-prev set-free-occ-next! set-free-occ-prev!
     free-occ-is-singleton? free-occ-append! free-occ-merge! free-occ-remove!
     remove-free-occ! free-occ->list for-each-occurrence collect-occurrences
+    all-uses-are-calls?
     free-occ-is-singleton-verified? binder-is-singleton-or-dead?
     new-free-occ-for-binder merge-free-lists! subst-binders!
     subst-var-for-bound! subst-var-for-var! subst-var-for-var-points!
@@ -201,10 +81,8 @@
     arena? arena-length arena-ref arena->list)
   (import (core) (capy) (core pattern-match))
 
-  ;; The literal callee of a call that is `(apply f a ... lst)': the call's
-  ;; other operands are `f a ... lst'.  The bytecode lowering turns the call
-  ;; into the `apply' / `tail-apply' instruction.  Compared with `eq?': no
-  ;; program has this object as a literal.
+  ;; The literal callee of `(apply f a ... lst)', with operands `f a ... lst'; the bytecode
+  ;; lowering makes it `apply' / `tail-apply'. Compared with `eq?': no program has it.
   (define apply-call-marker (list 'apply-call))
 
 
@@ -213,7 +91,6 @@
     (fields name id))
 
 
-  ;; LVar::copy: a fresh variable named NAME'.
   (define (lvar-copy v)
     (make-lvar
       (string->uninterned-symbol (format "~a'" (lvar-name v)))
@@ -272,13 +149,9 @@
     (let loop ([i (- (arena-length a) 1)] [acc '()])
       (if (< i 0) acc (loop (- i 1) (cons (arena-ref a i) acc)))))
 
-  ;; EntitySet: a set of non-negative ids, iterated in id order.
-  ;;
-  ;; Hybrid representation.  Up to `entity-set-small-max' members live in an
-  ;; unsorted list (SMALL); beyond that the set is promoted to a growable
-  ;; vector of 32-bit words (BITS, SMALL = #f).  Free-variable sets in the
-  ;; reify pass are mostly tiny but live in graphs with 10^5 ids, so a dense
-  ;; bit vector per set made that pass quadratic.
+  ;; EntitySet: a set of non-negative ids, iterated in id order. Up to `entity-set-small-max'
+  ;; members are an unsorted list (SMALL), then a vector of 32-bit words (BITS): sets are
+  ;; mostly tiny in huge graphs, and dense vectors made the reify pass quadratic.
 
   (define entity-set-small-max 12)
 
@@ -353,9 +226,8 @@
             #t)
           #f))))
 
-  ;; Adds the members of SRC to DST a word at a time (when SRC is a vector), without
-  ;; listing them: listing a vector costs its length, which is the largest id of the
-  ;; graph, and the reify pass merges sets more than a million times in a big program.
+  ;; Adds a word at a time: listing a vector costs the largest id of the graph, and the reify
+  ;; pass merges sets very often.
   (define (entity-set-union! dst src)
     (let ([small (entity-set-small src)])
       (if small
@@ -389,7 +261,6 @@
                           (loop (+ i 1)
                             (+ count (- (bitwise-bit-count nw) (bitwise-bit-count dw))))))))))))))))
 
-  ;; A new set with the members of S.
   (define (entity-set-copy s)
     (let ([small (entity-set-small s)])
       (if small
@@ -499,9 +370,8 @@
   (define (expr-copy e)
     (make-cps-expr (expr-uplink e) (expr-kind e) (expr-source e)))
 
-  ;; Fields: name source var vars variadic cont is-variadic body is-rec is-cold
-  ;; is-noinline is-reified meta case-group.  VARS is a list of bound vars,
-  ;; VARIADIC / CONT bound var or #f, CASE-GROUP fixnum or #f.
+  ;; VARS is a list of bound vars, VARIADIC and CONT a bound var or #f, CASE-GROUP a fixnum
+  ;; or #f.
   (define-record-type (function make-function function?)
     (fields
       (mutable name function-name function-name-set!)
@@ -552,7 +422,6 @@
       (new-arena) (new-arena) (new-arena) (new-arena) (new-arena)
       (new-arena) (new-arena) (new-arena) (new-arena) (new-arena)))
 
-  ;; The raw link arenas (PrimaryMap accessors); see arena-ref / arena->list.
   (define (term-links g) (graph-term-links* g))
   (define (expr-links g) (graph-expr-links* g))
   (define (parent-links g) (graph-parent-links* g))
@@ -570,7 +439,6 @@
       (exprs . ,(arena-length (graph-exprs* g)))
       (functions . ,(arena-length (graph-functions* g)))))
 
-  ;; Index<..> / IndexMut<..>
   (define (graph-term g id) (arena-ref (graph-terms* g) id))
   (define (graph-expr g id) (arena-ref (graph-exprs* g) id))
   (define (graph-function g id) (arena-ref (graph-functions* g) id))
@@ -581,7 +449,6 @@
   (define (graph-expr-set! g id e) (arena-set! (graph-exprs* g) id e))
   (define (graph-function-set! g id f) (arena-set! (graph-functions* g) id f))
 
-  ;; Iterate over all expression nodes: list of expr ids in creation order.
   (define (exprs-iter g)
     (let loop ([i (- (arena-length (graph-exprs* g)) 1)] [acc '()])
       (if (< i 0) acc (loop (- i 1) (cons i acc)))))
@@ -621,7 +488,6 @@
       (arena-push! (graph-points* g) (make-uf-node point descriptor))
       point))
 
-  ;; The representative point, compressing the path.
   (define (find-root g point)
     (let ([root (find-root-const g point)])
       (let loop ([cursor point])
@@ -727,7 +593,6 @@
         (reverse acc)
         (loop (free-occ-next g cursor) (cons cursor acc)))))
 
-  ;; Call F on every occurrence of VAR, starting from its head occurrence.
   (define (for-each-occurrence g var f)
     (let ([occ (bound-var-occ g var)])
       (when occ
@@ -736,6 +601,19 @@
           (unless (= cursor occ)
             (f cursor)
             (loop (free-occ-next g cursor)))))))
+
+  (define (all-uses-are-calls? g binder)
+    (let ([ok #t])
+      (for-each-occurrence g binder
+        (lambda (occ)
+          (when ok
+            (let ([term (read-term-link g (free-owner g occ))])
+              (if (not term)
+                (set! ok #f)
+                (let ([kind (term-kind (graph-term g term))])
+                  (unless (and (k-app? kind) (eqv? (k-app-func kind) occ))
+                    (set! ok #f))))))))
+      ok))
 
   (define (collect-occurrences g var)
     (let ([acc '()])
@@ -826,7 +704,6 @@
             (loop2 (cdr rest) (- n 1) (cons (car rest) true-args))
             (values (reverse args) (reverse true-args) rest))))))
 
-  ;; Functions in LINKS that are still live, in list order.
   (define (live-functions g links)
     (let loop ([links links] [acc '()])
       (if (null? links)
@@ -851,13 +728,10 @@
     (let ([kind (expr-kind (graph-expr g expr))])
       (if (k-prim-call? kind) (k-prim-call-vars kind) '())))
 
-  ;; Rust's push_free_vars_of_expr appends to a Vec; here ACC is a list and
-  ;; the extended list is returned.
+  ;; Returns ACC extended with the free vars of EXPR.
   (define (push-free-vars-of-expr g expr acc)
     (append acc (free-vars-of-expr g expr)))
 
-  ;; Whether any free variable of EXPR is bound by a binder in the entity-set
-  ;; BINDERS.
   (define (expr-free-vars-contain-any? g expr binders)
     (let ([contains #f])
       (for-each-free-var-of-expr g expr
@@ -883,8 +757,7 @@
   (define (for-each-direct-free-var-of-term g term f)
     (for-each f (direct-free-vars-of-term g term)))
 
-  ;; Append the direct free vars of TERM to the list ACC (in order); returns
-  ;; the extended list.
+  ;; Returns ACC extended with the direct free vars of TERM, in order.
   (define (push-direct-free-vars-of-term g term acc)
     (append acc (direct-free-vars-of-term g term)))
 
@@ -1135,8 +1008,6 @@
         (fmt-term-link g p (function-body data) (+ depth 1))
         (display ")" p))))
 
-  ;; display-* return the rendering as a string (Rust returns a Display
-  ;; wrapper; pretty-* are the same thing eagerly).
   (define (display-term g term)
     (call-with-string-output-port (lambda (p) (fmt-term g p term 0))))
   (define (display-expr g expr)

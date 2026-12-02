@@ -4,27 +4,18 @@
 ;;; over a fixnum index, and the n-ary case goes through `apply` only once per element.
 ;;; Procedures that take several vectors stop at the shortest one, as the SRFI says (R6RS
 ;;; `vector-map` and `vector-for-each` require equal lengths; these do not).
-;;;
-;;; Deviations from the specification: none known.
 (library (srfi 133)
   (export
-    ;; constructors
     make-vector vector vector-unfold vector-unfold-right vector-copy vector-reverse-copy
     vector-append vector-concatenate vector-append-subvectors
-    ;; predicates
     vector? vector-empty? vector=
-    ;; selectors
     vector-ref vector-length
-    ;; iteration
     vector-fold vector-fold-right vector-map vector-map! vector-for-each vector-count
     vector-cumulate
-    ;; searching
     vector-index vector-index-right vector-skip vector-skip-right vector-binary-search
     vector-any vector-every vector-partition
-    ;; mutators
     vector-set! vector-swap! vector-fill! vector-reverse! vector-copy! vector-reverse-copy!
     vector-unfold! vector-unfold-right!
-    ;; conversion
     vector->list reverse-vector->list list->vector reverse-list->vector string->vector
     vector->string)
   (import
@@ -36,16 +27,12 @@
                  (fx<=? end (vector-length v)))
       (assertion-violation who "invalid range" v start end)))
 
-  ;; The length of the shortest vector of VS.
   (define (min-length vs)
     (let loop ([vs vs] [n (greatest-fixnum)])
       (if (null? vs) n (loop (cdr vs) (fxmin n (vector-length (car vs)))))))
 
-  ;; The elements of VS at index I.
   (define (refs vs i)
     (if (null? vs) '() (cons (vector-ref (car vs) i) (refs (cdr vs) i))))
-
-  ;;; Constructors
 
   ;; F is called on the index and the seeds; it returns the element and the new seeds.
   (define (vector-unfold f n . seeds)
@@ -127,7 +114,6 @@
              (loop (fx- i 1) (fx+ j 1))))
          r)]))
 
-  ;; Copies V[start, end) into R at AT.
   (define (blit! r at v start end)
     (let loop ([i start] [j at])
       (when (fx<? i end)
@@ -170,8 +156,6 @@
           (check-range 'vector-append-subvectors v s e)
           (count (cdddr as) (fx+ n (fx- e s)))))))
 
-  ;;; Predicates
-
   (define (vector-empty? v) (fx=? (vector-length v) 0))
 
   (define (vector= elt=? . vs)
@@ -185,8 +169,6 @@
                        (and (elt=? (vector-ref a i) (vector-ref b i))
                             (loop (fx+ i 1)))))
                  (apply vector= elt=? (cdr vs)))))))
-
-  ;;; Iteration
 
   (define vector-fold
     (case-lambda
@@ -279,8 +261,6 @@
             (vector-set! r i acc)
             (loop (fx+ i 1) acc))
           r))))
-
-  ;;; Searching
 
   (define vector-index
     (case-lambda
@@ -390,8 +370,6 @@
             (begin (vector-set! r o (vector-ref v i)) (loop (fx+ i 1) y (fx+ o 1))))))
       (values r yes)))
 
-  ;;; Mutators
-
   (define (vector-swap! v i j)
     (let ([x (vector-ref v i)])
       (vector-set! v i (vector-ref v j))
@@ -451,8 +429,6 @@
            (when (fx>=? i start)
              (vector-set! to j (vector-ref from i))
              (loop (fx- i 1) (fx+ j 1)))))]))
-
-  ;;; Conversion
 
   (define vector->list
     (case-lambda

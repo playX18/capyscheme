@@ -2,8 +2,6 @@
 ;;;
 ;;; Purely functional sorted sets layered on SRFI 128 comparators. The elements are kept as a
 ;;; sorted list without duplicates, so the operations are linear in the set size.
-;;;
-;;; Deviations from the specification: none known.
 (library (srfi 153)
   (export oset oset/ordered oset-unfold oset-unfold/ordered oset-accumulate oset? oset-contains? oset-empty?
           oset-disjoint? oset-member oset-element-comparator oset-adjoin oset-adjoin/replace oset-delete oset-delete-all oset-pop
@@ -78,7 +76,6 @@
                   (cdr osets))
         c))
 
-    ;; Constructors
     (define (oset comparator . elements)
       (%raw-oset comparator (%sort-dedup comparator elements)))
 
@@ -122,7 +119,6 @@
                    (error "oset-accumulate: seed count changed" new-seeds))
                  (loop new-seeds (cons elt acc)))))))))
 
-    ;; Predicates
     (define (oset-contains? o x)
       (%check-oset o 'oset-contains?)
       (let ((c (%oset-comparator o)))
@@ -142,7 +138,6 @@
                 ((oset-contains? o2 (car es)) #f)
                 (else (loop (cdr es)))))))
 
-    ;; Accessors
     (define (oset-member o x default)
       (%check-oset o 'oset-member)
       (let ((c (%oset-comparator o)))
@@ -155,7 +150,6 @@
       (%check-oset o 'oset-element-comparator)
       (%oset-comparator o))
 
-    ;; Updaters
     (define (oset-adjoin o . elements)
       (%check-oset o 'oset-adjoin)
       (let ((comp (%oset-comparator o)))
@@ -217,7 +211,6 @@
               (values (%raw-oset (%oset-comparator o) (reverse (cdr r)))
                      (car r))))))
 
-    ;; Whole oset
     (define (oset-size o)
       (%check-oset o 'oset-size)
       (length (%oset-elements o)))
@@ -250,7 +243,6 @@
               ((pred (car es)) (loop (cdr es)))
               (else #f))))
 
-    ;; Mapping and folding
     (define (oset-map proc comp o)
       (%check-oset o 'oset-map)
       (apply oset comp (map proc (%oset-elements o))))
@@ -297,12 +289,10 @@
                 (else
                  (loop (cdr es) yes (cons (car es) no)))))))
 
-    ;; Conversion
     (define (oset->list o)
       (%check-oset o 'oset->list)
       (append (%oset-elements o) '()))
 
-    ;; Subsets
     (define (oset=? . osets)
       (if (null? osets)
           #t
@@ -352,7 +342,6 @@
           (and (rel (car osets) (car (cdr osets)))
                (pairwise (cdr osets) rel))))
 
-    ;; Set theoretic operations
     (define (oset-union . osets)
       (if (null? osets)
           (error "oset-union: at least one oset required")
@@ -397,7 +386,6 @@
       (let ((c (%same-comparator 'oset-xor o1 o2)))
         (oset-difference (oset-union o1 o2) (oset-intersection o1 o2))))
 
-    ;; Single elements
     (define (oset-min-element o)
       (%check-oset o 'oset-min-element)
       (let ((es (%oset-elements o)))
@@ -436,7 +424,6 @@
                    (car es))
                   (else (loop (cdr es))))))))
 
-    ;; Dividing osets
     (define (%oset-range c es pred)
       (%raw-oset c (let loop ((xs es))
                      (cond ((null? xs) '())

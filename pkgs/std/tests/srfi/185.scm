@@ -1,4 +1,3 @@
-;;; Tests for SRFI 185 (linear adjustable-length strings).
 (import (rnrs)
   (srfi 64)
   (srfi 185))

@@ -33,17 +33,10 @@ pub(crate) fn compute(func: &mut Func) {
 /// Whether `inst` allocates an object that PEA can track.
 pub(super) fn is_alloc(func: &Func, inst: Inst) -> bool {
     match func.insts[inst].op {
-        Op::AllocPair
-        | Op::AllocClosure(_)
-        | Op::AllocEnv
-        | Op::AllocVector
-        | Op::AllocVectorFill
-        | Op::AllocTuple
-        | Op::AllocInstance { .. } => true,
         Op::CallPrim { prim, .. } => {
             Primitive::from_id(prim.index() as u16) == Some(Primitive::MakeBox)
         }
-        _ => false,
+        op => op.is_alloc(),
     }
 }
 

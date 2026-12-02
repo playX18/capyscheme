@@ -63,7 +63,6 @@
     (let ([k (div (+ n 2) 3)])
       (list k (* 3 (triangle k))))))
 
-;; Counters next to the ends of the fixnum and int64 ranges.
 (define (count-range from to)
   (let loop ([i from] [count 0])
     (if (< i to) (loop (+ i 1) (+ count 1)) count)))

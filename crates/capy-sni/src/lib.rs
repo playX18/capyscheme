@@ -35,10 +35,8 @@ pub struct Scm {
 
 impl Scm {
     /// Creates the runtime of the process.
-    ///
     /// # Panics
-    /// When the runtime cannot be created, which includes any second call in a process: there
-    /// is one runtime per process, also after the first one was dropped.
+    /// If creation fails, which includes any second call, even after the first one was dropped.
     pub fn new() -> Self {
         // SAFETY: ffi constructor, null checked below.
         let ptr = unsafe { sys::scm_new() };
@@ -68,10 +66,8 @@ impl Scm {
             .expect("CLI alias table is UTF-8")
     }
 
-    /// Run a static bundle (`capyc --static`) in a fresh runtime, without booting one.
-    ///
-    /// `args[0]` is the program name. The bundle normally ends the process by calling
-    /// `exit`, so the returned status is only reached when it does not.
+    /// Run a static bundle (`capyc --static`) in a fresh runtime, without booting one. `args[0]` is
+    /// the program name. The bundle normally calls `exit`, so the status is returned only if not.
     pub fn run_static(bundle: &[u8], args: &[OsString]) -> i32 {
         let cstrings: Vec<CString> = args
             .iter()
@@ -107,11 +103,8 @@ impl Scm {
         }
     }
 
-    /// Enter the mutator and run `f` with an [`Env`].
-    ///
-    /// The env is branded with an anonymous lifetime so neither it nor any
-    /// [`Ref`] obtained from it can escape the callback. A panic in `f` is
-    /// caught at the FFI boundary and resumed once `scm_enter` has returned
+    /// Enter the mutator and run `f` with an [`Env`], branded so no [`Ref`] escapes the callback.
+    /// A panic in `f` is caught at the FFI boundary and resumed once `scm_enter` has returned.
     /// to Rust.
     pub fn enter<F, R>(&self, f: F) -> R
     where
@@ -165,11 +158,8 @@ impl Scm {
         data.result.expect("scm_enter did not run callback")
     }
 
-    /// Call a named public procedure with prepare/finish hooks.
-    ///
-    /// Returns -1 without calling when `module` or `name` contains an
-    /// interior NUL byte. A panic in either hook is caught at the FFI
-    /// boundary and resumed once `scm_call` has returned to Rust.
+    /// Call a named public procedure with prepare/finish hooks; -1 if `module` or `name` has a NUL.
+    /// A panic in either hook is resumed once `scm_call` has returned to Rust.
     pub fn call_named<P, Fin>(&self, module: &str, name: &str, prepare: P, finish: Fin) -> i32
     where
         P: for<'env> FnOnce(&mut Env<'env>, &mut Ref<'env>),
@@ -260,10 +250,8 @@ impl Scm {
         data.code
     }
 
-    /// Run `f` as the main thread of this runtime. The calling thread becomes
-    /// the first scheduler worker and is blocked until `f` returns. Scheme calls
-    /// made from `f` run on that thread, so blocking calls park the thread
-    /// and let the worker run other threads.
+    /// Run `f` as the main thread of this runtime, blocking the caller, which becomes the first
+    /// scheduler worker. Blocking calls from `f` park the thread so the worker runs others.
     pub fn run_main<F: FnOnce()>(&self, f: F) {
         struct Data<F> {
             f: Option<F>,
@@ -322,10 +310,8 @@ impl Drop for Scm {
     }
 }
 
-/// Rooted handle to a Scheme value, branded by the [`Env`] lifetime that
-/// produced it.
-///
-/// `Copy` and covariant over `'env`, not `Send`/`Sync` (raw handle).
+/// Rooted handle to a Scheme value, branded by the producing [`Env`] lifetime.
+/// `Copy` and covariant over `'env`, not `Send`/`Sync`.
 #[repr(transparent)]
 #[derive(Copy, Clone)]
 pub struct Ref<'env>(ScmRef, PhantomData<&'env ()>);
@@ -341,10 +327,8 @@ impl<'env> Ref<'env> {
     }
 
     /// Brand a raw handle.
-    ///
     /// # Safety
-    /// `raw` must be a rooted handle (local or global ref) that stays valid
-    /// for the whole `'env` scope.
+    /// `raw` must be a rooted local or global ref that stays valid for the whole `'env` scope.
     pub unsafe fn from_raw(raw: ScmRef) -> Self {
         Ref(raw, PhantomData)
     }
@@ -360,10 +344,8 @@ impl std::fmt::Debug for Ref<'_> {
     }
 }
 
-/// Owned global ref created by [`Env::new_global_ref`].
-///
-/// There is no `Drop` impl: releasing a global ref requires an env, so a
-/// `Global` dropped (or forgotten) without [`Global::delete`] leaks the root.
+/// Owned global ref created by [`Env::new_global_ref`]. There is no `Drop` impl, as release
+/// needs an env: a `Global` dropped without [`Global::delete`] leaks the root.
 pub struct Global(ScmRef);
 
 impl Global {
@@ -379,8 +361,7 @@ impl Global {
 
     /// Release the global ref.
     pub fn delete(self, env: &Env<'_>) {
-        // SAFETY: env is live by branding, self.0 is a global ref created by
-        // sni_new_global_ref and released exactly once (self is consumed).
+        // SAFETY: self.0 is a global ref from sni_new_global_ref, released once (self is consumed).
         unsafe { sys::sni_delete_global_ref(env.as_ptr(), self.0) };
     }
 
@@ -389,35 +370,18 @@ impl Global {
     }
 }
 
-/// Borrowed SNI environment for the duration of an enter / call callback.
-///
-/// The `'env` brand is invariant and ties the env (and every [`Ref<'env>`]
-/// obtained from it) to the callback scope that produced it, so neither can
-/// escape `Scm::enter` or a native trampoline.
-///
-/// # Safety invariants
-///
-/// Every `unsafe` sys call in `impl Env` relies on two standing invariants,
-/// established by `Scm::enter`, the trampolines in this crate, or the caller
-/// of [`Env::from_raw`]:
-///
-/// - `ptr` is a live `SniEnv*` for the whole branded lifetime `'env`.
-/// - every `Ref<'env>` is a rooted handle (local or global) valid in that scope.
-///
-/// Pending-exception state lives on the C side and is accessed through the
-/// raw env handle, so exception queries take `&self`. Individual `SAFETY`
-/// comments appear only where a call needs more than the above.
+/// SNI environment of one enter / call callback; the invariant `'env` keeps it and its refs inside.
+/// Unsafe sys calls rely on `ptr` being live for `'env` and every `Ref<'env>` being a rooted
+/// handle; `SAFETY` comments appear only where a call needs more.
 pub struct Env<'env> {
     ptr: *mut sys::SniEnv,
     _marker: PhantomData<&'env mut &'env ()>,
 }
 
 impl<'env> Env<'env> {
-    /// Wrap a raw `SniEnv*` from `SNI_OnLoad` / a native trampoline.
-    ///
+    /// Wrap a raw `SniEnv*` from `SNI_OnLoad` or a native trampoline.
     /// # Safety
-    /// `ptr` must be a live environment for the current mutator enter, and
-    /// must remain live for the whole chosen `'env` lifetime.
+    /// `ptr` must be a live env of the current mutator enter and stay live for all of `'env`.
     pub unsafe fn from_raw(ptr: *mut sys::SniEnv) -> Self {
         Self {
             ptr,
@@ -461,10 +425,7 @@ impl<'env> Env<'env> {
         if rc == 0 { Ok(()) } else { Err(rc) }
     }
 
-    /// Pops the innermost local frame.
-    ///
-    /// Safe code cannot call it (the `unsafe` keeps a surviving copy of a [`Ref`] from being
-    /// used after its frame is gone):
+    /// Pops the innermost local frame. Safe code cannot call it:
     ///
     /// ```compile_fail
     /// fn f(env: &mut capy_sni::Env<'_>, r: capy_sni::Ref<'_>) {
@@ -472,7 +433,7 @@ impl<'env> Env<'env> {
     /// }
     /// ```
     ///
-    /// The same call compiles inside `unsafe`, so the failure above is the missing `unsafe`:
+    /// The same call compiles inside `unsafe`:
     ///
     /// ```no_run
     /// fn f(env: &mut capy_sni::Env<'_>, r: capy_sni::Ref<'_>) {
@@ -481,8 +442,7 @@ impl<'env> Env<'env> {
     /// ```
     ///
     /// # Safety
-    /// Every [`Ref`] created in the popped frame, including copies, is
-    /// dangling afterwards and must not be used. Prefer [`LocalFrame`].
+    /// Every [`Ref`] of the popped frame, copies included, dangles afterwards. Prefer [`LocalFrame`].
     pub unsafe fn pop_local_frame(&mut self, result: Ref<'_>) -> Ref<'env> {
         unsafe { Ref::from_raw(sys::sni_pop_local_frame(self.ptr, result.as_raw())) }
     }
@@ -550,10 +510,8 @@ impl<'env> Env<'env> {
         self.check_pending(r)
     }
 
-    /// Leave the mutator to run a blocking native callback (no GC / no Scheme).
-    ///
-    /// Values needed across the call must already be in [`Global`] (or cont
-    /// roots), reload with [`Global::get`] after return.
+    /// Leave the mutator to run a blocking native callback (no GC / no Scheme). Values needed
+    /// across it must be in a [`Global`] (or cont roots) and reloaded afterwards.
     pub fn call_in_native<F, R>(&mut self, f: F) -> R
     where
         F: FnOnce() -> R,
@@ -770,41 +728,31 @@ impl<'env> Env<'env> {
     }
 
     pub fn string_to_utf8(&mut self, obj: Ref<'_>) -> Result<String, Ref<'env>> {
-        let mut written = 0usize;
-        // First call only queries the length (null buf, capacity 0).
-        let _ = unsafe {
-            sys::sni_string_to_utf8(self.ptr, obj.as_raw(), ptr::null_mut(), 0, &mut written)
-        };
-        let mut buf = vec![0u8; written + 1];
-        // SAFETY: buf has written + 1 bytes, the call updates written.
-        let ok = unsafe {
-            sys::sni_string_to_utf8(
-                self.ptr,
-                obj.as_raw(),
-                buf.as_mut_ptr() as *mut libc::c_char,
-                buf.len(),
-                &mut written,
-            )
-        };
-        if !ok {
-            return Err(self.failure());
-        }
-        buf.truncate(written);
-        match String::from_utf8(buf) {
-            Ok(s) => Ok(s),
-            Err(_) => Err(self.failure()),
-        }
+        self.copy_utf8(obj, sys::sni_string_to_utf8)
     }
 
     pub fn value_to_utf8(&mut self, obj: Ref<'_>) -> Result<String, Ref<'env>> {
+        self.copy_utf8(obj, sys::sni_value_to_utf8)
+    }
+
+    fn copy_utf8(
+        &mut self,
+        obj: Ref<'_>,
+        copy: unsafe extern "C" fn(
+            *mut sys::SniEnv,
+            sys::ScmRef,
+            *mut libc::c_char,
+            usize,
+            *mut usize,
+        ) -> bool,
+    ) -> Result<String, Ref<'env>> {
         let mut written = 0usize;
-        let _ = unsafe {
-            sys::sni_value_to_utf8(self.ptr, obj.as_raw(), ptr::null_mut(), 0, &mut written)
-        };
+        // First call only queries the length (null buf, capacity 0).
+        let _ = unsafe { copy(self.ptr, obj.as_raw(), ptr::null_mut(), 0, &mut written) };
         let mut buf = vec![0u8; written + 1];
         // SAFETY: buf has written + 1 bytes, the call updates written.
         let ok = unsafe {
-            sys::sni_value_to_utf8(
+            copy(
                 self.ptr,
                 obj.as_raw(),
                 buf.as_mut_ptr() as *mut libc::c_char,
@@ -1304,16 +1252,9 @@ impl<'env> Env<'env> {
     }
 }
 
-/// Reconstruct an [`Env`] from a raw SNI pointer and run `f`.
-///
-/// Used by `capy-sni-derive` trampolines. There is no Rust return path past
-/// this point, so a panic in `f` aborts the process (unwinding across the
-/// FFI boundary would be UB).
-///
+/// Rebuild an [`Env`] from a raw pointer and run `f`, for derive trampolines; a panic aborts.
 /// # Safety
-/// `env_ptr` must be a live `SniEnv*` for the duration of this call, and
-/// `argv` must point to `argc` rooted refs (the SNI native-procedure
-/// calling convention).
+/// `env_ptr` must be a live `SniEnv*` for the call and `argv` point to `argc` rooted refs.
 #[doc(hidden)]
 pub unsafe fn __scheme_trampoline<F>(
     env_ptr: *mut sys::SniEnv,

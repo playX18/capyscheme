@@ -1,31 +1,8 @@
-//! Store-to-load forwarding and write-barrier elision.
-//!
-//! ## Forwarding
-//! A store and a later load of the same slot in the same
-//! extended basic block give the load the stored value, which is then used
-//! in place of the load. A slot is a field of an object, a free variable of a
-//! closure, a cell, or an element of a vector.
-//!
-//! An operation that writes a region drops every table entry of that region,
-//! whatever the object, since two SSA values may name one object. A call or a
-//! safepoint drops all entries. A write barrier and an allocation write no
-//! existing slot, so they drop nothing. The store itself stays. Only the load
-//! goes away.
-//!
-//! Objects are compared after looking through [`Op::CheckClass`], which
-//! returns the object it checks. Indices are compared by value, so a
-//! `CheckIndex` on a constant and on an equal index value meet in one slot.
-//!
-//! ## Barrier elision
-//! [`Op::WriteBarrier`] logs an object that now refers to a
-//! value. An object allocated in the same block, with no call, safepoint or
-//! other allocation between the allocation and the barrier, is still young
-//! and cannot have been promoted, so its barrier is dropped. Nothing in the
-//! block between the two can run the collector.
-//!
-//! This relies on the allocation being in the nursery state. Every
-//! [`Op::AllocPair`], [`Op::AllocClosure`], [`Op::AllocEnv`] and
-//! [`Op::AllocVector`] takes the default semantics.
+//! Store-to-load forwarding within extended basic blocks, and barrier elision.
+//! A write drops all entries of its region (two values may name one object); a
+//! call or safepoint drops all. Barriers are dropped for objects allocated in
+//! the same block with no call, safepoint or allocation between (still young,
+//! default nursery semantics).
 
 use std::collections::{HashMap, HashSet};
 
@@ -44,7 +21,6 @@ use crate::runtime::objectmodel::Value as SchemeValue;
 /// was built from agree on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum IndexKey {
-    /// A fixnum or int32 constant.
     Num(i32),
     /// Any other value, by identity.
     Value(Value),
@@ -56,9 +32,7 @@ pub(super) fn object(func: &Func, subst: &Subst, value: Value) -> Value {
     ObjectWalk::default().object_at(func, subst, value, 0)
 }
 
-/// [`object`] with the table of incoming edge arguments built once by the caller. A pass that
-/// asks for many objects while the edges stay the same builds [`Incoming`] once instead of once
-/// per call.
+/// [`object`] with the incoming edge table built once by the caller.
 pub(super) fn object_with(func: &Func, subst: &Subst, incoming: &Incoming, value: Value) -> Value {
     ObjectWalk {
         shared: Some(incoming),
@@ -188,7 +162,6 @@ pub(super) fn index_key(func: &Func, subst: &Subst, value: Value) -> IndexKey {
     IndexKey::Value(value)
 }
 
-/// The instruction that defines `value`, if an instruction does.
 pub(super) fn def_inst(func: &Func, value: Value) -> Option<Inst> {
     match func.value_def(value) {
         ValueDef::Inst(inst) => Some(inst),
@@ -196,7 +169,6 @@ pub(super) fn def_inst(func: &Func, value: Value) -> Option<Inst> {
     }
 }
 
-/// A memory slot that a load or a store names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Slot {
     Field {
@@ -310,27 +282,6 @@ fn access(func: &Func, subst: &Subst, inst: Inst) -> Option<(Slot, Option<Value>
     Some(slot)
 }
 
-fn is_alloc(op: Op) -> bool {
-    matches!(
-        op,
-        Op::AllocPair
-            | Op::AllocClosure(_)
-            | Op::AllocEnv
-            | Op::AllocVector
-            | Op::AllocVectorFill
-            | Op::AllocTuple
-            | Op::AllocInstance { .. }
-    )
-}
-
-/// The memory an instruction may write to an existing object. A write
-/// barrier and an allocation write none.
-fn written(op: Op) -> MemoryRanges {
-    writes_existing(op)
-}
-
-/// Removes the write barrier of each store into an object that the same block
-/// allocated with nothing in between that could run the collector.
 fn elide_barriers(func: &Func, dead: &mut HashSet<Inst>) -> usize {
     let mut work = 0;
     for (_, data) in func.blocks.iter() {
@@ -338,7 +289,7 @@ fn elide_barriers(func: &Func, dead: &mut HashSet<Inst>) -> usize {
         for &inst in &data.insts {
             work += 1;
             let op = func.insts[inst].op;
-            if is_alloc(op) {
+            if op.is_alloc() {
                 fresh.clear();
                 if let Some(result) = func.insts[inst].result {
                     fresh.push(result);
@@ -364,7 +315,6 @@ struct Undo {
     before: Option<Value>,
 }
 
-/// A step of the walk over the chains of blocks.
 #[derive(Clone, Copy)]
 enum Visit {
     Enter(Block),
@@ -413,7 +363,7 @@ fn forward_loads(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> us
     for &block in &reach {
         let mut writes = MemoryRanges::NONE;
         for &inst in &func.blocks[block].insts {
-            writes = writes.union(written(func.insts[inst].op));
+            writes = writes.union(writes_existing(func.insts[inst].op));
         }
         global.writes[block] = writes;
     }
@@ -435,7 +385,7 @@ fn forward_loads(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> us
                     work += 1;
                     let op = func.insts[inst].op;
                     let accessed = access(func, subst, inst);
-                    let writes = written(op);
+                    let writes = writes_existing(op);
                     if !writes.is_empty() {
                         kill(&mut avail, &mut undo, writes);
                         so_far = so_far.union(writes);
@@ -457,9 +407,7 @@ fn forward_loads(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> us
                             };
                             let found = match avail.get(&slot) {
                                 Some(&prev) => Some(prev),
-                                None if globalizable(slot)
-                                    && !so_far.overlaps(MemoryRanges::region(slot.region())) =>
-                                {
+                                None if !so_far.overlaps(MemoryRanges::region(slot.region())) => {
                                     find_global(&global, &dom, &preds, root, slot, &mut work)
                                 }
                                 None => None,
@@ -475,11 +423,7 @@ fn forward_loads(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> us
                     }
                 }
                 global.chain_end[block] = so_far;
-                global.tails[block] = avail
-                    .iter()
-                    .filter(|(slot, _)| globalizable(**slot))
-                    .map(|(slot, value)| (*slot, *value))
-                    .collect();
+                global.tails[block] = avail.iter().map(|(slot, value)| (*slot, *value)).collect();
                 stack.push(Visit::Exit(block));
                 for &child in &children[block] {
                     stack.push(Visit::Enter(child));
@@ -505,37 +449,17 @@ fn forward_loads(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> us
 
 /// What the search for a load in another block knows about each block.
 struct Global {
-    /// The globalizable slots available at the end of each visited block.
     tails: SecondaryMap<Block, Vec<(Slot, Value)>>,
-    /// Everything a block may write.
     writes: SecondaryMap<Block, MemoryRanges>,
     /// What the chain of single-predecessor blocks down to and including each
     /// block has written.
     chain_end: SecondaryMap<Block, MemoryRanges>,
-    /// The block each chain starts at.
     chain_root: SecondaryMap<Block, Option<Block>>,
 }
 
-/// The slots that the search across blocks handles: every kind. A slot is
-/// named by an SSA value that is fixed once it exists (the cell, the closure,
-/// the object, the vector and its index), so two loads of one slot differ only
-/// if something wrote the slot's region in between. The search checks exactly
-/// that, by region, so an object reached through another name is covered too.
-fn globalizable(_slot: Slot) -> bool {
-    true
-}
-
-/// A value of `slot` that is available at the start of `root` along every
-/// path: a definition in a block that strictly dominates `root`, with no
-/// write to the slot's region in any block between the two.
-///
-/// This is the backwards search of WebKit's `GlobalCSEPhase::findReplacement`
-/// (`DFGCSEPhase.cpp`). It starts at the predecessors of `root` and walks
-/// back. A block that strictly dominates `root` and has the slot available at
-/// its end is the definition, and its predecessors are not walked. Any other
-/// block is on a path from the definition to `root` (the definition
-/// dominates `root`, so every block the walk sees before reaching it lies on
-/// such a path), so a write to the slot's region in it ends the search.
+/// A value of `slot` available at `root` on every path, with no write to its
+/// region between: WebKit's `GlobalCSEPhase::findReplacement` backwards search
+/// (`DFGCSEPhase.cpp`).
 fn find_global(
     global: &Global,
     dom: &crate::runtime::codegen::opt::ir::func::DomTree,
@@ -587,7 +511,6 @@ fn usable(func: &Func, prev: Value, result: Value) -> bool {
     from != Type::Bool && from.is_subtype_of(to) && VRepr::of_type(from) == VRepr::of_type(to)
 }
 
-/// Drops every table entry whose region `writes` overlaps.
 fn kill(avail: &mut HashMap<Slot, Value>, undo: &mut Vec<Undo>, writes: MemoryRanges) {
     let victims: Vec<Slot> = avail
         .keys()

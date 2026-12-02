@@ -23,7 +23,6 @@ use crate::utils::flags;
 /// times each, so tiering them up is pure startup cost.
 static BOOT_HOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// RAII guard for [`set_boot_hold`]: releases the hold on drop.
 pub(crate) struct BootHold;
 
 impl BootHold {
@@ -48,13 +47,10 @@ pub(crate) trait HotnessPolicy {
     /// Heat threshold for baseline, or `None` when tier-up is off
     fn hot_threshold(&self) -> Option<u32>;
 
-    /// The tiers this policy lets compile.
     fn tiers(&self) -> TierSet;
 
-    /// The tier to compile `code_block` at next, given its state. A block
-    /// with no code gets baseline. A block with baseline code gets Tier 2
-    /// when the set names it and Tier 2 has not been tried. A block marked
-    /// never to compile gets `None`.
+    /// The tier to compile `code_block` at next: baseline if it has no code, Tier 2 if
+    /// enabled and not yet tried, `None` if marked never to compile.
     fn next_tier(&self, code_block: &CodeBlock<'_>) -> Option<Tier> {
         match code_block.entry.load(Acquire) {
             CodeState::None => Some(Tier::Baseline),
@@ -79,7 +75,6 @@ pub(crate) struct ThresholdPolicy {
 }
 
 impl ThresholdPolicy {
-    /// The live process policy.
     pub(crate) fn current() -> Self {
         Self {
             threshold: flags::jit().then_some(flags::jit_threshold() as u32),
@@ -124,11 +119,9 @@ pub(crate) enum PromotionOutcome {
     Skipped,
 }
 
-/// Request tier-up of `code_block`: install finished code if there is
-/// any, else submit a compile when the block is hot under `policy`. The
-/// call never blocks and never re-enters: submission only enqueues (or,
-/// with workers off, compiles on the caller), and the caller keeps
-/// interpreting either way.
+/// Request tier-up of `code_block`: install finished code, else submit a compile
+/// when it is hot under `policy`. Never blocks or re-enters; with workers off the
+/// compile runs on the caller.
 pub(crate) fn request_tier_up<'gc, P: HotnessPolicy>(
     ctx: MutationContext<'gc>,
     code_block: Gc<'gc, CodeBlock<'gc>>,
@@ -206,7 +199,6 @@ fn request_optimized<'gc, P: HotnessPolicy>(
         return Installed;
     }
     let heat = code_block.hot_count.load(Relaxed);
-    // Cold-retirement backoff.
     let backoff = code_block.cold_retries.load(Relaxed).min(MAX_COLD_RETRIES);
     let threshold = u32::try_from(opt().threshold)
         .unwrap_or(u32::MAX)

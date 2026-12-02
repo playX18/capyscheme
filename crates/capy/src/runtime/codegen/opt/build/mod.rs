@@ -29,7 +29,7 @@ use crate::runtime::codegen::opt::ir::frame_state::{
     CallSite, FrameState, FrameStateData, ReturnedValues,
 };
 use crate::runtime::codegen::opt::ir::func::{
-    Block, CaseClause, Func, OsrEntry, RestInfo, Value, ValueDef,
+    Block, CaseClause, Func, OsrEntry, RestInfo, Value, ValueDef, reverse_postorder,
 };
 use crate::runtime::codegen::opt::ir::inst::{
     Cmp, Constant, Edge, EffectFlags, Effects, Helper, Inst, MemoryRegion, Op, PrimRef, Repr,
@@ -43,9 +43,8 @@ use crate::runtime::prims::def::Primitive;
 use crate::utils::flags;
 use liveness::Liveness;
 
-/// The registers a block's abstract state maps to IR values.
-/// The arguments of the `apply` site being lowered, which the registers do
-/// not hold: reading register `start + i` gives `values[i]`.
+/// The arguments of the `apply` site being lowered, which the registers do not
+/// hold: reading register `start + i` gives `values[i]`.
 struct ApplySite {
     start: u32,
     values: Vec<Value>,
@@ -62,14 +61,11 @@ pub fn build<'gc>(
     root_closure: Option<Gc<'gc, crate::runtime::objectmodel::proc::Closure<'gc>>>,
 ) -> Result<Func<'gc>, String> {
     let buffer = code_block.buffer;
-    // The exit profile says where the last compile's speculation failed too
-    // often. Such a pc stays on baseline.
+    // Blocked pcs, where speculation failed too often, stay on baseline.
     let blocked = |pc: usize| code_block.speculation_blocked(pc as u32);
     let config = opt();
     let root_value = SchemeValue::from(code_block);
-    // The requesting closure's free variables, when it is an instance of
-    // this code block. A global read through one of these cells can fold
-    // (see `fold_free_variable`)
+    // The requesting closure's free variables, when it instantiates this block.
     let free_cells: Vec<SchemeValue<'gc>> = match root_closure {
         Some(closure)
             if SchemeValue::from(crate::runtime::objectmodel::proc::Closure::code_block(
@@ -145,8 +141,8 @@ fn prune_checks(func: &mut Func) {
     for block in func.blocks.keys().collect::<Vec<_>>() {
         func.blocks[block].insts.retain(|inst| !dead.contains(inst));
     }
-    // A frame no instruction names would still count as a use of its
-    // registers, which keeps their values from being scalar replaced.
+    // A frame no instruction names would still keep its registers from being scalar
+    // replaced.
     for inst in dead {
         if let Some(frame) = func.insts[inst].frame {
             func.frames[frame].registers.clear();
@@ -154,24 +150,19 @@ fn prune_checks(func: &mut Func) {
     }
 }
 
-/// What an instruction does to the unit's invalidation, for
-/// [`drop_lazy_checks`].
+/// An instruction's effect on unit invalidation, for [`drop_lazy_checks`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FirePoint {
-    /// Runs no other code and fires no watchpoint.
     No,
-    /// May invalidate the unit, and leaves lazily if it did: a frame call
-    /// whose return point has a shadow, a yieldpoint whose slow path tests
-    /// the unit, a variable write whose helper reports it.
+    /// May invalidate the unit and leaves lazily if it did (shadowed return point,
+    /// yieldpoint slow path, variable-write helper).
     Lazy,
-    /// May invalidate the unit and does not leave by itself.
     Eager,
 }
 
 fn fire_point(func: &Func, inst: Inst) -> FirePoint {
     use crate::runtime::codegen::opt::ir::frame_state::ReturnedValues;
     let data = &func.insts[inst];
-    // A migration of records may pause the thread wherever it can collect.
     let variable_set = matches!(data.op, Op::CallHelper(helper)
         if helper == Helper::VariableSet.helper_ref());
     if !variable_set && may_collect(data.op) && func.depends_on_records() {
@@ -207,13 +198,9 @@ fn may_collect(op: Op) -> bool {
         || op.effects().flags.contains(EffectFlags::ALLOCATES) && !op.is_call()
 }
 
-/// Removes the `CheckNotInvalid` guards whose work lazy deopt does. A check
-/// covers what may have invalidated the unit since the check before it on
-/// every path. It stays when one of those may not leave by itself (a frame
-/// call whose return point no shadow describes, such as a call a generic dispatch
-/// makes besides the one whose result is the call's); otherwise every
-/// invalidation it would see has already made the frame leave. The checks
-/// of OSR entries stay: they guard the transfer itself.
+/// Removes `CheckNotInvalid` guards that lazy deopt makes redundant. A check
+/// stays if anything since the previous one may invalidate without leaving by
+/// itself. OSR entry checks stay: they guard the transfer.
 fn drop_lazy_checks(func: &mut Func) {
     if !func.may_invalidate() {
         return;
@@ -247,8 +234,6 @@ fn drop_lazy_checks(func: &mut Func) {
     let mut dead = HashSet::new();
     for check in checks {
         let (block, index) = position[&check];
-        // Walk back from the check to the checks before it, through every
-        // predecessor, and look at what may invalidate the unit on the way.
         let mut covered = true;
         let mut seen: HashSet<Block> = HashSet::new();
         let mut work: Vec<(Block, usize)> = vec![(block, index)];
@@ -339,20 +324,15 @@ fn env_slot_word(index: u32) -> u32 {
     (offset_of!(EnvRecord<'static>, slots) / size_of::<usize>()) as u32 + index
 }
 
-/// What an instruction may invalidate, which decides its `CheckNotInvalid`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Fire<'gc> {
-    /// Nothing, so no check.
     No,
-    /// Any dependency of the unit. The check stays if the unit has one.
     Any,
-    /// The dependency on this variable only. The check stays if the unit
-    /// depends on it.
+    /// This variable's dependency only; the check stays if the unit has it.
     Cell(SchemeValue<'gc>),
 }
 
 impl<'gc> Fire<'gc> {
-    /// What both `self` and `other` may invalidate.
     fn join(self, other: Fire<'gc>) -> Fire<'gc> {
         match (self, other) {
             (Fire::No, other) | (other, Fire::No) => other,
@@ -362,7 +342,6 @@ impl<'gc> Fire<'gc> {
     }
 }
 
-/// The arithmetic of a speculated add, subtract or multiply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Arith {
     Add,
@@ -370,49 +349,34 @@ enum Arith {
     Mul,
 }
 
-/// How a lowered instruction left its block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Flow {
-    /// Control falls to the next instruction.
     Next,
-    /// The instruction set the block's terminator.
     Terminated,
 }
 
-/// The state a call followed by `return_point_forward` leaves for the
-/// return point instructions after it.
+/// State a call followed by `return_point_forward` leaves for later return points.
 #[derive(Clone, Copy)]
 struct PendingMv {
-    /// The pc of the multiple-value entry after the forward.
     mv_pc: usize,
-    /// The call's base register.
     base: u32,
-    /// The call's single result, which sits in `r[base + 2]` for the entry.
     result: Value,
-    /// Whether one value continues in Tier 2 code, which holds when the entry
-    /// takes exactly one value. Otherwise even a single value exits at the
-    /// entry.
+    /// Whether one value continues in Tier 2, which needs an entry taking exactly one.
     continues: bool,
 }
 
-/// Where a specialized call leaves its one result.
 #[derive(Clone, Copy)]
 enum ResultSite {
-    /// A plain call: the result goes to `dst` and the return point at `next`
-    /// reads it. `base` is the return point's frame base, where a deopt on
-    /// return puts the callee's values.
+    /// A plain call: the result goes to `dst`; `base` is where a deopt on return
+    /// puts the callee's values.
     Normal { dst: u32, base: u32 },
-    /// A call followed by `return_point_forward`: the result lands in
-    /// `r[base + 2]` and the entry at `mv_pc` continues when it takes one
-    /// value.
+    /// With `return_point_forward`: the result lands in `r[base + 2]`.
     Forward {
         first_value: u32,
         mv_pc: usize,
         base: u32,
         continues: bool,
     },
-    /// A call followed by `return_point_forward` whose entry takes several
-    /// values (`values`).
     Taken {
         first_value: u32,
         mv_pc: usize,
@@ -422,12 +386,10 @@ enum ResultSite {
     },
 }
 
-/// One row of a `case-lambda` clause table.
 #[derive(Clone, Copy, Debug)]
 struct CaseRow {
     min: u32,
     max: u32,
-    /// The pc where the clause starts.
     target: usize,
     /// The clause's frame size (the max is the block's `frame_size`).
     frame: u32,
@@ -435,8 +397,6 @@ struct CaseRow {
     rest: Option<(u32, u32)>,
 }
 
-/// The clause table of a code block that starts with `enter_case`, if it
-/// does.
 fn case_rows(buffer: &CodeBuffer<'_>) -> Option<Vec<CaseRow>> {
     let code = buffer.code();
     let (Instruction::OpEnterCase(op), _, _) = Instruction::decode_slice(code, 0)? else {
@@ -468,12 +428,8 @@ fn case_rows(buffer: &CodeBuffer<'_>) -> Option<Vec<CaseRow>> {
     Some(rows)
 }
 
-/// Whether a call passing `argc` arguments can jump straight to `code_block`'s
-/// compiled entry: a fixed-arity block of that arity, a rest-args block whose
-/// required count `argc` meets (its entry checks the lower bound itself and
-/// collects the rest, exactly as the generic protocol would), or a
-/// multi-entry block whose dispatch first selects a fixed clause of that
-/// arity. Anything else keeps the generic protocol.
+/// Whether `argc` arguments may jump straight to `code_block`'s compiled entry:
+/// matching fixed arity, rest args with enough, or a first-matching fixed clause.
 fn direct_arity_matches(code_block: &CodeBlock<'_>, argc: u32) -> bool {
     if !code_block.arity.is_multi() {
         if !code_block.arity.is_variadic() {
@@ -508,40 +464,29 @@ fn direct_arity_matches(code_block: &CodeBlock<'_>, argc: u32) -> bool {
 }
 
 struct Builder<'s, 'gc> {
-    /// The mutation scope this build runs in. The class table is looked up
-    /// through it when an inline instance allocation is considered.
     ctx: MutationContext<'gc>,
-    /// The names of the variable cells of the root registry, for the JIT
-    /// log. Filled on the first log line that names a cell.
+    /// Variable cell names of the root registry for the JIT log, filled lazily.
     var_names: Option<HashMap<u64, String>>,
     /// The variable cell each folded constant was read from, so a log line
     /// about a call through it can name the global.
     folded_from: HashMap<Value, SchemeValue<'gc>>,
-    /// The root's buffer: its constants and pool. Never moves.
     buffer: &'s CodeBuffer<'gc>,
     code: &'s [u8],
     live: Liveness,
     func: Func<'gc>,
-    /// The clause table when this is a multi-entry `case-lambda`.
     is_case: bool,
     case_rows: Vec<CaseRow>,
-    /// Per clause, its code range `[start, end)` and rest info (with the
-    /// shared pseudo register).
+    /// Per clause: code range `[start, end)` and rest info (shared pseudo register).
     case_ranges: Vec<(usize, usize, Option<RestInfo>)>,
-    /// The IR block of each reachable liveness block.
     ir_block: Vec<Option<Block>>,
-    /// The registers a block takes as parameters, in parameter order.
-    /// `None` for a block that inherits its single predecessor's state.
+    /// Each block's parameter registers; `None` inherits its single predecessor's.
     param_regs: Vec<Option<Vec<u32>>>,
-    /// The single predecessor of each inheriting block.
     single_pred: Vec<usize>,
-    /// The abstract state at the end of each lowered block.
     out_states: Vec<Option<Regs>>,
     /// The argument count of the entry, which a self tail call must match.
     argc: Option<u32>,
     /// The return point the last call expects, which must lower next.
     pending_return: Option<usize>,
-    /// The variadic entry, when the procedure starts with `enter_rest`.
     rest: Option<RestInfo>,
     /// The shared pseudo register of a `case-lambda`'s variadic clauses.
     rest_reg: Option<u32>,
@@ -567,66 +512,45 @@ struct Builder<'s, 'gc> {
     /// Whether the unit has to allow for record migration, read once so that
     /// its dependencies and its checks agree.
     record_tracking: bool,
-    /// Blocks no IR edge reaches: the entry after a `return_point_forward`
-    /// that exits (only a multiple-value return reaches it), and the forward
-    /// of a call that deopts because its entry is blocked. They are not part
-    /// of the IR.
+    /// Blocks only a multiple-value return reaches, or the forward of a call that
+    /// deopts on a blocked entry; not part of the IR.
     mv_only: HashSet<usize>,
-    /// The block being built.
     cur: Block,
-    /// The abstract register file of the current point.
     state: Regs,
-    /// The pc of the instruction being lowered.
     pc: usize,
-    /// The pc and register file just before a tail call's moves wrote
-    /// register 1, while the rest of those moves are lowered. See
-    /// [`Self::frame`].
+    /// The pc and registers before a tail call's moves wrote register 1, while the
+    /// rest are lowered. See [`Self::frame`].
     tail_setup: Option<(usize, Regs)>,
-    /// The `apply` site being lowered, whose arguments the registers do not
-    /// hold. See [`ApplySite`].
     apply: Option<ApplySite>,
-    /// Whether the exit profile forbids speculation at a pc.
     blocked: &'s dyn Fn(usize) -> bool,
     /// Whether `variable-ref` of a constant variable folds its value.
     fold: bool,
-    /// Whether every call and helper is followed by a `CheckNotInvalid`.
     check_invalid: bool,
-    /// Whether a check is emitted only after an operation that can fire a
-    /// watchpoint this unit depends on (the `fold_guards` policy).
+    /// Check only after operations that can fire a dependency's watchpoint
+    /// (the `fold_guards` policy).
     fold_guards: bool,
-    /// Whether a guard after a write to a statically known variable is
-    /// recorded as needed only if the unit depends on that variable. False
-    /// for a callee build, where the write could touch a dependency of the
-    /// caller that this build does not name.
+    /// Whether a write to a known variable needs a guard only if the unit depends on
+    /// it. False in callee builds, which cannot see the caller's dependencies.
     track_cells: bool,
     /// The inlining this build is part of.
     inline: inline::InlineCx<'gc>,
     /// Whether the function may be entered in the middle of a loop. A
     /// callee spliced into another function may not.
     osr: bool,
-    /// The root closure's free variables at build time (empty for a
-    /// callee build or when no requesting closure was known). A global
-    /// read through free variable `i` may fold the value of the variable
-    /// in `free_cells[i]`, guarded at runtime (see `fold_free_variable`).
+    /// Root closure's free variables at build time, empty if unknown or a callee
+    /// build. See `fold_free_variable`.
     free_cells: &'s [SchemeValue<'gc>],
-    /// The SSA value of the entry block's closure (register 1), once the
-    /// first block is lowered. A `load.free` folds only when it loads
-    /// through this value.
+    /// The entry closure's SSA value; a `load.free` folds only through this value.
     entry_closure: Option<Value>,
     /// `name at file:line:col` of this build's procedure, for log lines.
     label: &'s str,
-    /// The predecessors of each liveness block, for forwarding a join
-    /// parameter that every incoming edge passes the same value.
+    /// Predecessors per liveness block, for forwarding uniform join parameters.
     preds: Vec<Vec<usize>>,
-    /// The free variables of the one closure a callee build runs with, when
-    /// the call site's callee is that closure as a constant. A `free-ref`
-    /// through the entry closure is then the constant itself (see
-    /// [`Self::known_free_ref`]). Empty otherwise.
+    /// Free variables of a callee build's one known closure, so `free-ref` through
+    /// the entry closure is a constant. See [`Self::known_free_ref`].
     known_free: Vec<SchemeValue<'gc>>,
-    /// The frame to deopt with in place of a branch on each recorded
-    /// condition, or in place of an `eq?` compare: the state at the jump or
-    /// compare that computed it. Only conditions that may be part of an
-    /// inline record test are recorded (see `scheme_records.rs`).
+    /// Frame to deopt with in place of a branch or `eq?` that may belong to an
+    /// inline record test (see `scheme_records.rs`).
     cond_frames: HashMap<Value, FrameState>,
     /// Blocks that call an error or slow-path procedure, or call something
     /// whose single result is dead. Paths into them are cold.
@@ -642,14 +566,9 @@ struct Builder<'s, 'gc> {
 /// The most extra arguments a scalar-mode variadic procedure takes by value.
 const MAX_REST_SCALARS: u32 = 3;
 
-/// Scalar mode for the variadic entry whose `enter_rest` has `required`
-/// arguments and count register `cnt`: `Some(n)` when the body reads the extras
-/// only by constant index (all below `n`, at most [`MAX_REST_SCALARS`]), never
-/// builds the rest list, and the first `n` extras sit below the spill slots.
-/// The last condition is what lets the entry read them after the allocator has
-/// stored its entry parameters. A spill slot is `fp[frame_size + s]` and the
-/// extras start at `fp[2 + required]`. (The entry never writes `r[cnt]`, so the
-/// count register may share a slot with an extra.)
+/// `Some(n)` when the body reads extras only by constant index below `n`, never
+/// builds the rest list, and the first `n` extras sit below the spill slots, so
+/// the entry can still read them after storing parameters.
 fn scalar_rest(code: &[u8], frame_size: usize, required: u32, cnt: u32) -> Option<u32> {
     let mut count = 0u32;
     let mut pc = 0;
@@ -700,8 +619,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let case_rows = case_rows(buffer);
         let is_case = case_rows.is_some();
         let case_rows = case_rows.unwrap_or_default();
-        // Every variadic clause collects its rest vector into the same pseudo
-        // register, one past the (max) frame; only one clause is active.
+        // All variadic clauses share one pseudo register past the frame.
         let rest_reg = (is_case && case_rows.iter().any(|row| row.rest.is_some()))
             .then_some(frame_size as u32);
         let rest = if is_case {
@@ -723,8 +641,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 _ => None,
             }
         };
-        // Clause code is concatenated in table order, so each clause runs
-        // from its target up to the next clause's target (or the code end).
+        // Clause code is concatenated in table order.
         let mut case_ranges = Vec::with_capacity(case_rows.len());
         for (index, row) in case_rows.iter().enumerate() {
             let end = case_rows
@@ -753,9 +670,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 Instruction::decode_slice(code, block.start)
             {
                 let entry = block.start + len;
-                // A forward whose entry is blocked belongs to a call that
-                // deopts before it (see `lower_forward_call`), so neither the
-                // forward nor the entry is reached.
+                // A blocked entry's call deopts first, so neither forward nor entry is reached.
                 if blocked(entry)
                     && let Some(index) = live.block_at(block.start)
                 {
@@ -763,7 +678,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 }
             }
         }
-        let order = reverse_postorder(&live, &mv_only);
+        let order = lowering_order(&live, &mv_only);
         let mut reachable = vec![false; nblocks];
         for &block in &order {
             reachable[block] = true;
@@ -786,8 +701,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             if !reachable[block] {
                 continue;
             }
-            // A case-lambda's block 0 is the dispatch: its IR form is the
-            // function entry, built below from the clause table.
+            // A case-lambda's block 0 is the dispatch, built from the clause table.
             if is_case && block == 0 {
                 continue;
             }
@@ -796,14 +710,11 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             let clause_rest = clause.and_then(|index| case_ranges[index].2);
             let body_rest = if is_case { clause_rest } else { rest };
             let clause_entry = clause.is_some_and(|index| start == case_ranges[index].0);
-            // The entry has a synthetic predecessor, the function's entry.
-            // A clause entry is entered from the function entry's selector
-            // switch, so it takes parameters like a join.
+            // The entry and clause entries have synthetic predecessors, so take parameters.
             let joins = clause_entry || block == 0 || preds[block].len() > 1;
             let ir = func.new_block();
             ir_block[block] = Some(ir);
             if joins {
-                // The rest area is not state: its elements live in the vector.
                 let mut regs: Vec<u32> = live
                     .live_in(block)
                     .iter()
@@ -814,8 +725,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                     regs.push(1);
                 }
                 if let Some(rest) = body_rest {
-                    // The entry glue defines the count and the rest vector.
-                    // A join passes the vector on, as it does the closure.
+                    // The entry glue defines the count and rest vector.
                     if block == 0 && !regs.contains(&rest.cnt) {
                         regs.push(rest.cnt);
                     }
@@ -909,13 +819,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                     value: selector,
                     cases,
                     default,
-                    // Clause selectors are consecutive from zero, so the
-                    // entry switch is dense.
                     density: SwitchDensity::Dense { min: 0 },
                 },
             );
         } else {
-            // The entry block passes its own parameters to the first block.
             let body = ir_block[0].ok_or("the first block is unreachable")?;
             let regs = param_regs[0].clone().unwrap_or_default();
             for _ in &regs {
@@ -980,8 +887,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         })
     }
 
-    /// The registers of the abstract state: the bytecode frame, and the rest
-    /// vector's pseudo register after it.
+    /// Registers in the state: the frame plus the rest vector's pseudo register.
     fn state_len(&self) -> usize {
         let width = match self.rest {
             Some(rest) => rest.width() as usize,
@@ -991,9 +897,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     }
 
     fn run(mut self) -> Result<Func<'gc>, String> {
-        for block in reverse_postorder(&self.live, &self.mv_only) {
-            // Block 0 of a case-lambda is the dispatch; its IR form is the
-            // function entry, built from the clause table.
+        for block in lowering_order(&self.live, &self.mv_only) {
             if self.is_case && block == 0 {
                 continue;
             }
@@ -1001,23 +905,16 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
         self.speculate_records();
         self.func.cold_blocks = std::mem::take(&mut self.cold_blocks);
-        // A multi-entry block's entry already dispatches on the clause
-        // selector; per-clause OSR is not implemented yet.
+        // Per-clause OSR is not implemented for multi-entry blocks.
         if self.osr && !self.is_case {
             self.add_osr_entries()?;
         }
         Ok(self.func)
     }
 
-    /// Reads a join parameter as the value every incoming edge passes it,
-    /// when all of them pass the same one. The parameter stays in the IR
-    /// (simplify removes it); the abstract state just names the incoming
-    /// value, so the lowering of the block sees a constant cell, a folded
-    /// descriptor or the one object the join merges as itself.
-    ///
-    /// A loop header's back edges are not built yet; a register no block of
-    /// the loop writes is passed unchanged by them, so it is forwarded too.
-    /// A register the loop writes keeps the parameter.
+    /// Names a join parameter by the value every incoming edge passes, if uniform.
+    /// Back edges pass registers the loop never writes unchanged; written registers
+    /// keep the parameter. The IR parameter stays for simplify to remove.
     fn forward_join_params(&mut self, block: usize, ir: Block) {
         let Some(regs) = self.param_regs[block].clone() else {
             return;
@@ -1025,14 +922,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         if self.preds[block].len() < 2 {
             return;
         }
-        // A predecessor not lowered yet is a back edge. It passes what the
-        // loop leaves in the register, which is the value on entry when no
-        // block of the loop writes the register.
+        // An unlowered predecessor is a back edge.
         let loop_header = self.preds[block]
             .iter()
             .any(|&pred| self.out_states[pred].is_none());
-        // The natural loop: the header and every block that reaches a back
-        // edge without passing it.
         let mut body: Vec<usize> = Vec::new();
         if loop_header {
             let mut seen = vec![false; self.live.blocks().len()];
@@ -1094,9 +987,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             if value == params[index] {
                 continue;
             }
-            // An OSR entry enters a loop header with the frame's registers,
-            // where the forward value is not defined, so the loop keeps the
-            // parameter and only the builder's analyses look through it.
+            // An OSR entry lacks the forward value, so the loop keeps the parameter.
             if loop_header && self.osr && !self.is_case {
                 self.aliases.insert(params[index], value);
             } else if let Some(slot) = self.state.get_mut(reg as usize) {
@@ -1105,9 +996,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    /// `value`, or the value a loop header parameter always equals (see
-    /// [`Self::forward_join_params`]). Only for analysis: the IR must keep
-    /// using `value` itself.
+    /// `value`, or what a loop header parameter always equals. Analysis only: the IR
+    /// must keep using `value`.
     fn resolved(&self, mut value: Value) -> Value {
         for _ in 0..8 {
             match self.aliases.get(&value) {
@@ -1118,7 +1008,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         value
     }
 
-    /// Whether liveness block `block` starts with a loop hint.
     fn starts_at_loop_hint(&self, block: usize) -> bool {
         let start = self.live.blocks()[block].start;
         matches!(
@@ -1127,15 +1016,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         )
     }
 
-    /// Adds an OSR entry for each reachable loop header.
-    ///
-    /// A header is a join block, so it already takes its live registers as
-    /// parameters. Each entry gets one block that takes the same parameters
-    /// and jumps to the header. The function entry takes the union of every
-    /// such register as a parameter, loaded from the frame by its prologue,
-    /// plus a selector. Its `Switch` sends selector 0 to the normal body and
-    /// selector `k` to the OSR block `k`. Every block then stays dominated by
-    /// the entry, so the passes need no extra roots.
+    /// Adds an OSR entry per reachable loop header: a block with the header's
+    /// parameters, selected by a `Switch` at the function entry so every block stays
+    /// dominated by the entry.
     fn add_osr_entries(&mut self) -> Result<(), String> {
         let headers: Vec<usize> = (1..self.live.blocks().len())
             .filter(|&block| {
@@ -1184,12 +1067,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 self.func.append_param(osr, Type::Any);
             }
             let osr_params = self.func.params(osr).to_vec();
-            // A frame for the baseline state the OSR edge enters from: the
-            // loop header's live registers, at the loop hint's pc. It gives
-            // representation selection a state to deopt with when it guards
-            // the edge (an OSR entry can carry a tagged value where the loop
-            // keeps an unboxed one). `CheckNotInvalid` is the carrier; it also
-            // rejects an invalidated unit before entering the loop.
+            // A baseline frame at the loop hint lets representation selection deopt a guard
+            // on the OSR edge. `CheckNotInvalid` carries it and rejects invalid units.
             if let Some(closure) = header_regs.iter().position(|&reg| reg == 1) {
                 let pc = self.live.blocks()[header].start as u32;
                 let registers = header_regs
@@ -1234,8 +1113,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 value: selector,
                 cases,
                 default: body_edge,
-                // OSR selectors start at one and need not be contiguous, so
-                // keep the search form.
+                // OSR selectors need not be contiguous, so use the search form.
                 density: SwitchDensity::Sparse,
             },
         );
@@ -1268,7 +1146,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             self.forward_join_params(block, ir);
         }
         if entry_like {
-            // The closure every entry of this unit runs with (register 1).
             // Only a `load.free` through this value can fold a global.
             self.entry_closure = self.state.get(1).copied().flatten();
         }
@@ -1307,9 +1184,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(())
     }
 
-    /// Lowers the instruction at `pc`, which is `len` bytes long, and checks
-    /// the unit's invalid word after anything that can fire a watchpoint the
-    /// unit depends on.
+    /// Lowers one instruction and checks the invalid word after anything that can
+    /// fire a watchpoint the unit depends on.
     fn lower(&mut self, ins: &Instruction, pc: usize, len: usize) -> Result<Flow, String> {
         let flow = self.lower_inner(ins, pc, len)?;
         if flow == Flow::Next
@@ -1318,9 +1194,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             && pc + len < self.code.len()
         {
             self.noreturn_at = None;
-            // The callee raises and never returns here. Should it return,
-            // baseline continues, so the path ends in a deopt and the code
-            // after it is reached only from the paths that skip the call.
+            // The callee should never return; if it does, deopt to baseline.
             let frame = self.frame(pc + len, pc + len)?;
             self.terminate(Terminator::Deopt { frame });
             self.cur = self.func.new_block();
@@ -1345,25 +1219,20 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             owed = owed.join(Fire::Any);
         }
         if flow == Flow::Next && self.rest_list.is_some() {
-            // A rest entry's extras are a list that reaches a register only
-            // at the `values-rest` after it. A frame resuming at that
-            // instruction would rebuild without them, so the check waits for
-            // it and resumes after, with the list in place.
+            // Rest extras reach a register only at the following `values-rest`, so the check
+            // waits for it; resuming earlier would lose them.
             self.check_owed = owed.join(self.fire(ins));
             return Ok(flow);
         }
         let fire = owed.join(self.fire(ins));
         if self.check_invalid && flow == Flow::Next && fire != Fire::No {
-            // Resume after the instruction, with its result in place. A loop
-            // hint resumes at itself, which only repeats a poll.
+            // A loop hint resumes at itself, which only repeats a poll.
             let at = if matches!(ins, Instruction::OpLoopHint(_)) {
                 pc
             } else {
                 pc + len
             };
-            // With the guard policy on, two checks with nothing between them
-            // are one check: the second cannot observe a new value. The
-            // surviving check must then cover both of them.
+            // Under the guard policy, adjacent checks merge and the survivor covers both.
             if at < self.code.len() {
                 match self.last_check() {
                     Some(last) if self.fold_guards => self.widen_check(last, fire),
@@ -1384,8 +1253,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(flow)
     }
 
-    /// The last instruction appended to the current block, when it is a
-    /// `CheckNotInvalid`.
+    /// The current block's last instruction, if it is a `CheckNotInvalid`.
     fn last_check(&self) -> Option<Inst> {
         self.func.blocks[self.cur]
             .insts
@@ -1394,7 +1262,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             .filter(|&inst| self.func.insts[inst].op == Op::CheckNotInvalid)
     }
 
-    /// Makes the existing check `check` also cover a `fire` that follows it.
     fn widen_check(&mut self, check: Inst, fire: Fire<'gc>) {
         let Some(&cell) = self.func.cell_checks.get(&check) else {
             // Already needed whenever the unit has any dependency.
@@ -1405,8 +1272,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    /// What `ins` may invalidate: nothing, the unit through any dependency, or
-    /// only the unit's dependency on one variable.
     fn fire(&self, ins: &Instruction) -> Fire<'gc> {
         if !self.fold_guards {
             return if self.runs_other_code(ins) {
@@ -1417,24 +1282,15 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
         let any = |fires: bool| if fires { Fire::Any } else { Fire::No };
         match ins {
-            // A Scheme call ran arbitrary compiled or interpreted code, which
-            // may write any watched global.
             Instruction::OpReturnPoint(_) | Instruction::OpReturnPointValues(_) => Fire::Any,
-            // A yield point lets another thread run; it may write a watched
-            // global before this thread resumes.
+            // Another thread may run and write a watched global.
             Instruction::OpLoopHint(_) => Fire::Any,
-            // A direct write fires only the written variable's set.
             Instruction::OpVariableSet(op) => self.written_variable(op.var.0),
-            // A cache cell is a `Variable`; `cell-set!` now fires its set too.
+            // A cache cell is a `Variable`; `cell-set!` fires its set too.
             Instruction::OpCellSet(op) => self.written_constant_cell(op.constant.0),
-            // A call returned into the variadic multiple-value entry; the
-            // callee could have invalidated the unit, and the continuation
-            // may use folded values.
             Instruction::OpReturnPointValuesRest(_) => Fire::Any,
             Instruction::OpCallPrimitive0(op) => any(Self::prim_may_fire(op.primitive.0)),
             Instruction::OpCallPrimitive1(op) => any(Self::prim_may_fire(op.primitive.0)),
-            // `variable-set!` takes the cell and the value; a statically
-            // known cell that is not a dependency cannot invalidate the unit.
             Instruction::OpCallPrimitive2(op)
                 if Primitive::from_id(op.primitive.0 as u16) == Some(Primitive::VariableSet) =>
             {
@@ -1447,17 +1303,13 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    /// Whether the primitive `prim` can fire a watchpoint. `variable-set!` is
-    /// the only primitive that stores a `Variable` and fires its set; every
-    /// other primitive runs Rust code that never runs Scheme code and never
-    /// writes a variable cell.
+    /// Only `variable-set!` stores a `Variable`; other primitives run no Scheme code
+    /// and write no variable cell.
     fn prim_may_fire(prim: u32) -> bool {
         Primitive::from_id(prim as u16) == Some(Primitive::VariableSet)
     }
 
-    /// What a write through the pool cell `index` may invalidate.
-    /// `cell-set!` targets a constant, so the variable is exact when the
-    /// build tracks cells.
+    /// What a write through pool cell `index` may invalidate.
     fn written_constant_cell(&self, index: u32) -> Fire<'gc> {
         if !self.track_cells {
             return Fire::Any;
@@ -1470,12 +1322,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    /// What a write through the cell in register `reg` may invalidate. A
-    /// statically known cell can fire only its own watchpoint; an unknown
-    /// one might fire any.
+    /// What a write through the cell in `reg` may invalidate: its own watchpoint if
+    /// statically known, else any.
     fn written_variable(&self, reg: u32) -> Fire<'gc> {
-        // A callee build does not carry the caller's dependencies, so it
-        // must keep the check.
+        // A callee build lacks the caller's dependencies, so keeps the check.
         if !self.track_cells {
             return Fire::Any;
         }
@@ -1488,8 +1338,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    /// Whether `ins` may run code that invalidates the unit. The conservative
-    /// policy behind `fold_guards` false.
+    /// Conservative policy when `fold_guards` is false.
     fn runs_other_code(&self, ins: &Instruction) -> bool {
         matches!(
             ins,
@@ -1511,23 +1360,18 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         match ins {
             Instruction::OpNop(_) => Ok(Flow::Next),
             Instruction::OpTrap(_) => Err("a debugger's trap".to_string()),
-            // The entry's argument count check and frame room check are the
-            // entry glue's job. The count is kept for self tail calls.
             Instruction::OpEnter(op) => {
                 if pc == 0 || self.case_ranges.iter().any(|(start, _, _)| *start == pc) {
                     self.argc = Some(op.argc.0);
                 }
                 Ok(Flow::Next)
             }
-            // The dispatch is the function entry's selector switch; the only
-            // `enter_case` reached here would be a nested one, which no
-            // caller emits.
+            // The dispatch is the entry's selector switch; no caller emits a nested one.
             Instruction::OpEnterCase(_) if pc == 0 => Ok(Flow::Next),
             Instruction::OpEnterCase(_) => {
                 Err(self.unsupported(ins, "an enter_case that is not the procedure's entry"))
             }
             Instruction::OpReturnPoint(_) => {
-                // A call already put its result in `dst`.
                 if self.pending_return.take() == Some(pc) {
                     Ok(Flow::Next)
                 } else {
@@ -1543,7 +1387,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             Instruction::OpMoveTwo(op) => {
                 let first = self.reg(op.src1.0)?;
                 self.set(op.dst1.0, first)?;
-                // The second move reads its source after the first write.
                 let second = self.reg(op.src2.0)?;
                 self.set(op.dst2.0, second)?;
                 Ok(Flow::Next)
@@ -1565,10 +1408,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 Ok(Flow::Next)
             }
             Instruction::OpCellRef(op) => {
-                // The constant is the cell itself. Its value is read in
-                // place, or folded when the cell is a bound variable. The
-                // cell's identity is baked into the constant pool, so no
-                // runtime guard is needed beyond the dependency.
+                // The constant is the cell itself, read or folded; its identity is baked into
+                // the pool, so only the dependency is needed.
                 if self.fold {
                     let cell = self.buffer.constant(op.constant.0 as usize);
                     if let Some(current) = self.foldable_value(cell)
@@ -1592,11 +1433,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                     index: op.constant.0,
                 });
                 let value = self.reg(op.src.0)?;
-                // The pool cell is a `Variable`. A write must fire its
-                // watchpoint set just like `variable-set!`, or a unit that
-                // folded the cell (a lazy primitive-reference cache, say)
-                // would never be invalidated. The helper stores, logs the
-                // barrier and fires, and never fails.
+                // The pool cell is a `Variable`; the helper fires its watchpoints, or units that
+                // folded it would not be invalidated.
                 let frame = self.frame(pc, pc)?;
                 let _ = self.value_op(
                     Op::CallHelper(Helper::VariableSet.helper_ref()),
@@ -1714,10 +1552,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 self.lower_call(ins, pc, len, op.base.0 + 1, op.base.0 + 2, op.argc.0, false)
             }
             Instruction::OpCallSelf(op) => {
-                // The callee of a self call is the running closure. In a
-                // multi-entry block that is the clause closure, not the
-                // group the entry dispatches on, so keep the clause on
-                // baseline.
+                // In a multi-entry block the running closure is the clause, not the dispatched
+                // group, so stay on baseline.
                 if self.is_case {
                     return Err(self.unsupported(ins, "a self call in a case-lambda clause"));
                 }
@@ -1730,10 +1566,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             Instruction::OpApply(op) => self.lower_apply(ins, pc, len, false, op.argc.0, op.base.0),
             Instruction::OpTailApply(op) => self.lower_apply(ins, pc, len, true, op.argc.0, 0),
             Instruction::OpTailCallSelf(op) => {
-                // The frame is reused and the entry runs again, so the new
-                // arguments are the current values of the argument registers.
-                // A multi-entry block re-dispatches on `argc`, which is known
-                // here; the first clause it selects decides the selector.
+                // The entry runs again; a multi-entry block re-dispatches on the known `argc`.
                 if self.is_case {
                     return Err(self.unsupported(ins, "a self tail call in a case-lambda clause"));
                 }
@@ -1754,7 +1587,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 Ok(Flow::Terminated)
             }
             Instruction::OpRaise(_) => {
-                // Baseline runs the raise from this pc.
                 let frame = self.frame(pc, pc)?;
                 self.terminate(Terminator::Deopt { frame });
                 Ok(Flow::Terminated)
@@ -1772,9 +1604,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             Instruction::OpCallPrimitive3(op) => {
                 self.lower_prim(ins, op.dst.0, op.primitive.0, &[op.a.0, op.b.0, op.c.0])
             }
-            // The baseline runs a variadic call through `capy_prim_n`. Tier 2
-            // packs the arguments into consecutive words above the frame and
-            // calls a returning helper.
+            // Variadic arguments are packed above the frame for a returning helper.
             Instruction::OpCallPrimitiveN(op) => {
                 let args: Vec<u32> = (op.first.0..op.first.0 + op.argc.0).collect();
                 self.lower_prim(ins, op.dst.0, op.primitive.0, &args)
@@ -1819,10 +1649,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 _ => Err(self.unsupported(ins, "is a multiple-value entry no call continues into")),
             },
             Instruction::OpReturnPointValuesRest(op) => {
-                // Reached when a call took the callee's values: the fixed
-                // ones are in `r[base + 2..]`, the extra count goes into the
-                // caller's `frame` register, as baseline's
-                // `return-point-values-rest` writes it.
+                // Fixed values are in `r[base + 2..]`; the extra count goes to `frame`, as in
+                // baseline.
                 match self.pending_return.take() {
                     Some(at) if at == pc && self.mv_taken.take() == Some((pc, op.nvals.0)) => {
                         let (count, list) = self
@@ -1840,10 +1668,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 }
             }
             Instruction::OpReturnValues(op) => {
-                // The values are `r2..`, live here. One value is a plain
-                // return. Any other count leaves through the caller's
-                // multiple-values target; a return address the runtime owns
-                // exits to baseline, which runs the instruction from `pc`.
+                // One value is a plain return; other counts use the mv target. Runtime-owned
+                // return addresses exit to baseline at `pc`.
                 let count = op.count.0;
                 if count == 1 {
                     let value = self.reg(2)?;
@@ -1988,7 +1814,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 Ok(Flow::Next)
             }
             Instruction::OpAddImmediateMove(op) => {
-                // Both registers get the sum, so the move is visible at once.
                 let sum = self.add_immediate(pc, op.src.0, op.value.0)?;
                 self.set(op.tmp.0, sum)?;
                 self.set(op.dst.0, sum)?;
@@ -2122,8 +1947,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 let var = self.reg(op.var.0)?;
                 let cell = self.check_class(var, ClassRef::VARIABLE, frame);
                 let value = self.reg(op.src.0)?;
-                // A watched variable fires its set on a write, so the store
-                // goes through the helper.
                 let _ = self.value_op(
                     Op::CallHelper(Helper::VariableSet.helper_ref()),
                     &[cell, value],
@@ -2170,8 +1993,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 let rest = self.rest_of(ins, op.cnt.0, Some(op.base.0))?;
                 let frame = self.frame(pc, pc)?;
                 if let Some(n) = rest.scalars {
-                    // The extras are values. Past the count baseline raises
-                    // `car` of a non-pair from this pc, so deopt there.
+                    // Past the count baseline raises from this pc, so deopt.
                     if op.index.0 >= n {
                         return Err(self.unsupported(ins, "reads past the scalar extras"));
                     }
@@ -2192,8 +2014,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 }
                 let vector = self.reg(rest.reg)?;
                 let vector = self.check_class(vector, ClassRef::VECTOR, frame);
-                // The index is past the extras when `rest_ref` raises, which
-                // baseline does from this pc.
+                // Out of range, baseline's `rest_ref` raises from this pc.
                 let index = self.bits(SchemeValue::from_i32(op.index.0 as i32).bits());
                 let index =
                     self.value_op(Op::CheckIndex, &[vector, index], Type::Int32, Some(frame));
@@ -2256,8 +2077,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 self.set(op.dst.0, list)?;
                 Ok(Flow::Next)
             }
-            // The extras of a `return_point_values_rest` entry, which the
-            // call read out of the callee frame (`lower_forward_call`).
             Instruction::OpValuesRest(op) => {
                 match self.rest_list.take() {
                     Some(list) => {
@@ -2271,8 +2090,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    /// Records a specialized call's single result at `site` and leaves the
-    /// return point pending at `next`.
     fn finish_value(&mut self, site: ResultSite, next: usize, value: Value) -> Result<(), String> {
         let ResultSite::Taken {
             first_value,
@@ -2301,8 +2118,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(())
     }
 
-    /// Whether a site can take a specialized call's single value: any site
-    /// but a taken one that wants a value count other than one.
     fn takes_one(site: ResultSite) -> bool {
         match site {
             ResultSite::Taken { values, .. } => {
@@ -2340,7 +2155,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 values,
                 wants_list,
             } => {
-                // `value` is the call node: the values are in its callee frame.
                 let (count, rest) = match values {
                     ReturnValues::Take(count) => (count, false),
                     ReturnValues::TakeRest(count) => (count, true),
@@ -2381,20 +2195,13 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(())
     }
 
-    /// Lowers a non-tail call to `callee_reg` with the arguments in
-    /// `first_arg..first_arg + argc`. The return point after it must be the
-    /// next instruction, since a call with several results is not lowered.
     #[allow(clippy::too_many_arguments)]
-    /// Whether the `apply` site being lowered is the opaque form: a call of
-    /// the procedure `apply` itself, which nothing about the profiled callee
-    /// of the site applies to.
     fn apply_opaque(&self) -> bool {
         self.apply.as_ref().is_some_and(|site| site.opaque)
     }
 
-    /// The elements of `list` when it is a chain of pairs that this block
-    /// allocated just before, with nothing but the chain and this site using
-    /// them, so no call, store or loop can have changed them since.
+    /// Elements of `list` if this block just allocated its pair chain for this site
+    /// alone, so nothing can have changed them.
     fn known_list(&self, list: Value) -> Option<Vec<Value>> {
         const MAX_SPREAD: usize = 32;
         let block = &self.func.blocks[self.cur];
@@ -2419,12 +2226,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 _ => return None,
             }
         }
-        // Each pair is used once, by the cdr of the one before or by the site.
         for &inst in &block.insts {
             let args = self.func.args(inst);
             for (index, &pair) in pairs.iter().enumerate() {
                 let allowed = match self.func.insts[inst].result {
-                    // The allocation of the pair before this one.
                     Some(result) if index > 0 && result == pairs[index - 1] => 1,
                     _ => 0,
                 };
@@ -2437,8 +2242,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Some(elems)
     }
 
-    /// Lowers `(apply f a ... lst)`: `argc` counts the list. In callee frame
-    /// `base` for a call, in registers `1..` for a tail call.
+    /// Lowers `(apply f a ... lst)`; `argc` counts the list.
     fn lower_apply(
         &mut self,
         ins: &Instruction,
@@ -2455,9 +2259,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let fixed_args = self.regs(first_arg..first_arg + fixed)?;
         let list = self.reg(first_arg + fixed)?;
 
-        // The elements are known, so the call is a call of the callee with
-        // them as arguments, which can inline. A callee that is not a
-        // procedure takes the generic path's error from baseline.
+        // Known elements make a direct, inlinable call.
         if !(self.blocked)(pc)
             && let Some(elems) = self.known_list(list)
         {
@@ -2480,8 +2282,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             return flow;
         }
 
-        // Otherwise a call of the procedure `apply` with the same arguments:
-        // it spreads the list and raises what the site would.
+        // Otherwise call the `apply` procedure, which raises what the site would.
         let Some(apply) = self.ctx.try_hook(crate::runtime::hooks::Hook::Apply) else {
             return Err(self.unsupported(ins, "the runtime has no apply hook"));
         };
@@ -2558,8 +2359,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
             None => return Err(self.unsupported(ins, "is not followed by a return point")),
         };
-        // The result is written before the return point's block, which
-        // inherits it only when it has one predecessor.
+        // The return point inherits the result only with a single predecessor.
         let point_block = self
             .live
             .block_at(next)
@@ -2570,8 +2370,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.note_cold_call(pc, callee_reg);
 
         if !self_call && !self.apply_opaque() {
-            // Record accessors, mutators and predicates are native closures
-            // whose code-block metadata has the RTD and field. Lower to direct ops
             if let Some(flow) = self.try_record_call(
                 pc,
                 next,
@@ -2585,16 +2383,11 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             )? {
                 return Ok(flow);
             }
-            // A `make-instance` call with no initargs and a known class is an
-            // inline allocation, guarded by the descriptor and the class's
-            // redefinition watchpoint.
             if let Some(result) = self.try_instance_call(pc, callee_reg, first_arg, argc)? {
                 self.set(dst, result)?;
                 self.pending_return = Some(next);
                 return Ok(Flow::Next);
             }
-            // A generic closure's caches can serve the call without the
-            // dispatch stub. A miss deopts before the call.
             if let Some(flow) = self.try_generic_call(
                 pc,
                 next,
@@ -2653,15 +2446,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(Flow::Next)
     }
 
-    /// The frame of a call whose return point is at `point`, with the callee
-    /// frame at register `base`: the state baseline resumes the return point
-    /// in when a callee returns there, with the values in the callee frame and
-    /// their count in `AC`. A lazy deopt of the call's return resumes there.
-    /// The frame of a call that produces the result of `site` itself (not
-    /// one of several calls a dispatch makes): the frame an ordinary call
-    /// at the site gets, so a deopt on its return resumes baseline at the
-    /// return point with the callee's values, and the unit needs no check
-    /// after the call (see `drop_lazy_checks`).
+    /// Frame of the one call producing `site`'s result, as an ordinary call there
+    /// gets, so the unit needs no check after it (see `drop_lazy_checks`).
     pub(super) fn site_call_frame(
         &mut self,
         site: ResultSite,
@@ -2725,9 +2511,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.note_cold_call(pc, callee_reg);
         let next = pc + len;
         let mv_pc = next + forward_len;
-        // The return's values went through this entry too often, so the call
-        // stays on baseline, which runs it from its pc. The rest of the
-        // procedure still compiles, and the code after the deopt is dead.
+        // A blocked entry leaves the call on baseline; code after the deopt is dead.
         if (self.blocked)(mv_pc) {
             let frame = self.frame(pc, pc)?;
             self.terminate(Terminator::Deopt { frame });
@@ -2748,8 +2532,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             ReturnValues::Forward
         };
         let taking = mode != ReturnValues::Forward;
-        // A taken value may fall past the frame (see `set_taken`); a forwarded
-        // one is read, so it must not.
+        // A taken value may fall past the frame (`set_taken`); a forwarded one must not.
         if !taking && first_value as usize >= self.live.frame_size() {
             return Err(self.unsupported(ins, "has no frame slot for its first returned value"));
         }
@@ -2784,8 +2567,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 values: mode,
                 wants_list,
             };
-            // Record procedures and the recognized natives return exactly
-            // one value, which the site takes like a generic call's.
             if let Some(flow) = self.try_record_call(pc, next, callee_reg, first_arg, argc, site)? {
                 return Ok(flow);
             }
@@ -2802,8 +2583,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 base,
                 continues: shape.nvals == 1,
             };
-            // The specialized record and generic paths return exactly one
-            // value, which the forward moves to `r[base + 2]`.
             if let Some(flow) = self.try_record_call(pc, next, callee_reg, first_arg, argc, site)? {
                 return Ok(flow);
             }
@@ -2818,8 +2597,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             )? {
                 return Ok(flow);
             }
-            // An inline instance allocation returns one value, which the
-            // forward moves to the caller's first value register.
             if let Some(result) = self.try_instance_call(pc, callee_reg, first_arg, argc)? {
                 self.set(first_value, result)?;
                 self.pending_return = Some(next);
@@ -2831,7 +2608,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 });
                 return Ok(Flow::Next);
             }
-            // The call's frame is the entry's, which takes the callee's values.
             let call_frame = self.frame(mv_pc, next)?;
             self.func.frames[call_frame].returned = Some(ReturnedValues { base, count: None });
             let inlined = self.try_inline(
@@ -2845,7 +2621,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 false,
             )?;
             if let Some(result) = inlined {
-                // One value returns to the forward, and the body returns one.
                 let result = result[0];
                 self.set(first_value, result)?;
                 self.pending_return = Some(next);
@@ -2859,7 +2634,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
         }
         if !self_call && !self.apply_opaque() && taking {
-            // The body returns the entry's values to a block of their own.
             let call_frame = self.frame(mv_pc, next)?;
             self.func.frames[call_frame].returned = Some(ReturnedValues { base, count: None });
             let inlined = self.try_inline(
@@ -2920,7 +2694,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             && let Some(code) = known
             && self.returns_one_value(code)
         {
-            // The forward passes one value on, which the callee always returns.
             let frame = self.return_point_frame(next, base)?;
             let op = Op::CallKnown(code, ReturnValues::Error);
             if let Some((_, checked)) = direct {
@@ -2951,8 +2724,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let result = self.value_op(op, &operands, Type::Any, Some(frame));
 
         if taking {
-            // The values are in the callee frame, read before anything else
-            // can reuse it; the entry finds them in `r[base + 2..]`.
+            // Read the callee-frame values before anything reuses it.
             let count = shape.nvals;
             for i in 0..count {
                 let value = self.value_op(Op::ReturnedValue(i), &[result], Type::Any, None);
@@ -3032,7 +2804,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    /// The code block a closure or guard names.
     fn code_ref(&mut self, pool_index: u32) -> CodeRef {
         let source = CodeSource::Pool(pool_index);
         if let Some((code, _)) = self.func.codes.iter().find(|(_, s)| **s == source) {
@@ -3041,8 +2812,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.func.codes.push(source)
     }
 
-    /// The code block named by its heap value, for a callee known from a
-    /// folded global.
+    /// For a callee known from a folded global.
     fn code_ref_value(&mut self, value: SchemeValue<'gc>) -> CodeRef {
         if self.inline.chain.last() == Some(&value) {
             return root();
@@ -3402,9 +3172,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             self.set(dst, result)?;
             return Ok(Flow::Next);
         }
-        // `variable-set!` stores through the helper, as `variable-set` does,
-        // which deopts lazily when the write breaks this unit's own
-        // assumption. A non-variable deopts first, and baseline raises.
+        // Stores through the helper, which deopts if the write breaks this unit's
+        // assumption; a non-variable deopts first.
         if args.len() == 2 && Primitive::from_id(prim as u16) == Some(Primitive::VariableSet) {
             let cell = self.check_class(operands[0], ClassRef::VARIABLE, frame);
             let _ = self.value_op(
@@ -3428,17 +3197,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let result = self.value_op(op, &operands, Type::Any, Some(frame));
         self.set(dst, result)?;
         Ok(Flow::Next)
-    }
-
-    fn fixnum_constant(&self, value: Value) -> Option<i32> {
-        match self.func.value_def(value) {
-            ValueDef::Inst(inst) => match self.func.insts[inst].op {
-                Op::Const(Constant::Bits(bits)) => SchemeValue::from_raw(bits).int32(),
-                Op::Const(Constant::Int32(n)) => Some(n),
-                _ => None,
-            },
-            ValueDef::Param { .. } => None,
-        }
     }
 
     fn inline_prim(&mut self, prim: u32, operands: &[Value], frame: FrameState) -> Option<Value> {
@@ -3501,7 +3259,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                     Some(&fill) => fill,
                     None => self.undef(),
                 };
-                if let Some(n) = self.fixnum_constant(*size) {
+                if let Some(n) = self.func.fixnum_constant(*size) {
                     if !(0..=MAX_INLINE_VECTOR as i32).contains(&n) {
                         return None;
                     }
@@ -3516,8 +3274,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                     )
                 }
             }
-            // A list of known length is a chain of pairs, which escape
-            // analysis can remove.
             (P::List, elements) if elements.len() <= 32 => {
                 let mut list = self.bits(SchemeValue::VALUE_NULL as u64);
                 for &element in elements.iter().rev() {
@@ -3788,7 +3544,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         })
     }
 
-    /// The primitive `prim` on `args`, as the direct wrapper call.
     fn prim_value(&mut self, prim: Primitive, args: &[Value], frame: FrameState) -> Value {
         let op = Op::CallPrim {
             prim: PrimRef::new(prim.id() as usize),
@@ -3797,7 +3552,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.value_op(op, args, Type::Any, Some(frame))
     }
 
-    /// A raw `i32` constant.
     fn const_i32(&mut self, value: i32) -> Value {
         self.value_op(Op::Const(Constant::Int32(value)), &[], Type::Int32, None)
     }
@@ -3937,10 +3691,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         result
     }
 
-    /// `even?`/`odd?` for a fixnum. The remainder by two cannot overflow, so
-    /// the checked remainder is a guard that never fires. Every other integer
-    /// representation (bignums, and the flonums that `integer?` accepts) takes
-    /// the primitive.
+    /// Fixnum remainder cannot overflow, so the guard never fires. Other integers,
+    /// including flonum ones, take the primitive.
     fn number_parity_fast(&mut self, prim: Primitive, x: Value, frame: FrameState) -> Value {
         let (join, result) = self.join_block(Type::Any);
         let fixnum = self.func.new_block();
@@ -3967,8 +3719,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         result
     }
 
-    /// `fixnum` when `x` is a fixnum, `flonum` when it is a flonum, and the
-    /// primitive call otherwise. The two answers are already boxed values.
     fn fixnum_or_flonum_answer(
         &mut self,
         prim: Primitive,
@@ -3998,9 +3748,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         result
     }
 
-    /// `(floor x)`, `(ceiling x)` or `(truncate x)`: a fixnum is its own
-    /// answer, a flonum rounds with `op` and is boxed again, and every other
-    /// value takes the primitive.
+    /// A fixnum is its own answer, a flonum rounds with `op`, else the primitive.
     fn float_round_fast(&mut self, prim: Primitive, op: Op, x: Value, frame: FrameState) -> Value {
         let (join, result) = self.join_block(Type::Any);
         let maybe_flonum = self.func.new_block();
@@ -4026,23 +3774,19 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         result
     }
 
-    /// `(sqrt x)` for a flonum: unbox, take the hardware square root, box.
-    /// A non-flonum deopts before the instruction, so baseline's `sqrt`
-    /// handles it (including the error for a non-number).
+    /// A non-flonum deopts, so baseline's `sqrt` handles it, errors included.
     fn flonum_sqrt_fast(&mut self, x: Value, frame: FrameState) -> Value {
         let raw = self.value_op(Op::CheckDouble, &[x], Type::Double, Some(frame));
         let root = self.value_op(Op::SqrtF64, &[raw], Type::Double, None);
         self.value_op(Op::Box(Repr::Double), &[root], Type::Any, None)
     }
 
-    /// The bytevector `value`, of either bytevector class. A non-bytevector
-    /// deopts, exactly as the primitive's class check raises.
+    /// Either bytevector class; others deopt as the primitive would raise.
     fn check_bytevector(&mut self, value: Value, frame: FrameState) -> Value {
         self.value_op(Op::CheckBytevector, &[value], Type::Bytevector, Some(frame))
     }
 
-    /// The fixnum `value` as an int32 in `0..=255`. Anything else deopts, so
-    /// baseline's `bytevector-u8-set!` checks it and raises if needed.
+    /// A fixnum in `0..=255` as int32; else deopt.
     fn check_u8(&mut self, value: Value, frame: FrameState) -> Value {
         let raw = self.value_op(Op::CheckInt32, &[value], Type::Int32, Some(frame));
         let zero = self.value_op(Op::Const(Constant::Int32(0)), &[], Type::Int32, None);
@@ -4060,26 +3804,18 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.bool_value(test)
     }
 
-    /// `variable-bound?` without the call: the baseline's direct wrapper
-    /// reads the car of the variable and tests it against the undefined
-    /// word. The variable is class-checked first, so a non-variable deopts
-    /// before the instruction, as the failing call does. The result is boxed
-    /// the same way the wrapper's is.
+    /// `variable-bound?` inline: class check (deopting), car against undefined.
     fn variable_bound(&mut self, var: Value, frame: FrameState) -> Value {
         let cell = self.check_class(var, ClassRef::VARIABLE, frame);
         let value = self.value_op(Op::LoadCell, &[cell], Type::Any, None);
         let undef = self.undef();
         let unbound = self.value_op(Op::EqBits, &[value, undef], Type::Bool, None);
         let unbound_value = self.value_op(Op::BoolToValue, &[unbound], Type::Any, None);
-        // `bound` is the negation of `unbound`, since a false boxed flag
-        // means the variable is bound.
         let bound = self.false_test(unbound_value);
         self.value_op(Op::BoolToValue, &[bound], Type::Any, None)
     }
 
-    /// Branches on the truth of the register value `value`. The jump is
-    /// taken when `value` is false if `when_false`, and when it is true
-    /// otherwise. A value that is a boxed flag branches on the flag itself.
+    /// Branches on register `value`'s truth, taken when false if `when_false`.
     fn truth_jump(
         &mut self,
         ins: &Instruction,
@@ -4089,7 +3825,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         when_false: bool,
     ) -> Result<Flow, String> {
         if let Some(flag) = self.bool_source(value) {
-            // The flag is the truth itself, so no `#f` comparison is needed.
             return self.cond_jump(ins, pc, len, flag, !when_false);
         }
         let is_false = self.false_test(value);
@@ -4107,15 +3842,12 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    /// `#t` or `#f` for the boolean `flag`. A register holds Scheme values,
-    /// so a Bool is boxed where it is stored into one.
     fn bool_value(&mut self, flag: Value) -> Value {
         self.value_op(Op::BoolToValue, &[flag], Type::Any, None)
     }
 
-    /// Ends the block with a conditional branch on `cond`, taken when
-    /// `cond` is `taken_when`. The jump target is the instruction's target,
-    /// and the other arm is the next instruction.
+    /// Ends the block with a branch taken when `cond` is `taken_when`; the other arm
+    /// is the next instruction.
     fn cond_jump(
         &mut self,
         ins: &Instruction,
@@ -4142,14 +3874,12 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(Flow::Terminated)
     }
 
-    /// Emits a safepoint, where a collection or a yield may run.
     fn safepoint(&mut self, pc: usize) -> Result<(), String> {
         let frame = self.frame(pc, pc)?;
         self.effect_op(Op::Safepoint, &[], Some(frame));
         Ok(())
     }
 
-    /// The jump target of the instruction at `pc`.
     fn target(&self, ins: &Instruction, pc: usize) -> Result<usize, String> {
         let offset = ins
             .jump_offset()
@@ -4158,8 +3888,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             .map_err(|_| self.unsupported(ins, "jumps before the code"))
     }
 
-    /// The edge into the block that starts at `target`, carrying the
-    /// current values of its parameters.
     fn edge_to(&mut self, target: usize) -> Result<Edge, String> {
         let block = self
             .live
@@ -4176,7 +3904,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(self.func.edge(ir, &args))
     }
 
-    /// The value of the pool constant that `value` is, when it is one.
     fn pool_constant(&self, value: Value) -> Option<SchemeValue<'gc>> {
         let ValueDef::Inst(inst) = self.func.value_def(value) else {
             return None;
@@ -4189,8 +3916,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    /// `name in (library)` for a variable cell, for the JIT log, or its
-    /// printed form when no instance of the root registry binds it.
+    /// `name in (library)` for a variable cell, else its printed form.
     fn variable_label(&mut self, variable: SchemeValue<'gc>) -> String {
         let names = self.var_names.get_or_insert_with(|| {
             crate::runtime::linklet::root_registry(self.ctx).variable_names()
@@ -4201,11 +3927,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             .unwrap_or_else(|| format!("{variable}"))
     }
 
-    /// Free variable `index` of `closure` as a constant, when `closure` is
-    /// the entry closure of a callee build whose call site passes one known
-    /// closure (see [`Builder::known_free`]). A closure's free variables are
-    /// written only while it is being built, so the one a global holds keeps
-    /// them.
+    /// Free variable `index` of a callee build's known entry closure, as a constant.
+    /// Free variables are written only during construction.
     fn known_free_ref(&mut self, closure: Value, index: u32) -> Option<Value> {
         if self.known_free.is_empty() || Some(closure) != self.entry_closure {
             return None;
@@ -4214,8 +3937,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Some(self.value_const(value))
     }
 
-    /// The variable cell `var` names, as a constant. It is a pool constant of
-    /// the root or a table constant (a known closure's free variable).
+    /// The constant cell `var` names, from the pool or table.
     fn variable_constant(&self, var: Value) -> Option<SchemeValue<'gc>> {
         let var = self.resolved(var);
         if let Some(value) = self.pool_constant(var) {
@@ -4235,8 +3957,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    /// The constant that reading the variable `var` yields, when `var` is a
-    /// bound variable constant.
     fn fold_variable(&mut self, var: Value) -> Option<Value> {
         if !self.fold {
             return None;
@@ -4246,10 +3966,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.folded_value(variable, current)
     }
 
-    /// The value folding the variable cell `variable` would yield, when it
-    /// is a bound variable whose watchpoint set has not fired. Registering
-    /// the dependency is [`folded_value`](Self::folded_value)'s job, so a
-    /// caller can first emit the runtime guard its fold needs.
+    /// The fold value of a bound, unfired variable; [`folded_value`](Self::folded_value)
+    /// registers the dependency, after any guard.
     fn foldable_value(&self, variable: SchemeValue<'gc>) -> Option<SchemeValue<'gc>> {
         if !variable.is::<crate::runtime::variable::Variable>() {
             return None;
@@ -4259,25 +3977,20 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         if current == SchemeValue::undefined() {
             return None;
         }
-        // A fired set is replaced by a fresh one (`Variable::fire_watch`), so
-        // this one is invalid only while that fire runs.
         if let Some(set) = variable_ref.watch.get()
             && set.is_invalid()
         {
             return None;
         }
-        // A cell written this often will change again mid-compile (refusing
-        // the install) or right after it (invalidating the unit and leaving
-        // a watchpoint firing on every later write), so keep live loads.
+        // A hot cell would change mid-compile or soon after, so keep live loads.
         if variable_ref.is_hot() {
             return None;
         }
         Some(current)
     }
 
-    /// Records the unit's dependency on `variable` holding `current` and
-    /// returns the constant for `current`. `None` when the same cell was
-    /// already folded to another value in this build.
+    /// Records a dependency and returns the constant; `None` if this build already
+    /// folded the cell to another value.
     fn folded_value(
         &mut self,
         variable: SchemeValue<'gc>,
@@ -4309,24 +4022,15 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Some(value)
     }
 
-    /// The constant that reading the global through free variable `index`
-    /// of the entry closure yields, when that cell held a foldable variable
-    /// at build time. The build only knows the requesting closure's cells,
-    /// so the fold is guarded: the emitted code compares the cell the read
-    /// came through with the folded cell and loads the cell on a
-    /// mismatch (another closure of the same code, a reloaded module). A
-    /// write to the folded variable invalidates the unit through the
-    /// dependency, as for a pool-constant variable.
+    /// Folds a global read through entry-closure free variable `index`, guarded by
+    /// comparing the cell (other closures of this code may differ), with a load on
+    /// mismatch.
     fn fold_free_variable(&mut self, pc: usize, var: Value) -> Result<Option<Value>, String> {
-        // `free_cells` comes from the one clause closure that requested the
-        // tier-up, but the unit spans every clause: the same free-slot index
-        // means a different capture in each. Keep the loads unfolded here so
-        // every clause reads its own cell instead of relying on a guard to
-        // detect the mismatch.
+        // Free slots differ per clause and `free_cells` is one clause's, so leave
+        // multi-clause loads unfolded.
         if !self.fold || self.inline.depth != 0 || self.is_case {
             return Ok(None);
         }
-        // The cell must come from a `load.free` through the entry closure.
         let ValueDef::Inst(inst) = self.func.value_def(self.resolved(var)) else {
             return Ok(None);
         };
@@ -4346,12 +4050,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let Some(current) = self.foldable_value(cell) else {
             return Ok(None);
         };
-        // A record type descriptor is an identity the inline record tests
-        // compare with, and a procedure is one the inliner can take the free
-        // variables of; both help only as plain constants. Another closure
-        // of this code reading another cell is rare (a second instance of
-        // the library), so the cell check deopts instead of joining with a
-        // load. A pc where that deopt fired too often keeps the join below.
+        // Record descriptors and procedures help only as plain constants, so a cell
+        // mismatch (rare) deopts, unless that already fired too often at this pc.
         let identity = current.is::<crate::runtime::record::Rtd>()
             || current.is::<crate::runtime::objectmodel::Closure>();
         if identity && !(self.blocked)(pc) {
@@ -4366,11 +4066,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             let loaded = self.value_op(Op::LoadCell, &[cell_value], Type::Any, None);
             return Ok(Some(loaded));
         }
-        // Guard the cell identity. A mismatch is not a deopt, because another
-        // closure of this code (a second library instance, say) reads its
-        // own cell, so the fallback path loads it, exactly as the
-        // unfolded read does. Only the folded path registers the
-        // dependency, since only it must be invalidated on a write.
+        // A mismatch falls back to a load, not a deopt: another closure reads its own
+        // cell. Only the folded path registers the dependency.
         let frame = self.frame(pc, pc)?;
         let expected = self.value_const(cell);
         let same = self.value_op(Op::EqBits, &[var, expected], Type::Bool, None);
@@ -4385,11 +4082,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             then,
             otherwise,
         });
-        // When the folded value is a procedure, both paths into the join must
-        // agree on its code block, so the join parameter carries the code
-        // fact and the checks guarding the inlined body fold away. The load
-        // path checks the code; a different one deopts and baseline runs the
-        // call generically.
+        // A folded procedure's paths must agree on the code block so inlined guards fold;
+        // the load path checks it and deopts on mismatch.
         let folded_code = current
             .is::<crate::runtime::objectmodel::Closure>()
             .then(|| {
@@ -4413,9 +4107,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let edge = self.func.edge(join, &[loaded]);
         self.terminate(Terminator::Jump(edge));
         self.cur = folded_block;
-        // On a dependency conflict there is no folded value; the folded
-        // path then also loads the cell (already class-checked by the
-        // guard's compare, but `check_class` is what refines the type).
+        // On dependency conflict the folded path also loads the cell.
         let folded = self.folded_value(cell, current);
         let value = match folded {
             Some(value) => value,
@@ -4440,17 +4132,14 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(Some(result))
     }
 
-    /// The IR value of the constant `value`: an immediate in the code, or a
-    /// slot of the unit's constant table for a heap object.
+    /// An immediate, or a constant-table slot for a heap object.
     fn value_const(&mut self, value: SchemeValue<'gc>) -> Value {
         if !value.is_cell() {
             return self.bits(value.bits());
         }
         let slot = self.func.heap_constant(value);
         let ty = if value.is::<crate::runtime::objectmodel::Closure>() {
-            // The code block is known at build time: type the constant with
-            // it so the class and code checks that guard an inlined body fold
-            // away.
+            // Type the constant with its code block so inlined-body guards fold.
             let closure = crate::runtime::objectmodel::Closure::from_value(value);
             let code = self.code_for_heap(SchemeValue::from(
                 crate::runtime::objectmodel::Closure::code_block(closure),
@@ -4462,7 +4151,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.value_op(Op::Const(Constant::Table(slot)), &[], ty, None)
     }
 
-    /// The register `r`, or an error when it has no value on this path.
     fn reg(&self, r: u32) -> Result<Value, String> {
         if let Some(site) = &self.apply
             && r >= site.start
@@ -4495,9 +4183,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    /// Binds a value taken from a callee frame to register `r`. The frame ends
-    /// after the last register the code names, so a value past it is never
-    /// read: baseline leaves it in the callee frame.
+    /// Binds a callee-frame value to `r`; values past the frame are never read.
     fn set_taken(&mut self, r: u32, value: Value) -> Result<(), String> {
         if r as usize >= self.state.len() {
             return Ok(());
@@ -4505,8 +4191,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.set(r, value)
     }
 
-    /// The register `r`, or a placeholder when it has no value. A register
-    /// that is live on one path and unset on another gets one at a join.
+    /// Register `r` or a placeholder, for joins where one path leaves it unset.
     fn value_or_undef(&mut self, r: u32) -> Value {
         match self.state.get(r as usize).copied().flatten() {
             Some(value) => value,
@@ -4514,17 +4199,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    /// Tracks the moves that set up a tail call. The bytecode compiler
-    /// lowers a tail call to parallel moves into registers 1 (the callee)
-    /// and up, then `OpTailCall`. Once a move writes register 1, the frame's
-    /// closure slot holds the callee, while baseline and the interpreter
-    /// find a frame's code block through that slot. A frame state taken
-    /// there would resume the callee's code at this procedure's pc.
-    ///
-    /// So the first move into register 1 records the register file before
-    /// it, and frames up to the tail call resume at that move instead. The
-    /// moves in between are register moves and constant loads, which
-    /// baseline can run again. Any other instruction ends the window.
+    /// Once a tail call's move writes register 1, frames would find the wrong code
+    /// block, so frames up to the tail call resume at that first move; the moves are
+    /// rerunnable. Any other instruction ends the window.
     fn note_tail_setup(&mut self, ins: &Instruction, pc: usize) {
         let writes_r1 = match ins {
             Instruction::OpMove(op) => op.dst.0 == 1,
@@ -4543,13 +4220,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    /// The frame state of the instruction at `live_pc`, for the caller
-    /// resuming at `state_pc`. Inside a tail call's setup the frame resumes
-    /// at the setup's first write of register 1 (see
-    /// [`Self::note_tail_setup`]).
+    /// The frame for liveness at `live_pc` resuming at `state_pc`; see
+    /// [`Self::note_tail_setup`].
     fn frame(&mut self, state_pc: usize, live_pc: usize) -> Result<FrameState, String> {
-        // A frame holds the registers the bytecode has, not the spread
-        // arguments of an `apply` site.
+        // Frames hold bytecode registers, not `apply`'s spread arguments.
         let apply = self.apply.take();
         let frame = self.frame_with_setup(state_pc, live_pc);
         self.apply = apply;
@@ -4567,10 +4241,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     }
 
     fn frame_here(&mut self, state_pc: usize, live_pc: usize) -> Result<FrameState, String> {
-        // The rest area holds the rest elements, which live in the vector
-        // until a register is written. Its registers are also temporaries
-        // (a call's frame reuses them), so one written on this path is state
-        // like any other and must reach the frame.
+        // Rest registers double as temporaries, so one written on this path is state.
         let rest = self.rest.or_else(|| {
             self.case_ranges
                 .iter()
@@ -4596,8 +4267,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             let value = self.value_or_undef(reg);
             registers.push((reg, value));
         }
-        // Baseline reads the rest area wherever it resumes, so every frame
-        // keeps the vector that rebuilds it.
         if let Some(rest) = rest {
             for reg in rest.reg..rest.reg + rest.width() {
                 registers.push((reg, self.reg(reg)?));
@@ -4637,13 +4306,11 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.bits(SchemeValue::VALUE_UNDEFINED as u64)
     }
 
-    /// `#f` as a test: true when `value` is false.
     fn false_test(&mut self, value: Value) -> Value {
         let false_value = self.bits(SchemeValue::VALUE_FALSE as u64);
         self.value_op(Op::EqBits, &[value, false_value], Type::Bool, None)
     }
 
-    /// A constant, emitted into the current block.
     fn konst(&mut self, constant: Constant) -> Value {
         self.value_op(Op::Const(constant), &[], Type::Any, None)
     }
@@ -4652,14 +4319,12 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.func.set_terminator(self.cur, term);
     }
 
-    /// Emits an operation whose result has type `ty`.
     fn value_op(&mut self, op: Op, args: &[Value], ty: Type, frame: Option<FrameState>) -> Value {
         self.func
             .push_inst(self.cur, op, args, Some(ty), frame)
             .expect("an operation with a result returns one")
     }
 
-    /// Emits an operation that produces no value.
     fn effect_op(&mut self, op: Op, args: &[Value], frame: Option<FrameState>) {
         self.func.push_inst(self.cur, op, args, None, frame);
     }
@@ -4673,37 +4338,20 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     }
 }
 
-/// The largest vector `make-vector` and `vector` allocate inline.
 const MAX_INLINE_VECTOR: usize = 16;
 
-/// The most extra arguments a call site passes to an inlined variadic callee.
-/// The deopt of the inlined frame writes them past the callee's frame, which
-/// the prologue reserves.
+/// Most extras passed to an inlined variadic callee; deopt writes them past its
+/// frame, which the prologue reserves.
 pub(crate) const MAX_INLINED_EXTRAS: u32 = 8;
 
-/// The most arguments a direct primitive wrapper takes: the first three
-/// argument registers after the context and the count.
+/// The most arguments a direct primitive wrapper takes.
 const MAX_DIRECT_PRIM_ARGS: usize = 3;
 
-/// The most arguments a packed variadic primitive call takes. They sit in
-/// words above the frame, which the prologue checks.
 const MAX_PACKED_PRIM_ARGS: usize = 32;
 
-/// Why primitive `prim` cannot be called through its direct wrapper with
-/// `argc` arguments, or `None` when it can. The baseline's `prim_direct`
-/// calls the wrapper, and only a fixed-arity wrapper takes exactly the count
-/// it names. A variadic primitive goes through the packed slow path instead,
-/// so it has no direct call here.
-/// The memory effects of a primitive call. A primitive does not run Scheme
-/// code and does not write a variable cell; `variable-set!` is the one
-/// exception (the builder normally routes it through `Helper::VariableSet`,
-/// but a primitive call site can still name it).
-///
-/// The hash table and fluid primitives are leaf helpers: they hash and compare
-/// in Rust, never run Scheme code and never capture a continuation, so their
-/// effects are exact (`MAY_CALL` is absent). That keeps the objects around
-/// them from being materialized (`passes/pea.rs`) and lets loads and fluid
-/// reads move across the ones that do not write.
+/// A primitive runs no Scheme code and writes no variable cell, except
+/// `variable-set!`. Hash and fluid primitives are leaf helpers (no `MAY_CALL`),
+/// so `passes/pea.rs` need not materialize objects around them.
 fn prim_effects(prim: u32) -> Effects {
     use crate::runtime::codegen::opt::ir::inst::{EffectFlags, MemoryRanges, SemanticEffects};
     match Primitive::from_id(prim as u16) {
@@ -4739,8 +4387,8 @@ fn prim_effects(prim: u32) -> Effects {
     }
 }
 
-/// Whether the direct wrapper of the primitive `prim` accepts `argc`
-/// arguments; see [`Op::CallPrim`](crate::runtime::codegen::opt::ir::inst::Op).
+/// Why `prim` cannot use its direct wrapper with `argc` arguments, or `None`.
+/// Variadic primitives use the packed slow path.
 fn direct_prim_error(prim: u32, argc: usize) -> Option<String> {
     let name = Primitive::from_id(prim as u16)
         .map_or_else(|| format!("primitive {prim}"), |p| p.name().to_string());
@@ -4760,32 +4408,21 @@ fn direct_prim_error(prim: u32, argc: usize) -> Option<String> {
     }
 }
 
-/// The blocks reachable from the entry, in reverse postorder.
-fn reverse_postorder(live: &Liveness, skip: &HashSet<usize>) -> Vec<usize> {
+/// The blocks reachable from the entry without entering `skip`, in reverse
+/// postorder.
+fn lowering_order(live: &Liveness, skip: &HashSet<usize>) -> Vec<usize> {
     let blocks = live.blocks();
     let mut visited = vec![false; blocks.len()];
-    let mut post = Vec::new();
-    let mut stack = vec![(0usize, 0usize)];
-    visited[0] = true;
-    while let Some(&(block, next)) = stack.last() {
-        let succs = &blocks[block].successors;
-        if next < succs.len() {
-            stack.last_mut().expect("stack is not empty").1 += 1;
-            let succ = succs[next];
-            if !visited[succ] && !skip.contains(&succ) {
-                visited[succ] = true;
-                stack.push((succ, 0));
-            }
-        } else {
-            post.push(block);
-            stack.pop();
-        }
-    }
-    post.reverse();
-    post
+    reverse_postorder(
+        0,
+        |block: usize| {
+            let succs = blocks[block].successors.iter().copied();
+            succs.filter(move |succ| !skip.contains(succ))
+        },
+        |block| !std::mem::replace(&mut visited[block], true),
+    )
 }
 
-/// The multiple-value entry at `pc`.
 struct ForwardEntry {
     nvals: u32,
     rest: bool,
@@ -4808,7 +4445,6 @@ fn forward_entry(code: &[u8], pc: usize) -> Option<ForwardEntry> {
     }
 }
 
-/// The name of an instruction's opcode, from its `Debug` form.
 fn opcode_name(ins: &Instruction) -> String {
     format!("{ins:?}")
         .chars()

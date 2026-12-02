@@ -1,16 +1,8 @@
-;;; SRFI 63: Homogeneous and Heterogeneous Arrays.
-;;;
-;;; Arrays are zero-based and row-major. Every array is heterogeneous: it is a vector #(tag rank
-;;; dims payload) whose payload is a data vector, or a pair (base-array . mapper) for shared
-;;; arrays. Strings and vectors also satisfy array? with rank 1. The prototype procedures
-;;; (A:fixN32b and friends) accept any value of the right type and use it as the fill value,
-;;; since there are no uniform element types. (srfi 47) is an alias layer over this library.
-;;;
-;;; Deviations from the specification:
-;;; - Every array is heterogeneous, so no uniform storage is provided. The prototypes do not
-;;;   coerce values to the named precision.
-;;; - The equal? extension for arrays is not provided.
-;;; - Errors are raised as a list whose car is the symbol srfi-63-error.
+;;; SRFI 63: Homogeneous and heterogeneous arrays, zero-based and row-major. An array is
+;;; #(tag rank dims payload), payload a data vector or (base-array . mapper) if shared. Strings
+;;; and vectors are rank-1 arrays too.
+;;; Deviations: all arrays are heterogeneous (prototypes do not coerce), there is no equal?
+;;; extension, and errors are lists headed by srfi-63-error.
 (library (srfi 63)
   (export array? array-rank array-dimensions
           make-array make-shared-array
@@ -58,7 +50,6 @@
             ((vector? obj) obj)
             (else obj)))
 
-    ;; Row-major offset of indices in dims.
     (define (%offset dims idxs)
       (let loop ((ds dims) (is idxs) (acc 0))
         (cond ((null? ds) acc)
@@ -91,7 +82,7 @@
       (%check-array 'array-ref array)
       (%check-indices 'array-ref array idxs)
       (let ((p (%payload array)))
-        (cond ((pair? p) ; shared: map then recurse
+        (cond ((pair? p)
                (apply array-ref (car p) (apply (cdr p) idxs)))
               ((vector? p) (vector-ref p (%offset (array-dimensions array) idxs)))
               (else (string-ref p (car idxs))))))
@@ -135,10 +126,7 @@
           (%fail 'make-shared-array 'not-a-procedure mapper))
       (vector %tag (length dims) dims (cons array mapper)))
 
-    ;; ---- conversions ----
-
     (define (%nest dims flat)
-      ;; Build rank-nested lists from row-major flat list.
       (if (null? dims)
           (if (and (pair? flat) (null? (cdr flat)))
               (car flat)
@@ -163,7 +151,6 @@
           (drop-n (cdr xs) (- n 1))))
 
     (define (%dims-of rank x)
-      ;; Infer dimensions of a rank-nested list.
       (if (= rank 0)
           '()
           (if (not (pair? x))
@@ -191,7 +178,6 @@
                        (loop (cdr is) (cdr vs))))))))
 
     (define (offsets dims)
-      ;; All index tuples in row-major order.
       (if (null? dims)
           (list '())
           (let ((rest (offsets (cdr dims))))
@@ -230,10 +216,8 @@
 
     (define create-array make-array)
 
-    ;; ---- prototypes ----
-    ;; Heterogeneous platform: every type denotation is accepted;
-    ;; 0-arg calls yield the default fill, 1-arg calls validate the
-    ;; value's type and return it as the fill value.
+    ;; Prototypes accept every type: with no argument they yield the default fill, with one they
+    ;; validate it and return it as the fill.
 
     (define (%proto name pred default)
       (lambda args

@@ -1,4 +1,3 @@
-;;; SRFI 147 tests: custom transformer specs that are macro uses.
 (import (rnrs) (srfi 64) (srfi 147))
 
 (test-begin "srfi 147")

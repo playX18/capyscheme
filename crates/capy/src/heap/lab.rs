@@ -1,5 +1,3 @@
-//! Local allocation buffer
-
 use mmtk::util::{Address, conversions::raw_align_up};
 
 use crate::heap::sync::thread::VirtualThread;
@@ -22,7 +20,6 @@ impl VirtualThread {
         self.eap = limit;
     }
 
-    /// Hands the window out, leaving it empty.
     pub(crate) fn lab_take(&mut self) -> (Address, Address) {
         let cursor = self.ap;
         let limit = self.eap;
@@ -39,14 +36,10 @@ impl VirtualThread {
 }
 
 impl crate::heap::sync::thread::NativeCtx {
-    /// Run `f` on the default-space bump window of this worker's allocator.
-    /// `None` when the default space is not bump-allocated (no LAB then).
-    ///
+    /// Runs `f` on the default bump window; `None` if the space is not bump-allocated.
     /// # Safety
-    ///
-    /// The worker's mutator must be bound and not used concurrently. Callers are
-    /// the worker itself, or the collector while the world is stopped.
-    unsafe fn with_default_window<R>(
+    /// The mutator must be bound and unshared: the worker itself, or a stopped-world collector.
+    pub(crate) unsafe fn with_default_window<R>(
         &self,
         f: impl FnOnce(&mut mmtk::util::alloc::BumpPointer) -> R,
     ) -> Option<R> {
@@ -83,13 +76,9 @@ impl crate::heap::sync::thread::NativeCtx {
         }
     }
 
-    /// Give `g`'s window back to this worker's allocator before `g` switches
-    /// out, so a thread that is not running never holds one.
-    ///
+    /// Returns `g`'s window before it switches out, so a non-running thread never holds one.
     /// # Safety
-    ///
-    /// The caller must be in the mutating state on this worker, and `g` must
-    /// be the thread running on it.
+    /// The caller must be mutating on this worker, and `g` must be running on it.
     pub(crate) unsafe fn flush_lab(&self, g: &mut VirtualThread) {
         debug_assert!(
             matches!(
@@ -109,17 +98,13 @@ impl crate::heap::sync::thread::NativeCtx {
         }
     }
 
-    /// Whether [`flush_lab`](Self::flush_lab) would touch the allocator.
     pub(crate) fn spare_lab_held(&self) -> bool {
         !self.lab_spare.get().0.is_zero()
     }
 
-    /// Hand the spare window to the allocator. Called by the collector with the
-    /// world stopped.
-    ///
+    /// Hands the spare window to the allocator.
     /// # Safety
-    ///
-    /// Only the collector may call this, while this worker is blocked.
+    /// Only the collector may call this, with the world stopped and this worker blocked.
     pub(crate) unsafe fn return_spare_lab(&self) {
         let (cursor, limit) = self.lab_spare.replace((Address::ZERO, Address::ZERO));
         if cursor.is_zero() {

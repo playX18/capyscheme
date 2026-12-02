@@ -1,6 +1,5 @@
-//! String and string-buffer heap objects.
-
 use crate::heap::Space;
+use crate::runtime::objectmodel::class::builtin::{builtin_header_word, builtin_id};
 use crate::runtime::objectmodel::*;
 
 use crate::heap::{
@@ -10,7 +9,7 @@ use crate::heap::{
     global::Global,
     mmtk::util::{Address, conversions::raw_align_up},
     object::{
-        AllocationHooks, ClassId, builtin_class_ids, class_header_word,
+        AllocationHooks, builtin_class_ids, class_header_word,
         class_header_word_with_private_variant_flag,
     },
 };
@@ -34,10 +33,9 @@ fn stringbuf_header_word(is_wide: bool) -> u64 {
         builtin_class_ids::STRINGBUF_NARROW
     };
 
-    class_header_word(ClassId::new(class_id).expect("builtin class id is nonzero"))
+    builtin_header_word(class_id)
 }
 
-// SAFETY: Class IDs in `CLASS_IDS` match the allocation header for `Stringbuf`
 unsafe impl ClassTagged for Stringbuf {
     const CLASS_IDS: &'static [u32] = &[
         crate::heap::object::builtin_class_ids::STRINGBUF_WIDE,
@@ -46,19 +44,13 @@ unsafe impl ClassTagged for Stringbuf {
     const TYPE_NAME: &'static str = "#<stringbuf>";
 }
 
-// SAFETY: GC trace for `Stringbuf`, all reachable heap fields are visited
 unsafe impl Trace for Stringbuf {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
-    unsafe fn trace(&mut self, _visitor: &mut Visitor) {
-        // No pointers to trace
-    }
+    unsafe fn trace(&mut self, _visitor: &mut Visitor) {}
 
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, _weak_processor: &mut crate::heap::WeakProcessor) {}
 }
 
 extern "C" fn compute_stringbuf_size(sb: GcObject) -> usize {
-    // SAFETY: Preconditions verified by the surrounding code
     unsafe {
         let sb = sb.to_address().as_ref::<Stringbuf>();
         let raw_size = sb.length
@@ -105,25 +97,21 @@ impl Stringbuf {
 
     pub(crate) fn chars<'a>(&self) -> &'a [u8] {
         assert!(self.is_narrow());
-        // SAFETY: Pointer is valid for the given element count
         unsafe { std::slice::from_raw_parts(self.contents().to_ptr(), self.len()) }
     }
 
     pub(crate) fn wide_chars<'a>(&self) -> &'a [char] {
         assert!(self.is_wide());
-        // SAFETY: Pointer is valid for the given element count
         unsafe { std::slice::from_raw_parts(self.contents().to_ptr(), self.len()) }
     }
 
     pub(crate) fn wide_chars_mut<'a>(&self) -> &'a mut [char] {
         assert!(self.is_wide());
-        // SAFETY: Pointer is valid for the given element count
         unsafe { std::slice::from_raw_parts_mut(self.contents().to_mut_ptr(), self.len()) }
     }
 
     pub(crate) fn chars_mut<'a>(&self) -> &'a mut [u8] {
         assert!(self.is_narrow());
-        // SAFETY: Pointer is valid for the given element count
         unsafe { std::slice::from_raw_parts_mut(self.contents().to_mut_ptr(), self.len()) }
     }
 
@@ -136,7 +124,6 @@ impl Stringbuf {
         let size =
             std::mem::size_of::<Self>() + length * if is_wide { size_of::<char>() } else { 1 };
         let bytesize_data = length * if is_wide { size_of::<char>() } else { 1 };
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             let stringbuf_ = mc.allocate_raw(
                 size,
@@ -161,11 +148,9 @@ impl Stringbuf {
         }
     }
 
-    #[allow(dead_code)]
     pub(crate) fn wide<'gc>(&self, mc: impl Into<Mutation<'gc>>) -> Gc<'gc, Self> {
         let mc = mc.into();
         if self.is_wide() {
-            // SAFETY: The pointer references a valid GC-managed object of the expected type
             return unsafe { Gc::from_ptr(self) };
         }
 
@@ -184,7 +169,6 @@ impl Stringbuf {
     fn narrow<'gc>(&self, mc: impl Into<Mutation<'gc>>) -> Gc<'gc, Self> {
         let mc = mc.into();
         if self.is_narrow() {
-            // SAFETY: The pointer references a valid GC-managed object of the expected type
             return unsafe { Gc::from_ptr(self) };
         }
 
@@ -226,7 +210,7 @@ fn null_stringbuf<'gc>(mc: impl Into<Mutation<'gc>>) -> Gc<'gc, Stringbuf> {
 
 #[derive(Trace)]
 #[collect(no_drop)]
-/// A Scheme string view over a shared string buffer.
+/// A view over a shared string buffer.
 pub struct Str<'gc> {
     pub(crate) stringbuf: Lock<Gc<'gc, Stringbuf>>,
     pub(crate) start: Cell<usize>,
@@ -234,7 +218,7 @@ pub struct Str<'gc> {
 }
 
 fn string_header_word(read_only: bool) -> u64 {
-    let class_id = ClassId::new(builtin_class_ids::STRING).expect("builtin class id is nonzero");
+    let class_id = builtin_id(builtin_class_ids::STRING);
 
     if read_only {
         class_header_word_with_private_variant_flag(class_id)
@@ -249,13 +233,11 @@ impl<'gc> Str<'gc> {
         self.stringbuf.get().to_object_reference().to_raw_address()
     }
 
-    /// Allocates a mutable string from UTF-8 contents.
     pub fn from_str(mc: impl Into<Mutation<'gc>>, s: impl AsRef<str>) -> Gc<'gc, Self> {
         let mc = mc.into();
         Self::new(mc, s, false)
     }
 
-    /// Allocates a string with the given UTF-8 contents.
     pub fn new(
         mc: impl Into<Mutation<'gc>>,
         contents: impl AsRef<str>,
@@ -297,10 +279,9 @@ impl<'gc> Str<'gc> {
         )
     }
 
-    /// Allocates a mutable string by repeating one character.
     pub fn from_char(mc: impl Into<Mutation<'gc>>, c: char, count: usize) -> Gc<'gc, Self> {
         let mc = mc.into();
-        // An empty string is always backed by the (narrow) null buffer.
+        // An empty string is always backed by the narrow null buffer.
         if c as u32 <= 0xff || count == 0 {
             let buf = if count == 0 {
                 null_stringbuf(mc)
@@ -308,7 +289,6 @@ impl<'gc> Str<'gc> {
                 Stringbuf::new(mc, count, false)
             };
             let chars = buf.chars_mut();
-            // SAFETY: The target pointer is valid, aligned, and points to writable memory
             unsafe {
                 std::ptr::write_bytes(chars.as_mut_ptr(), c as u8, count);
             }
@@ -343,7 +323,6 @@ impl<'gc> Str<'gc> {
         }
     }
 
-    /// Allocates a string backed by a wide character buffer.
     pub fn new_wide(
         mc: impl Into<Mutation<'gc>>,
         contents: impl AsRef<str>,
@@ -436,9 +415,7 @@ impl<'gc> Str<'gc> {
         }
     }
 
-    /// A fresh mutable string holding the characters of `a` then `b`. Two
-    /// narrow strings are joined byte for byte; anything else goes through
-    /// UTF-8.
+    /// Fresh mutable `a` + `b`; two narrow strings are joined byte for byte.
     pub fn concat2(
         mc: impl Into<Mutation<'gc>>,
         a: Gc<'gc, Self>,
@@ -515,7 +492,7 @@ impl<'gc> Str<'gc> {
             let chars = this.chars().expect("string buffer encoding matches branch");
             // Narrow strings are Latin-1; only the ASCII subset is valid UTF-8 as-is.
             if chars.is_ascii() {
-                // SAFETY: ASCII bytes are valid UTF-8
+                // SAFETY: checked ASCII above.
                 Some(unsafe { std::str::from_utf8_unchecked(chars) })
             } else {
                 None
@@ -631,9 +608,6 @@ impl<'gc> Str<'gc> {
         true
     }
 
-    /// Get the character at the given index.
-    ///
-    /// Complexity: O(1)
     pub fn get(&self, index: usize) -> Option<char> {
         self.chars()
             .and_then(|chars| {
@@ -654,17 +628,9 @@ impl<'gc> Str<'gc> {
             })
     }
 
-    /// Assignment to the character at the given index.
-    ///
-    /// Detaches a shared buffer first: a mutable string may share its buffer
-    /// with the string it was sliced from (or the symbol it names) until the
-    /// first write. Returns false without writing when the string itself is
-    /// immutable, callers raise.
-    ///
-    /// ## Complexity
-    ///
-    /// - O(1) if the string is narrow and the character is a valid ASCII character.
-    /// - O(n) if the string is ASCII but the character is UTF-8
+    /// Copy-on-write: a mutable string may share its buffer with its source or a symbol.
+    /// Returns false without writing when the string is immutable. O(n) if the buffer must widen
+    /// or be copied.
     pub fn set(
         this: Gc<'gc, Self>,
         mc: impl Into<Mutation<'gc>>,
@@ -714,7 +680,6 @@ impl<'gc> Str<'gc> {
     }
 }
 
-// SAFETY: `gc` for `Str` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for Str<'gc> {
     const CLASS_IDS: &'static [u32] = &[crate::heap::object::builtin_class_ids::STRING];
     const TYPE_NAME: &'static str = "string";
@@ -778,8 +743,8 @@ fn compare_strings<'gc>(
 
     while cstart1 < cend1 && cstart2 < cend2 {
         if ci {
-            let a = cm.simple_fold(s1.get(cstart1).expect("index in range")); // s1.get(cstart1).expect("index in range").to_uppercase().next().expect("index in range");
-            let b = cm.simple_fold(s2.get(cstart2).expect("index in range")); //s2.get(cstart2).expect("index in range").to_uppercase().next().expect("index in range");
+            let a = cm.simple_fold(s1.get(cstart1).expect("index in range"));
+            let b = cm.simple_fold(s2.get(cstart2).expect("index in range"));
             if a < b {
                 return Some(std::cmp::Ordering::Less);
             } else if a > b {
@@ -810,7 +775,7 @@ fn compare_strings<'gc>(
     }
 }
 
-/// Decodes a narrow (Latin-1) string buffer; each byte is the code point U+0000..U+00FF.
+/// Each Latin-1 byte is the code point U+0000..U+00FF.
 fn latin1_to_string(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| b as char).collect()
 }
@@ -884,8 +849,7 @@ impl<'gc> PartialEq<str> for Str<'gc> {
 }
 
 impl<'gc> Hash for Str<'gc> {
-    // Equal strings hash equally whatever their buffer encoding: a substring of
-    // a wide string is wide even when it holds only ASCII.
+    // Equal strings must hash equally across encodings (a substring of a wide string is wide).
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         if self.is_narrow() {
             for c in self.chars().expect("string buffer encoding matches branch") {
@@ -903,7 +867,7 @@ impl<'gc> Hash for Str<'gc> {
 }
 
 fn symbol_header_word(interned: bool) -> u64 {
-    let class_id = ClassId::new(builtin_class_ids::SYMBOL).expect("builtin class id is nonzero");
+    let class_id = builtin_id(builtin_class_ids::SYMBOL);
 
     if interned {
         class_header_word(class_id)
@@ -952,7 +916,6 @@ impl<'gc> Symbol<'gc> {
 
     pub fn chars(&self) -> Option<&'gc [u8]> {
         if self.stringbuf.is_narrow() {
-            // SAFETY: Pointer is valid for the given element count
             Some(unsafe {
                 std::slice::from_raw_parts(self.stringbuf.contents().to_ptr(), self.len())
             })
@@ -963,7 +926,6 @@ impl<'gc> Symbol<'gc> {
 
     pub fn wide_chars(&self) -> Option<&'gc [char]> {
         if self.stringbuf.is_wide() {
-            // SAFETY: Pointer is valid for the given element count
             Some(unsafe {
                 std::slice::from_raw_parts(self.stringbuf.contents().to_ptr(), self.len())
             })

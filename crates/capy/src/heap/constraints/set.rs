@@ -195,7 +195,6 @@ impl MarkingConstraintSet {
         visited || self.take_dirty()
     }
 
-    /// Execute a single constraint by index with the given tracer.
     pub(crate) fn execute_one(&self, index: usize, tracer: &mut dyn ObjectTracer) -> usize {
         let mut visitor = ConstraintVisitor::new_tracing(tracer);
         self.constraints[index].prepare_to_execute();

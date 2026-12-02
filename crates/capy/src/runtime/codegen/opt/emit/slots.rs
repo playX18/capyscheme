@@ -23,7 +23,7 @@ const PUT_MONO_OFF: i32 =
     (offset_of!(OpPutSlotMetadata, cache) + offset_of!(SlotSite, mono)) as i32;
 
 impl<'a> Emitter<'a> {
-    /// `dst <- obj.slot` for the `get_slot`
+    /// `dst <- obj.slot` through the inline entry.
     pub(super) fn slot_get(
         &mut self,
         dst: LVReg,
@@ -52,7 +52,7 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// `obj.slot <- src` for the `put_slot`
+    /// `obj.slot <- src` through the inline entry.
     pub(super) fn slot_put(
         &mut self,
         obj: LVReg,
@@ -112,8 +112,7 @@ impl<'a> Emitter<'a> {
                 bqneq {T2}, {T3}, {fail};
             );
         }
-        // Layout: the storage's stamp against the entry's. The storage pointer
-        // replaces the object in T0 only after the class is known to match.
+        // The storage pointer replaces the object in T0 only after the class matches.
         {
             let storage_at = self.masm.assembler().mem(T0, INSTANCE_STORAGE_OFF);
             onlineasm!(*self.asm(); loadq {T0}, {storage_at};);

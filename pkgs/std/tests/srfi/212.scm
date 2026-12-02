@@ -1,4 +1,3 @@
-;;; Cases from the SRFI 212 text, in SRFI 64 form.
 (import (rnrs) (srfi 64) (srfi 212))
 
 (test-begin "srfi 212")

@@ -1,5 +1,3 @@
-;;; Tests for SRFI 175 (ASCII character library), ported from the old smoke test with
-;;; additional cases from the specification.
 (import (rnrs)
   (srfi 64)
   (srfi 175))

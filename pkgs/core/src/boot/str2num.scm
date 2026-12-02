@@ -199,7 +199,6 @@
     (define bellerophon:big-e 309)
 
     ; Precomputed so we don't have to rely on LOG in initialization phase.
-    ;    (define log5-of-two^n (inexact->exact (ceiling (/ (log two^n) (log 5)))))
     (define log5-of-two^n 23)
 
     (define (slow-ten-to-e e)

@@ -16,15 +16,7 @@
   (define-syntax try-bad-divs
     (syntax-rules ()
       [(_ op)
-       'nothing
-       ;; The spec is unclear whether the following
-       ;; are allowed to raise exceptions.
-       #;
-       (begin
-         (test/unspec (op 1.0 0.0))
-         (test/unspec (op +inf.0 1.0))
-         (test/unspec (op -inf.0 1.0))
-         (test/unspec (op +nan.0 1.0)))]))
+       'nothing]))
 
   (define (run-arithmetic-flonums-tests)
 
@@ -62,9 +54,6 @@
     (test (flnumerator -inf.0)            -inf.0)
     (test (fldenominator +inf.0)          1.0)
     (test (fldenominator -inf.0)          1.0)
-    
-    ;; (test (flnumerator 0.75)              3.0) ; probably
-    ;; (test (fldenominator 0.75)            4.0) ; probably
 
     (test (flnumerator -0.0)             -0.0)
     
@@ -84,8 +73,6 @@
     (test (flsqrt +inf.0)                +inf.0)
     (test (flsqrt -0.0)                  -0.0)
 
-    ;; ----------------------------------------
-    
     (let ([test-ordered
            (lambda (a b c)
              (test (fl=? a a) #t)
@@ -253,10 +240,6 @@
     (test (flround -3.1) -3.0)
     (test (flround 3.8) 4.0)
     (test (flround -3.8) -4.0)
-    ;; (test (flround 3.5) 4.0) ; probably
-    ;; (test (flround -3.5) -4.0) ; probably
-    ;; (test (flround 2.5) 2.0) ; probably
-    ;; (test (flround -2.5) -2.0) ; probably
 
     (test/approx (flexp 2.0) 7.389)
     (test/approx (fllog 7.389) 2.0)
@@ -289,7 +272,5 @@
     (test ((record-predicate (record-type-descriptor &no-nans)) (make-no-nans-violation)) #t)
 
     (test/approx (fixnum->flonum 2) 2.0)
-
-    ;;
     ))
 

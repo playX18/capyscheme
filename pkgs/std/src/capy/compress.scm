@@ -1,38 +1,9 @@
-;;; Compression: DEFLATE (RFC 1951), zlib (RFC 1950) and gzip (RFC 1952), in Scheme.
-;;;
-;;; Bytevector to bytevector:
-;;;
-;;;   (gzip-compress (string->utf8 "hello, hello, hello"))       ; a .gz file's bytes
-;;;   (gzip-decompress bytes)                                    ; and back
-;;;   (zlib-compress bv #:level 9)    (zlib-decompress bv)       ; the zlib format (PNG, HTTP)
-;;;   (deflate bv)                    (inflate bv)               ; raw DEFLATE, no framing
-;;;   (compress bv #:format 'zlib)    (decompress bv)            ; decompress detects the format
-;;;
-;;; Ports, for data that does not fit in memory or arrives in pieces:
-;;;
-;;;   (call-with-port (open-compress-output-port (open-file-output-port "log.gz"))
-;;;     (lambda (out) (put-bytevector out data)))                ; closing it ends the stream
-;;;
-;;;   (let ([in (open-decompress-input-port (open-file-input-port "log.gz"))])
-;;;     (get-bytevector-all in))
-;;;
-;;; Keyword arguments:
-;;;
-;;;   #:level     0 (stored, no compression) to 9 (smallest, slowest); 6 by default, as zlib.
-;;;               1-3 take the first good match, 4-9 also try the next byte (lazy matching).
-;;;   #:strategy  default, fixed (fixed Huffman codes only) or huffman-only (no matches).
-;;;   #:format    gzip, zlib or deflate (raw); `decompress` and the input port also take
-;;;               auto (the default), which recognizes gzip and zlib headers.
-;;;   #:name      gzip: the file name stored in the header (a string), #f for none.
-;;;   #:mtime     gzip: the modification time stored in the header, in seconds since 1970.
-;;;   #:close?    ports: close the underlying port when this one is closed; #t by default.
-;;;
-;;; gzip-decompress reads every member of a multi-member file and checks each CRC-32 and size.
-;;; zlib-decompress checks the Adler-32. Bytes after the end of the data are ignored.
-;;; Malformed input raises a condition that satisfies `compress-error?`.
-;;;
-;;; The checksums are here too: `crc32` and `adler32` take a bytevector and an optional range,
-;;; and `crc32-update` and `adler32-update` continue a running value.
+;;; Compression: DEFLATE (RFC 1951), zlib (RFC 1950) and gzip (RFC 1952); malformed input raises
+;;; `compress-error?`. Keywords: #:level 0-9 (6), #:strategy default, fixed or huffman-only,
+;;; #:format gzip, zlib, deflate (decompression also auto), gzip #:name and #:mtime, port #:close?.
+;;; (gzip-compress (string->utf8 "hello"))  (decompress bytes)  ; trailing bytes are ignored
+;;; (open-compress-output-port port)  (open-decompress-input-port port)  ; closing ends the stream
+;;; Also `crc32`, `adler32` (optional range) and `crc32-update`, `adler32-update`.
 
 (library (capy compress)
   (export deflate inflate
@@ -48,8 +19,6 @@
     (capy compress tables)
     (capy compress inflate)
     (capy compress deflate))
-
-  ;; ---- Arguments -------------------------------------------------------------------------
 
   (define (check-bytevector who bv)
     (unless (bytevector? bv)
@@ -83,8 +52,6 @@
           (let ([bv (car parts)])
             (bytevector-copy! bv 0 out pos (bytevector-length bv))
             (loop (cdr parts) (+ pos (bytevector-length bv))))))))
-
-  ;; ---- Headers and trailers --------------------------------------------------------------
 
   (define (zlib-header level)
     (let* ([cmf #x78]
@@ -124,11 +91,7 @@
         (bytevector-concat (list h (latin-1 who name) #vu8(0)))
         h)))
 
-  ;; ---- Compression -----------------------------------------------------------------------
-
   ;; Raw DEFLATE data for BV.
-  ;;
-  ;;   (deflate (make-bytevector 1000 65))   ; => a 10-byte bytevector
   (define (deflate bv #:level [level 6] #:strategy [strategy 'default])
     (check-bytevector 'deflate bv)
     (deflate-bytevector bv 0 (bytevector-length bv)
@@ -144,8 +107,6 @@
             (u32-be (adler32 bv)))))
 
   ;; BV as a gzip file of one member.
-  ;;
-  ;;   (gzip-compress bv #:name "notes.txt" #:mtime 1700000000)
   (define (gzip-compress bv #:level [level 6] #:strategy [strategy 'default]
                          #:name [name #f] #:mtime [mtime 0])
     (check-bytevector 'gzip-compress bv)
@@ -163,11 +124,8 @@
       [(zlib) (zlib-compress bv #:level level #:strategy strategy)]
       [else (deflate bv #:level level #:strategy strategy)]))
 
-  ;; ---- Decompression ---------------------------------------------------------------------
-  ;;
-  ;; A reader is the input side: a buffer `in` with unread bytes [ip, iend), filled from a
-  ;; port, or one bytevector with nothing more to come. A decoder reads a header, runs the
-  ;; inflater over the body and checks the trailer, member after member for gzip.
+  ;; A reader holds unread bytes of `in` in [ip, iend), filled from a port or one whole bytevector.
+  ;; A decoder reads a header, inflates the body and checks the trailer, per gzip member.
 
   (define-record-type reader
     (fields (mutable in) (mutable ip) (mutable iend) (mutable eof?) port))
@@ -237,13 +195,13 @@
         (compress-error who "unsupported gzip compression method" cm))
       (unless (= 0 (bitwise-and flg #xE0))
         (compress-error who "invalid gzip header: reserved flags set" flg))
-      (do ([i 0 (+ i 1)]) ((= i 6)) (reader-u8! r who))      ; MTIME, XFL, OS
-      (when (logbit? flg 2)                                    ; FEXTRA
+      (do ([i 0 (+ i 1)]) ((= i 6)) (reader-u8! r who))  ; MTIME, XFL, OS
+      (when (logbit? flg 2)  ; FEXTRA
         (let ([xlen (reader-u16le! r who)])
           (do ([i 0 (+ i 1)]) ((= i xlen)) (reader-u8! r who))))
-      (when (logbit? flg 3) (skip-zero-terminated! r who))     ; FNAME
-      (when (logbit? flg 4) (skip-zero-terminated! r who))     ; FCOMMENT
-      (when (logbit? flg 1) (reader-u16le! r who))))           ; FHCRC
+      (when (logbit? flg 3) (skip-zero-terminated! r who))  ; FNAME
+      (when (logbit? flg 4) (skip-zero-terminated! r who))  ; FCOMMENT
+      (when (logbit? flg 1) (reader-u16le! r who))))  ; FHCRC
 
   (define (logbit? x k) (not (= 0 (bitwise-and x (bitwise-arithmetic-shift-left 1 k)))))
 
@@ -257,8 +215,8 @@
       (when (logbit? flg 5)
         (compress-error who "zlib data with a preset dictionary is not supported"))))
 
-  ;; The decoder. FORMAT is gzip, zlib or deflate once the first header is read. GROW? makes
-  ;; the output buffer grow (one-shot) instead of sliding (ports).
+  ;; FORMAT is gzip, zlib or deflate once the first header is read. GROW? grows the output
+  ;; buffer (one-shot) instead of sliding it (ports).
   (define-record-type decoder
     (fields who reader (mutable format) grow?
             (mutable phase)        ; header, body, trailer or end
@@ -289,7 +247,6 @@
       (inflater-set-op! (decoder-inflater d) (decoder-op d))
       (decoder-phase-set! d 'body)))
 
-  ;; Brings the checksum and size up to the output produced so far.
   (define (account! d)
     (let ([from (decoder-ck-pos d)] [to (decoder-op d)])
       (when (> to from)
@@ -301,8 +258,7 @@
           [else #f])
         (decoder-ck-pos-set! d to))))
 
-  ;; Makes room in the output buffer: grows it, or keeps its last 32 KiB (the window) once
-  ;; everything has been delivered.
+  ;; Grows the output buffer, or keeps its last 32 KiB (the window) once all of it is delivered.
   (define (make-room! d)
     (let* ([out (decoder-out d)] [op (decoder-op d)] [st (decoder-inflater d)])
       (if (decoder-grow? d)
@@ -351,7 +307,7 @@
            (decoder-phase-set! d 'end))]
         [else (decoder-phase-set! d 'end)])))
 
-  ;; Runs the decoder until it has undelivered output or ends. Returns #f at the end.
+  ;; Runs until there is undelivered output or the end; #f at the end.
   (define (decoder-pull! d)
     (let loop ()
       (cond
@@ -377,7 +333,6 @@
           [(body) (run-body! d) (loop)]
           [else (check-trailer! d) (loop)]))))
 
-  ;; The bytes of the raw DEFLATE data BV.
   (define (inflate bv)
     (decode-all 'inflate bv 'deflate))
 
@@ -394,12 +349,8 @@
   (define (decompress bv #:format [format 'auto])
     (decode-all 'decompress bv (check-format 'decompress format #t)))
 
-  ;; ---- Ports -----------------------------------------------------------------------------
-
-  ;; A binary input port of the decompressed bytes of PORT, a binary input port. It reads
-  ;; ahead, so bytes after the compressed data are consumed from PORT too.
-  ;;
-  ;;   (get-bytevector-all (open-decompress-input-port (open-file-input-port "a.gz")))
+  ;; A binary input port of the decompressed bytes of PORT. It reads ahead, so it also consumes
+  ;; bytes after the compressed data.
   (define (open-decompress-input-port port #:format [format 'auto] #:close? [close? #t])
     (unless (and (input-port? port) (binary-port? port))
       (assertion-violation 'open-decompress-input-port "expected a binary input port" port))
@@ -418,13 +369,8 @@
         #f #f
         (lambda () (when close? (close-port port))))))
 
-  ;; A binary output port that compresses what is written to it into PORT, a binary output
-  ;; port. Closing it finishes the stream (and closes PORT if #:close? is true); data written
-  ;; to it is complete in PORT only then.
-  ;;
-  ;;   (let ([out (open-compress-output-port (open-file-output-port "out.gz") #:level 9)])
-  ;;     (put-bytevector out data)
-  ;;     (close-port out))
+  ;; A binary output port compressing into PORT. The data is complete in PORT only once this port
+  ;; is closed, which also closes PORT if #:close? is true.
   (define (open-compress-output-port port #:format [format 'gzip] #:level [level 6]
                                      #:strategy [strategy 'default]
                                      #:name [name #f] #:mtime [mtime 0] #:close? [close? #t])

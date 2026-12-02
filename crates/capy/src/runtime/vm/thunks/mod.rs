@@ -1,8 +1,4 @@
 //! VM thunks: functions directly callable from compiled code.
-//!
-//!
-//! This file largely copies bunch of functions from other places
-//! in order to make them callable from compiled code.
 
 pub mod control;
 pub mod gc;
@@ -30,9 +26,8 @@ pub struct ThunkResult<'gc> {
     pub value: Value<'gc>,
 }
 
-/// Define the runtime entry points the interpreter calls for primitives.
-/// Each one is an ordinary function, the macro only supplies the `'gc`
-/// lifetime so the list reads as a table.
+/// Defines the runtime entry points the interpreter calls for primitives; the macro
+/// only supplies `'gc` so the list reads as a table.
 macro_rules! thunks {
     ($gl: lifetime: $(
         $(#[$attr:meta])*
@@ -454,18 +449,27 @@ thunks! {
 
 }
 
-// SAFETY: Invariants are upheld at this call site
 unsafe extern "llvm-intrinsic" {
     #[link_name = "llvm.returnaddress"]
     fn returnaddress(_: i32) -> *const u8;
 }
 
-/*
-    constructors for exceptions. Right now rely on the fact
-    of invoking Scheme code from Rust. It is error prone and we ideally
-    should construct them directly. Leave it as is for simplicity for now...
+// Exception constructors invoke Scheme from Rust, which is error prone; building the
+// conditions directly would be better.
 
-*/
+fn call_condition_maker<'gc>(
+    ctx: MutationContext<'gc>,
+    maker: Value<'gc>,
+    who: Value<'gc>,
+    message: Value<'gc>,
+    irritants: &[Value<'gc>],
+) -> Value<'gc> {
+    let args = [who, message].into_iter().chain(irritants.iter().copied());
+    match crate::runtime::sni::call_function(ctx, maker, args) {
+        ExecutionResult::Ok(val) => val,
+        ExecutionResult::Err(err) => err,
+    }
+}
 
 pub fn make_assertion_violation<'gc>(
     ctx: MutationContext<'gc>,
@@ -473,17 +477,8 @@ pub fn make_assertion_violation<'gc>(
     message: Value<'gc>,
     irritants: &[Value<'gc>],
 ) -> Value<'gc> {
-    let args = std::iter::once(who)
-        .chain(std::iter::once(message))
-        .chain(irritants.iter().cloned())
-        .collect::<Vec<_>>();
-
-    let assertion_violation = ctx.hook(crate::runtime::hooks::Hook::MakeAssertionViolation);
-
-    match crate::runtime::sni::call_function(ctx, assertion_violation, args) {
-        ExecutionResult::Ok(val) => val,
-        ExecutionResult::Err(err) => err,
-    }
+    let maker = ctx.hook(crate::runtime::hooks::Hook::MakeAssertionViolation);
+    call_condition_maker(ctx, maker, who, message, irritants)
 }
 
 pub fn make_undefined_violation<'gc>(
@@ -493,13 +488,8 @@ pub fn make_undefined_violation<'gc>(
     irritants: &[Value<'gc>],
 ) -> Value<'gc> {
     let message: Value = Str::new(ctx, message, true).into();
-    let mut args = vec![who, message];
-    args.extend_from_slice(irritants);
-    let undefined_violation = ctx.hook(crate::runtime::hooks::Hook::MakeUndefinedViolation);
-    match crate::runtime::sni::call_function(ctx, undefined_violation, args) {
-        ExecutionResult::Ok(val) => val,
-        ExecutionResult::Err(err) => err,
-    }
+    let maker = ctx.hook(crate::runtime::hooks::Hook::MakeUndefinedViolation);
+    call_condition_maker(ctx, maker, who, message, irritants)
 }
 
 pub fn make_error<'gc>(
@@ -508,17 +498,8 @@ pub fn make_error<'gc>(
     message: Value<'gc>,
     irritants: &[Value<'gc>],
 ) -> Value<'gc> {
-    let args = std::iter::once(who)
-        .chain(std::iter::once(message))
-        .chain(irritants.iter().cloned())
-        .collect::<Vec<_>>();
-
-    let error = ctx.hook(crate::runtime::hooks::Hook::MakeError);
-
-    match crate::runtime::sni::call_function(ctx, error, args) {
-        ExecutionResult::Ok(val) => val,
-        ExecutionResult::Err(err) => err,
-    }
+    let maker = ctx.hook(crate::runtime::hooks::Hook::MakeError);
+    call_condition_maker(ctx, maker, who, message, irritants)
 }
 
 pub fn make_io_error<'gc>(
@@ -528,12 +509,7 @@ pub fn make_io_error<'gc>(
     irritants: &[Value<'gc>],
 ) -> Value<'gc> {
     let who = Symbol::from_str(ctx, who).into();
-    let args = std::iter::once(who)
-        .chain(std::iter::once(message))
-        .chain(irritants.iter().cloned())
-        .collect::<Vec<_>>();
-
-    let io_error = ctx
+    let maker = ctx
         .try_hook(crate::runtime::hooks::Hook::MakeIoError)
         .unwrap_or_else(|| {
             // Pre-boot: the Scheme condition machinery is not loaded yet, so
@@ -547,11 +523,7 @@ pub fn make_io_error<'gc>(
             )
             .into()
         });
-
-    match crate::runtime::sni::call_function(ctx, io_error, args) {
-        ExecutionResult::Ok(val) => val,
-        ExecutionResult::Err(err) => err,
-    }
+    call_condition_maker(ctx, maker, who, message, irritants)
 }
 
 pub fn make_lexical_violation<'gc>(
@@ -561,20 +533,12 @@ pub fn make_lexical_violation<'gc>(
 ) -> Value<'gc> {
     let who = Symbol::from_str(ctx, who).into();
     let message: Value = Str::new(ctx, message, true).into();
-    let args = vec![who, message];
-
-    let lexical_violation = ctx.hook(crate::runtime::hooks::Hook::MakeLexicalViolation);
-
-    match crate::runtime::sni::call_function(ctx, lexical_violation, args) {
-        ExecutionResult::Ok(val) => val,
-        ExecutionResult::Err(err) => err,
-    }
+    let maker = ctx.hook(crate::runtime::hooks::Hook::MakeLexicalViolation);
+    call_condition_maker(ctx, maker, who, message, &[])
 }
 
-/// The variable of the primitive `name`, a bound variable of the `(#%capy)` instance. That is
-/// every native procedure, and what a boot file assigns to a name the instance declares. It
-/// raises an undefined-variable violation when nothing is bound under `name`: code that names
-/// a boot-defined binding refers to it through its library, not as a primitive.
+/// The `(#%capy)` variable of primitive `name`; raises undefined-variable if unbound.
+/// Boot-defined bindings are referred to through their library, not as primitives.
 fn capy_variable_impl<'gc>(ctx: MutationContext<'gc>, name: Value<'gc>) -> Value<'gc> {
     assert!(name.is::<Symbol>());
     match crate::runtime::linklet::capy_variable(ctx, name) {

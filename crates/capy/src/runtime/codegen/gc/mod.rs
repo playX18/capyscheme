@@ -13,7 +13,6 @@ use mmtk::{AllocationSemantics, BarrierSelector};
 use crate::heap::GarbageCollector;
 use crate::heap::object::{ClassId, class_header_word};
 
-/// What the active MMTk plan needs.
 #[derive(Debug)]
 pub struct GcPlanInfo {
     pub barrier: BarrierSelector,
@@ -72,17 +71,9 @@ extern "C" fn print_alloc_stats() {
     );
 }
 
-unsafe extern "C" {
-    fn atexit(callback: extern "C" fn());
-}
-
-/// Install the `CAPY_TEMPLATE_ALLOC_STATS=1` exit report, once per process.
 pub fn maybe_report_alloc_stats() {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    if alloc_stats() {
-        // SAFETY: the callback only reads atomics and logs.
-        ONCE.call_once(|| unsafe { atexit(print_alloc_stats) });
-    }
+    crate::utils::report_at_exit(alloc_stats(), &ONCE, print_alloc_stats);
 }
 
 #[derive(Clone, Copy)]
@@ -114,7 +105,6 @@ impl Default for GcCodegen {
     }
 }
 
-/// The header word of builtin class `class_id`.
 pub fn header_word(class_id: u32) -> u64 {
     class_header_word(ClassId::new(class_id).expect("builtin class id is nonzero"))
 }

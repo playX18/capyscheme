@@ -1,11 +1,6 @@
-;; Scheduler control: worker indices, pinning and thread priorities.
-;;
-;; Kept out of (capy concurrency) because most programs never need a worker
-;; index. Import it for the cases that do, e.g. running a GUI library on the
-;; main thread:
-;;
-;;   (import (capy concurrency) (capy scheduler))
-;;   (pin (main-worker))
+;; Scheduler control: worker indices, pinning and thread priorities, kept out of
+;; (capy concurrency) because most programs never need them. E.g. to run a GUI library on the
+;; main thread: (pin (main-worker))
 (library (capy scheduler)
   (export
     main-worker

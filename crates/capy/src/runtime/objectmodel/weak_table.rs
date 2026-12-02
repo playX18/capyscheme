@@ -1,5 +1,4 @@
-//! Weak mappings and weak hash tables.
-
+use crate::runtime::objectmodel::class::builtin::builtin_header_word;
 use std::{
     cell::Cell,
     hash::Hasher,
@@ -17,7 +16,7 @@ use crate::heap::{
     collection::Visitor,
     finalizer::FinalizationNotify,
     global::Global,
-    object::{ClassId, builtin_class_ids, class_header_word},
+    object::builtin_class_ids,
     sync::monitor::Monitor,
 };
 use simplehash::MurmurHasher64;
@@ -29,34 +28,22 @@ use crate::runtime::{
 
 use super::{WeakValue, *};
 
-/// Weak mapping between key and value.
-///
-/// For more information read [`GcEphemeron`](crate::heap::weak::GcEphemeron) documentation.
+/// See [`GcEphemeron`](crate::heap::weak::GcEphemeron).
 #[repr(C, align(8))]
 pub struct WeakMapping<'gc> {
     pub(crate) _key: Value<'gc>,
     pub(crate) _value: Value<'gc>,
 }
 
-fn weak_mapping_header_word() -> u64 {
-    class_header_word(
-        ClassId::new(builtin_class_ids::WEAK_MAPPING).expect("builtin class id is nonzero"),
-    )
-}
-
-// SAFETY: `gc` for `WeakMapping` upholds all trait invariants
 unsafe impl<'gc> Trace for WeakMapping<'gc> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, _visitor: &mut Visitor<'_>) {
         _visitor.register_for_weak_processing();
     }
 
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, weak_processor: &mut crate::heap::WeakProcessor) {
         if self._key.is_bwp() {
             self._value = Value::bwp();
         } else {
-            // SAFETY: The pointer is a valid GC object descriptor from the current heap
             let key = unsafe { weak_processor.is_live_object(self._key.desc.ptr()) };
             if !key.is_null() {
                 self._key.desc.ptr = key.to_address().to_mut_ptr();
@@ -69,14 +56,12 @@ unsafe impl<'gc> Trace for WeakMapping<'gc> {
     }
 }
 
-// SAFETY: `gc` for `WeakMapping` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for WeakMapping<'gc> {
     const CLASS_IDS: &'static [u32] = &[crate::heap::object::builtin_class_ids::WEAK_MAPPING];
     const TYPE_NAME: &'static str = "#<weak-mapping>";
 }
 
 impl<'gc> WeakMapping<'gc> {
-    /// Allocates a weak mapping from a heap-object key to a value.
     pub fn new(ctx: MutationContext<'gc>, key: Value<'gc>, value: Value<'gc>) -> Gc<'gc, Self> {
         assert!(key.is_cell(), "weak-mappings can only have cells as keys");
 
@@ -85,7 +70,7 @@ impl<'gc> WeakMapping<'gc> {
                 _key: key,
                 _value: value,
             },
-            weak_mapping_header_word(),
+            builtin_header_word(builtin_class_ids::WEAK_MAPPING),
         )
     }
 
@@ -97,7 +82,6 @@ impl<'gc> WeakMapping<'gc> {
         if self._key.is_bwp() {
             return Value::bwp();
         }
-        // SAFETY: The value descriptor contains a valid GC object pointer
         unsafe {
             mc.raw_weak_reference_load(self._key.desc.ptr());
         }
@@ -109,7 +93,6 @@ impl<'gc> WeakMapping<'gc> {
             return self._value;
         }
 
-        // SAFETY: The value descriptor contains a valid GC object pointer
         unsafe {
             mc.raw_weak_reference_load(self._value.desc.ptr());
         }
@@ -130,24 +113,19 @@ impl<'gc> WeakEntry<'gc> {
         self._key.get(mc)
     }
 
-    /// Raw key bits for internal probe comparison, without the weak load
-    /// barrier. Probing with [`key`](Self::key) would retain every dead key
-    /// it touches while a concurrent collection is marking (SATB treats
-    /// each weak load as a new root), so dead entries could never break.
+    /// Barrier-free probe read: [`key`](Self::key) would make a concurrent mark (SATB)
+    /// retain every dead key it touches.
     fn raw_key(&self) -> Value<'gc> {
         self._key.as_value()
     }
 
-    /// Value of this entry, for callers that let it escape the table. The
-    /// value is only kept alive through its key, so it needs the weak load
-    /// barrier to be retained under a concurrent mark.
+    /// The value lives only through its key, so an escaping read needs the weak load barrier.
     fn value(&self, mc: MutationContext<'gc>) -> Value<'gc> {
         let value = self._value.get();
         if value.is_bwp() || !value.is_cell() {
             return value;
         }
 
-        // SAFETY: The value descriptor contains a valid GC object pointer
         unsafe {
             mc.raw_weak_reference_load(value.desc.ptr());
         }
@@ -156,27 +134,22 @@ impl<'gc> WeakEntry<'gc> {
     }
 }
 
-// SAFETY: `gc` for `WeakEntry` upholds all trait invariants
 unsafe impl<'gc> Trace for WeakEntry<'gc> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, _visitor: &mut Visitor<'_>) {
         _visitor.register_for_weak_processing();
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             self.next.trace(_visitor);
         }
     }
 
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, weak_processor: &mut crate::heap::WeakProcessor) {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             self._key.process_weak_refs(weak_processor);
         }
 
         if self._key.is_broken() {
             VACUUM_PENDING.store(true, Ordering::Relaxed);
-            // SAFETY: No concurrent access to this `Lock` cell exists at this point
+            // SAFETY: no concurrent access to this `Lock` cell during weak processing.
             unsafe { self._value.unlock_unchecked().set(Value::bwp()) };
         } else {
             let mut vis = weak_processor.visitor();
@@ -194,32 +167,19 @@ type Entry<'gc> = Gc<'gc, WeakEntry<'gc>>;
 
 type Entries<'gc> = Gc<'gc, Array<Lock<Option<Entry<'gc>>>>>;
 
-/// Weak table.
-///
-/// A weak table is a hash table that stores key-value pairs
-/// as ephemerons which is equal to [`WeakMapping`].
+/// Hash table storing key-value pairs as ephemerons, like [`WeakMapping`].
 #[repr(C, align(8))]
 pub struct WeakTable<'gc> {
     inner: Monitor<WeakTableInner<'gc>>,
 }
 
-fn weak_table_header_word() -> u64 {
-    class_header_word(
-        ClassId::new(builtin_class_ids::WEAK_TABLE).expect("builtin class id is nonzero"),
-    )
-}
-
-// SAFETY: `gc` for `WeakTable` upholds all trait invariants
 unsafe impl<'gc> Trace for WeakTable<'gc> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, visitor: &mut Visitor<'_>) {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             self.inner.get_mut().trace(visitor);
         }
     }
 
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, weak_processor: &mut WeakProcessor) {
         let inner = self.inner.get_mut();
         let entries = inner.entries.get();
@@ -242,14 +202,11 @@ struct WeakTableInner<'gc> {
     mod_count: Cell<usize>,
 }
 
-// SAFETY: `gc` for `WeakTableInner` upholds all trait invariants
 unsafe impl<'gc> Trace for WeakTableInner<'gc> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, visitor: &mut Visitor<'_>) {
         visitor.trace(&mut self.entries);
     }
 
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, _weak_processor: &mut WeakProcessor) {}
 }
 
@@ -260,7 +217,6 @@ fn make_hash<'gc>(key: Value<'gc>) -> u64 {
 }
 
 impl<'gc> WeakTable<'gc> {
-    /// Allocates a weak table with the given capacity and load factor.
     pub fn new(
         ctx: MutationContext<'gc>,
         initial_capacity: usize,
@@ -288,7 +244,7 @@ impl<'gc> WeakTable<'gc> {
             Self {
                 inner: Monitor::new(inner),
             },
-            weak_table_header_word(),
+            builtin_header_word(builtin_class_ids::WEAK_TABLE),
         );
 
         ALL_WEAK_TABLES
@@ -301,54 +257,12 @@ impl<'gc> WeakTable<'gc> {
         table
     }
 
-    #[allow(dead_code)]
-    // SAFETY: Caller must ensure preconditions are met (see fn docs)
-    pub(crate) unsafe fn at_object(
-        ctx: MutationContext<'gc>,
-        obj: GcObject,
-        kvs: Vec<(Value<'gc>, Value<'gc>)>,
-    ) {
-        // SAFETY: Preconditions verified by the surrounding code
-        unsafe {
-            let entries = Array::new(ctx, 8, |_, _| Lock::new(None));
-            let inner = WeakTableInner {
-                entries: Lock::new(entries),
-                count: Cell::new(0),
-                threshold: Cell::new((8.0 * 0.75) as usize),
-                load_factor: 0.75,
-                mod_count: Cell::new(0),
-            };
-
-            obj.to_address()
-                .to_mut_ptr::<WeakTable<'gc>>()
-                .write(WeakTable {
-                    inner: Monitor::new(inner),
-                });
-
-            let ht: Gc<Self> = Gc::from_gc_object(obj);
-
-            for (k, v) in kvs {
-                ht.put(ctx, k, v);
-            }
-
-            ALL_WEAK_TABLES
-                .get()
-                .expect("Weak tables not initialized")
-                .fetch(ctx)
-                .tables
-                .lock()
-                .push(Gc::downgrade(ht));
-        }
-    }
-
     fn rehash(inner: &Write<WeakTableInner<'gc>>, ctx: MutationContext<'gc>) {
         let old_capacity = inner.entries.get().len();
         let old_table = inner.entries.get();
 
-        // Entries whose key already broke are dropped by this pass, so only
-        // live entries decide whether the table must grow. Counting them all
-        // made a table of short-lived keys (every FFI struct pointer) grow on
-        // each rehash without bound, and every GC walked the larger array.
+        // Only live entries decide growth: counting broken ones would grow a table of
+        // short-lived keys without bound.
         let mut live = 0usize;
         for i in 0..old_capacity {
             let mut old = old_table[i].get();
@@ -361,7 +275,6 @@ impl<'gc> WeakTable<'gc> {
             }
         }
 
-        // Keep the capacity while at most half of the threshold is live.
         let grown = (old_capacity as f64 / inner.load_factor) as usize;
         let new_capacity = if live * 2 <= inner.threshold.get() {
             old_capacity
@@ -372,8 +285,7 @@ impl<'gc> WeakTable<'gc> {
         Self::rebuild(inner, ctx, new_capacity);
     }
 
-    /// Moves every entry with a live key into a fresh bucket array of
-    /// `new_capacity` buckets, dropping entries whose key already broke.
+    /// Drops entries whose key already broke.
     fn rebuild(inner: &Write<WeakTableInner<'gc>>, ctx: MutationContext<'gc>, new_capacity: usize) {
         let old_capacity = inner.entries.get().len();
         let old_table = inner.entries.get();
@@ -469,7 +381,7 @@ impl<'gc> WeakTable<'gc> {
         }
 
         Self::add_entry(
-            // SAFETY: The guard provides exclusive write access, no aliasing references
+            // SAFETY: the guard is held, giving exclusive write access.
             unsafe { Write::assume(&*guard) },
             ctx,
             hash,
@@ -545,16 +457,14 @@ impl<'gc> WeakTable<'gc> {
         }
         guard.mod_count.set(guard.mod_count.get() + 1);
 
-        // A table that churns short-lived keys fills up between collections
-        // and empties at each vacuum. Without shrinking, every GC walks the
-        // peak-sized bucket array and the array itself raises the heap target,
-        // which delays the next GC and fills the table further.
+        // Shrink after churn: otherwise every GC walks the peak-sized array, which also raises
+        // the heap target and delays the next GC.
         let capacity = guard.entries.get().len();
         let count = guard.count.get();
         if capacity > WEAK_TABLE_MIN_SHRINK_CAPACITY && count * 8 < capacity {
             let target = ((count.max(1) as f64 * 2.0 / guard.load_factor) as usize)
                 .max(WEAK_TABLE_MIN_SHRINK_CAPACITY);
-            // SAFETY: the guard provides exclusive write access, no aliasing references
+            // SAFETY: the guard is held, giving exclusive write access.
             Self::rebuild(unsafe { Write::assume(&*guard) }, mc, target);
         }
     }
@@ -694,7 +604,6 @@ impl<'gc> WeakTable<'gc> {
 
 pub type WeakTableRef<'gc> = Gc<'gc, WeakTable<'gc>>;
 
-// SAFETY: `gc` for `WeakTable` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for WeakTable<'gc> {
     const CLASS_IDS: &'static [u32] = &[crate::heap::object::builtin_class_ids::WEAK_TABLE];
     const TYPE_NAME: &'static str = "#<weak-table>";
@@ -704,27 +613,21 @@ struct AllWeakTables<'gc> {
     tables: Monitor<Vec<Weak<'gc, WeakTable<'gc>>>>,
 }
 
-// SAFETY: `gc` for `AllWeakTables` upholds all trait invariants
 unsafe impl<'gc> Send for AllWeakTables<'gc> {}
-// SAFETY: `gc` for `AllWeakTables` upholds all trait invariants
 unsafe impl<'gc> Sync for AllWeakTables<'gc> {}
 
 type RootedWeakTables = crate::Rootable!(AllWeakTables<'_>);
 
 static ALL_WEAK_TABLES: OnceLock<Global<RootedWeakTables>> = OnceLock::new();
 
-// SAFETY: `gc` for `AllWeakTables` upholds all trait invariants
 unsafe impl<'gc> Trace for AllWeakTables<'gc> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, visitor: &mut Visitor<'_>) {
         visitor.register_for_weak_processing();
     }
 
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, weak_processor: &mut WeakProcessor) {
         let tables = self.tables.get_mut();
         tables.retain_mut(|table| {
-            // SAFETY: Preconditions verified by the surrounding code
             unsafe {
                 table.process_weak_refs(weak_processor);
             }
@@ -732,7 +635,6 @@ unsafe impl<'gc> Trace for AllWeakTables<'gc> {
                 return false;
             }
 
-            // SAFETY: The weak reference is known to be live at this point in the trace
             if let Some(table) = unsafe { table.upgrade_unchecked() } {
                 table.as_gc_object().process_weak_refs(weak_processor);
             }
@@ -759,8 +661,8 @@ pub fn vacuum_weak_tables<'gc>(mc: MutationContext<'gc>) {
     }
 }
 
-/// Set by weak processing when an entry's key broke; cleared when a vacuum is
-/// queued, so at most one is outstanding per collection.
+/// Set when weak processing breaks a key, cleared when a vacuum is queued, so at most
+/// one is outstanding per collection.
 static VACUUM_PENDING: AtomicBool = AtomicBool::new(false);
 
 impl FinalizationNotify for WeakTableCleanup {

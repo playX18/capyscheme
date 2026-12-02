@@ -1,17 +1,7 @@
-;;; SRFI 241: Match: simple pattern-matching syntax to express catamorphisms on Scheme data.
-;;;
-;;; This library provides the ellipsis-aware quasiquote of the SRFI. It is a port of the
-;;; transformer in the reference implementation by Marc Nieper-Wißkirchen (MIT license). A
-;;; template is compiled at expansion time into calls to `cons`, `append`, `list->vector` and
-;;; a length-checked `%append-n-map`, so a subtemplate followed by N ellipses maps over the
-;;; lists its unquoted expressions produce, N levels deep. `match` (in `(srfi 241 match)`) binds
-;;; `quasiquote` in clause bodies to this transformer.
-;;;
-;;; The transformer also accepts the internal form `(quasiquote <template> <keyword>)`, where
-;;; <keyword> names the identifier that marks a nested quasiquote inside the template. `match`
-;;; uses it to keep nesting levels right when it rebinds the user's `quasiquote`.
-;;;
-;;; Deviations from the specification: none known.
+;;; SRFI 241: the ellipsis-aware quasiquote, a port of the reference implementation by Marc
+;;; Nieper-Wißkirchen (MIT license). Templates expand into `cons`, `append`, `list->vector` and a
+;;; length-checked `%append-n-map`. The internal form `(quasiquote <template> <keyword>)` names the
+;;; identifier marking nested quasiquotes, for `match`, which rebinds the user's `quasiquote`.
 (library (srfi 241 match quasiquote)
   (export quasiquote unquote unquote-splicing ...)
   (import (except (rnrs) quasiquote))
@@ -87,44 +77,36 @@
         (define (append-vars a b)
           (if (or a b) (append (or a '()) (or b '())) #f))
         (syntax-case tmpl (unquote unquote-splicing)
-          ;; (<ellipsis> <template>)
           ((ell tmpl)
            (ell? #'ell)
            (gen-output k #'tmpl lvl (lambda (x) #f)))
-          ;; (quasiquote <template>)
           ((qq tmpl)
            (quasiquote? #'qq)
            (let-values (((out vars) (gen-output k #'tmpl (fx+ lvl 1) ell?)))
              (if (not vars)
                  (values #'(quote (qq tmpl)) #f)
                  (values #`(list 'quasiquote #,out) vars))))
-          ;; (unquote <expression>) at the outermost level
           ((unquote expr)
            (fxzero? lvl)
            (with-syntax (((tmp) (generate-temporaries '(tmp))))
              (values #'tmp (list (make-template-variable #'tmp #'expr)))))
-          ;; (unquote <template>) inside a nested quasiquote
           ((unquote tmpl)
            (let-values (((out vars) (gen-output k #'tmpl (fx- lvl 1) ell?)))
              (if (not vars)
                  (values #'(quote (unquote tmpl)) #f)
                  (values #`(list 'unquote #,out) vars))))
-          ;; ((unquote-splicing <expression> ...) <ellipsis> . <template>)
           (((unquote-splicing expr ...) ell . tmpl2)
            (and (fxzero? lvl) (ell? #'ell))
            (let-values (((out* vars*) (gen-unquote* #'(expr ...))))
              (gen-ellipsis #'(expr ...) out* vars* 1 #'tmpl2)))
-          ;; ((unquote <expression> ...) <ellipsis> . <template>)
           (((unquote expr ...) ell . tmpl2)
            (and (fxzero? lvl) (ell? #'ell))
            (let-values (((out* vars*) (gen-unquote* #'(expr ...))))
              (gen-ellipsis #'(expr ...) out* vars* 0 #'tmpl2)))
-          ;; (<template> <ellipsis> . <template>)
           ((tmpl1 ell . tmpl2)
            (and (fxzero? lvl) (ell? #'ell))
            (let-values (((out1 vars1) (gen-output k #'tmpl1 0 ell?)))
              (gen-ellipsis #'(tmpl1) (list out1) (list vars1) 0 #'tmpl2)))
-          ;; ((unquote <template> ...) . <template>)
           (((unquote tmpl1 ...) . tmpl2)
            (let-values (((out vars) (gen-output k #'tmpl2 lvl ell?)))
              (if (fxzero? lvl)
@@ -137,7 +119,6 @@
                        (values #'(quote ((unquote tmpl1 ...) . tmpl2)) #f)
                        (values #`(cons (list 'unquote #,@out*) #,out)
                                (append-vars vars* vars)))))))
-          ;; ((unquote-splicing <template> ...) . <template>)
           (((unquote-splicing tmpl1 ...) . tmpl2)
            (let-values (((out vars) (gen-output k #'tmpl2 lvl ell?)))
              (if (fxzero? lvl)
@@ -150,20 +131,17 @@
                        (values #'(quote ((unquote-splicing tmpl1 ...) . tmpl2)) #f)
                        (values #`(cons (list 'unquote-splicing #,@out*) #,out)
                                (append-vars vars* vars)))))))
-          ;; (<element> . <element>)
           ((el1 . el2)
            (let-values (((out1 vars1) (gen-output k #'el1 lvl ell?))
                         ((out2 vars2) (gen-output k #'el2 lvl ell?)))
              (if (and (not vars1) (not vars2))
                  (values #'(quote (el1 . el2)) #f)
                  (values #`(cons #,out1 #,out2) (append-vars vars1 vars2)))))
-          ;; #(<element> ...)
           (#(el ...)
            (let-values (((out vars) (gen-output k #'(el ...) lvl ell?)))
              (if (not vars)
                  (values #'(quote #(el ...)) #f)
                  (values #`(list->vector #,out) vars))))
-          ;; <constant>
           (constant
            (values #'(quote constant) #f))))
       (define (gen-output* k tmpl* lvl ell?)

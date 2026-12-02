@@ -1,7 +1,6 @@
 (import (srfi 64) (capy))
 
 (test-group "prims.scm"
-  ;; filter
   (test-group "filter"
     (test-equal "#t pred" (filter (lambda (x) #t) '(1 2 3)) '(1 2 3))
     (test-equal "#f pred" (filter (lambda (x) #f) '(1 2 3)) '())
@@ -96,7 +95,4 @@
     (test-assert "(char>=? #\\b #\\a)" (char>=? #\b #\a))
     (test-assert "(char>=? #\\a #\\b)" (not (char>=? #\a #\b))))
 
-
-
-  ;
   )

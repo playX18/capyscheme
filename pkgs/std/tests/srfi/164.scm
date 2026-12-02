@@ -1,5 +1,3 @@
-;;; SRFI 164 tests: the specification's examples, every exported procedure, uniform-vector and
-;;; string storage, index ranges and errors.
 (import (except (scheme base) set!)
         (only (rnrs conditions) message-condition? condition-message irritants-condition?
               condition-irritants)
@@ -13,7 +11,6 @@
 (define (check name got want)
   (test-equal name want got))
 
-;; ---- shapes ----
 (check "shape-rank" (array-rank (make-array (shape 1 2 3 4) 0)) 2)
 (check "start" (array-start (make-array (shape 4 7 1 2) 0) 0) 4)
 (check "end" (array-end (make-array (shape 4 7 1 2) 0) 1) 2)
@@ -34,7 +31,6 @@
                                0))
        12)
 
-;; ---- construction ----
 (check "make-array-cycle"
        (array-flatten (make-array '#(2 4) 1 2 3 4 5))
        '#(1 2 3 4 5 1 2 3))
@@ -51,7 +47,6 @@
 (check "rank0-rank" (array-rank 7) 0)
 (check "rank0-size" (array-size 7) 1)
 
-;; ---- the spec's 3x4 example array ----
 (define arr
   (array (shape 1 4 0 4) 10 11 12 13 20 21 22 23 30 31 32 33))
 (check "ref" (array-ref arr 2 3) 23)
@@ -75,7 +70,6 @@
        (array-flatten (array-index-ref arr '#(2 1) (array (shape 0 2 0 2) 3 1 3 2)))
        '#(23 21 23 22 13 11 13 12))
 
-;; ---- modification ----
 (define m (make-array (shape 0 2 0 2) 0))
 (array-set! m 0 0 7)
 (array-set! m (vector 1 1) 8)
@@ -86,13 +80,11 @@
 (array-copy! m2 m)
 (check "copy!" (array-flatten m2) '#(5 5 5 5))
 
-;; vectors are rank-1 arrays
 (check "vec-ref" (array-ref '#(a b c) 1) 'b)
 (define vv (vector 1 2 3))
 (array-set! vv 0 9)
 (check "vec-set" vv '#(9 2 3))
 
-;; ---- build-array (sparse example from the spec) ----
 (define (make-sparse-array shp default-value)
   (let ((vals '()))
     (build-array shp
@@ -111,7 +103,6 @@
 (check "sparse-set" (array-ref sp 0 1) 42)
 (check "sparse-other" (array-ref sp 1 1) 0)
 
-;; ---- array-transform (spec example) ----
 (define t3 (array-transform arr (shape 0 3 1 3 0 2)
                              (lambda (ix)
                                (let ((i (vector-ref ix 0))
@@ -122,7 +113,6 @@
 (check "transform-rank" (array-rank t3) 3)
 (check "transform-ref" (array-ref t3 2 2 1) 33)
 
-;; ---- array-index-share views ----
 (define sh (array-index-share arr 2 '#(0 1 2 3)))
 (check "share-rank" (array-rank sh) 1)
 (check "share-vals" (array-flatten sh) '#(20 21 22 23))
@@ -150,7 +140,6 @@
        (guard (ex (else 'ok)) (array-reshape arr (shape 0 5)) 'bad)
        'ok)
 
-;; ---- share-array ----
 (define di (make-array (shape 0 4 0 4) 0))
 (define dd (share-array di (shape 0 4) (lambda (k) (values k k))))
 (let loop ((k 0)) (if (< k 4) (begin (array-set! dd k 1) (loop (+ k 1)))))
@@ -166,7 +155,6 @@
                   1 2)
        6)
 
-;; ---- flatten / ->vector ----
 (check "flatten" (array-flatten arr) (array->vector arr))
 ;; array->vector of a non-simple (view) array is a fresh copy:
 ;; writing through the view leaves the copy unchanged.
@@ -183,7 +171,6 @@
 
 (set! arr (array (shape 1 4 0 4) 10 11 12 13 20 21 22 23 30 31 32 33))
 
-;; ---- errors carry irritants ----
 (define (raises? thunk)
   (guard (e (#t #t)) (thunk) #f))
 (test-assert "err-oob" (raises? (lambda () (array-ref (make-array '#(2 2) 0) 2 0))))
@@ -202,7 +189,6 @@
                (array-ref (make-array '#(2) 0) 5)
                #f))
 
-;; ---- ->shape, shape ----
 (check "->shape-vec" (array->vector (->shape '#(2 3))) '#(0 2 0 3))
 (check "->shape-lists" (array->vector (->shape '#((1 3) (0 3)))) '#(1 3 0 3))
 (check "->shape-shape" (array->vector (->shape (shape 4 7 1 2))) '#(4 7 1 2))
@@ -220,7 +206,6 @@
          (list (array-rank a) (array-ref a) (array-size a)))
        '(0 x 1))
 
-;; ---- build-array, spec examples ----
 (check "build-array-spec"
        (array->vector
         (build-array (shape 10 12 0 3) (lambda (ind) 0)))
@@ -254,7 +239,6 @@
        (array-ref (array '#(2 3) 'uno 'dos 'tres 'cuatro 'cinco 'seis) 1 0)
        'cuatro)
 
-;; ---- the spec's transform example ----
 (check "array-transform-spec"
        (array-flatten
         (array-transform arr (array (vector 3 2) 0 3 1 3 0 2)
@@ -264,7 +248,6 @@
                              (vector (+ i 1) (+ (* 2 (- j 1)) k))))))
        '#(10 11 12 13 20 21 22 23 30 31 32 33))
 
-;; ---- index ranges ----
 (define (rv r) (index-range->vector r))
 (check "range-size" (index-range-size (make-index-range 1 1 3)) 3)
 (check "range-accessors"
@@ -295,7 +278,7 @@
        '(#t 1 3 3))
 (check "range-unbounded-not-array" (array? (index-range-from 1)) #f)
 
-;; the specification's slicing examples (arr is the 3x4 array at 1:3, 0:4)
+  ;; the specification's slicing examples (arr is the 3x4 array at 1:3, 0:4)
 (check "slice-submatrix"
        (let ((r (array-index-ref arr (index-range< 1 3) (index-range< 1 4))))
          (list (array-rank r) (array->vector r)))
@@ -353,7 +336,6 @@
        10)
 (array-set! arr 1 0 10)
 
-;; array-index-share: writable views
 (check "share-slice-write"
        (let ((a (array (shape 0 2 0 3) 1 2 3 4 5 6)))
          (array-fill! (array-index-share a 1 index-range-all) 0)
@@ -379,7 +361,6 @@
        (raises? (lambda () (array-set! (array-index-share (index-array '#(3)) '#(0)) 0 5)))
        #t)
 
-;; ---- uniform vector storage ----
 (define-syntax test-storage
   (syntax-rules ()
     ((_ name make-vec pred ref val1 val2 bad)
@@ -519,7 +500,6 @@
                (f64vector-length (array->vector short))))
        '(#f #t 2))
 
-;; ---- array as procedure ----
 (check "array->procedure-ref"
        (let ((p (array->procedure arr)))
          (list (p 2 3) (array->vector (p 2 '#(3 1)))))

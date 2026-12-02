@@ -1,7 +1,4 @@
-//! Core macro expansion algorithm.  Contains the top-level `expand` function,
-//! per-form expanders (`expand_define`, `expand_if`, …), helper routines, and
-//! the `CompileError` / `Define` types.  Imports term types from `super::term`
-//! and the expansion environment from `super::cenv`.
+//! Core macro expansion: `expand`, the per-form expanders and `CompileError`.
 
 use std::{cell::Cell, collections::HashMap, sync::OnceLock};
 
@@ -17,7 +14,6 @@ use crate::{
     static_symbols,
 };
 
-// Re-export types from focused submodules for backward compatibility.
 pub use crate::compiler::tree::{
     Fix, GlobalSlot, LVar, LVarRef, Let, LetStyle, LinkletTerm, Proc, ProcRef, Term, TermKind,
     TermRef, call_term, constant, global_ref, global_set, if_term, let_term, linklet_term, lref,
@@ -259,22 +255,6 @@ pub fn fresh_lvar<'gc>(ctx: MutationContext<'gc>, name: Value<'gc>) -> LVarRef<'
     ctx.allocate(LVar {
         name,
         id: Value::new(false),
-        set_count: Cell::new(0),
-        ref_count: Cell::new(0),
-    })
-}
-
-pub fn fresh_lvar_derived<'gc>(
-    ctx: MutationContext<'gc>,
-    base: LVarRef<'gc>,
-    suffix: &str,
-) -> LVarRef<'gc> {
-    let name =
-        Symbol::from_str_uninterned(ctx, &format!("{}{}:{}", base.name, base.id, suffix), None);
-
-    ctx.allocate(LVar {
-        name: name.into(),
-        id: base.id,
         set_count: Cell::new(0),
         ref_count: Cell::new(0),
     })
@@ -582,34 +562,26 @@ fn expand_quote<'gc>(cenv: &mut Cenv<'gc>, form: Value<'gc>) -> Result<TermRef<'
 }
 
 fn expand_when<'gc>(cenv: &mut Cenv<'gc>, form: Value<'gc>) -> Result<TermRef<'gc>, Error<'gc>> {
-    if form.list_length() < 3 {
-        return Err(Box::new(CompileError {
-            message: "when requires at least test and one body expression".to_string(),
-            irritants: vec![form],
-            sourcev: datum_sourcev(cenv.ctx, form),
-        }));
-    }
-
-    let test = form.cadr();
-    let body = form.cddr();
-
-    let test_term = expand(cenv, test)?;
-    let body_term = if body.cdr().is_null() {
-        expand(cenv, body.car())?
-    } else {
-        let begin_form = Value::cons(cenv.ctx, cenv.denotations.denotation_of_begin, body);
-        expand(cenv, begin_form)?
-    };
-
-    let undefined_term = constant(cenv.ctx, Value::undefined());
-
-    Ok(if_term(cenv.ctx, test_term, body_term, undefined_term))
+    let message = "when requires at least test and one body expression";
+    let (test, body, undefined) = expand_one_armed(cenv, form, message)?;
+    Ok(if_term(cenv.ctx, test, body, undefined))
 }
 
 fn expand_unless<'gc>(cenv: &mut Cenv<'gc>, form: Value<'gc>) -> Result<TermRef<'gc>, Error<'gc>> {
+    let message = "unless requires at least test and one body expression";
+    let (test, body, undefined) = expand_one_armed(cenv, form, message)?;
+    Ok(if_term(cenv.ctx, test, undefined, body))
+}
+
+/// The test, body and undefined terms of `when` and `unless`.
+fn expand_one_armed<'gc>(
+    cenv: &mut Cenv<'gc>,
+    form: Value<'gc>,
+    message: &str,
+) -> Result<(TermRef<'gc>, TermRef<'gc>, TermRef<'gc>), Error<'gc>> {
     if form.list_length() < 3 {
         return Err(Box::new(CompileError {
-            message: "unless requires at least test and one body expression".to_string(),
+            message: message.to_string(),
             irritants: vec![form],
             sourcev: datum_sourcev(cenv.ctx, form),
         }));
@@ -628,7 +600,7 @@ fn expand_unless<'gc>(cenv: &mut Cenv<'gc>, form: Value<'gc>) -> Result<TermRef<
 
     let undefined_term = constant(cenv.ctx, Value::undefined());
 
-    Ok(if_term(cenv.ctx, test_term, undefined_term, body_term))
+    Ok((test_term, body_term, undefined_term))
 }
 
 fn expand_if<'gc>(cenv: &mut Cenv<'gc>, form: Value<'gc>) -> Result<TermRef<'gc>, Error<'gc>> {
@@ -1160,7 +1132,6 @@ fn expand_case_lambda<'gc>(
         }));
     }
 
-    // Variadic fallback
     let ctx = cenv.ctx;
     let args = fresh_lvar(
         ctx,
@@ -1856,33 +1827,18 @@ fn expand_clause<'gc>(
         }
     } else {
         let test_form = expand(cenv, test)?;
-        let arrow = body.is_pair()
-            && body.car().is::<Symbol>()
-            && body.car() == Symbol::from_str(cenv.ctx, "=>").into();
-        // A clause with a body tests the value and drops it: `(if test body rest)`, as psyntax
-        // expands it. Only `(test)` and `(test => f)` use the value and bind it. The inline
-        // knowns of a boot file (expander/boot_knowns.rs) depend on the two expanders making
-        // the same terms.
+        let arrow = is_arrow_clause(cenv, body);
+        // A clause with a body is `(if test body rest)` and only `(test)` / `(test => f)` bind the
+        // value, as psyntax expands it: boot inline knowns (expander/boot_knowns.rs) need the two
+        // expanders to make the same terms.
         if !arrow && !body.is_null() {
             let lbody = expand_body(cenv, body, datum_sourcev(cenv.ctx, form))?;
             return Ok(if_term(cenv.ctx, test_form, lbody, else_branch));
         }
         let binding = fresh_lvar(cenv.ctx, Symbol::from_str(cenv.ctx, "cond-test-tmp").into());
 
-        let lbody = if body.is_pair()
-            && body.car().is::<Symbol>()
-            && body.car() == Symbol::from_str(cenv.ctx, "=>").into()
-        {
-            if body.list_length() != 2 {
-                return Err(Box::new(CompileError {
-                    message: "=> clause must have exactly one procedure expression".to_string(),
-                    irritants: vec![clause],
-                    sourcev: datum_sourcev(cenv.ctx, form),
-                }));
-            }
-
-            let proc_expr = body.cadr();
-            let proc_term = expand(cenv, proc_expr)?;
+        let lbody = if arrow {
+            let proc_term = expand_arrow_procedure(cenv, form, clause, body)?;
 
             call_term(
                 cenv.ctx,
@@ -1906,6 +1862,29 @@ fn expand_clause<'gc>(
             datum_sourcev(cenv.ctx, form),
         ))
     }
+}
+
+fn is_arrow_clause<'gc>(cenv: &Cenv<'gc>, body: Value<'gc>) -> bool {
+    body.is_pair()
+        && body.car().is::<Symbol>()
+        && body.car() == Symbol::from_str(cenv.ctx, "=>").into()
+}
+
+/// The expanded `f` of a clause body `(=> f)`.
+fn expand_arrow_procedure<'gc>(
+    cenv: &mut Cenv<'gc>,
+    form: Value<'gc>,
+    clause: Value<'gc>,
+    body: Value<'gc>,
+) -> Result<TermRef<'gc>, Error<'gc>> {
+    if body.list_length() != 2 {
+        return Err(Box::new(CompileError {
+            message: "=> clause must have exactly one procedure expression".to_string(),
+            irritants: vec![clause],
+            sourcev: datum_sourcev(cenv.ctx, form),
+        }));
+    }
+    expand(cenv, body.cadr())
 }
 
 fn expand_case<'gc>(cenv: &mut Cenv<'gc>, form: Value<'gc>) -> Result<TermRef<'gc>, Error<'gc>> {
@@ -1984,20 +1963,8 @@ fn expand_case_clauses<'gc>(
             }));
         }
 
-        if body.is_pair()
-            && body.car().is::<Symbol>()
-            && body.car() == Symbol::from_str(cenv.ctx, "=>").into()
-        {
-            if body.list_length() != 2 {
-                return Err(Box::new(CompileError {
-                    message: "=> clause must have exactly one procedure expression".to_string(),
-                    irritants: vec![clause],
-                    sourcev: datum_sourcev(cenv.ctx, form),
-                }));
-            }
-
-            let proc_expr = body.cadr();
-            let proc_term = expand(cenv, proc_expr)?;
+        if is_arrow_clause(cenv, body) {
+            let proc_term = expand_arrow_procedure(cenv, form, clause, body)?;
 
             return Ok(call_term(
                 cenv.ctx,
@@ -2013,46 +1980,21 @@ fn expand_case_clauses<'gc>(
             expand_body(cenv, body, datum_sourcev(cenv.ctx, form))
         }
     } else {
-        let memv_test = if test.is_pair() {
-            let quoted_test = Value::cons(
-                cenv.ctx,
-                cenv.denotations.denotation_of_quote,
-                Value::cons(cenv.ctx, test, Value::null()),
-            );
-            prim_call_term(
-                cenv.ctx,
-                Symbol::from_str(cenv.ctx, "memv").into(),
-                vec![lref(cenv.ctx, key_lvar), expand(cenv, quoted_test)?],
-                datum_sourcev(cenv.ctx, form),
-            )
-        } else {
-            let quoted_test = Value::cons(
-                cenv.ctx,
-                cenv.denotations.denotation_of_quote,
-                Value::cons(cenv.ctx, test, Value::null()),
-            );
-            prim_call_term(
-                cenv.ctx,
-                Symbol::from_str(cenv.ctx, "eqv?").into(),
-                vec![lref(cenv.ctx, key_lvar), expand(cenv, quoted_test)?],
-                datum_sourcev(cenv.ctx, form),
-            )
-        };
+        let predicate = if test.is_pair() { "memv" } else { "eqv?" };
+        let quoted_test = Value::cons(
+            cenv.ctx,
+            cenv.denotations.denotation_of_quote,
+            Value::cons(cenv.ctx, test, Value::null()),
+        );
+        let memv_test = prim_call_term(
+            cenv.ctx,
+            Symbol::from_str(cenv.ctx, predicate).into(),
+            vec![lref(cenv.ctx, key_lvar), expand(cenv, quoted_test)?],
+            datum_sourcev(cenv.ctx, form),
+        );
 
-        let then_branch = if body.is_pair()
-            && body.car().is::<Symbol>()
-            && body.car() == Symbol::from_str(cenv.ctx, "=>").into()
-        {
-            if body.list_length() != 2 {
-                return Err(Box::new(CompileError {
-                    message: "=> clause must have exactly one procedure expression".to_string(),
-                    irritants: vec![clause],
-                    sourcev: datum_sourcev(cenv.ctx, form),
-                }));
-            }
-
-            let proc_expr = body.cadr();
-            let proc_term = expand(cenv, proc_expr)?;
+        let then_branch = if is_arrow_clause(cenv, body) {
+            let proc_term = expand_arrow_procedure(cenv, form, clause, body)?;
 
             if test.is_pair() {
                 let test_result_lvar = fresh_lvar(

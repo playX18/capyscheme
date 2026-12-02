@@ -4,8 +4,6 @@
 ;;; '() when the queue is empty). Adding at the back and removing from the front are O(1), since
 ;;; the back is a mutable pointer into the list. Removing from the back walks the list, as the
 ;;; list has no back link.
-;;;
-;;; Deviations from the specification: none known.
 (library (srfi 117)
   (export make-list-queue list-queue list-queue-copy
           list-queue-unfold list-queue-unfold-right
@@ -24,7 +22,6 @@
     (fields (mutable first lq-first lq-first-set!)
             (mutable last lq-last lq-last-set!)))
 
-  ;; The last pair of LST, or '() for the empty list.
   (define (last-pair-of lst)
     (if (null? lst)
         '()
@@ -114,7 +111,6 @@
     (check-queue 'list-queue-set-list! q)
     (set-list! q lst (if (null? maybe-last) (last-pair-of lst) (car maybe-last))))
 
-  ;; Elements of the queues, in order, copied into a new queue.
   (define (list-queue-append . qs)
     (make-list-queue (apply append (map (lambda (q) (list-copy (lq-first q))) qs))))
 

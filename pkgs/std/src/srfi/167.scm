@@ -1,16 +1,8 @@
-;;; SRFI 167: Ordered Key Value Store.
-;;;
-;;; The engine is a record of procedures, and the default engine is a memory store: a
-;;; mapping over an association list kept sorted by lexicographic order on bytevectors, with
-;;; transactions that copy the mapping and commit by replacing it. The pack and unpack
-;;; procedures implement the SRFI's tuple encoding, which keeps the integer order.
-;;;
-;;; Deviations from the specification:
-;;; - The memory store is a sorted association list, so reads and writes are linear.
-;;; - Bitwise operations come from R6RS (bitwise-arithmetic-shift, bitwise-length); the
-;;;   generator and accumulator used by the SRFI are local helpers, not (srfi 158).
-;;; - The non-transaction branch of okvs-delete! updates the store (the reference called the
-;;;   three-argument okvs-set! with two arguments there).
+;;; SRFI 167: Ordered Key Value Store. The default engine is a memory store: a sorted association
+;;; list ordered on bytevectors, whose transactions copy it and commit by replacing it.
+;;; Deviations: reads and writes are linear; the generator and accumulator are local helpers, not
+;;; (srfi 158); unlike the reference, which called the three-argument okvs-set! with two arguments,
+;;; the non-transaction branch of okvs-delete! updates the store.
 (define-library (srfi 167)
   (export make-engine engine? engine-open engine-close engine-in-transaction
           engine-ref engine-set! engine-delete! engine-range-remove!
@@ -28,6 +20,7 @@
                   (bitwise-arithmetic-shift arithmetic-shift)
                   (bitwise-length integer-length))
           (only (rnrs bytevectors) bytevector=? bytevector-u8-ref)
+          (only (core lists) iota)
           (only (core primitives) u8-list->bytevector last-pair))
   (begin
 
@@ -46,17 +39,7 @@
               (u8-list->bytevector (reverse bytes))
               (set! bytes (cons x bytes))))))
 
-    ;; SRFI-1 subset: iota.
-    (define (iota n . args)
-      (let ((start (if (null? args) 0 (car args)))
-            (step (if (or (null? args) (null? (cdr args))) 1 (cadr args))))
-        (let loop ((i 0) (x start) (r '()))
-          (if (= i n) (reverse r)
-              (loop (+ i 1) (+ x step) (cons x r))))))
-
-    ;; SRFI-146 mappings subset over sorted association lists.
-    ;; A mapping is a record holding a comparator and an alist kept
-    ;; sorted by the comparator's ordering predicate.
+    ;; A SRFI 146 subset: a comparator and an alist kept sorted by its ordering predicate.
     (define-record-type %mapping
       (%make-mapping comparator alist)
       %mapping?
@@ -112,14 +95,11 @@
                 ((less? key (caar al)) (caar al))
                 (else (loop (cdr al)))))))
 
-    ;; SRFI-125 subset: construction only (the memory engine never
-    ;; reads the transaction state table itself).
+    ;; A SRFI 125 subset: construction only, as the memory engine never reads the state table.
     (define-record-type %hash-table
-      (%make-hash-table comparator)
+      (make-hash-table comparator)
       hash-table?
       (comparator %hash-comparator))
-    (define (make-hash-table comparator)
-      (%make-hash-table comparator))
 (define-record-type <engine>
   (make-engine open
                close
@@ -166,7 +146,6 @@
 (define engine-hook-on-transaction-commit (make-invoker %engine-hook-on-transaction-commit))
 (define engine-pack (make-invoker %engine-pack))
 (define engine-unpack (make-invoker %engine-unpack))
-;; helpers
 
 (define (const v)
   (lambda ()
@@ -198,11 +177,6 @@
      ((null? items) items)
      ((< i limit) (loop (cdr items) (+ i 1)))
      (else items))))
-
-;;
-;; This a memory based okvs implementation backed by the r7rs
-;; library (scheme mapping). Roll-back operation is supported.
-;;
 
 (define-record-type <okvs>
   (make-okvs store hook-on-transaction-begin hook-on-transaction-commit)
@@ -390,16 +364,14 @@
 
 (define (strinc bytevector)
   "Return the first bytevector that is not prefix of BYTEVECTOR"
-  ;; See https://git.io/fj34F. This loop is not optimized.
+  ;; See https://git.io/fj34F.
   (let ((bytes (reverse (bytevector->u8-list bytevector))))
-    ;; strip #xFF
     (let loop ((out bytes))
       (when (null? out)
         (assertion-violation 'okvs "Key must contain at least one byte not equal to #xFF." bytevector))
       (if (= (car out) #xFF)
           (loop (cdr out))
           (set! bytes out)))
-    ;; increment first byte, reverse and return the bytevector
     (u8-list->bytevector (reverse (cons (+ 1 (car bytes)) (cdr bytes))))))
 
 (define (okvs-prefix-range okvs-or-transaction prefix . config)
@@ -427,23 +399,17 @@
 (define *null* '(null))
 
 (define *null-code* #x00)
-;; variable length
 (define *bytes-code* #x01)
 (define *string-code* #x02)
 (define *symbol-code* #x03)
 (define *nested-code* #x05)
-;; integers
 (define *neg-int-start* #x0B)
 (define *int-zero-code* #x14)
 (define *pos-int-end* #x1D)
-;; double
 (define *double-code* #x21)
-;; true and false
 (define *false-code* #x26)
 (define *true-code* #x27)
 (define *escape-code* #xFF)
-
-;; pack
 
 (define (struct:pack>Q integer)
   (let ((bytevector (make-bytevector 8 0)))
@@ -501,7 +467,6 @@
 
 (define (%%pack-positive-integer integer accumulator)
   (if (< integer *bigish*)
-      ;; small integer
       (let* ((length (integer-length integer))
              (n (exact (ceiling (/ length 8))))
              (bv (struct:pack>Q integer)))
@@ -510,7 +475,6 @@
           (unless (= index (bytevector-length bv))
             (accumulator (bytevector-u8-ref bv index))
             (loop (+ index 1)))))
-      ;; big integer
       (let ((length (exact (floor (/ (+ (integer-length integer) 7) 8)))))
         (accumulator *pos-int-end*)
         (accumulator length)
@@ -522,7 +486,6 @@
 
 (define (%%pack-negative-integer integer accumulator)
   (if (< (- integer) *bigish*)
-      ;; small negative integer
       (let* ((n (bisect *limits* (- integer)))
              (maxv (vector-ref *limits* n))
              (bv (struct:pack>Q (+ maxv integer))))
@@ -531,7 +494,6 @@
           (unless (= index (bytevector-length bv))
             (accumulator (bytevector-u8-ref bv index))
             (loop (+ index 1)))))
-      ;; big negative integer
       (let* ((length (exact (ceiling (/ (+ (integer-length integer) 7) 8))))
              (integer (+ integer (- (arithmetic-shift 1 (* length 8)) 1))))
         (accumulator *neg-int-start*)
@@ -553,11 +515,9 @@
      ((symbol? value)
       (accumulator *symbol-code*)
       (%%pack-bytes (string->utf8 (symbol->string value)) accumulator))
-     ;; integer
      ((and (number? value) (exact? value) (< value 0)) (%%pack-negative-integer value accumulator))
      ((and (number? value) (exact? value) (= value 0)) (accumulator *int-zero-code*))
      ((and (number? value) (exact? value) (> value 0)) (%%pack-positive-integer value accumulator))
-     ;;
      (else (assertion-violation 'pack "unsupported data type" value)))))
 
 (define (%pack args accumulator)
@@ -568,22 +528,17 @@
     (%pack args accumulator)
     (accumulator (eof-object))))
 
-;; unpack
-
 (define (unpack-bytes bv position)
   (let loop ((position position)
              (out '()))
     (if (zero? (bytevector-u8-ref bv position))
         (cond
-         ;; end of bv
          ((= (+ position 1) (bytevector-length bv))
           (values (u8-list->bytevector (reverse out)) (+ position 1)))
          ;; escaped null bytes
          ((= (bytevector-u8-ref bv (+ position 1)) *escape-code*)
           (loop (+ position 2) (cons #x00 out)))
-         ;; end of string
          (else (values (u8-list->bytevector (reverse out)) (+ position 1))))
-        ;; just a byte
         (loop (+ position 1) (cons (bytevector-u8-ref bv position) out)))))
 
 (define (unpack-positive-integer bv code position)
@@ -632,12 +587,10 @@
         (reverse out)
         (let ((code (bytevector-u8-ref bv position)))
           (cond
-           ;; null, true, false and zero
            ((= code *null-code*) (loop (+ position 1) (cons *null* out)))
            ((= code *true-code*) (loop (+ position 1) (cons #t out)))
            ((= code *false-code*) (loop (+ position 1) (cons #f out)))
            ((= code *int-zero-code*) (loop (+ position 1) (cons 0 out)))
-           ;; variable length
            ((= code *bytes-code*)
             (call-with-values (lambda () (unpack-bytes bv (+ position 1)))
               (lambda (value position) (loop position (cons value out)))))
@@ -647,7 +600,6 @@
            ((= code *symbol-code*)
             (call-with-values (lambda () (unpack-bytes bv (+ position 1)))
               (lambda (value position) (loop position (cons (string->symbol (utf8->string value)) out)))))
-           ;; integers
            ((and (> code *int-zero-code*) (< code *pos-int-end*))
             (call-with-values (lambda () (unpack-positive-integer bv code position))
               (lambda (value position) (loop position (cons value out)))))
@@ -660,6 +612,5 @@
            ((= code *neg-int-start*)
             (call-with-values (lambda () (unpack-bigish-negative-integer bv code position))
               (lambda (value position) (loop position (cons value out)))))
-           ;; oops
            (else (assertion-violation 'unpack "unsupported code" code)))))))
 ))

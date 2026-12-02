@@ -20,14 +20,10 @@ pub static LOCALE: LazyLock<icu::locale::Locale> = LazyLock::new(|| {
 
 type OptionalIndex = Option<usize>;
 
-fn utf16_bom_type(bv: &[u8]) -> Option<Endianness> {
-    if bv.len() < 2 {
-        return None;
-    }
-
-    if bv[0] == 0xFF && bv[1] == 0xFE {
+fn bom_type(bv: &[u8], little: &[u8], big: &[u8]) -> Option<Endianness> {
+    if bv.starts_with(little) {
         Some(Endianness::Little)
-    } else if bv[0] == 0xFE && bv[1] == 0xFF {
+    } else if bv.starts_with(big) {
         Some(Endianness::Big)
     } else {
         None
@@ -48,21 +44,6 @@ fn u8_to_u16(input: &[u8], is_little_endian: bool) -> Vec<u16> {
     output
 }
 
-fn utf32_bom_type(bv: &[u8]) -> Option<Endianness> {
-    if bv.len() < 4 {
-        return None;
-    }
-
-    if bv[0] == 0xFF && bv[1] == 0xFE && bv[2] == 0x00 && bv[3] == 0x00 {
-        Some(Endianness::Little)
-    } else if bv[0] == 0x00 && bv[1] == 0x00 && bv[2] == 0xFE && bv[3] == 0xFF {
-        Some(Endianness::Big)
-    } else {
-        None
-    }
-}
-
-/// Helper for chained string ordering comparisons (>, >=, <, <=, and their -ci variants).
 fn string_compare_chain<'gc>(
     call: &NativeCall<'_, 'gc>,
     rest: &[Value<'gc>],
@@ -127,7 +108,7 @@ mod string_ops {
     #[scheme(name = "string=?")]
     pub fn string_equal(rest: &'gc [Value<'gc>]) -> Value<'gc> {
         if rest.len() < 2 {
-            return (true).into();
+            return true.into();
         }
 
         let s1 = rest[0];
@@ -155,16 +136,16 @@ mod string_ops {
             }
             let s2 = val.downcast::<Str>();
             if s1 != s2 {
-                return (false).into();
+                return false.into();
             }
         }
-        (true).into()
+        true.into()
     }
 
     #[scheme(name = "string-ci=?")]
     pub fn string_ci_equal(rest: &'gc [Value<'gc>]) -> Value<'gc> {
         if rest.len() < 2 {
-            return (true).into();
+            return true.into();
         }
 
         let s1 = rest[0];
@@ -201,7 +182,7 @@ mod string_ops {
             let s1l = cm.fold_string(&s1str);
             let s2l = cm.fold_string(&s2str);
             if s1l != s2l {
-                return (false).into();
+                return false.into();
             }
             if !r.is::<Str>() {
                 return call.wrong_argument_violation(
@@ -323,11 +304,7 @@ mod string_ops {
             return Ok(strs[0].downcast::<Str>());
         }
 
-        // Size the buffer first: one allocation, no growth, and no
-        // per-argument temporary string. Type errors raise with the same
-        // argument index as the appending loop below did (no partial
-        // state escapes either way). Wide lengths are upper bounds (4
-        // bytes per char), so the capacity never under-fits.
+        // One exact-or-larger allocation: wide strings count 4 bytes per char.
         let mut total = 0usize;
         for (i, str) in strs.iter().enumerate() {
             if !str.is::<Str>() {
@@ -470,7 +447,7 @@ mod string_ops {
         Value::undefined()
     }
 
-    /// prints all arguments using their `Display` implementation, followed by a newline.
+    /// Prints all arguments using their `Display` implementation, followed by a newline.
     #[scheme(name = ":print")]
     pub fn print(args: &'gc [Value<'gc>]) -> () {
         for arg in args.iter() {
@@ -811,7 +788,7 @@ mod string_ops {
             return Err(Value::undefined());
         }
 
-        let ch = str.get(index).expect("index in range"); // safe due to the bounds check above
+        let ch = str.get(index).expect("index in range");
 
         Ok(ch)
     }
@@ -869,8 +846,6 @@ mod string_ops {
     #[scheme(name = "string->utf8")]
     pub fn string_to_utf8(str: Gc<'gc, Str<'gc>>) -> Gc<'gc, ByteVector> {
         let bytes = str.to_string().into_bytes();
-        // Default (movable): general conversion. FFI paths use string->utf8/nul,
-        // string->pointer, or bytevector->pointer (which copies to NonMoving).
 
         ByteVector::from_slice(ctx, &bytes, true)
     }
@@ -878,7 +853,7 @@ mod string_ops {
     #[scheme(name = "string->utf8/nul")]
     pub fn string_to_utf8_nul(str: Gc<'gc, Str<'gc>>) -> Gc<'gc, ByteVector> {
         let mut bytes = str.to_string().into_bytes();
-        bytes.push(0); // NUL terminator
+        bytes.push(0);
 
         ByteVector::from_slice(ctx, &bytes, false)
     }
@@ -893,7 +868,7 @@ mod string_ops {
         let mut skip_bom = false;
 
         if mandatory.is_none() {
-            endianness = utf16_bom_type(&bytes[..]);
+            endianness = bom_type(&bytes[..], &[0xFF, 0xFE], &[0xFE, 0xFF]);
             if endianness.is_some() {
                 skip_bom = true;
             }
@@ -940,7 +915,7 @@ mod string_ops {
         let endian = if endian == Some(sym_little(ctx).into()) {
             Endianness::Little
         } else if endian == Some(sym_big(ctx).into()) || endian.is_none() {
-            Endianness::Big // default
+            Endianness::Big
         } else {
             return call.wrong_argument_violation(
                 "string->utf32",
@@ -966,7 +941,7 @@ mod string_ops {
         }
 
         let bytevec = ByteVector::from_slice(ctx, &bytes, true);
-        (bytevec).into()
+        bytevec.into()
     }
 
     #[scheme(name = "utf32->string")]
@@ -979,7 +954,7 @@ mod string_ops {
         let mut skip_bom = false;
 
         if mandatory.is_none() {
-            endianness = utf32_bom_type(&bytes[..]);
+            endianness = bom_type(&bytes[..], &[0xFF, 0xFE, 0, 0], &[0, 0, 0xFE, 0xFF]);
             if endianness.is_some() {
                 skip_bom = true;
             }
@@ -1067,7 +1042,7 @@ mod string_ops {
             unicode_general_category::GeneralCategory::Surrogate => "Cs",
             unicode_general_category::GeneralCategory::PrivateUse => "Co",
             unicode_general_category::GeneralCategory::Unassigned => "Cn",
-            _ => "Cn", // Shouldn't happen
+            _ => "Cn",
         };
 
         Symbol::from_str(ctx, category_str)
@@ -1075,8 +1050,7 @@ mod string_ops {
 
     #[scheme(name = "list->string")]
     pub fn list_to_string(lst: Value<'gc>) -> Result<Gc<'gc, Str<'gc>>, Value<'gc>> {
-        // One pass: validation (proper, acyclic, all chars) is folded into the
-        // copy, instead of an `is_list` walk followed by a second walk.
+        // Validation (proper, acyclic, all chars) happens during the copy.
         let mut walk = lst;
         let mut slow = lst;
         let mut steps = 0usize;
@@ -1135,7 +1109,7 @@ mod string_ops {
     #[scheme(name = "char=?")]
     pub fn char_equal(rest: &'gc [Value<'gc>]) -> Value<'gc> {
         if rest.len() < 2 {
-            return (true).into();
+            return true.into();
         }
 
         let ch1_val = rest[0];
@@ -1164,16 +1138,16 @@ mod string_ops {
             }
             let ch2 = val.char();
             if ch1 != ch2 {
-                return (false).into();
+                return false.into();
             }
         }
-        (true).into()
+        true.into()
     }
 
     #[scheme(name = "char-ci=?")]
     pub fn char_ci_equal(rest: &'gc [Value<'gc>]) -> Value<'gc> {
         if rest.len() < 2 {
-            return (true).into();
+            return true.into();
         }
 
         let ch1_val = rest[0];
@@ -1204,10 +1178,10 @@ mod string_ops {
             }
             let ch2 = cm.simple_fold(val.char());
             if ch1 != ch2 {
-                return (false).into();
+                return false.into();
             }
         }
-        (true).into()
+        true.into()
     }
 
     #[scheme(name = "char<?")]
@@ -1224,7 +1198,7 @@ mod string_ops {
         }
 
         if rest.len() < 2 {
-            return (true).into();
+            return true.into();
         }
 
         let ch1_val = rest[0];
@@ -1254,11 +1228,11 @@ mod string_ops {
             }
             let ch2 = val.char();
             if ch1 >= ch2 {
-                return (false).into();
+                return false.into();
             }
             ch1 = ch2;
         }
-        (true).into()
+        true.into()
     }
 
     #[scheme(name = "char-ci<?")]
@@ -1275,7 +1249,7 @@ mod string_ops {
         }
 
         if rest.len() < 2 {
-            return (true).into();
+            return true.into();
         }
 
         let ch1_val = rest[0];
@@ -1307,11 +1281,11 @@ mod string_ops {
             }
             let ch2 = cm.simple_fold(val.char());
             if ch1 >= ch2 {
-                return (false).into();
+                return false.into();
             }
             ch1 = ch2;
         }
-        (true).into()
+        true.into()
     }
 
     #[scheme(name = "char>?")]
@@ -1328,7 +1302,7 @@ mod string_ops {
         }
 
         if rest.len() < 2 {
-            return (true).into();
+            return true.into();
         }
 
         let ch1_val = rest[0];
@@ -1358,11 +1332,11 @@ mod string_ops {
             }
             let ch2 = val.char();
             if ch1 <= ch2 {
-                return (false).into();
+                return false.into();
             }
             ch1 = ch2;
         }
-        (true).into()
+        true.into()
     }
 
     #[scheme(name = "char-ci>?")]
@@ -1379,7 +1353,7 @@ mod string_ops {
         }
 
         if rest.len() < 2 {
-            return (true).into();
+            return true.into();
         }
 
         let ch1_val = rest[0];
@@ -1411,11 +1385,11 @@ mod string_ops {
             }
             let ch2 = cm.simple_fold(val.char());
             if ch1 <= ch2 {
-                return (false).into();
+                return false.into();
             }
             ch1 = ch2;
         }
-        (true).into()
+        true.into()
     }
 
     #[scheme(name = "char<=?")]
@@ -1432,7 +1406,7 @@ mod string_ops {
         }
 
         if rest.len() < 2 {
-            return (true).into();
+            return true.into();
         }
 
         let ch1_val = rest[0];
@@ -1461,11 +1435,11 @@ mod string_ops {
             }
             let ch2 = val.char();
             if ch1 > ch2 {
-                return (false).into();
+                return false.into();
             }
             ch1 = ch2;
         }
-        (true).into()
+        true.into()
     }
 
     #[scheme(name = "char-ci<=?")]
@@ -1482,7 +1456,7 @@ mod string_ops {
         }
 
         if rest.len() < 2 {
-            return (true).into();
+            return true.into();
         }
 
         let ch1_val = rest[0];
@@ -1514,11 +1488,11 @@ mod string_ops {
             }
             let ch2 = cm.simple_fold(val.char());
             if ch1 > ch2 {
-                return (false).into();
+                return false.into();
             }
             ch1 = ch2;
         }
-        (true).into()
+        true.into()
     }
 
     #[scheme(name = "char>=?")]
@@ -1535,7 +1509,7 @@ mod string_ops {
         }
 
         if rest.len() < 2 {
-            return (true).into();
+            return true.into();
         }
 
         let ch1_val = rest[0];
@@ -1564,11 +1538,11 @@ mod string_ops {
             }
             let ch2 = val.char();
             if ch1 < ch2 {
-                return (false).into();
+                return false.into();
             }
             ch1 = ch2;
         }
-        (true).into()
+        true.into()
     }
 
     #[scheme(name = "char-ci>=?")]
@@ -1585,7 +1559,7 @@ mod string_ops {
         }
 
         if rest.len() < 2 {
-            return (true).into();
+            return true.into();
         }
 
         let ch1_val = rest[0];
@@ -1615,11 +1589,11 @@ mod string_ops {
             }
             let ch2 = cm.simple_fold(val.char());
             if ch1 < ch2 {
-                return (false).into();
+                return false.into();
             }
             ch1 = ch2;
         }
-        (true).into()
+        true.into()
     }
 
     #[scheme(name = "char-title-case?")]
@@ -1737,38 +1711,22 @@ mod string_ops {
 
     #[scheme(name = "string-normalize-nfc")]
     pub fn string_normalize_nfc(str: Gc<'gc, Str<'gc>>) -> Gc<'gc, Str<'gc>> {
-        use unicode_normalization::UnicodeNormalization;
-
-        let normalized: String = str.to_string().nfc().collect();
-
-        Str::new(ctx, &normalized, false)
+        Str::new(ctx, str.to_string().nfc().collect::<String>(), false)
     }
 
     #[scheme(name = "string-normalize-nfd")]
     pub fn string_normalize_nfd(str: Gc<'gc, Str<'gc>>) -> Gc<'gc, Str<'gc>> {
-        use unicode_normalization::UnicodeNormalization;
-
-        let normalized: String = str.to_string().nfd().collect();
-
-        Str::new(ctx, &normalized, false)
+        Str::new(ctx, str.to_string().nfd().collect::<String>(), false)
     }
 
     #[scheme(name = "string-normalize-nfkc")]
     pub fn string_normalize_nfkc(str: Gc<'gc, Str<'gc>>) -> Gc<'gc, Str<'gc>> {
-        use unicode_normalization::UnicodeNormalization;
-
-        let normalized: String = str.to_string().nfkc().collect();
-
-        Str::new(ctx, &normalized, false)
+        Str::new(ctx, str.to_string().nfkc().collect::<String>(), false)
     }
 
     #[scheme(name = "string-normalize-nfkd")]
     pub fn string_normalize_nfkd(str: Gc<'gc, Str<'gc>>) -> Gc<'gc, Str<'gc>> {
-        use unicode_normalization::UnicodeNormalization;
-
-        let normalized: String = str.to_string().nfkd().collect();
-
-        Str::new(ctx, &normalized, false)
+        Str::new(ctx, str.to_string().nfkd().collect::<String>(), false)
     }
 
     #[scheme(name = "keyword?")]

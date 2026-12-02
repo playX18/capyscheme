@@ -1,4 +1,3 @@
-;;; Cases for SRFI 251: definition groups may follow expressions in a body.
 (import (rnrs) (srfi 64) (srfi 251))
 
 (test-begin "srfi 251")

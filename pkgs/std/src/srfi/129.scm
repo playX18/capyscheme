@@ -3,8 +3,6 @@
 ;;; `char-titlecase` and `string-titlecase` are Capy's R6RS procedures, which already follow the
 ;;; Unicode titlecase mappings (including the multi-character ones, such as "fl" to "Fl").
 ;;; `char-title-case?` checks the 28 Unicode titlecase letters (category Lt) against a fixed table.
-;;;
-;;; Deviations from the specification: none known.
 (library (srfi 129)
   (export char-title-case? char-titlecase string-titlecase)
   (import (rnrs))

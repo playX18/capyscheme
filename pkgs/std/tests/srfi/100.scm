@@ -9,7 +9,6 @@
 (test-assert "write" (= (pp 'x) 11))
 (test-assert "pred" (and (ppoint? pp) (not (ppoint? 42)) (not (ppoint? car))))
 (test-assert "ro-error" (guard (e (else #t)) (begin (pp 'y 22) #f)))
-;; automatic + virtual fields, outer-variable default
 (define color 'black)
 (define-lambda-object (cpoint ppoint) (x) y (,color-init color)
   (,area-init (* x y)) (`,color color) (`,area (* x y)))
@@ -23,7 +22,6 @@
 (test-assert "virtual-outer" (equal? (map ap '(x y color-init color area-init area))
           '(30 20 black white 200 600)))
 (test-assert "virtual-immutable" (guard (e (else #t)) (begin (ap 'area 9) #f)))
-;; optional + hidden + by-name
 (define-lambda-object (spoint (ppoint)) (x 0) (y x) (z x) ('stack '())
   (`,pop (if (null? stack) 'empty (car stack)))
   (,push (lambda (s) (set! stack (cons s stack)))))
@@ -43,7 +41,6 @@
       (quote (lambda (ap color)
         (let ((results (quote ())))
           (define (note name ok) (set! results (cons (cons name (and ok #t)) results)))
-;; child redeclares every parent field; common read-only shared cell
 (define-lambda-object (epoint (spoint) (cpoint)) ((x) 5) ((y) 10)
   ((z) 15) ((planet) "earth") (,color-init color) (,area-init (* x y))
   (,,color "brown") (`,area (* x y)) (',stack '())
@@ -74,7 +71,6 @@
   (note "group-virtual" (equal? (map car (epoint 'virtual-field)) '(area pop)))
   (note "group-auto" (equal? (map car (epoint 'automatic-field))
                             '(color-init area-init color area stack pop push)))
-;; common read-write cell is shared across objects of the group
 (define-lambda-object jar ((,,n) 0))
 (define j1 (make-jar))
 (define j2 (make-jar))

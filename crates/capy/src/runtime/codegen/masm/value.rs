@@ -75,15 +75,9 @@ impl Masm {
         self.asm.align(alignment);
     }
 
-    /// Pad so that a patchable `jmp` emitted next has its displacement
-    /// field 4-byte aligned, which keeps it inside one aligned 8-byte word.
-    /// The runtime retargets it with a single atomic 4-byte store
-    /// ([`CodeMemory::patch_live_u32`](crate::runtime::code_memory::CodeMemory::patch_live_u32))
-    /// while other threads may execute it. AArch64 instructions are already
-    /// 4-aligned and the `b` is the field. On x86-64 the rel32 ends the
-    /// 5-byte `jmp rel32`, so the jump starts at 3 mod 4. This takes a real
-    /// `align` (the assembler keeps it through jump shrinking) and three
-    /// 1-byte `nop`s.
+    /// Pad so the next patchable `jmp` has a 4-byte aligned displacement, which the
+    /// runtime retargets by one atomic store while other threads may run it. On x86-64
+    /// the jump starts at 3 mod 4, using a real `align` that survives jump shrinking.
     pub fn align_patchable_jump(&mut self) {
         self.asm.align(4);
         if self.asm.target() == Target::X64 {
@@ -150,9 +144,8 @@ impl Masm {
         self.declare_extern(ExternalName::user(EXTERN_NAMESPACE_TEST, index))
     }
 
-    /// Branch to `target` when `val` is an int32. `NUMBER_TAG` is exactly
-    /// the top 15 bits, so `raw >= NUMBER_TAG` (unsigned) if and only if every
-    /// tag bit is set. Reads the reserved tag register. `tmp` is unused and kept so callers need no target-specific scratch.
+    /// Branch to `target` when `val` is an int32: all 15 `NUMBER_TAG` bits set, i.e.
+    /// `raw >= NUMBER_TAG` unsigned. Reads the tag register; `tmp` is unused.
     pub fn branch_if_fixnum(&mut self, val: VReg, tmp: VReg, target: Label) {
         let _ = tmp;
         let number_tag = regs::NUMBER_TAG;
@@ -169,10 +162,8 @@ impl Masm {
         );
     }
 
-    /// Branch to `target` when `val` is a heap object (`raw & NOT_CELL_MASK
-    /// == 0`, excluding the empty sentinel). Reads the reserved mask
-    /// register. `tmp` is unused. The masked test does not write `val` on
-    /// either target, so the test folds into one instruction.
+    /// Branch to `target` when `val` is a heap object (`raw & NOT_CELL_MASK == 0`,
+    /// excluding the empty sentinel). Reads the mask register; `tmp` is unused.
     pub fn branch_if_cell(&mut self, val: VReg, tmp: VReg, target: Label) {
         let _ = tmp;
         let not_cell = regs::NOT_CELL_MASK;
@@ -470,10 +461,8 @@ impl Masm {
         label
     }
 
-    /// Declare that this image belongs to the code block whose bytecode
-    /// starts at `bytecode` and whose metadata area starts at `metadata`
-    /// (0 when it has none). Absolute `ip`s and metadata addresses the
-    /// emitters hold are then emitted as offsets from imported bases.
+    /// Declare the code block this image belongs to (`metadata` 0 if none), so absolute
+    /// `ip`s and metadata addresses are emitted as offsets from imported bases.
     pub fn bind_block(&mut self, bytecode: usize, metadata: usize) {
         self.block = Some((bytecode, metadata));
     }
@@ -512,10 +501,8 @@ impl Masm {
         );
     }
 
-    /// `dst` = the value of import `key`, loaded with one PC-relative load.
-    /// Lets [`load_import`](Self::load_import) use the AArch64 literal form
-    /// for the rest of this image. Only for an image that stays well under
-    /// 1 MiB; one that does not fails at `finish`.
+    /// `dst` = import `key` by one PC-relative load, and use the AArch64 literal form for
+    /// the rest of the image. An image that outgrows 1 MiB fails at `finish`.
     pub fn set_near_imports(&mut self, on: bool) {
         self.near_imports = on;
     }

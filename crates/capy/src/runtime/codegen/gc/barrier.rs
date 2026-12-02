@@ -19,10 +19,8 @@ pub struct PendingBarrier {
 }
 
 impl GcCodegen {
-    /// The barrier before a store into `obj`: check the object's unlog
-    /// bit, and bind the join the slow block returns to. `obj` and
-    /// `preserve` survive the slow path, every other caller-saved register
-    /// does not. Clobbers `t` and `t2`. `None` for `NoBarrier`.
+    /// Barrier before a store into `obj`; only `obj` and `preserve` survive the slow path
+    /// among caller-saved registers. Clobbers `t`, `t2`. `None` for `NoBarrier`.
     pub fn emit_store_barrier(
         &self,
         masm: &mut Masm,
@@ -70,7 +68,6 @@ impl GcCodegen {
         );
     }
 
-    /// Jump to `slow` when `obj`'s unlog bit is set
     pub fn emit_unlogged_check(&self, masm: &mut Masm, obj: VReg, t: VReg, t2: VReg, slow: Label) {
         match self.info.barrier {
             BarrierSelector::NoBarrier => {}

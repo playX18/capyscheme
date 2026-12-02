@@ -1,10 +1,6 @@
-;;; R6RS custom-port constructors (rnrs io ports, 8.2.7, 8.2.10, 8.2.13).  
-;;;The user-supplied procedures are dropped directly into a port-handler; binary ports
-;;; use them as-is and textual ports adapt them to the byte-oriented
-;;; handler protocol with a UTF-8 transcoder.  
-
-;;; Binary input read-method: calls the user's read! once and maps the
-;;; result to a byte count (0 = EOF).
+;;; R6RS custom-port constructors (rnrs io ports, 8.2.7, 8.2.10, 8.2.13). Binary ports use
+;;; the user's procedures directly; textual ports adapt them to the byte-oriented handler
+;;; protocol with a UTF-8 transcoder.
 (|#%require| (boot prim) (boot control) (boot records) (boot conditions) (boot violations) (boot raise) (boot exceptions) (boot expand) (boot interpreter) (boot enums) (boot sys) (boot osdep) (boot ports-core) (boot transcoder) (boot binary-ports) (boot textual-ports))
 (|#%provide| all-defined)
 
@@ -15,8 +11,6 @@
         ((> n 0) n)
         (else 0)))))
 
-;;; Binary output write-method: calls the user's write! repeatedly
-;;; until all bytes are written.
 (define (%custom-port/binary-write-method write!)
   (lambda (buffer start count)
     (let loop ([i 0] [n count])
@@ -88,18 +82,8 @@
       "illegal argument(s)" id read! write! get-position set-position! close)))
 
 
-;;; Textual custom ports.
-;;;
-;;; The user's read! / write! operate on strings.  The handler adapts
-;;; the byte-oriented protocol: input converts the user's characters
-;;; to UTF-8 bytes, output decodes the buffered UTF-8 bytes to a
-;;; string for the user.
-
-;;; Textual input read-method: asks the user for up to count/4
-;;; characters (UTF-8 uses at most 4 bytes per character) and encodes
-;;; them to UTF-8 bytes.  When fewer than 4 bytes of room remain the
-;;; user is still asked for one character -- whatever does not fit is
-;;; carried over to the next call instead of being lost.
+;;; Asks for up to count/4 characters (UTF-8 needs at most 4 bytes each), but at least one;
+;;; bytes that do not fit are carried over to the next call.
 (define (%custom-port/textual-read-method read!)
   (define carry #f)
   (define carry-pos 0)
@@ -124,9 +108,7 @@
             (deliver! buffer start count))
           (else 0))))))
 
-;;; The number of bytes at the end of buffer[start, end) that begin a
-;;; UTF-8 sequence which is not complete yet (0 if the data ends on a
-;;; character boundary).
+;;; Number of bytes ending buffer[start, end) that begin an incomplete UTF-8 sequence.
 (define (%custom-port/incomplete-tail buffer start end)
   (let loop ([back 1])
     (if (or (> back 3) (> back (- end start)))
@@ -138,9 +120,7 @@
             (let ([need (cond ((< b #xe0) 2) ((< b #xf0) 3) (else 4))])
               (if (< back need) back 0))))))))
 
-;;; Textual output write-method: decodes the buffered UTF-8 bytes to a
-;;; string and hands it to the user's write!.  A character split by the
-;;; buffer boundary is held back and completed by the next write.
+;;; A character split by the buffer boundary is held back for the next write.
 (define (%custom-port/textual-write-method write!)
   (define held #f)
   (lambda (buffer start count)
@@ -224,5 +204,3 @@
       'custom)
     (assertion-violation 'make-custom-textual-input/output-port
       "illegal argument(s)" id read! write! get-position set-position! close)))
-
-;;; eof

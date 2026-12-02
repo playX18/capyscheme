@@ -1,25 +1,8 @@
-//! The bytecode interpreter.
-//!
-//! Every instruction is a function with the same signature, and an
-//! instruction finishes by tail-calling the next one (`become`). The seven
-//! parameters are the machine state, with the `rust-preserve-none` calling
-//! convention they stay in registers across the whole run:
-//!
-//! | name  | contents |
-//! |-------|----------|
-//! | `ip`  | first byte of the current instruction |
-//! | `fp`  | the current frame |
-//! | `th`  | the thread (`MutationContext`) |
-//! | `clo` | the closure being executed (`None` where no closure is live) |
-//! | `md`  | its metadata area (may be null) |
-//! | `dt`  | the **narrow** dispatch table |
-//! | `w`   | the argument or value count at an entry or return point, 0 otherwise |
-//!
-//! Handlers are generic over the operand width (`W = 0, 1, 2` for
-//! narrow/wide16/wide32), three dispatch tables hold the three
-//! instantiations. Anything that is not the common case of an instruction
-//! lives in a separate `#[cold]` function reached by `become`, so the common
-//! case keeps no stack frame.
+//! The bytecode interpreter. Every instruction is a function of one signature that
+//! tail-calls the next (`become`); `rust-preserve-none` keeps the machine state in registers:
+//! `ip`, `fp`, `th` (thread), `clo` (running closure or `None`), `md` (metadata, may be
+//! null), `dt` (narrow dispatch table), `w` (argument/value count at entry or return, else 0).
+//! Handlers are generic over operand width; uncommon cases are `#[cold]` functions.
 
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -66,42 +49,34 @@ const _: () = {
 };
 
 impl MetadataArea {
-    /// A null area, for code without metadata.
     #[inline(always)]
     pub fn null() -> Self {
         Self(std::ptr::null_mut())
     }
 
-    /// Wrap the area at `ptr`.
     #[inline(always)]
     pub fn from_ptr(ptr: *mut u8) -> Self {
         Self(ptr)
     }
 
-    /// The raw area, for shared slow paths that still take `*mut u8`.
     #[inline(always)]
     pub fn as_ptr(self) -> *mut u8 {
         self.0
     }
 
     /// Entry `id` of `Op`'s metadata array.
-    ///
     /// # Safety
-    ///
-    /// `self` is an initialized area with more than `id` entries of `Op`'s
-    /// kind.
+    /// `self` is an initialized area with more than `id` entries of `Op`'s kind.
     #[inline(always)]
     pub(crate) unsafe fn entry<Op: def::OpcodeWithMetadata>(
         self,
         id: def::MetadataId,
     ) -> *mut Op::Metadata {
-        // SAFETY: by the caller's contract, the opcode's generated
-        // accessor owns the area layout.
+        // SAFETY: the caller guarantees entry `id` exists in this area.
         unsafe { Op::metadata_entry(self.as_ptr(), id) }
     }
 }
 
-/// The dispatch table, as a register-sized handle.
 #[derive(Clone, Copy)]
 #[repr(transparent)]
 pub struct Dt(*const Handler);
@@ -136,14 +111,12 @@ macro_rules! op {
     };
 }
 
-/// Decode the operands of the `$Op` at `$ip`, encoded at width `$W`.
 macro_rules! decode {
     ($Op:ident, $W:ident, $ip:expr) => {
         def::$Op::decode_from_ptr_static::<$W>($ip.add(def::$Op::header_size_static::<$W>())).0
     };
 }
 
-/// Run the instruction at `$ip`.
 macro_rules! next {
     ($ip:expr, $fp:expr, $th:expr, $clo:expr, $md:expr, $dt:expr) => {{
         let ip: Ip = $ip;
@@ -151,7 +124,6 @@ macro_rules! next {
     }};
 }
 
-/// Continue after the `$Op` at `$ip`.
 macro_rules! advance {
     ($Op:ident, $W:ident, $ip:expr, $fp:expr, $th:expr, $clo:expr, $md:expr, $dt:expr) => {
         next!(
@@ -165,8 +137,6 @@ macro_rules! advance {
     };
 }
 
-/// Enter `$callee` with `$argc` arguments already in `$fp[2..]` and the
-/// callee in `$fp[1]`. Natives run on the Rust path for their kind.
 macro_rules! call_closure {
     ($fp:expr, $th:expr, $callee:expr, $argc:expr, $dt:expr) => {{
         let callee = $callee;
@@ -201,9 +171,8 @@ macro_rules! call_closure {
     }};
 }
 
-/// Return `$count` values, already in `$fp[2..]`, to the frame's return
-/// address. A return to an interpreted caller resumes at the bytecode return
-/// point in `fp[-1]`, anything else goes through `do_return`.
+/// Returns `$count` values in `fp[2..]` to the frame's return address: interpreted callers
+/// resume at `fp[-1]`, others go through `do_return`.
 macro_rules! return_values {
     ($fp:expr, $th:expr, $clo:expr, $md:expr, $dt:expr, $count:expr) => {{
         let fp = $fp;
@@ -222,8 +191,6 @@ macro_rules! return_values {
     }};
 }
 
-/// Map a shared [`slow::Control`] decision back into the engine: dispatch
-/// the resumed bytecode, or return the activation's result.
 macro_rules! dispatch_control {
     ($c:expr, $th:expr, $dt:expr) => {{
         match $c {
@@ -246,14 +213,9 @@ macro_rules! dispatch_control {
     }};
 }
 
-/// Run the procedure in `fp[1]` with `argc` arguments in `fp[2..]` until the
-/// activation exits.
-///
+/// Runs the procedure in `fp[1]` with `argc` arguments until the activation exits.
 /// # Safety
-///
-/// `fp` must be the first frame of an activation set up by
-/// [`stack::push_activation`], or a frame pushed above a live one, with its
-/// return address already written.
+/// `fp` is from [`stack::push_activation`] or above a live frame, return address written.
 pub unsafe fn run<'gc>(ctx: MutationContext<'gc>, fp: Slot<'gc>, argc: usize) -> NativeReturn<'gc> {
     unsafe {
         let dt = Dt(DISPATCH_NARROW.0.as_ptr());
@@ -274,10 +236,8 @@ op! { fn enter(ip, fp, th, clo, md, dt, argc) {
     call_closure!(fp, th, callee, argc, dt)
 }}
 
-/// Which bail protocol the instruction at `ip` uses: `call`/`tail-call` carry
-/// the caller metadata area in `w` (see `emit_bail_handler`), and return
-/// points run with no `clo`/`md` (their frame may be virtual after
-/// `underflow`/`reinstate`, they pop before reading anything).
+/// The bail protocol of an instruction: calls carry the caller metadata area in `w`, and
+/// return points run without `clo`/`md`, as their frame may be virtual.
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum BailShape {
     Call,
@@ -310,23 +270,9 @@ fn bail_shape_at(ip: Ip) -> BailShape {
     }
 }
 
-/// `fp[1]` is the running closure, except at `tail-call`, where it is the
-/// callee (which may not be a closure at all): the running code for a
-/// `call`/`tail-call` comes from `w` instead, which the template interpreter loaded with the caller
-/// metadata area. At a return point the frame may be virtual (see
-/// `exit_to_template`), so those handlers run with no `clo`/`md`. `w`
-/// is the resume count everywhere else: the argument count at an entry, the
-/// value count at a return point, ignored everywhere else. A `call`/`tail-call`
-/// instruction is always bytecode, so the native-callee check below only
-/// applies to other shapes (in practice the `nop` the template interpreter enters for a native
-/// initial callee).
-///
+/// At `tail-call`, `fp[1]` is the callee, so `w` names the running metadata area.
 /// # Safety
-///
-/// `fp` is a live frame, and `ip` is the first byte of an instruction of
-/// the running code block: `fp[1]`'s, except at `tail-call`, where `w` names
-/// the running metadata area, and at return points, whose handlers pop
-/// before reading anything.
+/// `fp` is live and `ip` starts an instruction of the running code block.
 unsafe fn resume_with<'gc>(
     ctx: MutationContext<'gc>,
     ip: Ip,
@@ -337,10 +283,7 @@ unsafe fn resume_with<'gc>(
     unsafe {
         let fp = CallFrame::create(fp);
         let shape = bail_shape_at(ip);
-        // The running closure lives in `fp[1]`, except at `tail-call` (where the
-        // frame holds the callee, which may not be a closure at all) and at
-        // return points (where the frame may be virtual): those shapes resume
-        // with no closure.
+        // At `tail-call` and return points `fp[1]` cannot name the running closure.
         let clo = match shape {
             BailShape::Tcall | BailShape::ReturnPoint => None,
             BailShape::Call | BailShape::Other => {
@@ -359,12 +302,8 @@ unsafe fn resume_with<'gc>(
                 );
                 DISPATCH_NARROW.0[*ip as usize](ip, fp, ctx, clo, md, dt, w)
             }
-            // No closure is available: the frame holds the callee in `r1`
-            // (`tail-call`), or is virtual after `underflow`/`reinstate` (return
-            // points). These handlers take no `clo`/`md` and must not read
-            // them: `tail-call` uses `w` for the metadata area (its link
-            // buffer comes from the area itself), and return points pop
-            // before reading anything.
+            // No closure: `tail-call` takes the metadata area from `w`, and return points
+            // pop before reading anything. Neither may read `clo`/`md` here.
             BailShape::Tcall => {
                 let md = MetadataArea::from_ptr(w as *mut u8);
                 DISPATCH_NARROW.0[*ip as usize](ip, fp, ctx, None, md, dt, w)
@@ -385,12 +324,8 @@ unsafe fn resume_with<'gc>(
     }
 }
 
-/// Resume the Rust engine mid-activation at `ip`, after the template interpreter bailed.
-///
-/// See [`resume_with`] for the `fp[1]`/`w` protocol.
-///
+/// Resumes the Rust engine at `ip` after the template interpreter bailed.
 /// # Safety
-///
 /// Same contract as [`resume_with`].
 pub unsafe fn resume_at<'gc>(
     ctx: MutationContext<'gc>,
@@ -401,10 +336,8 @@ pub unsafe fn resume_at<'gc>(
     unsafe { resume_with(ctx, ip, fp, w, Dt(DISPATCH_NARROW.0.as_ptr())) }
 }
 
-/// Execute exactly one instruction at `ip` and return to the template interpreter.
-///
+/// Executes the one instruction at `ip` and returns to the template interpreter.
 /// # Safety
-///
 /// Same contract as [`resume_with`].
 pub unsafe fn resume_one<'gc>(
     ctx: MutationContext<'gc>,
@@ -443,9 +376,7 @@ op! { fn op_enter<W>(ip, fp, th, clo, md, dt, argc) {
     if fp.add(op.frame.0 as usize).slot() > tc.esp.load(Relaxed) {
         become enter_overflow(ip, fp, th, clo, md, dt, argc)
     }
-    // A poked `esp` fails the overflow check above, so entries need no
-    // separate yield poll.
-    // Hotness: count heat when the JIT is on, on fire ask the promotion
+    // A poked `esp` fails the overflow check above, so entries need no separate yield poll.
     #[cfg(all(not(windows), any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
         let policy = ThresholdPolicy::current();
@@ -488,9 +419,7 @@ op! { fn op_enter_rest<W>(ip, fp, th, clo, md, dt, argc) {
     if fp.add(op.frame.0 as usize + extras).slot() > tc.esp.load(Relaxed) {
         become enter_overflow(ip, fp, th, clo, md, dt, argc)
     }
-    // A poked `esp` fails the overflow check above, so entries need no
-    // separate yield poll.
-    // Hotness: count heat when the JIT is on, on fire ask the promotion
+    // A poked `esp` fails the overflow check above, so entries need no separate yield poll.
     #[cfg(all(not(windows), any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
         let policy = ThresholdPolicy::current();
@@ -577,22 +506,18 @@ op! { fn call_native(ip, fp, th, clo, md, dt, argc) {
     )
 }}
 
-// A native procedure asked for a call (`ReturnCode::Continue`). The request
-// is staged in the stack state, `fp` there is the native's frame, which may
-// have moved to a new segment while the arguments were staged.
+// A native asked for a call (`ReturnCode::Continue`), staged in the stack state; its frame
+// may have moved to a new segment.
 op! { #[cold] #[inline(never)] fn native_continue(ip, fp, th, clo, md, dt, w) {
     dispatch_control!(slow::control_native_continue(th), th, dt)
 }}
 
-// The callee of a `call` or `tail-call` is not a closure: try the call site's
-// generic-function dispatch cache, else run the full slow path.
+// A non-closure callee: tries the generic dispatch cache, then the full slow path.
 op! { #[cold] #[inline(never)] fn call_slow(ip, fp, th, clo, md, dt, argc) {
     become call_non_closure(ip, fp, th, clo, md, dt, argc)
 }}
 
-// The callee is not a closure: apply a generic function, or raise. A null
-// `ip` means activation entry (`enter` passes no call site): then there is
-// no link to probe or fill.
+// Applies a generic function or raises. A null `ip` is activation entry: no call link.
 op! { #[cold] #[inline(never)] fn call_non_closure(ip, fp, th, clo, md, dt, argc) {
     let site = if ip.is_null() {
         None
@@ -609,23 +534,19 @@ op! { #[cold] #[inline(never)] fn call_non_closure(ip, fp, th, clo, md, dt, argc
     )
 }}
 
-// Call the exception handler with the condition in `exit_value`, as a tail
-// call from the frame at `fp`: the handler returns to that frame's caller.
+// Tail-calls the exception handler with `exit_value` from the frame at `fp`.
 op! { #[cold] #[inline(never)] fn raise_in_frame(ip, fp, th, clo, md, dt, w) {
     dispatch_control!(slow::control_raise_in_frame(th, fp.slot(), ip), th, dt)
 }}
 
-// Call the exception handler with the condition in `exit_value` from a
-// native frame that asked for a raise. The handler's result ends the
-// activation.
+// Like `raise_in_frame`, from a native frame: the handler's result ends the activation.
 op! { #[cold] #[inline(never)] fn raise_out_of_frame(ip, fp, th, clo, md, dt, w) {
     dispatch_control!(slow::control_raise_out_of_frame(th), th, dt)
 }}
 
 pub use crate::runtime::interp::slow::push_raise_frame;
 
-// Raise condition kind `w & 0xff` with the irritant in `exit_value`, at the
-// instruction `ip`, whose source location goes into the condition.
+// Raises condition kind `w & 0xff` with irritant `exit_value`, located at `ip`.
 op! { #[cold] #[inline(never)] fn raise_kind(ip, fp, th, clo, md, dt, w) {
     dispatch_control!(
         slow::control_raise_kind(th, fp.slot(), clo, ip, (w & 0xff) as usize),
@@ -638,18 +559,15 @@ op! { fn op_raise<W>(ip, fp, th, clo, md, dt, w) {
     dispatch_control!(slow::control_raise(th, fp.slot(), clo, ip), th, dt)
 }}
 
-// Single-value entry. The value is in `r2` of the returning frame, it is
-// written to `r[dst]` of the caller's. The metadata belongs to the caller's
-// code block, so it is read after `md` is reloaded.
+// The metadata belongs to the caller's code block, so it is read after `md` is reloaded.
 op! { fn op_return_point<W>(ip, fp, th, clo, md, dt, count) {
     let op = decode!(OpReturnPoint, W, ip);
     let value = fp.argument(0);
     let mut fp = fp.sub(op.frame.0 as usize);
     let clo = Closure::from_value(fp.callee());
     let md = MetadataArea::from_ptr(Closure::code_block(clo).buffer.metadata());
-    // A count other than 1 arrives through `return_many_values` at an
-    // `MV_IGNORE` return point. With no values, `r2` is a stale slot that may
-    // point at freed memory, so only a single value is stored and profiled.
+    // With no values (an `MV_IGNORE` point), `r2` is stale and may point at freed memory, so
+    // only a single value is stored and profiled.
     if count == 1 {
         fp[op.dst] = value;
         (*md.entry::<def::OpReturnPoint>(op.metadata_id)).profile.observe(value);
@@ -657,8 +575,6 @@ op! { fn op_return_point<W>(ip, fp, th, clo, md, dt, count) {
     advance!(OpReturnPoint, W, ip, fp, th, Some(clo), md, dt)
 }}
 
-// Single-value entry of a multiple-value return point: one value is a count
-// of one at the multiple-value entry.
 op! { fn op_return_point_forward<W>(ip, fp, th, clo, md, dt, count) {
     let target = ip.add(def::OpReturnPointForward::size_static::<W>());
     become (dt.get(*target))(target, fp, th, clo, md, dt, 1)
@@ -688,26 +604,18 @@ op! { fn op_return_point_values_rest<W>(ip, fp, th, clo, md, dt, count) {
     advance!(OpReturnPointValuesRest, W, ip, fp, th, Some(clo), md, dt)
 }}
 
-// Return `count` values, already in `fp[2..]`, to the return address `ra`
-// (`fp[0]`, passed in the `ip` slot). The single-value interpreted case is
-// inline in `return_values!`, a count other than one follows `*(ra - MV_DISP)`.
+// Returns `count` values to `ra` (passed in the `ip` slot); a count other than one follows
+// `*(ra - MV_DISP)`.
 op! { fn do_return(ra, fp, th, clo, md, dt, count) {
     dispatch_control!(slow::control_return(th, fp.slot(), ra, count), th, dt)
 }}
 
-// Return `count` values, already in `fp[2..]`, to the stub return address
-// `ra`. A stub takes any count itself.
 op! { fn do_return_stub(ra, fp, th, clo, md, dt, count) {
     dispatch_control!(slow::control_return(th, fp.slot(), ra, count), th, dt)
 }}
 
-// Return `count` values (`count != 1`), already in `fp[2..]`, to the
-// interpreted caller whose bytecode return point is `ip` (`fp[-1]`).
-// A return of this kind resolves to the return point itself, and
-// the point validates the count: an `MV_IGNORE` single point takes any count
-// and drops the values, a forwarded point enters its multiple-values entry,
-// anything else raises. `clo`/`md` are the callee's, every resumed point
-// reloads them after popping, as on the single-value path.
+// Returns `count != 1` values to the interpreted caller's return point `ip`, which accepts
+// (`MV_IGNORE`, multiple-values entry) or raises. Resumed points reload `clo`/`md`.
 op! { #[cold] #[inline(never)] fn return_many_values(ip, fp, th, clo, md, dt, count) {
     let (width, opcode, operands) = def::decode_header(ip);
     match opcode {
@@ -780,10 +688,8 @@ op! { fn op_cell_ref<W>(ip, fp, th, clo, md, dt, w) {
 op! { fn op_cell_set<W>(ip, fp, th, clo, md, dt, w) {
     let op = decode!(OpCellSet, W, ip);
     let cell = fp.code_block().buffer.constant(op.constant.0 as usize);
-    // A cache cell is a `Variable`: a write fires its watchpoint set, so
-    // optimized code that folded the cell is invalidated. The frame is
-    // published first, so that the lazy deopt of that code can walk the
-    // stack below it.
+    // A write to a cache cell fires its watchpoints, invalidating code that folded it. Park
+    // first so the lazy deopt can walk the stack below.
     fp.park(th);
     cell.downcast::<Variable>().set(th, fp[op.src]);
     advance!(OpCellSet, W, ip, fp, th, clo, md, dt)
@@ -1114,9 +1020,7 @@ op! { fn op_tail_call_self<W>(ip, fp, th, clo, md, dt, w) {
     become call_slow(ip, fp, th, clo, md, dt, op.argc.0 as u64)
 }}
 
-// `apply` and `tail-apply`: the arguments, the last of them a list, are
-// spread over the argument area by the slow path, which enters the callee
-// and records it at the site like a call.
+// The slow path spreads the list over the arguments, then enters and records the callee.
 op! { fn op_apply<W>(ip, fp, th, clo, md, dt, w) {
     let op = decode!(OpApply, W, ip);
     let callee_frame = fp.add(op.base.0 as usize);
@@ -1140,8 +1044,7 @@ op! { #[cold] #[inline(never)] fn apply_slow(ip, fp, th, clo, md, dt, argc) {
     dispatch_control!(slow::control_apply(th, fp.slot(), argc as usize, Some(site)), th, dt)
 }}
 
-// The call site's cached callee differs from `*fp[1]`: store the new code
-// block (or mark the site polymorphic) and enter the callee.
+// The site's cached callee differs from `*fp[1]`: record it and enter.
 op! { #[cold] #[inline(never)] fn record_callee(ip, fp, th, clo, md, dt, argc) {
     let site = slow::EnterLink {
         link: slow::generic_link(ip, md.as_ptr()),
@@ -1354,8 +1257,6 @@ op! { fn op_remainder<W>(ip, fp, th, clo, md, dt, w) {
 op! { fn op_modulo<W>(ip, fp, th, clo, md, dt, w) {
     let op = decode!(OpModulo, W, ip);
     if let Some((lhs, rhs)) = div_fixnums(fp[op.lhs], fp[op.rhs]) {
-        // `Number::modulo`, fixnum arm: the remainder takes the divisor's
-        // sign. `|rem| < |rhs|` keeps the adjustment in range.
         let mut rem = lhs % rhs;
         if rem != 0 && (rem > 0) != (rhs > 0) {
             rem = rem.wrapping_add(rhs);
@@ -1437,7 +1338,6 @@ op! { fn op_abs<W>(ip, fp, th, clo, md, dt, w) {
     let op = decode!(OpAbs, W, ip);
     let x = fp[op.src];
     if x.is_int32() {
-        // `Number::abs`, fixnum arm: only `MIN` needs the heap.
         let value = x.as_int32();
         if value != i32::MIN {
             let profile = &(*md.entry::<def::OpAbs>(op.metadata_id)).profile;

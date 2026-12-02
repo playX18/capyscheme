@@ -1,4 +1,3 @@
-;;; Dependency resolution
 (library (capy pkg resolve)
   (export make-resolve-options
     resolve-options-offline?
@@ -24,7 +23,7 @@
     lock-file-name)
   (import (rnrs)
     (rnrs hashtables)
-    (only (capy) canonicalize-path-string)
+    (only (capy) canonicalize-path-string string-split)
     (capy path)
     (capy pkg git)
     (capy pkg manifest)
@@ -34,8 +33,8 @@
   (define-record-type resolve-options
     (fields offline? locked? update?))
 
-  ;; A package fetched from a repository. VERSION is a string `X.Y.Z`: the tag, or the version of
-  ;; the manifest for a revision. REV is the revision as the manifest wrote it, or #f.
+    ;; VERSION is "X.Y.Z": the tag, or the manifest's for a revision. REV is as the manifest
+    ;; wrote it, or #f.
   (define-record-type node
     (fields id url version rev commit tree directory manifest))
 
@@ -52,7 +51,6 @@
   (define (resolution-node-by-id resolution id)
     (hashtable-ref (resolution-selected resolution) id #f))
 
-  ;; The node a git dependency of a manifest stands for.
   (define (resolution-lookup resolution dependency)
     (let ([url (dependency-git dependency)])
       (cond
@@ -63,8 +61,6 @@
         [else
           (resolution-node-by-id resolution
             (repository-package-id url (car (parse-version (dependency-version dependency)))))])))
-
-  ;;; Versions
 
   ;; "1.2.3" => (1 2 3); "1.2" => (1 2 0); "1" => (1 0 0); anything else: #f
   (define (parse-version text)
@@ -103,24 +99,16 @@
 
   (define (version-max a b) (if (version<? a b) b a))
 
-  ;; A tag `vX.Y.Z` as a version, or #f.
   (define (tag-version tag)
     (and (> (string-length tag) 1) (char=? (string-ref tag 0) #\v)
       (let ([text (substring tag 1 (string-length tag))])
         (let ([v (parse-version text)])
-          (and v (= (length (string-split-dots text)) 3) v)))))
-
-  (define (string-split-dots text)
-    (let loop ([i 0] [start 0] [out '()])
-      (cond [(= i (string-length text)) (reverse (cons (substring text start i) out))]
-        [(char=? (string-ref text i) #\.) (loop (+ i 1) (+ i 1) (cons (substring text start i) out))]
-        [else (loop (+ i 1) start out)])))
+          (and v (= (length (string-split text #\.)) 3) v)))))
 
   (define (repository-package-id url major)
     (string->symbol (string-append (git-repository-id url) "@" (number->string major))))
 
-  ;; The highest version tag `vX.Y.Z` of the repository (below MAJOR, when it is given), as a
-  ;; string, or #f. Asks the server.
+    ;; Below MAJOR, when given. Asks the server.
   (define (latest-version url major)
     (let loop ([tags (git-list-tags url)] [best #f])
       (cond
@@ -129,8 +117,6 @@
           (let ([v (tag-version (car (car tags)))])
             (loop (cdr tags)
               (if (and v (or (not major) (= major (car v))) (or (not best) (version<? best v))) v best)))])))
-
-  ;;; The lock
 
   ;; An entry is (id url version rev commit tree selected?).
   (define (entry-id e) (list-ref e 0))
@@ -204,12 +190,7 @@
       (if (entry-rev e) (string-append "rev " (entry-rev e) " (version ") "version ")
       (entry-version e) (if (entry-rev e) ")" "")))
 
-  ;;; The search
-
-  (define (plural n one many) (string-append (number->string n) " " (if (= n 1) one many)))
-
-  ;; The directory of the lock and the directories of the packages that are resolved together for
-  ;; the package (or workspace) in DIR: the root of its workspace and every member, or DIR alone.
+    ;; The lock directory and the package directories resolved together.
   (define (resolution-roots dir)
     (let* ([own (read-workspace-file (path-join dir "package.scm"))]
            [ws (or own (find-enclosing-workspace dir))])
@@ -217,9 +198,7 @@
         (values (workspace-directory ws) (workspace-member-directories ws))
         (values dir (list dir)))))
 
-  ;; Resolves the git dependencies of the package in DIR, see the top of this file, and those of
-  ;; the other members of its workspace when it is in one. Reads and writes the package.lock of
-  ;; the root (of the workspace, or DIR). Returns a resolution.
+    ;; Covers all workspace members; reads and writes the root's package.lock.
   (define (resolve-dependencies dir options ui)
     (let-values ([(root members) (resolution-roots dir)])
       (resolve-roots root members options ui)))
@@ -266,20 +245,13 @@
         (cond
           [(assoc tag (repository-tags url)) => cdr]
           [else
-            (let ([known (sort-versions
+            (let ([known (list-sort (lambda (a b) (version<? (tag-version a) (tag-version b)))
                           (filter values (map (lambda (pair) (and (tag-version (car pair)) (car pair)))
                                           (repository-tags url))))])
               (fail (string-append "the repository " url " has no tag " tag
                      (if (null? known)
                        " (it has no tags of the form vX.Y.Z)"
-                       (string-append " (its version tags: " (join-strings known ", ") ")")))))]))
-
-      (define (sort-versions tags)
-        (list-sort (lambda (a b) (version<? (tag-version a) (tag-version b))) tags))
-
-      (define (join-strings list separator)
-        (let loop ([l list] [out ""])
-          (if (null? l) out (loop (cdr l) (string-append out (if (string=? out "") "" separator) (car l))))))
+                       (string-append " (its version tags: " (string-join known ", ") ")")))))]))
 
       (define (ensure-cached! url commit hints label)
         (cond
@@ -291,7 +263,6 @@
             (ui-status! ui "Fetching" (string-append (git-repository-id url) " " label))
             (git-fetch-commit! url commit hints)]))
 
-      ;; Reads the package in the fetched DIR and checks it against the lock.
       (define (node-at id url version rev commit dir label)
         (unless (file-exists? (path-join dir "package.scm"))
           (fail (string-append "the repository " url " at " label " has no package.scm")))
@@ -316,7 +287,7 @@
         (let ([other (hashtable-ref required id #f)])
           (hashtable-set! required id (if other (version-max other v) v))))
 
-      ;; The node of a `version` dependency, and whether it was visited before.
+            ;; Also says whether the node was visited before.
       (define (acquire-version url text)
         (let* ([v (parse-version text)]
                [version (version->string v)]
@@ -337,7 +308,6 @@
                 (add-visited! key node)
                 (values node #t))])))
 
-      ;; The node of a `rev` dependency.
       (define (acquire-rev url rev)
         (let ([spec (cons (git-repository-id url) rev)])
           (cond
@@ -398,7 +368,6 @@
                   (when new? (visit-manifest (node-manifest node) (node-directory node))))]))
           (manifest-dependencies manifest)))
 
-      ;; The node of each package that is used.
       (define (select)
         (let ([selected (make-hashtable equal-hash equal?)]
               [by-id (make-hashtable equal-hash equal?)]
@@ -461,8 +430,8 @@
               (fail (string-append "package.lock needs to be updated (" (difference old new)
                      "); run `capy fetch` to update it"))]
             [(null? new)
-              ;; The lock is committed; keep it, empty, so that the change shows in a diff and
-              ;; `--locked` still has something to compare with.
+                             ;; Keep the committed lock, empty: the change shows in a diff, and `--locked`
+                             ;; still has something to compare with.
               (write-lock! lock-path '())
               (ui-status! ui "Locking" (string-append "no packages in " lock-file-name))]
             [else

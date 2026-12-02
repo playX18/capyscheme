@@ -1,20 +1,8 @@
-;;; SRFI 181: Custom ports.
-;;;
-;;; The custom-port constructors, transcoders, codecs and transcoded ports are Capy's R6RS I/O
-;;; builtins, exported here under the SRFI's names without wrapping. The codec lookup, the
-;;; unknown-encoding error, make-file-error and native-eol-style are defined in this library.
-;;;
-;;; Deviations from the specification:
-;;; - `make-custom-textual-input/output-port` is not exported, because SRFI 181 removes it.
-;;; - The optional `flush` argument of the custom output constructors is not accepted, because
-;;;   Capy's builtin takes only the five required arguments (see the test file).
-;;; - `make-codec` recognises only the names of the three predefined codecs (latin-1, utf-8,
-;;;   utf-16 and their common aliases), not the full WHATWG list.
-;;; - `make-file-error` ignores its arguments and returns an i/o filename condition (satisfying file-error?).
-;;; - The unknown-encoding error is a record satisfying `unknown-encoding-error?`, not a
-;;;   condition object, so `condition?` is #f for it.
-;;; - `native-eol-style` returns `lf` for the Unix-style platform, where the builtin reports
-;;;   `none`.
+;;; SRFI 181: Custom ports and transcoders, mostly the R6RS builtins under the SRFI's names.
+;;; Deviations: no `make-custom-textual-input/output-port` (SRFI 181 removes it) or output `flush`
+;;; argument (the builtin takes five); `make-codec` knows only latin-1, utf-8, utf-16 and aliases;
+;;; `make-file-error` ignores its arguments; the unknown-encoding error is a record, not a condition;
+;;; `native-eol-style` returns `lf` where the builtin reports `none`.
 (library (srfi 181)
   (export make-custom-binary-input-port make-custom-textual-input-port
           make-custom-binary-output-port make-custom-textual-output-port

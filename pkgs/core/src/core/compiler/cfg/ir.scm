@@ -2,10 +2,8 @@
 
 (library (core compiler cfg ir)
   (export
-    ;; code ids
     graph-code-id case-group-id graph-code-id? case-group-id? code-id-number code-id=?
     raise-kind->index
-    ;; program / procedure / block
     make-program program? program-entry program-procedures program-case-groups
     make-case-group case-group? case-group-code case-group-clauses
     make-cfg-proc cfg-proc? cfg-proc-code cfg-proc-binding cfg-proc-name cfg-proc-source cfg-proc-meta cfg-proc-params
@@ -15,12 +13,10 @@
     make-block block? block-id block-instructions block-instructions-set!
     block-terminator block-terminator-set! block-source
     block-uses-local?
-    ;; operands
     make-operand-constant operand-constant? operand-constant-value
     apply-call-marker apply-call-callee?
     make-operand-local operand-local? operand-local-uvar
     operand=?
-    ;; instructions
     make-insn-assign insn-assign? insn-assign-dst insn-assign-src
     make-insn-const insn-const? insn-const-dst insn-const-value
     make-insn-make-closure insn-make-closure? insn-make-closure-dst insn-make-closure-code
@@ -52,7 +48,6 @@
     make-insn-receive insn-receive? insn-receive-dst insn-receive-index
     make-insn-receive-rest insn-receive-rest? insn-receive-rest-dst insn-receive-rest-from
     insn-def insn-defs insn-uses
-    ;; branch targets / switch
     make-return-point return-point? return-point-block return-point-nvals
     return-point-variadic?
     make-target-local target-local? target-local-block target-local-edge-assigns
@@ -62,7 +57,6 @@
     make-case-integer case-integer? case-integer-value
     make-case-symbol case-symbol? case-symbol-hash case-symbol-value
     switch-case-value=?
-    ;; terminators
     make-term-call term-call? term-call-callee term-call-ret term-call-args term-call-source
     make-term-tail-call term-tail-call? term-tail-call-callee term-tail-call-args
     term-tail-call-source
@@ -292,7 +286,6 @@
          (append (map switch-case-target (term-switch-cases t))
            (list (term-switch-default t))))]))
 
-  ;; Whether `uvar' appears as a use in this block's body or terminator.
   (define (block-uses-local? b uvar)
     (define (use? o) (and (operand-local? o) (eqv? (operand-local-uvar o) uvar)))
     (or (exists (lambda (i) (exists use? (insn-uses i))) (block-instructions b))

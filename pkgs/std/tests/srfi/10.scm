@@ -1,4 +1,3 @@
-;;; Tests for SRFI 10 (#,() external constructors). Based on the old smoke test and the SRFI text.
 (import (rnrs) (srfi 64) (srfi 10))
 
 (define (read-string s)

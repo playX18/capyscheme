@@ -373,9 +373,7 @@ impl<'gc> Value<'gc> {
         self.equal_slow(other, visited)
     }
 
-    /// Structural equality with an internal visited set. Equivalent to
-    /// `equal(other, &mut Default::default())`, but the empty set (an `Arc`
-    /// allocation) is only built when the acyclic fast path gives up.
+    /// [`Self::equal`] with a fresh visited set, built only if the acyclic fast path gives up.
     pub fn equal_default(self, other: Self) -> bool {
         if let Some(result) = self.equal_with_fresh_visited(other) {
             return result;
@@ -393,10 +391,8 @@ impl<'gc> Value<'gc> {
         self.equal_fast(other, &mut budget, EqualSemantics::Prewalk)
     }
 
-    /// Non-allocating structural comparison for acyclic values. Returns `None`
-    /// when a cycle, the work budget or the depth budget is hit; the caller
-    /// then restarts from the top with `equal_slow`/`r5rs_equal_visited`.
-    /// `equal?` is pure, so restarting is safe.
+    /// Allocation-free comparison of acyclic values. `None` on a cycle or exhausted work or depth
+    /// budget; `equal?` is pure, so the caller can restart with the visited-set walk.
     fn equal_fast(
         self,
         other: Self,
@@ -440,11 +436,8 @@ impl<'gc> Value<'gc> {
         Self::equal_fast_leaf(self, other, semantics)
     }
 
-    /// Walks the pair cdr chain iteratively (no recursion, no allocation) and
-    /// compares cars recursively. Floyd's tortoise/hare over the pair of
-    /// spines detects a cdr cycle without allocating, which is the common
-    /// cycle shape; cycles through cars or vector elements are caught by the
-    /// work/depth budget.
+    /// Walks the cdr spine iteratively, recursing on cars. Floyd's tortoise and hare detects cdr
+    /// cycles; cycles through cars or vectors are caught by the budget.
     fn equal_fast_spine(
         mut a: Self,
         mut b: Self,
@@ -454,12 +447,8 @@ impl<'gc> Value<'gc> {
         let mut slow_a = a;
         let mut slow_b = b;
         let mut steps: u32 = 0;
-        // A list of the same object and a list of the same partner object
-        // compare each car pair the same way; skip a run of identical car
-        // pairs. This keeps heavily shared lists such as equal?'s
-        // `make-test-tree1` linear without a visited set. The skip is sound
-        // because the comparison just performed is pure: it returned true, or
-        // the whole spine would already have returned false.
+        // Skip runs of identical car pairs: comparison is pure and already returned true. This keeps
+        // heavily shared lists (`make-test-tree1`) linear without a visited set.
         let mut last_car = None;
 
         loop {
@@ -503,8 +492,7 @@ impl<'gc> Value<'gc> {
         }
     }
 
-    /// Compares the non-pair tail of a pair spine. `a` is known not to be a
-    /// pair; the dispatch mirrors the old main loop of `equal_slow`.
+    /// Compares the tail of a pair spine; `a` is not a pair.
     fn equal_fast_tail(
         a: Self,
         b: Self,
@@ -548,14 +536,8 @@ impl<'gc> Value<'gc> {
         Some(true)
     }
 
-    /// Compares two values whose left operand is neither a pair nor a vector.
-    /// This reproduces exactly what the old implementations reach: `equal`'s
-    /// terminal-list pre-walk rejects a scalar against a pair or vector,
-    /// while `r5rs_equal` falls through to `eqv?`. For every other type this
-    /// mirrors the tail of `r5rs_equal_visited`: strings and bytevectors
-    /// compare by content, the collection/box/syntax types are structural,
-    /// and everything else (numbers, symbols, records/tuples/instances) is
-    /// `eqv?`.
+    /// Compares when `a` is not a pair or vector; under `Prewalk` a pair or vector `b` is unequal.
+    /// Strings, bytevectors, collections, boxes and syntax are structural, the rest `eqv?`.
     fn equal_fast_leaf(a: Self, b: Self, semantics: EqualSemantics) -> Option<bool> {
         if semantics == EqualSemantics::Prewalk && (b.is_pair() || b.is::<Vector>()) {
             return Some(false);

@@ -1,15 +1,7 @@
-;;; SRFI 42: Eager Comprehensions.
-;;;
-;;; The macros are the reference implementation (Sebastian Egner's ec.scm), written in syntax-rules
-;;; with the generator and dispatcher helpers that the comprehension forms expand into.
-;;; Each comprehension expands to a loop over its generators; the reference's dispatch table
-;;; for generators is kept.
-;;;
-;;; Deviations from the specification:
-;;; - The reference's generator helpers (:do, nested, index, dispatch-union, :-dispatch,
-;;;   :-dispatch-ref, :-dispatch-set!) are exported too, so applications can write their own
-;;;   generators. They are not part of SRFI 42 proper.
-;;; - Errors from an empty min-ec/max-ec are raised explicitly.
+;;; SRFI 42: Eager Comprehensions. The macros are Sebastian Egner's reference implementation
+;;; (ec.scm). Deviations: its generator helpers (:do, nested, index, dispatch-union, :-dispatch,
+;;; :-dispatch-ref, :-dispatch-set!) are exported too, and empty min-ec/max-ec errors are raised
+;;; explicitly.
 (define-library (srfi 42)
   (import (scheme base) (scheme cxr) (scheme inexact) (scheme read))
   (export do-ec list-ec append-ec string-ec string-append-ec vector-ec
@@ -24,11 +16,8 @@
     (define (%ec-error who . irritants)
       (apply error who irritants))
 
-; (do-ec-strip-index (g arg1 args ...) inner)
-;   strips an (index i) qualifier, in spec position right after the
-;   variable or in last position, into (:parallel (:integers i) (g ...)).
-;   Anything else expands exactly like the generic generator call below.
-;   Only a single ellipsis level per pattern, so `index' keeps matching.
+; Strips an (index i) qualifier, in spec position after the variable or last, into
+; (:parallel (:integers i) (g ...)). A single ellipsis level per pattern keeps `index' matching.
 (define-syntax do-ec-strip-index
   (syntax-rules (index)
     ((do-ec-strip-index (g var (index i) args ...) inner)
@@ -42,21 +31,15 @@
 (define-syntax do-ec
   (syntax-rules (nested if not and or begin :do let)
 
-    ; explicit nesting -> implicit nesting
     ((do-ec (nested q ...) etc ...)
      (do-ec q ... etc ...) )
 
-    ; implicit nesting -> fold do-ec
     ((do-ec q1 q2 etc1 etc ...)
      (do-ec q1 (do-ec q2 etc1 etc ...)) )
 
-    ; no qualifiers at all -> evaluate cmd once
     ((do-ec cmd)
      (begin cmd (if #f #f)) )
 
-; now (do-ec q cmd) remains
-
-    ; filter -> make conditional
     ((do-ec (if test) cmd)
      (if test (do-ec cmd)) )
     ((do-ec (not test) cmd)
@@ -66,29 +49,23 @@
     ((do-ec (or test ...) cmd)
      (if (or test ...) (do-ec cmd)) )
 
-    ; begin -> make a sequence
     ((do-ec (begin etc ...) cmd)
      (begin etc ... (do-ec cmd)) )
 
-    ; fully decorated :do-generator -> delegate to do-ec:do
     ((do-ec (:do olet lbs ne1? ilet ne2? lss) cmd)
      (do-ec:do cmd (:do olet lbs ne1? ilet ne2? lss)) )
 
-; generator call -> strip a possible (index i) via helper above, which
-;   falls back to the generic CPS call for anything else; reentry at (*)
+; generator call -> do-ec-strip-index, which reenters at (*)
 
     ((do-ec (g arg1 args ...) rest ... cmd)
      (do-ec-strip-index (g arg1 args ...) (do-ec rest ... cmd)) )))
 
 
-; (do-ec:do cmd (:do olet lbs ne1? ilet ne2? lss))
-;   generates code for a single fully decorated :do-generator
-;   with cmd as payload, taking care of special cases.
+; Generates code for a fully decorated :do generator with cmd as payload.
 
 (define-syntax do-ec:do
   (syntax-rules (:do let)
 
-    ; reentry point (*) -> generate code
     ((do-ec:do cmd 
                (:do (let obs oc ...) 
                     lbs 
@@ -111,17 +88,11 @@
                             (loop ls ...) )))))))))) ))
 
     
-; (ec-simplify <expression>)
-;   generates potentially more efficient code for <expression>.
-;   The macro handles if, (begin <command>*), and (let () <command>*)
-;   and takes care of special cases.
+; (ec-simplify <expression>) produces more efficient code for if, begin and (let () ...).
 
 (define-syntax ec-simplify
   (syntax-rules (if not let begin)
 
-; one- and two-sided if
-
-    ; literal <test>
     ((ec-simplify (if #t consequent))
      consequent )
     ((ec-simplify (if #f consequent))
@@ -131,21 +102,14 @@
     ((ec-simplify (if #f consequent alternate))
      alternate )
 
-    ; (not (not <test>))
     ((ec-simplify (if (not (not test)) consequent))
      (ec-simplify (if test consequent)) )
     ((ec-simplify (if (not (not test)) consequent alternate))
      (ec-simplify (if test consequent alternate)) )
 
-; (let () <command>*) 
-
-    ; empty <binding spec>*
     ((ec-simplify (let () command ...))
      (ec-simplify (begin command ...)) )
 
-; begin 
-
-    ; flatten use helper (ec-simplify 1 done to-do)
     ((ec-simplify (begin command ...))
      (ec-simplify 1 () (command ...)) )
     ((ec-simplify 1 done ((begin to-do1 ...) to-do2 ...))
@@ -153,7 +117,6 @@
     ((ec-simplify 1 (done ...) (to-do1 to-do ...))
      (ec-simplify 1 (done ... to-do1) (to-do ...)) )
 
-    ; exit helper
     ((ec-simplify 1 () ())
      (if #f #f) )
     ((ec-simplify 1 (command) ())
@@ -161,24 +124,16 @@
     ((ec-simplify 1 (command1 command ...) ())
      (begin command1 command ...) )
 
-; anything else
-
     ((ec-simplify expression)
      expression )))
 
 
-; ==========================================================================
-; The special generators :do, :let, :parallel, :while, and :until
-; ==========================================================================
-
 (define-syntax :do
   (syntax-rules ()
 
-    ; full decorated -> continue with cc, reentry at (*)
     ((:do (cc ...) olet lbs ne1? ilet ne2? lss)
      (cc ... (:do olet lbs ne1? ilet ne2? lss)) )
 
-    ; short form -> fill in default values
     ((:do cc lbs ne1? lss)
      (:do cc (let ()) lbs ne1? (let ()) #t lss) )))
     
@@ -198,18 +153,14 @@
     ((:parallel cc (g arg1 arg ...) gen ...)
      (g (:parallel-1 cc (gen ...)) arg1 arg ...) )))
 
-; (:parallel-1 cc (to-do ...) result [ next ] )
-;    iterates over to-do by converting the first generator into 
-;    the :do-generator next and merging next into result.
+; (:parallel-1 cc (to-do ...) result [next]) merges each to-do generator, as a :do, into result.
 
 (define-syntax :parallel-1  ; used as 
   (syntax-rules (:do let)
 
-    ; process next element of to-do, reentry at (**)
     ((:parallel-1 cc ((g arg1 arg ...) gen ...) result)
      (g (:parallel-1 cc (gen ...) result) arg1 arg ...) )
 
-    ; reentry point (**) -> merge next into result
     ((:parallel-1 
        cc 
        gens 
@@ -235,7 +186,6 @@
             (and ne2?1 ne2?2) 
             (ls1 ... ls2 ...) )))
 
-    ; no more gens -> continue with cc, reentry at (*)
     ((:parallel-1 (cc ...) () result)
      (cc ... result) )))
 
@@ -244,61 +194,9 @@
     ((:while cc (g arg1 arg ...) test)
      (g (:while-1 cc test) arg1 arg ...) )))
 
-; (:while-1 cc test (:do ...))
-;    modifies the fully decorated :do-generator such that it
-;    runs while test is a true value. 
-;       The original implementation just replaced ne1? by
-;    (and ne1? test) as follows:
-;
-;      (define-syntax :while-1
-;        (syntax-rules (:do)
-;          ((:while-1 cc test (:do olet lbs ne1? ilet ne2? lss))
-;           (:do cc olet lbs (and ne1? test) ilet ne2? lss) )))
-;
-; Bug #1:
-;    Unfortunately, this code is wrong because ne1? may depend
-;    in the inner bindings introduced in ilet, but ne1? is evaluated
-;    outside of the inner bindings. (Refer to the specification of
-;    :do to see the structure.) 
-;       The problem manifests itself (as sunnan@handgranat.org 
-;    observed, 25-Apr-2005) when the :list-generator is modified:
-; 
-;      (do-ec (:while (:list x '(1 2)) (= x 1)) (display x)).
-;
-;    In order to generate proper code, we introduce temporary
-;    variables saving the values of the inner bindings. The inner
-;    bindings are executed in a new ne1?, which also evaluates ne1?
-;    outside the scope of the inner bindings, then the inner commands
-;    are executed (possibly changing the variables), and then the
-;    values of the inner bindings are saved and (and ne1? test) is
-;    returned. In the new ilet, the inner variables are bound and
-;    initialized and their values are restored. So we construct:
-;
-;     (let (ob .. (ib-tmp #f) ...)
-;       oc ...
-;       (let loop (lb ...)
-;         (if (let (ne1?-value ne1?)
-;               (let ((ib-var ib-rhs) ...)
-;                 ic ...
-;                 (set! ib-tmp ib-var) ...)
-;               (and ne1?-value test))
-;             (let ((ib-var ib-tmp) ...)
-;               /payload/
-;               (if ne2?
-;                   (loop ls ...) )))))
-; 
-; Bug #2:
-;    Unfortunately, the above expansion is still incorrect (as Jens-Axel 
-;    Soegaard pointed out, 4-Jun-2007) because ib-rhs are evaluated even
-;    if ne1?-value is #f, indicating that the loop has ended.
-;       The problem manifests itself in the following example:
-;
-;      (do-ec (:while (:list x '(1)) #t) (display x))
-;
-;    Which iterates :list beyond exhausting the list '(1).
-;
-;    For the fix, we follow Jens-Axel's approach of guarding the evaluation
-;    of ib-rhs with a check on ne1?-value.
+; (:while-1 cc test (:do ...)) cannot just add test to ne1?: ne1? may depend on ilet bindings,
+; and ib-rhs must not run once ne1? is false. A new ne1? binds ilet's variables, saves them in
+; temporaries and applies test; the new ilet restores them.
 
 (define-syntax :while-1
   (syntax-rules (:do let)
@@ -359,10 +257,6 @@
      (:do cc olet lbs ne1? ilet (and ne2? (not test)) lss) )))
 
 
-; ==========================================================================
-; The typed generators :list :string :vector etc.
-; ==========================================================================
-
 (define-syntax :list
   (syntax-rules (index)
     ((:list cc var (index i) arg ...)
@@ -394,11 +288,6 @@
      (:string cc var (index i) (string-append arg1 arg2 arg ...)) )
     ((:string cc var arg1 arg ...)
      (:string cc var (index i) arg1 arg ...) )))
-
-; Alternative: An implementation in the style of :vector can also
-;   be used for :string. However, it is less interesting as the
-;   overhead of string-append is much less than for 'vector-append'.
-
 
 (define-syntax :vector
   (syntax-rules (index)
@@ -442,11 +331,6 @@
           (ec-:vector-filter (cdr vecs))
           (cons (car vecs) (ec-:vector-filter (cdr vecs))) )))
 
-; Alternative: A simpler implementation for :vector uses vector->list
-;   append and :list in the multi-argument case. Please refer to the
-;   'design.scm' for more details.
-
-
 (define-syntax :integers
   (syntax-rules (index)
     ((:integers cc var (index i))
@@ -458,15 +342,12 @@
 (define-syntax :range
   (syntax-rules (index)
 
-    ; handle index variable and add optional args
     ((:range cc var (index i) arg1 arg ...)
      (:parallel cc (:integers i) (:range var arg1 arg ...)) )
     ((:range cc var arg1)
      (:range cc var 0 arg1 1) )
     ((:range cc var arg1 arg2)
      (:range cc var arg1 arg2 1) )
-
-; special cases (partially evaluated by hand from general case)
 
     ((:range cc var 0 arg2 1)
      (:do cc
@@ -522,8 +403,6 @@
           #t
           ((- var 1)) ))
 
-; the general case
-
     ((:range cc var arg1 arg2 arg3)
      (:do cc
           (let ((a arg1) (b arg2) (s arg3) (stop 0))
@@ -542,15 +421,12 @@
           #t
           ((+ var s)) ))))
 
-; Comment: The macro :range inserts some code to make sure the values
-;   are exact integers. This overhead has proven very helpful for 
-;   saving users from themselves.
+; :range checks that its values are exact integers, which saves users from themselves.
 
 
 (define-syntax :real-range
   (syntax-rules (index)
 
-    ; add optional args and index variable
     ((:real-range cc var arg1)
      (:real-range cc var (index i) 0 arg1 1) )
     ((:real-range cc var (index i) arg1)
@@ -562,7 +438,6 @@
     ((:real-range cc var arg1 arg2 arg3)
      (:real-range cc var (index i) arg1 arg2 arg3) )
 
-    ; the fully qualified case
     ((:real-range cc var (index i) arg1 arg2 arg3)
      (:do cc
           (let ((a arg1) (b arg2) (s arg3) (istop 0))
@@ -577,9 +452,8 @@
           #t
           ((+ i 1)) ))))
 
-; Comment: The macro :real-range adapts the exactness of the start
-;   value in case any of the other values is inexact. This is a
-;   precaution to avoid (list-ec (: x 0 3.0) x) => '(0 1.0 2.0).
+; :real-range makes start inexact if any other value is, so (list-ec (: x 0 3.0) x)
+; does not give (0 1.0 2.0).
 
     
 (define-syntax :char-range
@@ -595,9 +469,7 @@
           #t
           ((+ i 1)) ))))
 
-; Warning: There is no R5RS-way to implement the :char-range generator 
-;   because the integers obtained by char->integer are not necessarily 
-;   consecutive. We simply assume this anyhow for illustration.
+; Warning: R5RS does not promise consecutive char->integer values; :char-range assumes it.
 
 
 (define-syntax :port
@@ -615,10 +487,6 @@
           #t
           ((read-proc port)) ))))
 
-
-; ==========================================================================
-; The typed generator :dispatched and utilities for constructing dispatchers
-; ==========================================================================
 
 (define-syntax :dispatched
   (syntax-rules (index)
@@ -643,19 +511,15 @@
           #t
           ((g empty)) ))))
 
-; Comment: The unique object empty is created as a newly allocated
-;   non-empty list. It is compared using eq? which distinguishes
-;   the object from any other object, according to R5RS 6.1.
+; The unique object `empty` is a fresh non-empty list, distinct from everything by eq?.
 
 
 (define-syntax :generator-proc
   (syntax-rules (:do let)
 
-    ; call g with a variable, reentry at (**)
     ((:generator-proc (g arg ...))
      (g (:generator-proc var) var arg ...) )
 
-    ; reentry point (**) -> make the code from a single :do
     ((:generator-proc
        var 
        (:do (let obs oc ...) 
@@ -685,7 +549,6 @@
                           value )))
                      empty ))))))))
 
-    ; silence warnings of some macro expanders
     ((:generator-proc var)
      (%ec-error "illegal macro call") )))
 
@@ -702,10 +565,6 @@
               g1 )
           (if g2 g2 #f) ))))
 
-
-; ==========================================================================
-; The dispatching generator :
-; ==========================================================================
 
 (define (make-initial-:-dispatch)
   (lambda (args)
@@ -797,10 +656,6 @@
      (:dispatched cc var :-dispatch arg1 arg ...) )))
 
 
-; ==========================================================================
-; The utility comprehensions fold-ec, fold3-ec
-; ==========================================================================
-
 (define-syntax fold3-ec
   (syntax-rules (nested)
     ((fold3-ec x0 (nested q1 ...) q etc1 etc2 etc3 etc ...)
@@ -836,21 +691,10 @@
        result ))))
 
 
-; ==========================================================================
-; The comprehensions list-ec string-ec vector-ec etc.
-; ==========================================================================
-
 (define-syntax list-ec
   (syntax-rules ()
     ((list-ec etc1 etc ...)
      (reverse (fold-ec '() etc1 etc ... cons)) )))
-
-; Alternative: Reverse can safely be replaced by reverse! if you have it.
-;
-; Alternative: It is possible to construct the result in the correct order
-;   using set-cdr! to add at the tail. This removes the overhead of copying
-;   at the end, at the cost of more book-keeping.
-
 
 (define-syntax append-ec
   (syntax-rules ()
@@ -862,13 +706,6 @@
     ((string-ec etc1 etc ...)
      (list->string (list-ec etc1 etc ...)) )))
 
-; Alternative: For very long strings, the intermediate list may be a
-;   problem. A more space-aware implementation collect the characters 
-;   in an intermediate list and when this list becomes too large it is
-;   converted into an intermediate string. At the end, the intermediate
-;   strings are concatenated with string-append.
-
-
 (define-syntax string-append-ec
   (syntax-rules ()
     ((string-append-ec etc1 etc ...)
@@ -878,11 +715,6 @@
   (syntax-rules ()
     ((vector-ec etc1 etc ...)
      (list->vector (list-ec etc1 etc ...)) )))
-
-; Comment: A similar approach as for string-ec can be used for vector-ec.
-;   However, the space overhead for the intermediate list is much lower
-;   than for string-ec and as there is no vector-append, the intermediate
-;   vectors must be copied explicitly.
 
 (define-syntax vector-of-length-ec
   (syntax-rules (nested)
@@ -942,10 +774,6 @@
        result ))))
 
 
-; ==========================================================================
-; The fundamental early-stopping comprehension first-ec
-; ==========================================================================
-
 (define-syntax first-ec
   (syntax-rules (nested)
     ((first-ec default (nested q1 ...) q etc1 etc ...)
@@ -993,24 +821,6 @@
 
     ((ec-guarded-do-ec stop (nested) cmd)
      (do-ec cmd) )))
-
-; Alternative: Instead of modifying the generator with :until, it is
-;   possible to use call-with-current-continuation:
-;
-;   (define-synatx first-ec 
-;     ...same as above...
-;     ((first-ec default qualifier expression)
-;      (call-with-current-continuation 
-;       (lambda (cc)
-;        (do-ec qualifier (cc expression))
-;        default ))) ))
-;
-;   This is much simpler but not necessarily as efficient.
-
-
-; ==========================================================================
-; The early-stopping comprehensions any?-ec every?-ec
-; ==========================================================================
 
 (define-syntax any?-ec
   (syntax-rules (nested)

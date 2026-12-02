@@ -1,7 +1,6 @@
 use super::*;
 
-/// Decodes a f64 into (mantissa, exponent, sign).
-/// Returns (mantissa: u64, exponent: i32, sign: i32)
+/// Decodes an f64 into (mantissa, exponent, sign).
 pub const fn decode_double(n: f64) -> (i64, i32, i32) {
     let bits = n.to_bits();
     let mant_bits = bits as i64 & (IEXPT_2N52 - 1);

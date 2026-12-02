@@ -1,5 +1,3 @@
-;;; Tests for SRFI 166 (monadic formatting). The old port had no test file, so these cases
-;;; are written from the SRFI's examples and from the documented behaviour of each formatter.
 (import (scheme base) (srfi 64) (srfi 166))
 
 (test-begin "srfi 166")

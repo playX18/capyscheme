@@ -1,12 +1,9 @@
-//! RAII handle API on top of [`OopStorage`].
-
 use std::ptr::NonNull;
 
 use crate::runtime::objectmodel::Value;
 
 use super::storage::OopStorage;
 
-/// Alias for the strong process storage type.
 pub type StrongOopStorage = OopStorage;
 
 /// A rooted Value handle living in [`OopStorage`].
@@ -15,7 +12,6 @@ pub struct OopHandle {
 }
 
 impl OopHandle {
-    /// Allocate a slot in `storage` and store `value`.
     pub fn new(storage: &OopStorage, value: Value<'_>) -> Self {
         let ptr = storage.allocate().expect("OopStorage allocation failed");
         // SAFETY: freshly allocated empty slot.
@@ -43,7 +39,6 @@ impl OopHandle {
         }
     }
 
-    /// Clear and release the slot back to `storage`.
     pub fn release(self, storage: &OopStorage) {
         // SAFETY: we own the slot.
         unsafe {
@@ -56,9 +51,8 @@ impl OopHandle {
 
 impl Drop for OopHandle {
     fn drop(&mut self) {
-        // Clear so a forgotten release does not keep a referent alive forever
-        // in an allocated slot, the slot itself stays allocated until process end.
-        // Prefer [`OopHandle::release`] or [`HandleScope`].
+        // Clear so a forgotten release does not keep the referent alive; the slot stays
+        // allocated until process end. Prefer [`OopHandle::release`] or [`HandleScope`].
         unsafe {
             *self.slot.as_ptr() = Value::empty();
         }
@@ -92,7 +86,6 @@ impl<'a> HandleScope<'a> {
         self.len() == 0
     }
 
-    /// Ensure the scope can hold at least `capacity` additional refs without realloc churn.
     pub fn ensure_capacity(&mut self, capacity: usize) {
         self.handles.reserve(capacity);
     }

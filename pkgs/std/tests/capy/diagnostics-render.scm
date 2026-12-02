@@ -7,7 +7,6 @@
 
 (test-begin "capy diagnostics render")
 
-;; The expected text. Each argument is a line.
 (define (lines . ls)
   (apply string-append (map (lambda (l) (string-append l "\n")) ls)))
 

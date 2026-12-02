@@ -6,21 +6,16 @@ use super::func::{Func, Value};
 use super::inst::RematKind;
 use super::types::CodeRef;
 
-/// A frame state.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FrameState(u32);
 entity_impl!(FrameState, "frame");
 
-/// One bytecode frame at a deopt point or a call site.
-///
-/// An inlined frame has a `parent`, the frame of its caller at the call site.
-/// The outermost frame has none.
+/// A bytecode frame at a deopt point or call site. An inlined frame's `parent`
+/// is its caller's frame at the call site; the outermost frame has none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FrameStateData {
     pub code: CodeRef,
-    /// The bytecode pc to resume at.
     pub pc: u32,
-    /// The closure whose free variables the frame reads.
     pub closure: Value,
     /// Live bytecode registers and the values that hold them, in register
     /// order. Dead registers are left out.
@@ -36,34 +31,18 @@ pub struct FrameStateData {
     /// The rest layout of the frame's variadic procedure, which names the
     /// pseudo registers in `registers`: they rebuild the rest area.
     pub rest: Option<super::func::RestInfo>,
-    /// For a frame of an inlined body: the call site in its caller. The
-    /// outermost frame has none.
+    /// For a frame of an inlined body: the call site in its caller.
     pub inline_site: Option<CallSite>,
-    /// Objects that do not exist at this point (escape analysis removed
-    /// their allocation) and the field values they hold *here*. A value in
-    /// `closure`, in `registers` or in another entry's `fields` that names an
-    /// entry's `alias` is rebuilt from the entry when the frame is. Entries
-    /// of a frame are visible to the frames of its parent chain too: the
-    /// innermost state of a chain lists every object that the chain names.
-    /// See [`VirtualObject`] and `peval-plan/15-escape-analysis.md` §4.
+    /// Objects escape analysis removed, with their field values at this point,
+    /// rebuilt on deopt. A chain's innermost state lists every object it names.
     pub virtuals: Vec<VirtualObject>,
 }
 
-/// One object that a frame state describes field by field instead of by
-/// a runtime value.
-///
-/// - F1: an alias named by a state is in `virtuals` of the state's chain, or
-///   is defined by an instruction that dominates the state. The only
-///   instruction an alias may stand for without existing at run time is an
-///   [`Op::Remat`](super::inst::Op::Remat) placeholder.
-/// - F2: `fields` are the object's contents at this state.
-/// - F3: two registers that held one object name one alias, so a deopt
-///   allocates it once and `eq?` holds afterwards.
-/// - F4: `fields` count as uses of the state, so the optimizer keeps them
-///   live.
+/// F1: a named alias is in the chain's `virtuals` or defined by a dominating
+/// instruction (only [`Op::Remat`](super::inst::Op::Remat) may lack a value). F2: `fields` are the
+/// contents here. F3: one object has one alias, keeping `eq?`. F4: `fields` are uses.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct VirtualObject {
-    /// The value that stands for the object. It has no runtime value here.
     pub alias: Value,
     pub kind: RematKind,
     /// `kind.field_count()` values: the fields in the order `RematKind`
@@ -88,7 +67,6 @@ impl FrameStateData {
     }
 }
 
-/// The call that inlined a body into its caller, for deopt diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallSite {
     /// The bytecode pc of the call instruction in the caller's frame.
@@ -99,25 +77,19 @@ pub struct CallSite {
 }
 
 /// How a deopt into a multiple-value entry hands over the callee's values.
-///
-/// Baseline's entry pops the callee frame (`SFP = fp + 8 * base`), compares
-/// `AC` with its value count, and reads the values at `r[base + 2..]`.
+/// Baseline pops the callee frame, checks the count in `AC`, reads `r[base + 2..]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReturnedValues {
     /// The callee frame's base register in the caller's frame.
     pub base: u32,
-    /// The value count: `Some` when it is known at build time (the values
-    /// are then named by the frame's registers), `None` when the callee
-    /// returned it in `AC` and the values sit in the callee frame.
+    /// The value count: `Some` if known at build time (named by the frame's
+    /// registers), `None` if it is in `AC` and the values sit in the callee frame.
     pub count: Option<u32>,
 }
 
 impl Func<'_> {
-    /// Every value that `frame` and its parents read, innermost frame first:
-    /// the values that go into the rebuilt frames (see
-    /// [`Func::frame_placed_values`]) and the fields of the virtual objects
-    /// of the chain. An alias is not listed unless a register or a field
-    /// names it, and it has no runtime value either way.
+    /// Every value `frame` and its parents read, innermost first: the placed values
+    /// and the virtual objects' fields. An alias is listed only if named.
     pub fn frame_values(&self, frame: FrameState) -> Vec<Value> {
         let mut values = self.frame_placed_values(frame);
         let mut cur = Some(frame);
@@ -131,8 +103,7 @@ impl Func<'_> {
         values
     }
 
-    /// The values that `frame` and its parents write into the rebuilt
-    /// frames, innermost frame first, each frame's closure before its
+    /// The values written into the rebuilt frames, innermost first, closure before
     /// registers. This is the order of `deopt_dests`.
     pub fn frame_placed_values(&self, frame: FrameState) -> Vec<Value> {
         let mut values = Vec::new();
@@ -146,7 +117,6 @@ impl Func<'_> {
         values
     }
 
-    /// The virtual object that `alias` names in the chain of `frame`.
     pub fn virtual_of(&self, frame: FrameState, alias: Value) -> Option<&VirtualObject> {
         let mut cur = Some(frame);
         while let Some(fs) = cur {

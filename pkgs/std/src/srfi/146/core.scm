@@ -1,10 +1,8 @@
 ;;; Core implementation behind SRFI 146, shared by (srfi 146) and (srfi 146 hash).
 ;;; Mappings are comparator-driven hashtables; ordered operations sort the keys on demand.
-;;;
-;;; Deviations from the specification: none known.
 (library (srfi 146 core)
   (export %mapping-rec %mapping-rec? %hashmapping-rec %hashmapping-rec? %make-mapping-rec %make-hashmapping-rec %map-comparator %map-table
-          %map-table-set! %check-first %check-all-same %check-kinds %same-key-comparator? %make-mapping %make-hashmapping %unfold-mapping
+          %map-table-set! %check-first %who-string %check-all-same %check-kinds %same-key-comparator? %make-mapping %make-hashmapping %unfold-mapping
           %unfold-hashmapping %alist->mapping %alist->hashmapping %alist->mapping! %alist->hashmapping! %make-mapping/ordered %unfold-mapping/ordered %alist->mapping/ordered
           %alist->mapping/ordered! %contains? %empty? %disjoint? %ref %ref/default %key-comparator %adjoin
           %adjoin! %set %set! %replace %replace! %delete %delete! %delete-all
@@ -21,7 +19,6 @@
 
     (define (%who-string who)
       (if (symbol? who) (symbol->string who) who))
-    ;; ---- representation ----
     (define-record-type <%map>
       (%raw-map kind comparator table)
       %map?
@@ -58,7 +55,6 @@
                   (and (eq? (%map-comparator (car ms)) c0)
                        (loop (cdr ms))))))))
 
-    ;; ---- comparators, hashing, keys ----
     (define (%equiv-fn cmp) (comparator-equality-predicate cmp))
     (define (%hash-fn cmp)
       ;; capy hash functions take just the key; the table bounds itself
@@ -114,7 +110,6 @@
         (%fill-from-alist! ht cmp entries early?)
         (make-rec cmp ht)))
 
-    ;; ---- constructors ----
     (define (%make-mapping cmp kvs)
       (when (not (comparator? cmp)) (error "mapping: not a comparator" cmp))
       (%build %make-mapping-rec cmp (%pairs-from-args 'mapping kvs) #t))
@@ -167,7 +162,6 @@
       (%fill-from-alist! (%map-table m) (%map-comparator m) alist #t)
       m)
 
-    ;; ---- predicates and accessors ----
     (define (%contains? m key) (hashtable-contains? (%map-table m) key))
     (define (%empty? m) (zero? (hashtable-size (%map-table m))))
     (define (%disjoint? m1 m2)
@@ -189,8 +183,6 @@
     (define (%ref/default m key default) (%ref m key (list (lambda () default))))
     (define (%key-comparator m) (%map-comparator m))
 
-    ;; ---- updaters ----
-    ;; pure versions build a fresh table; ! versions mutate in place
     (define (%fresh-with make-rec m proc)
       (let ((ht (%fresh-table (%map-comparator m)))
             (old (%map-table m)))
@@ -258,10 +250,9 @@
           (and (pair? l) (or (ef k (car l)) (loop (cdr l)))))))
     (define (%delete m keys) (%rebuild-without m keys))
     (define (%delete! m keys)
-      (let ((ht (%map-table m)) (cmp (%map-comparator m)))
+      (let ((ht (%map-table m)))
         (%for-each-list
          (lambda (k)
-           ;; delete by exact key lookup (no rebuild, size stays exact)
            (hashtable-delete! ht k))
          keys))
       m)
@@ -298,7 +289,6 @@
     (define (%update!/default m key updater default)
       (%update! m key updater (list (lambda () default))))
 
-    ;; ---- pop and search ----
     (define (%pop-with m failure least? fresh?)
       (let ((ks (if least?
                     (begin (%require-ordered (%map-comparator m) 'mapping-pop)
@@ -364,7 +354,6 @@
                        (lambda (obj)
                          (hashtable-delete! (%map-table m) found-key)
                          (values m obj)))))))
-    ;; ---- the whole mapping ----
     (define (%size m) (hashtable-size (%map-table m)))
     (define (%find pred m failure)
       (let loop ((ks (%ordered-keys (%map-comparator m) (%map-table m))))
@@ -477,7 +466,6 @@
     (define (%->alist m)
       (map (lambda (k) (cons k (hashtable-ref (%map-table m) k %absent)))
            (%ordered-keys (%map-comparator m) (%map-table m))))
-    ;; ---- comparison predicates: comparator compares values ----
     (define (%assocs-equal? vcmp m1 m2)
       (and (= (%size m1) (%size m2))
            (let ((t2 (%map-table m2)))
@@ -508,7 +496,6 @@
     (define (%mapping>? vcmp m1 m2) (%subset? (comparator-equality-predicate vcmp) m2 m1 #t))
     (define (%mapping<=? vcmp m1 m2) (%subset? (comparator-equality-predicate vcmp) m1 m2 #f))
     (define (%mapping>=? vcmp m1 m2) (%subset? (comparator-equality-predicate vcmp) m2 m1 #f))
-    ;; ---- union, intersection, difference, xor ----
     (define (%require-same-cmp who maps)
       (when (not (%same-key-comparator? maps))
         (error (%who-string who) "mappings have distinct comparators")))
@@ -621,7 +608,6 @@
                                (hashtable-ref (%map-table m2) k %absent)))))
          (%table-keys (%map-table m2))))
       m1)
-    ;; ---- ordered-key operations (mapping-only) ----
     (define (%sorted-assocs m)
       (%require-ordered (%map-comparator m) 'mapping-ordered-op)
       (let ((ks (%sort-keys (comparator-ordering-predicate (%map-comparator m))
@@ -757,7 +743,6 @@
                   (proc (car ks)
                         (hashtable-ref (%map-table m) (car ks) %absent)
                         acc)))))
-    ;; ---- mapping comparators ----
     (define (%map-entries-sorted m)
       (if (comparator-ordered? (%map-comparator m))
           (%sort-keys (comparator-ordering-predicate (%map-comparator m))

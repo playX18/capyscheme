@@ -4,13 +4,12 @@ use std::ffi::c_void;
 
 use libc::c_char;
 
-use crate::runtime::{objectmodel::Value, sni, vm::ExecutionResult};
+use crate::runtime::{MutationContext, objectmodel::Value, sni, vm::ExecutionResult};
 
 use super::env::{SCM_REF_NULL, ScmPtr, ScmRef, SniEnv, env_mut, ref_value, safe_cstr};
 use super::exceptions::set_type_error;
 
-/// Look up a public binding, returns a new local ref or `default_value`.
-///
+/// Look up a public binding: a new local ref, or `default_value`.
 /// # Safety
 /// `module_name` / `name` must be valid C strings when non-null.
 #[unsafe(no_mangle)]
@@ -20,26 +19,10 @@ pub unsafe extern "C" fn sni_public_ref(
     name: *const c_char,
     default_value: ScmRef,
 ) -> ScmRef {
-    if env.is_null() {
-        return SCM_REF_NULL;
-    }
-    let e = unsafe { env_mut(env) };
-    let (Some(m), Some(n)) = (unsafe { (safe_cstr(module_name), safe_cstr(name)) }) else {
-        return if default_value.is_null() {
-            SCM_REF_NULL
-        } else {
-            unsafe { sni_new_local_ref_helper(e, default_value) }
-        };
-    };
-    match e.ctx.public_ref(m, n) {
-        Some(v) => e.make_local(v),
-        None => {
-            if default_value.is_null() {
-                SCM_REF_NULL
-            } else {
-                unsafe { sni_new_local_ref_helper(e, default_value) }
-            }
-        }
+    unsafe {
+        lookup_ref(env, module_name, name, default_value, |ctx, m, n| {
+            ctx.public_ref(m, n)
+        })
     }
 }
 
@@ -51,38 +34,42 @@ pub unsafe extern "C" fn sni_private_ref(
     name: *const c_char,
     default_value: ScmRef,
 ) -> ScmRef {
+    unsafe {
+        lookup_ref(env, module_name, name, default_value, |ctx, m, n| {
+            ctx.private_ref(m, n)
+        })
+    }
+}
+
+type Lookup = for<'gc> fn(MutationContext<'gc>, &str, &str) -> Option<Value<'gc>>;
+
+unsafe fn lookup_ref(
+    env: *mut SniEnv<'static>,
+    module_name: *const c_char,
+    name: *const c_char,
+    default_value: ScmRef,
+    lookup: Lookup,
+) -> ScmRef {
     if env.is_null() {
         return SCM_REF_NULL;
     }
     let e = unsafe { env_mut(env) };
-    let (Some(m), Some(n)) = (unsafe { (safe_cstr(module_name), safe_cstr(name)) }) else {
-        return if default_value.is_null() {
-            SCM_REF_NULL
-        } else {
-            unsafe { sni_new_local_ref_helper(e, default_value) }
-        };
+    let found = match unsafe { (safe_cstr(module_name), safe_cstr(name)) } {
+        (Some(m), Some(n)) => lookup(e.ctx, m, n),
+        _ => None,
     };
-    match e.ctx.private_ref(m, n) {
+    match found {
         Some(v) => e.make_local(v),
+        None if default_value.is_null() => SCM_REF_NULL,
         None => {
-            if default_value.is_null() {
-                SCM_REF_NULL
-            } else {
-                unsafe { sni_new_local_ref_helper(e, default_value) }
-            }
+            let v = unsafe { ref_value(default_value) };
+            e.make_local(v)
         }
     }
 }
 
-unsafe fn sni_new_local_ref_helper<'gc>(e: &mut SniEnv<'gc>, obj: ScmRef) -> ScmRef {
-    let v = unsafe { ref_value(obj) };
-    e.make_local(v)
-}
-
-/// Call procedure `proc` with `argc` arguments in `argv`.
-///
-/// Returns a new local ref on success. On error, sets pending exception and
-/// returns null.
+/// Call procedure `proc` with `argc` arguments in `argv`. Returns a new local ref, or null with
+/// the pending exception set.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sni_call_n(
     env: *mut SniEnv<'static>,
@@ -110,7 +97,6 @@ pub unsafe extern "C" fn sni_call_n(
     }
 }
 
-/// Convenience: call with 0 to 3 args without an argv array.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sni_call(
     env: *mut SniEnv<'static>,
@@ -134,10 +120,8 @@ pub unsafe extern "C" fn sni_call(
     unsafe { sni_call_n(env, proc, n as i32, buf.as_ptr()) }
 }
 
-/// Call a named public procedure from outside enter (boots a temporary env).
-///
-/// `prepare` builds an argument list (consed into `*args` as a Scheme list).
-/// `finish` receives success/failure and the result local-ref equivalent value.
+/// Call a named public procedure from outside enter (boots a temporary env). `prepare` conses
+/// the arguments into `*args`; `finish` receives success/failure and the result.
 pub type PrepareCallFn =
     unsafe extern "C" fn(env: *mut SniEnv<'static>, args: *mut ScmRef, data: *mut c_void);
 
@@ -176,7 +160,7 @@ pub unsafe extern "C" fn scm_call(
             let mut env = SniEnv::new(ctx);
             let env_ptr = env.as_ptr();
             let mut list_ref = SCM_REF_NULL;
-            // SAFETY: prepare from caller.
+            // SAFETY: the caller supplied a valid callback.
             unsafe { prepare(env_ptr, &mut list_ref, data1) };
             let mut ls = if list_ref.is_null() {
                 Value::null()
@@ -217,7 +201,7 @@ pub unsafe extern "C" fn sni_call_in_native(
     }
     let e = unsafe { env_mut(env) };
     e.ctx.call_in_native(|| {
-        // SAFETY: callback from caller.
+        // SAFETY: the caller supplied a valid callback.
         unsafe { callback(data) }
     });
 }

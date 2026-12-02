@@ -1,11 +1,7 @@
 ;;; SRFI 194: Random data generators.
 ;;;
 ;;; Based on the reference implementation by Arvydas Silanskas et al. Uniform integers and reals
-;;; come from the SRFI 27 random source `current-random-source` (initially `default-random-source`),
-;;; through `random-source-make-integers` and `random-source-make-reals`. The binomial and Zipf
-;;; samplers are the reference code, and the vector helpers are the procedures of (srfi 133).
-;;;
-;;; Deviations from the specification: none known.
+;;; come from the SRFI 27 source `current-random-source` (initially `default-random-source`).
 (library (srfi 194)
   (export clamp-real-number
           current-random-source with-random-source
@@ -38,10 +34,6 @@
           (srfi 27) (srfi 133) (srfi 158))
   (begin
     (define (square x) (* x x))
-    (define (%exact-integer? x) (and (integer? x) (exact? x)))
-;;
-;; Parameters
-;;
 (define current-random-source (make-parameter default-random-source))
 
 (define (with-random-source random-source thunk)
@@ -50,15 +42,8 @@
   (parameterize ((current-random-source random-source))
                 (thunk)))
 
-;;
-;; Carefully return consecutive substreams of the s'th
-;; SRFI 27 stream of random numbers.  See Sections 1.2 and
-;; 1.3 of "An object-oriented random-number package with many
-;; long streams and substreams", by Pierre L'Ecuyer, Richard
-;; Simard, E. Jack Chen, and W. David Kelton, Operations Research,
-;; vol. 50 (2002), pages 1073-1075.
-;; https://doi.org/10.1287/opre.50.6.1073.358
-;;
+;; Consecutive substreams of the s'th SRFI 27 stream. See L'Ecuyer, Simard, Chen and Kelton,
+;; Operations Research 50 (2002), 1073-1075, https://doi.org/10.1287/opre.50.6.1073.358
 
 (define (make-random-source-generator s)
   (if (not (and (exact? s)
@@ -71,10 +56,6 @@
             (random-source-pseudo-randomize! new-source s substream)
             (set! substream (+ substream 1))
             new-source)))))
-
-;;
-;; Primitive randoms
-;;
 
 (define (make-random-integer-generator low-bound up-bound)
   (unless (and (integer? low-bound)
@@ -199,10 +180,6 @@
     (lambda ()
       (generator->string char-gen (int-gen)))))
 
-;;
-;; Non-uniform distributions
-;;
-
 (define PI (* 4 (atan 1.0)))
 
 (define (make-bernoulli-generator p)
@@ -240,13 +217,7 @@
            (it newsum
                (+ i 1)))))))
 
-;; Normal distribution (continuous - generates real numbers)
-;; Box-Muller algorithm
-;; NB: We tested Ziggurat method, too,
-;; only to find out Box-Muller is faster about 12% - presumably
-;; the overhead of each ops is larger in Gauche than C/C++, and
-;; so the difference of cost of log or sin from the primitive
-;; addition/multiplication are negligible.
+;; Normal distribution, by the Box-Muller algorithm.
 
 ;; NOTE: this implementation is not thread safe
 (define make-normal-generator
@@ -308,12 +279,9 @@
         (lambda ()
           (exact (ceiling (* c (log (rand-real-proc)))))))))
 
-;; Draw from poisson distribution with mean L, variance L.
-;; For small L, we use Knuth's method.  For larger L, we use rejection
-;; method by Atkinson, The Computer Generation of Poisson Random Variables,
-;; J. of the Royal Statistical Society Series C (Applied Statistics), 28(1),
-;; pp29-35, 1979.  The code here is a port by John D Cook's C++ implementation
-;; (http://www.johndcook.com/stand_alone_code.html )
+;; Poisson distribution with mean and variance L: Knuth's method for small L, else Atkinson's
+;; rejection method (J. Royal Stat. Soc. C 28(1), 1979, 29-35). A port of John D. Cook's C++
+;; implementation (http://www.johndcook.com/stand_alone_code.html).
 
 ;; NOTE: this implementation calculates and stores a table of log(n!) on first invocation of L >= 36
 ;; and therefore is not entirely thread safe (should still produce correct result, but with performance hit if table
@@ -328,7 +296,6 @@
        (make-poisson/small rand-real-proc L)
        (make-poisson/large rand-real-proc L))))
 
-;; private
 (define (make-poisson/small rand-real-proc L)
   (lambda ()
     (do ((exp-L (exp (- L)))
@@ -336,7 +303,6 @@
          (p 1.0 (* p (rand-real-proc))))
         ((<= p exp-L) (- k 1)))))
 
-;; private
 (define (make-poisson/large rand-real-proc L)
   (let* ((c (- 0.767 (/ 3.36 L)))
          (beta (/ PI (sqrt (* 3 L))))
@@ -358,14 +324,9 @@
                   (loop))))))
     loop))
 
-;; private
-;; log(n!) table for n 1 to 256. Vector, where nth index corresponds to log((n+1)!)
-;; Computed on first invocation of `log-of-fact`
+;; Vector holding log(n!) at index n-1, computed on first use.
 (define log-fact-table #f)
 
-;; private
-;; computes log-fact-table
-;; log(n!) = log((n-1)!) + log(n)
 (define (make-log-fact-table!)
   (define table (make-vector 256))
   (vector-set! table 0 0)
@@ -375,8 +336,6 @@
                               (log (+ i 1)))))
   (set! log-fact-table table))
 
-;; private
-;; returns log(n!)
 ;; adapted from https://www.johndcook.com/blog/2010/08/16/how-to-compute-log-factorial/
 (define (log-of-fact n)
   (when (not log-fact-table)
@@ -398,19 +357,14 @@
   (let ((gen-vec (list->vector generators-lst))
         (rand-int-proc (random-source-make-integers (current-random-source))))
 
-    ;remove exhausted generator at index
     (define (remove-gen index)
       (define new-vec (make-vector (- (vector-length gen-vec) 1)))
-      ;when removing anything but first, copy all elements before index
       (when (> index 0)
         (vector-copy! new-vec 0 gen-vec 0 index))
-      ;when removing anything but last, copy all elements after index
       (when (< index (- (vector-length gen-vec) 1))
         (vector-copy! new-vec index gen-vec (+ 1 index)))
       (set! gen-vec new-vec))
 
-    ;randomly pick generator. If it's exhausted remove it, and pick again
-    ;returns value (or eof, if all generators are exhausted)
     (define (pick)
       (let* ((index (rand-int-proc (vector-length gen-vec)))
              (gen (vector-ref gen-vec index))
@@ -445,20 +399,13 @@
 ;;; stirling-tail and BTRD (mentioned in the comments)
 ;;; are also from that paper.
 
-;;; Another implementation of the same algorithm is at
+;;; Another implementation of the same algorithm, which pointed out at least two bugs in the paper:
 ;;; https://github.com/tensorflow/tensorflow/blob/master/tensorflow/core/kernels/random_binomial_op.cc
-;;; That implementation pointed out at least two bugs in the
-;;; BTRS paper.
 
 (define (stirling-tail k)
-  ;; Computes
-  ;;
-  ;; \log(k!)-[\log(\sqrt{2\pi})+(k+\frac12)\log(k+1)-(k+1)]
-  ;;
+  ;; Computes \log(k!)-[\log(\sqrt{2\pi})+(k+\frac12)\log(k+1)-(k+1)]
   (let ((small-k-table
-         ;; Computed using computable reals package
-         ;; Matches values in paper, which are given
-         ;; for 0\leq k < 10
+          ;; From the computable reals package; matches the paper's values for 0 <= k < 10.
          '#(.08106146679532726
             .0413406959554093
             .02767792568499834
@@ -586,65 +533,32 @@
                                      (stirling-tail (- n k))))))
                        k
                        (loop))))))))))
-; zipf-zri.scm
-; Create a Zipf random distribution.
-;
-; Created by Linas Vepstas 10 July 2020
-; Nominated for inclusion in srfi-194
-;
-; Not optimized for speed!
-;
-; Implementation from ZRI algorithm presented in the paper:
-; "Rejection-inversion to generate variates from monotone discrete
-; distributions", Wolfgang Hörmann and Gerhard Derflinger
-; ACM TOMACS 6.3 (1996): 169-184
-;
-; Hörmann and Derflinger use "q" everywhere, when they really mean "s".
-; Thier "q" is not the standard q-series deformation. Its just "s".
-; The notation in the code below differs from the article to reflect
-; conventional usage.
-;
-;------------------------------------------------------------------
-;
-; The Hurwicz zeta distribution 1 / (k+q)^s for 1 <= k <= n integer
-; The Zipf distribution is recovered by setting q=0.
-;
-; The exponent `s` must be a real number not equal to 1.
-; Accuracy is diminished for |1-s|< 1e-6. The accuracy is roughly
-; equal to 1e-15 / |1-s| where 1e-15 == 64-bit double-precision ULP.
-;
+; Zipf distribution by the ZRI algorithm of Hörmann and Derflinger, ACM TOMACS 6.3 (1996):
+; 169-184 (their q is s here). Created by Linas Vepstas, 10 July 2020. 1/(k+q)^s, 1 <= k <= n;
+; real s /= 1, error about 1e-15/|1-s|, so poor for |1-s| < 1e-6.
 (define (make-zipf-generator/zri n s q)
 
-  ; The hat function h(x) = 1 / (x+q)^s
   (define (hat x)
     (expt (+ x q) (- s)))
 
   (define _1-s (- 1 s))
   (define oms (/ 1 _1-s))
 
-  ; The integral of hat(x)
-  ; H(x) = (x+q)^{1-s} / (1-s)
-  ; Note that H(x) is always negative.
+  ; H(x) = (x+q)^{1-s} / (1-s), the integral of hat(x); always negative.
   (define (big-h x)
     (/ (expt (+ q x) _1-s) _1-s))
 
-  ; The inverse function of H(x)
   ; H^{-1}(y) = -q + (y(1-s))^{1/(1-s)}
   (define (big-h-inv y)
     (- (expt (* y _1-s) oms) q))
 
-  ; Lower and upper bounds for the uniform random generator.
   (define big-h-half (- (big-h 1.5) (hat 1)))
   (define big-h-n (big-h (+ n 0.5)))
 
-  ; Rejection cut
   (define cut (- 1 (big-h-inv (- (big-h 1.5) (hat 1)))))
 
-  ; Uniform distribution
   (define dist (make-random-real-generator big-h-half big-h-n))
 
-  ; Attempt to hit the dartboard. Return #f if we fail,
-  ; otherwise return an integer between 1 and n.
   (define (try)
     (define u (dist))
     (define x (big-h-inv u))
@@ -655,82 +569,49 @@
                (<= (- k x) cut)
                (>= u (- (big-h (+ k 0.5)) (hat k))))) k #f))
 
-  ; Did we hit the dartboard? If not, try again.
   (define (loop-until)
     (define k (try))
     (if k k (loop-until)))
 
-  ; Return the generator.
   loop-until)
 
-;------------------------------------------------------------------
-;
-; The Hurwicz zeta distribution 1 / (k+q)^s for 1 <= k <= n integer
-; The Zipf distribution is recovered by setting q=0.
-;
-; The exponent `s` must be a real number close to 1.
-; Accuracy is diminished for |1-s|> 2e-4. The accuracy is roughly
-; equal to 0.05 * |1-s|^4 due to exp(1-s) being expanded to 4 terms.
-;
-; This handles the special case of s==1 perfectly.
+; The same distribution for s close to 1, exact at s = 1; error about 0.05*|1-s|^4, so poor
+; for |1-s| > 2e-4, because exp(1-s) is expanded to 4 terms.
 (define (make-zipf-generator/one n s q)
 
   (define _1-s (- 1 s))
 
-  ; The hat function h(x) = 1 / (x+q)^s
-  ; Written for s->1 i.e. 1/(x+q)(x+q)^{s-1}
   (define (hat x)
     (define xpq (+ x q))
     (/ (expt xpq _1-s) xpq))
 
-  ; Expansion of exn(y) = [exp(y(1-s))-1]/(1-s) for s->1
-  ; Expanded to 4th order.
-  ; Should equal this:
-  ;;; (define (exn lg) (/ (- (exp (* _1-s lg)) 1) _1-s))
-  ; but more accurate for s near 1.0
+  ; exn(y) = [exp(y(1-s))-1]/(1-s), expanded to 4th order for accuracy near s = 1.
   (define (exn lg)
     (define (trm n u lg) (* lg (+ 1 (/ (* _1-s u) n))))
     (trm 2 (trm 3 (trm 4 1 lg) lg) lg))
 
-  ; Expansion of lg(y) = [log(1 + y(1-s))] / (1-s) for s->1
-  ; Expanded to 4th order.
-  ; Should equal this:
-  ;;; (define (lg y) (/ (log (+ 1 (* y _1-s))) _1-s))
-  ; but more accurate for s near 1.0
+  ; lg(y) = [log(1 + y(1-s))] / (1-s), expanded to 4th order for accuracy near s = 1.
   (define (lg y)
     (define yms (* y _1-s))
     (define (trm n u r) (- (/ 1 n) (* u r)))
     (* y (trm 1 yms (trm 2 yms (trm 3 yms (trm 4 yms 0))))))
 
-  ; The integral of hat(x) defined at s==1
-  ; H(x) = [exp{(1-s) log(x+q)} - 1]/(1-s)
-  ; Should equal this:
-  ;;;  (define (big-h x) (/ (- (exp (* _1-s (log (+ q x)))) 1)  _1-s))
-  ; but expanded so that it's more accurate for s near 1.0
+  ; H(x) = [exp{(1-s) log(x+q)} - 1]/(1-s), the integral of hat(x), expanded via exn.
   (define (big-h x)
     (exn (log (+ q x))))
 
-  ; The inverse function of H(x)
-  ; H^{-1}(y) = -q + (1 + y(1-s))^{1/(1-s)}
-  ; Should equal this:
-  ;;; (define (big-h-inv y) (- (expt (+ 1 (* y _1-s)) (/ 1 _1-s)) q ))
-  ; but expanded so that it's more accurate for s near 1.0
+  ; H^{-1}(y) = -q + (1 + y(1-s))^{1/(1-s)}, expanded via lg.
   (define (big-h-inv y)
     (- (exp (lg y)) q))
 
-  ; Lower and upper bounds for the uniform random generator.
   (define big-h-half (- (big-h 1.5) (hat 1)))
 
   (define big-h-n (big-h (+ n 0.5)))
 
-  ; Rejection cut
   (define cut (- 1 (big-h-inv (- (big-h 1.5) (/ 1 (+ 1 q))))))
 
-  ; Uniform distribution
   (define dist (make-random-real-generator big-h-half big-h-n))
 
-  ; Attempt to hit the dartboard. Return #f if we fail,
-  ; otherwise return an integer between 1 and n.
   (define (try)
     (define u (dist))
     (define x (big-h-inv u))
@@ -741,31 +622,14 @@
                (<= (- k x) cut)
                (>= u (- (big-h (+ k 0.5)) (hat k))))) k #f))
 
-  ; Did we hit the dartboard? If not, try again.
   (define (loop-until)
     (define k (try))
     (if k k (loop-until)))
 
-  ; Return the generator.
   loop-until)
 
-;------------------------------------------------------------------
-;
-; (make-zipf-generator n [s [q]])
-;
-; The Hurwicz zeta distribution 1 / (k+q)^s for 1 <= k <= n integer
-; The Zipf distribution is recovered by setting q=0.
-; If `q` is not specified, 0 is assumed.
-; If `s` is not specified, 1 is assumed.
-;
-; Valid for real -10 < s < 100 (otherwise overflows likely)
-; Valid for real -0.5 < q < 2e8 (otherwise overflows likely)
-; Valid for integer 1 <= k < int-max
-;
-; Example usage:
-;    (define zgen (make-zipf-generator 50 1.01 0))
-;    (generator->list zgen 10)
-;
+; (make-zipf-generator n [s [q]]): 1/(k+q)^s for integers 1 <= k <= n; s defaults to 1, q to 0.
+; Valid for -10 < s < 100 and -0.5 < q < 2e8 (otherwise overflow is likely).
 (define make-zipf-generator
   (case-lambda
     ((n)
@@ -776,15 +640,8 @@
      (if (< 1e-5 (abs (- 1 s)))
          (make-zipf-generator/zri n s q)
          (make-zipf-generator/one n s q)))))
-;;; Submitted for inclusion in srfi-194
-;;;
-;;; Algorithm based on BoxMeuller as described in
+;;; Points uniform on the N-sphere by normalizing N+1 Gaussians (Box-Muller), as in
 ;;; http://extremelearning.com.au/how-to-generate-uniformly-random-points-on-n-spheres-and-n-balls/
-;;;
-;;; make-sphere-generator N - return a generator of points uniformly
-;;; distributed on an N-dimensional sphere.
-;;; This implements the BoxMeuller algorithm, that is, of normalizing
-;;; N+1 Gaussian random variables.
 
 (define (make-sphere-generator arg)
   (cond
@@ -810,20 +667,9 @@
             (return-error)))
       (return-error)))
 
-;;; -----------------------------------------------
-;;; Generator of points uniformly distributed on an N-dimensional ellipsoid.
-;;;
-;;; The `axes` should be a vector of floats, specifying the axes of the
-;;; ellipsoid. The algorithm used is an accept/reject sampling algo,
-;;; wherein the acceptance rate is proportional to the measure of a
-;;; surface element on the ellipsoid. The measure is straight-forward to
-;;; arrive at, and the 3D case is described by `mercio` in detail at
-;;; https://math.stackexchange.com/questions/973101/how-to-generate-points-uniformly-distributed-on-the-surface-of-an-ellipsoid
-;;;
-;;; Note that sampling means that complexity goes as
-;;; O(B/A x C/A x D/A x ...) where `A` is the shorest axis,
-;;; and `B`, `C`, `D`, ... are the other axes. Maximum performance
-;;; is achieved on spheres, which is the case used in make-ball-generator
+;;; Points uniform on an ellipsoid with float vector `axes`, by accept/reject sampling (see mercio,
+;;; https://math.stackexchange.com/questions/973101/how-to-generate-points-uniformly-distributed-on-the-surface-of-an-ellipsoid ).
+;;; Cost grows as the product of each axis over the shortest one; spheres are fastest.
 
 (define (make-ellipsoid-generator* axes)
   (let ((gauss (make-normal-generator))
@@ -860,17 +706,9 @@
 
 
 
-;;;-----------------------------------------------
-;;; make-ball-generator N - return a generator of points
-;;; inside an N-dimensional ball.  It's based on the algorithm in
-;;;
-;;; An Efficient Method for Generating Points
-;;; Uniformly Distributed in Hyperellipsoids
-;;; Jean Dezert and Christian Musso
+;;; Points inside an N-ball, after Dezert and Musso, using the Harman-Lacko-Voelker Dropped
+;;; Coordinate method:
 ;;; https://www.onera.fr/sites/default/files/297/C013_-_Dezert_-_YBSTributeMonterey2001.pdf
-;;;
-;;; which in turn is based on the Harman-Lacko-Voelker Dropped Coordinate method for
-;;; generating points uniformly inside the unit ball in N dimensions.
 
 (define (make-ball-generator arg)
 

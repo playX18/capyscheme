@@ -1,12 +1,11 @@
 ;;; -*- mode: scheme; coding: utf-8; -*-
-;;; Boot initialization
 (|#%require| (boot prim) (boot control) (boot records) (boot conditions) (boot violations)
   (boot raise) (boot exceptions) (boot expand) (boot interpreter) (boot enums) (boot sys)
   (boot osdep) (boot ports-core) (boot transcoder) (boot binary-ports) (boot textual-ports)
   (boot custom-ports) (boot file-ports) (boot console-ports) (boot port-api) (boot print)
   (boot format) (boot log) (boot match-syntax) (boot units) (boot environments)
   (boot library-manager) (boot condition-printer) (boot psyntax-exp) (boot str2num)
-  (boot num2str) (boot reader) (boot eval) (boot namespace) (boot time) (boot linker))
+  (boot reader) (boot eval) (boot namespace) (boot time) (boot linker))
 (|#%provide| all-defined)
 
 (let ()
@@ -21,8 +20,7 @@
             (format port ";;   ~a us  ~a~%" (caddr (car l)) (car (car l)))
             (loop (cdr l) (+ i 1)))))))
 
-  ;; Loads the source of a boot file with psyntax: a file already compiled is run, otherwise it
-  ;; is compiled, and the unit is run by the linker.
+    ;; Runs a boot file's compiled form, or compiles it first; the linker runs the unit.
   (define primitive-load
     (lambda (filename)
       (let ()
@@ -31,8 +29,7 @@
           ((%bootstrapping?)
             (let ([thunk (load-thunk-in-vicinity-k filename
                             (lambda (exps env source)
-                              ; the hash of the source is in the decl of its libraries, as when
-                              ; the file is compiled by `compile-file`
+                                                            ; the source hash goes in the libraries' decl, as in `compile-file`
                               (call-with-source-hash (%file-hash source) source
                                 (lambda () (compile-tree-il exps env filename))))
                             (expansion-env) #f)])
@@ -80,21 +77,19 @@
                         filename)
                       (linker-run-thunk (compile-file full-filename compiled-path (expansion-env) #t))))])))))))
 
-  ;; The ports are initialized once they are all loaded.
   (initialize-io-system)
 
-  ;; A libmap that cannot be used is an error when it was asked for, and is not used otherwise.
+    ;; An unusable libmap is an error only when it was asked for.
   (let ([problem (linker-libmap-problem)])
     (when (and problem %libmap-explicit?)
       (error 'libmap (format #f "cannot use the libmap ~a: ~a" %libmap-path problem))))
 
-  ;; The boot files from here on are expanded by psyntax.
   (linker-use-psyntax! primitive-load)
 
   (when (equal? (getenv "CAPY_TIME_LOADS") "1")
     (%time-loads? #t))
 
-  ; A library found in both an R6RS and an R7RS file: say which one the mode took.
+    ; a library found in both an R6RS and an R7RS file
   (linker-set-ambiguous-source-hook!
     (lambda (key chosen shadowed)
       (warning 'import
@@ -107,7 +102,7 @@
   (linker-require! '(boot compiler))
   (linker-require! '(boot cli))
 
-  ; The REPL namespace: the core bindings. It is the expansion environment.
+    ; the REPL namespace is the expansion environment
   (let ([ns (make-namespace '(capy user) default-namespace-imports)])
     (current-namespace ns)
     (current-expansion-env ns))

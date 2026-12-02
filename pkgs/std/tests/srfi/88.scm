@@ -1,4 +1,3 @@
-;;; Tests for SRFI 88 (keyword objects). Ported from the old smoke test.
 (import (rnrs) (srfi 64) (srfi 88))
 
 (test-begin "srfi 88")

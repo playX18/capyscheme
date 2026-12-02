@@ -7,10 +7,7 @@ use crate::runtime::{SchemeState, ThreadContext};
 use crate::utils::easy_bitfield::*;
 use mmtk::{
     AllocationSemantics, BarrierSelector, Mutator,
-    util::{
-        Address, OpaquePointer, VMMutatorThread, VMThread,
-        alloc::{AllocatorSelector, BumpAllocator, ImmixAllocator},
-    },
+    util::{Address, OpaquePointer, VMMutatorThread, VMThread, alloc::AllocatorSelector},
 };
 use parking_lot::{Condvar, Mutex};
 use std::mem::MaybeUninit;
@@ -31,35 +28,24 @@ use std::collections::VecDeque;
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum ThreadState {
-    /// Thread has not yet started.
     New = 0,
-    /// Thread is executing code that mutates the heap.
     Mutating = 1,
-    /// A state used by the sync code to mark that a thread is in a privileged code
-    /// that does not need to synchronize with the collector. In our case, this simply
-    /// means that thread is not mutating heap (aka not inside `Mutator::mutate()` call).
+    /// Not mutating the heap (outside `Mutator::mutate()`), no collector sync needed.
     InNative = 2,
-    /// Thread is mutating the heap but is expected to block. Such transition happens
-    /// as a result of an asynchronous call by GC or any other code that requires this
-    /// thread to perform asynchronous activity.
+    /// Mutating, but asked (by the GC or other asynchronous work) to block.
     MutatingToBlock = 3,
     /// Thread is in native code, and is to block before being allowed to mutate heap.
     BlockedInNative = 4,
-    /// Thread has died. As in, it's no longer executing code that can mutate the heap and will
-    /// never do so in the future. Once this is set, the GC will no longer mark any
-    /// part of the thread as live.
+    /// Will never mutate again; the GC marks no part of the thread as live.
     Terminated = 5,
 }
 
 impl ThreadState {
-    /// Checks if this state is equal to thread not running.
     pub const fn not_running(self) -> bool {
         matches!(self, Self::New | Self::Terminated)
     }
 
-    /// Convert thread-state from non-blocked variant to blocked variant.
-    ///
-    /// If state cannot be blocked/already blocked just returns state as is.
+    /// States that cannot block, or are already blocked, are returned as is.
     pub const fn to_blocked(self) -> Self {
         match self {
             Self::Mutating => Self::MutatingToBlock,
@@ -124,10 +110,8 @@ pub enum YieldpointKind {
 #[repr(C)]
 #[derive()]
 pub struct Thread {
-    /// The owning OS thread's [`NativeCtx`], null until the thread is
-    /// bound with [`init_current_thread`] and again after
-    /// [`deinit_current_thread`]. Stored and cleared under `monitor`, other
-    /// threads must read it under `monitor` too (see [`Thread::request_yieldpoint`]).
+    /// The bound OS thread's [`NativeCtx`], null while unbound. Written under `monitor`;
+    /// other threads must read it under `monitor` too (see [`Thread::request_yieldpoint`]).
     native_data: AtomicPtr<NativeCtx>,
     id: AtomicU64,
     status_word: AtomicBitfieldContainer<u64>,
@@ -139,7 +123,7 @@ pub struct Thread {
     index_in_thread_list: AtomicUsize,
     heap_base: Address,
     heap_shift: u32,
-    /// The SIGPROF sample ring
+    /// The SIGPROF sample ring.
     pub(crate) prof_ring: AtomicPtr<crate::runtime::profile::capture::ProfileRing>,
     is_mutator_thread: bool,
 }
@@ -184,19 +168,14 @@ impl Thread {
         self.status_word.update::<IsAboutToTerminate>(value);
     }
 
-    /// Returns the value of `take_yieldpoint` field. When this function
-    /// returnrs non-zero value caller is responsible for invoking [`Thread::yieldpoint`].
-    ///
-    /// Sign encoding (JikesRVM-style): `0` means nothing pending, `> 0` is
-    /// taken at prologues and loop back-edges, `< 0` at prologues only.
+    /// A non-zero result obliges the caller to invoke [`Thread::yieldpoint`]. `> 0` is taken
+    /// at prologues and loop back-edges, `< 0` at prologues only (JikesRVM-style).
     #[must_use = "Must check the value and call [`Thread::yieldpoint`] if necessary"]
     pub fn take_yieldpoint(&self) -> i32 {
         self.yieldpoint_flag()
             .map_or(0, |flag| flag.load(Ordering::Relaxed))
     }
 
-    /// The yieldpoint flag of the bound thread's thread, `None` while
-    /// the thread is unbound.
     fn yieldpoint_flag(&self) -> Option<&AtomicI32> {
         // SAFETY: a non-null pointer refers to the owner's thread-local slot,
         // which outlives the pointer (cleared before the slot is torn down).
@@ -211,18 +190,15 @@ impl Thread {
         self.request_yieldpoint_locked(&guard, kind);
     }
 
-    /// [`Self::request_yieldpoint`] for a caller that already holds `monitor`.
     fn request_yieldpoint_locked(&self, guard: &MonitorGuard<'_, ()>, kind: YieldpointKind) {
         let Some(flag) = self.yieldpoint_flag() else {
             return;
         };
         match kind {
             YieldpointKind::Full => {
-                // `+1` dominates: upgrade `-1` or `0` unconditionally.
                 flag.store(1, Ordering::Relaxed);
             }
             YieldpointKind::PrologueOnly => {
-                // CAS that never downgrades `+1` to `-1`.
                 let mut current = flag.load(Ordering::Relaxed);
                 loop {
                     if current > 0 {
@@ -244,8 +220,7 @@ impl Thread {
         guard.notify_all();
     }
 
-    /// Make `gp` the thread this worker is running, or the worker's home
-    /// context when it is null-task. .
+    /// Makes `gp`, or the worker's home context when null, the running thread.
     pub(crate) fn publish_current_virtual_thread(&self, gp: *mut VirtualThread) {
         let guard = self.monitor.lock();
         if let Some(nd) = unsafe { self.native_data_mut_ptr().as_mut() } {
@@ -254,9 +229,7 @@ impl Thread {
         drop(guard);
     }
 
-    /// Sysmon entry point: if the thread running on this worker passes
-    /// `wanted`, set its preempt flag and request a yieldpoint.
-    ///
+    /// Sysmon entry point: preempts the running thread if it passes `wanted`.
     /// Returns whether the request was made.
     pub(crate) fn preempt_running(&self, wanted: impl FnOnce(&VirtualThread) -> bool) -> bool {
         let guard = self.monitor.lock();
@@ -290,14 +263,9 @@ impl Thread {
         true
     }
 
-    /// Store 0 into the thread's `ThreadContext.esp` so its next procedure entry fails
-    /// its overflow check, the overflow path restores the real limit and
-    /// takes the yield slow path. The flag above is stored first, and
-    /// this store is `Release`, so a thread that observes the poke also
-    /// observes the flag.
-    ///
-    /// Must be called with `monitor` held: that is what keeps the native
-    /// data alive. A no-op for an unbound thread.
+    /// Zeroes `ThreadContext.esp` so the next procedure entry takes the yield slow path.
+    /// `Release` after the flag store makes the flag visible with the poke. Requires
+    /// `monitor`, which keeps the native data alive; no-op when unbound.
     fn poke_esp(&self) {
         // SAFETY: the caller holds `monitor`, so a non-null pointer is a live
         // slot with a built `ThreadContext`, and `esp` is atomic precisely for this
@@ -309,18 +277,9 @@ impl Thread {
         }
     }
 
-    /// Hand `op` to this thread on behalf of a requester (see
-    /// [`handshake`]). Runs under the thread's monitor, which is what makes
-    /// the state it observes stable:
-    ///
-    /// - `Mutating`/`MutatingToBlock`: queue the op, count it in `done` and
-    ///   ask for a full yieldpoint. The thread runs it at its next one.
-    /// - `InNative`/`BlockedInNative`: the thread cannot touch the heap or
-    ///   run Scheme without going through `leave_native`, so the op runs
-    ///   right here. `ShouldBlockForHandshake` is set around it so the
-    ///   lock-free `leave_native` shortcut cannot start Scheme meanwhile.
-    ///   The slow path waits on the monitor we hold.
-    /// - `New`/`Terminated`/about to terminate: nothing to do.
+    /// Runs under the monitor. A mutating thread gets the op queued and a full yieldpoint.
+    /// For a native-code thread it runs here, with `ShouldBlockForHandshake` set so the
+    /// lock-free `leave_native` shortcut cannot start Scheme. Other states do nothing.
     pub(crate) fn deliver_handshake(
         &self,
         op: &Arc<dyn HandshakeOp>,
@@ -360,9 +319,7 @@ impl Thread {
         }
     }
 
-    /// Run every queued handshake operation on this thread. The monitor is
-    /// released while they run, and the queue is re-checked afterwards, since
-    /// a requester may add to it in that window.
+    /// The monitor is released while ops run, so the queue is re-checked afterwards.
     fn run_pending_handshakes(&self, guard: &mut MonitorGuard<'_, ()>) {
         while self.status_word.read::<SoftHandshakeRequested>() {
             let batch: Vec<Pending> = {
@@ -469,16 +426,9 @@ impl Thread {
         self.status_word.update::<IsBlocking>(false);
     }
 
-    /// Acknowledge a pending GC block request, and run the queued handshake
-    /// operations, on the current thread.
-    ///
-    /// The scheduler's idle loop cannot rely on the yieldpoint flag: a worker
-    /// parked between tasks carries that flag on the last virtual thread it
-    /// ran, while the collector and [`Self::deliver_handshake`] record their
-    /// requests on the `Thread` itself. Check those and enter `check_block`
-    /// directly, so a worker that is idle when a collection starts still stops
-    /// for it, and a handshake (a watchpoint's grace period) does not wait on it
-    /// forever.
+    /// The scheduler's idle loop cannot rely on the yieldpoint flag: a parked worker's flag
+    /// is on its last thread, while the collector and [`Self::deliver_handshake`] record
+    /// requests on the `Thread`. Without this check an idle worker would never stop.
     pub fn block_if_gc_requested() {
         let nd = current_native_data();
         let thread = nd.thread();
@@ -627,7 +577,6 @@ impl Thread {
         } else if self.is_about_to_terminate() {
             result = ThreadState::Terminated;
         } else {
-            // A GC block is a `Full` (`+1`) request: taken everywhere.
             if let Some(flag) = self.yieldpoint_flag() {
                 flag.store(1, Ordering::Relaxed);
             }
@@ -690,12 +639,8 @@ impl Thread {
         drop(guard);
     }
 
-    /// Return the thread's mutator without checking initialization state.
-    ///
     /// # Safety
-    ///
-    /// The thread must have initialized native data and mutator state, and the
-    /// caller must ensure exclusive mutable access to the mutator.
+    /// Native data and mutator must be initialized, and access to the mutator exclusive.
     pub unsafe fn mutator_unchecked(&self) -> &'static mut Box<Mutator<MemoryManager>> {
         unsafe {
             std::mem::transmute(
@@ -731,7 +676,6 @@ impl Thread {
         VMMutatorThread(self.to_vm_thread())
     }
 
-    /// The bound worker context. Only valid once the thread is bound.
     pub(crate) fn native_data(&self) -> &NativeCtx {
         debug_assert!(!self.native_data_mut_ptr().is_null(), "thread is not bound");
         unsafe { &*self.native_data_mut_ptr() }
@@ -742,17 +686,14 @@ impl Thread {
         self.native_data.load(Ordering::Acquire)
     }
 
-    /// The thread the bound thread runs. Only valid once bound.
     pub(crate) fn virtual_thread(&self) -> &VirtualThread {
         self.native_data().virtual_thread()
     }
 
-    /// Mutable pointer to the thread the bound thread runs.
     pub(crate) fn virtual_thread_mut_ptr(&self) -> *mut VirtualThread {
         self.native_data().current_virtual_thread
     }
 
-    /// The thread's own thread header, whatever thread it runs now.
     /// Only valid once bound.
     pub(crate) fn home_virtual_thread(&self) -> &VirtualThread {
         // SAFETY: set at bind to this thread's slot, which outlives the binding.
@@ -784,22 +725,11 @@ impl Thread {
         self.virtual_thread().tc_ptr()
     }
 
-    /// Create a new thread handle. The returned value
-    /// is a handle to an object that can be managed
-    /// through [`ThreadManager`] efficiently. Once thread is actually spawned (`Mutator::try_new_with_thread` is called)
-    /// this handle will get associated with a platform handle to a thread. Not much can be done with the handle except
-    /// suspending threads on your own.
-    ///
-    /// Calling [`block`](Self::block) on a new handle will instantly return as thread is not in running state.
+    /// Creates a thread handle, associated with a platform thread once
+    /// `Mutator::try_new_with_thread` is called. [`block`](Self::block) returns at once on
+    /// a new handle.
     pub fn new(for_mutator: bool) -> Arc<Self> {
-        let heap_end = mmtk::memory_manager::last_heap_address().as_usize();
-        let (heap_base, heap_shift) = if heap_end <= (4usize << 30) {
-            (Address::ZERO, 0)
-        } else if heap_end <= (32usize << 30) {
-            (Address::ZERO, 3)
-        } else {
-            (mmtk::memory_manager::starting_heap_address() - 4096, 3)
-        };
+        let (heap_base, heap_shift) = crate::heap::compressed_heap_encoding();
 
         Arc::new(Thread {
             heap_base,
@@ -818,7 +748,6 @@ impl Thread {
         })
     }
 
-    /// Whether this thread runs Scheme (as opposed to a GC worker).
     /// Unlike [`Thread::is_mutator`], fixed at construction, so bind
     /// hooks can consult it.
     pub(crate) fn is_mutator_thread(&self) -> bool {
@@ -832,11 +761,7 @@ impl Thread {
         try_current_native_data().map(|nd| nd.thread())
     }
 
-    /// Returns true if thread is managed by thread subsystem.
-    ///
-    /// Managed threads can be suspended, resumed, inspected by GC etc. Unmanaged
-    /// threads are threads which cannot participate in heap mutation and are not
-    /// managed by GC.
+    /// Unmanaged threads cannot mutate the heap and are invisible to the GC.
     pub fn is_managed(&self) -> bool {
         self.index_in_thread_list.load(Ordering::Relaxed) != usize::MAX
     }
@@ -849,7 +774,6 @@ impl Thread {
         self.native_data().barrier_selector
     }
 
-    /// The semantics an allocation with `semantics` really gets.
     #[inline(always)]
     pub fn map_semantics(&self, semantics: AllocationSemantics) -> AllocationSemantics {
         if semantics == AllocationSemantics::NonMoving {
@@ -949,7 +873,6 @@ impl Thread {
     }
 
     pub(crate) fn flush_tlab(&self) {
-        // The spare window is returned even when the running thread has none.
         // SAFETY: called by the collector with this thread blocked.
         unsafe { self.native_data().return_spare_lab() };
         let (cursor, limit) = unsafe { (*self.virtual_thread_mut_ptr()).lab_take() };
@@ -959,33 +882,10 @@ impl Thread {
             return;
         }
 
-        let selector = mmtk::memory_manager::get_allocator_mapping(
-            &crate::heap::GarbageCollector::get().mmtk,
-            AllocationSemantics::Default,
-        );
-
-        match selector {
-            AllocatorSelector::Immix(_) => unsafe {
-                // SAFETY: a worker touches its mutator for one thread at a
-                // time, and a thread runs on one worker at a time, so this borrow is the
-                // only live one.
-                let allocator = self
-                    .mutator_unchecked()
-                    .allocator_impl_mut::<ImmixAllocator<MemoryManager>>(selector);
-                allocator.bump_pointer.reset(cursor, limit);
-            },
-
-            AllocatorSelector::BumpPointer(_) => unsafe {
-                // SAFETY: a worker touches its mutator for one thread at a
-                // time, and a thread runs on one worker at a time, so this borrow is the
-                // only live one.
-                let allocator = self
-                    .mutator_unchecked()
-                    .allocator_impl_mut::<BumpAllocator<MemoryManager>>(selector);
-                allocator.bump_pointer.reset(cursor, limit);
-            },
-
-            _ => (),
+        // SAFETY: a worker runs one thread at a time, so this mutator borrow is exclusive.
+        unsafe {
+            self.native_data()
+                .with_default_window(|bump| bump.reset(cursor, limit));
         }
     }
 }
@@ -1002,10 +902,8 @@ pub enum AllocFastPath {
     None,
 }
 
-/// The per-worker part of what a bound OS thread owns: the MMTk mutator,
-/// barrier and allocation selectors, the GC handle and the native stack
-/// bounds. Lives in this thread's `#[thread_local]` slot. Scheme
-/// execution state lives in [`VirtualThread`].
+/// Per-worker state of a bound OS thread, in its `#[thread_local]` slot. Scheme execution
+/// state lives in [`VirtualThread`].
 pub struct NativeCtx {
     pub mutator: Option<Box<Mutator<MemoryManager>>>,
     pub(crate) mutator_state: Option<NonNull<MutatorState<dyn Trace>>>,
@@ -1018,7 +916,6 @@ pub struct NativeCtx {
     /// The thread this worker runs. Fixed for the thread's lifetime while
     /// there is one thread per worker.
     pub(crate) current_virtual_thread: *mut VirtualThread,
-    /// This thread's own thread header, the one bound with the thread.
     pub(crate) home_virtual_thread: *mut VirtualThread,
     /// Switch-in counter of this worker, bumped by the scheduler each time it
     /// installs a thread.
@@ -1043,8 +940,7 @@ pub struct NativeCtx {
     thread: Option<Arc<Thread>>,
 }
 
-/// The execution context of one Scheme thread. The `TC` register points
-/// here
+/// The execution context of one Scheme thread. The `TC` register points here.
 #[repr(C)]
 pub struct VirtualThread {
     /// Local allocation buffer cursor and limit: compiled code bumps `ap`
@@ -1058,7 +954,6 @@ pub struct VirtualThread {
     pub(crate) take_yieldpoint: AtomicI32,
     pub(crate) tc: UnsafeCell<ThreadContext<'static>>,
     pub(crate) state: UnsafeCell<MaybeUninit<SchemeState<'static>>>,
-    /// Scheduler state: saved context, task, stack, mutator, debug counters.
     pub(crate) sched: VirtualThreadSched,
 }
 
@@ -1073,7 +968,6 @@ impl VirtualThread {
         self.tc.get()
     }
 
-    /// The worker context this thread currently runs on.
     #[inline(always)]
     pub(crate) fn native(&self) -> &NativeCtx {
         // SAFETY: set at construction to the owning thread's slot, which
@@ -1083,14 +977,12 @@ impl VirtualThread {
 }
 
 impl NativeCtx {
-    /// The cross-thread handle for this data.
     #[inline(always)]
     pub fn thread(&self) -> &Thread {
         // SAFETY: set at init and only cleared when the data is dropped.
         unsafe { self.thread.as_deref().unwrap_unchecked() }
     }
 
-    /// The thread this worker runs.
     #[inline(always)]
     pub(crate) fn virtual_thread(&self) -> &VirtualThread {
         // SAFETY: see `current_virtual_thread`.
@@ -1109,8 +1001,6 @@ impl NativeCtx {
         self.max_non_los_default_alloc_bytes
     }
 
-    /// The semantics an allocation with `semantics` really gets, see
-    /// [`Thread::map_semantics`].
     #[inline(always)]
     pub fn map_semantics(&self, semantics: AllocationSemantics) -> AllocationSemantics {
         if semantics == AllocationSemantics::NonMoving {
@@ -1120,12 +1010,8 @@ impl NativeCtx {
         }
     }
 
-    /// The thread's mutator without checking initialization.
-    ///
     /// # Safety
-    ///
-    /// The mutator must be bound, and the caller must ensure exclusive
-    /// mutable access to it.
+    /// The mutator must be bound, and access to it exclusive.
     pub unsafe fn mutator_unchecked(&self) -> &'static mut Box<Mutator<MemoryManager>> {
         unsafe {
             let nd = self as *const Self as *mut Self;
@@ -1169,7 +1055,6 @@ pub(crate) fn current_native_data() -> &'static NativeCtx {
     try_current_native_data().expect("Thread is not initialized")
 }
 
-/// The guard page of the thread running on this thread, if bound.
 pub(crate) fn current_guard_range() -> Option<(Address, Address)> {
     crate::runtime::sched::scheduler::current_guard_range()
 }
@@ -1260,8 +1145,7 @@ pub(crate) fn deinit_current_thread() {
 
 #[cfg(target_vendor = "apple")]
 fn query_stack_bounds() -> (Address, Address) {
-    // Darwin has no `pthread_getattr_np`, it reports the stack base (highest
-    // address) and size of a thread directly.
+    // Darwin has no `pthread_getattr_np`; it reports the highest stack address and size.
     unsafe {
         let thread = libc::pthread_self();
         let high = Address::from_ptr(libc::pthread_get_stackaddr_np(thread));

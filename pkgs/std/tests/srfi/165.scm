@@ -1,5 +1,3 @@
-;;; Adapted from the old SRFI 165 smoke test, with extra cases for the ask, local and
-;;; forked operations.
 (import (scheme base) (srfi 64) (srfi 165))
 
 (test-begin "srfi 165")

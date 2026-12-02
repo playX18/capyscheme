@@ -24,7 +24,5 @@
              (equal? x y)
              (equal? (list x y 'a) (list y x 'b))))
           '(#t #t #f))
-      
-    ;;
     ))
 

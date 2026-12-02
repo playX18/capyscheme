@@ -1,14 +1,7 @@
-//! Inline knowns of boot linklets.
-//!
-//! A boot linklet's meta is `(#%boot key knowns)`. KNOWNS lists the exported procedures that
-//! are small enough for importers to copy their bodies into the call sites, as
-//! `(name procedure mask body)`. The Scheme compiler makes these knowns for the boot files
-//! that psyntax expands (`boot-unit-knowns` and `inline-known-body` in
-//! `pkgs/core/src/boot/units.scm`); this module makes them for the files this expander
-//! expands. The datum and the rules for keeping a body are the same on both sides, so a unit
-//! sees the same knowns for its imports whichever way they were loaded. If the two sides ever
-//! disagreed, stage-1 and stage-2 of the bootstrap would compile the boot files differently,
-//! and `bootstrap.sh` would report that they are not byte-identical.
+//! Inline knowns of boot linklets expanded here: the `(name procedure mask body)` entries of a
+//! `(#%boot key knowns)` meta whose bodies importers may copy into call sites. Datum and keep
+//! rules must match `boot-unit-knowns` / `inline-known-body` in `pkgs/core/src/boot/units.scm`,
+//! or stage-1 and stage-2 compile boot files differently and `bootstrap.sh` reports it.
 
 use std::collections::HashMap;
 

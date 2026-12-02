@@ -1,23 +1,5 @@
-;; Inlining for graph CPS.
-;;
-;; Port of crates/capy/src/compiler/cps/inline.rs.
-;;
-;; API:
-;;   (inline-mode-from-flag string) => 'Off 'Leaf 'Known 'Both
-;;   (inline-graph graph entry mode max-size small product) => inline-stats
-;;       `ctx' (MutationContext) is dropped from the Rust signature.
-;;   inline-stats: (make-inline-stats calls functions dead) inline-stats?
-;;       inline-stats-calls-inlined inline-stats-functions-inlined
-;;       inline-stats-dead-functions, (inline-stats-add a b) => a + b
-;;       (zero-inline-stats)
-;;
-;; Determinism: Rust keeps FunctionInfo in a HashMap<BoundVar, _> and iterates
-;; it for scanning, call-site distribution, the self-call set, the eligibility
-;; test and the call-graph build.  None of those results depends on iteration
-;; order (they fill per-binder fields or sets; `eligible' is sorted by binder
-;; afterwards, and only components of size > 1 matter in the SCC step).  Here
-;; the map is an eqv hashtable (lookup only) plus an insertion-ordered binder
-;; list that is iterated instead.
+;; Inlining for graph CPS. Functions are traversed through an insertion-ordered binder list,
+;; the hashtable being lookup only, so the result does not depend on hash order.
 (library (core compiler cps inline)
   (export
     inline-mode-from-flag inline-graph
@@ -77,7 +59,6 @@
       [(Both) (or leaf known)]
       [else #f]))
 
-  ;; Inline eligible calls in GRAPH.
   (define (inline-graph g entry mode max-size small product)
     (if (eq? mode 'Off)
       (zero-inline-stats)
@@ -121,7 +102,6 @@
               (info-call-sites-set! (hashtable-ref infos binder #f)
                 (reverse (hashtable-ref sites-by-callee binder '()))))
             binder-order))
-        ;; Non-recursive eligibility from the call graph.
         (let ([self-calls (make-entity-set)])
           (for-each
             (lambda (binder)
@@ -181,12 +161,9 @@
                 eligible)
               (make-inline-stats calls-inlined functions-inlined dead-functions)))))))
 
-;; How many copies of the body of the function of INFO exist once every call site is
-  ;; inlined, beyond the one that was there before. A function whose every use is a call
-  ;; dies, so its last site is free. One that escapes too (an exported definition, stored
-  ;; into its variable) keeps its closure, so every site adds a copy. Cloning never changes
-  ;; the original, so inlining an escaping function is sound: the escaped closure and the
-  ;; inlined copies run the same code.
+;; How many extra copies of the body of INFO's function exist after inlining every call site.
+;; If every use is a call the function dies, so one site is free; if it escapes, every site
+;; adds a copy. That is sound: cloning leaves the original unchanged.
   (define (copies-kept info)
     (let ([sites (length (function-info-call-sites info))])
       (if (function-info-all-uses-are-calls info)
@@ -267,20 +244,6 @@
             [(k-app? kind) (scan-calls-set! scan (+ 1 (scan-calls scan)))]
             [else (if #f #f)])))))
 
-  (define (all-uses-are-calls? g binder)
-    (let ([ok #t])
-      (for-each-occurrence g binder
-        (lambda (occ)
-          (when ok
-            (let ([term (read-term-link g (free-owner g occ))])
-              (if (not term)
-                (set! ok #f)
-                (let ([kind (term-kind (graph-term g term))])
-                  (unless (and (k-app? kind) (eqv? (k-app-func kind) occ))
-                    (set! ok #f))))))))
-      ok))
-
-  ;; List of (function-id . function-link) in traversal order.
   (define (collect-functions g link)
     (let ([out '()])
       (let walk ([link link])
@@ -332,10 +295,8 @@
                   (cons (make-call-site link caller) (hashtable-ref out binder '()))))]
             [else (if #f #f)])))))
 
-  ;; Binders that participate in a call-graph cycle (self or mutual recursion;
-  ;; a lone self edge is a component of size 1 and is not reported here, the
-  ;; caller handles self calls separately).  An edge runs from the function
-  ;; making a call to the function it calls.  Returns an entity-set of binders.
+  ;; Entity-set of binders in a call-graph cycle (edges run from caller to callee). A lone
+  ;; self edge is a component of size 1 and is not reported; the caller handles self calls.
   (define (recursive-binders g infos binder-order)
     (let ([index (make-eqv-hashtable)]
           [binders '()]

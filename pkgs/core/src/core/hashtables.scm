@@ -204,4 +204,4 @@
 
   (define string-ci-hash
     (lambda (s)
-      (string-hash (string-foldcase s))))) ;[end]
+      (string-hash (string-foldcase s)))))

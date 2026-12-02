@@ -60,4 +60,4 @@
                            (define-syntax ?getter-name ?getter-rules)
                            ...
                            (define-syntax ?setter-name ?setter-rules)
-                           ...))))))))))) ;[end]
+                           ...)))))))))))

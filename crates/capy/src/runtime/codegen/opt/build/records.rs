@@ -18,9 +18,7 @@ use super::profile::{self, CallShape};
 use super::{Builder, Flow};
 
 impl<'s, 'gc> Builder<'s, 'gc> {
-    /// The closure value a callee operand is, when the builder folded it into
-    /// a constant: either a constant-table reference or a root-buffer pool
-    /// constant.
+    /// The closure behind a callee operand the builder folded into a constant.
     pub(super) fn constant_closure(&self, value: IrValue) -> Option<SchemeValue<'gc>> {
         let ValueDef::Inst(inst) = self.func.value_def(self.resolved(value)) else {
             return None;
@@ -60,9 +58,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         None
     }
 
-    /// Lowers the call at `pc` to a record accessor, mutator, predicate or
-    /// constructor when the callee is recognized. Otherwise it returns `None`
-    /// and the ordinary call path handles the call.
+    /// Lowers a call at `pc` to a recognized record procedure; `None` leaves it to
+    /// the ordinary call path.
     pub(super) fn try_record_call(
         &mut self,
         pc: usize,
@@ -82,8 +79,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(Some(Flow::Next))
     }
 
-    /// The same lowering for a tail call. The specialized value is returned
-    /// from the frame. Returns whether the call was lowered.
+    /// The same for a tail call. Returns whether the call was lowered.
     pub(super) fn try_record_tail_call(&mut self, pc: usize, argc: u32) -> Result<bool, String> {
         let Some(value) = self.record_value(pc, 1, 2, argc)? else {
             return Ok(false);
@@ -92,7 +88,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(true)
     }
 
-    /// The specialized value of a call to a recognized record procedure.
     fn record_value(
         &mut self,
         pc: usize,
@@ -115,10 +110,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             return Ok(None);
         }
         let frame = self.frame(pc, pc)?;
-        // Code identity: Scheme can replace a closure's `meta`, but not the
-        // code block's metadata. A different closure that shares this code
-        // block is still the same procedure, and a profile that named another
-        // code block deopts here.
+        // Compare code identity: Scheme can replace a closure's `meta` but not the code
+        // block's metadata, so any closure sharing the block is the same procedure.
         let code = self.code_ref_value(SchemeValue::from(block));
         self.value_op(
             Op::CheckCode(code),
@@ -143,15 +136,12 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
         let descriptor = op.rtd.is::<Rtd>().then(|| op.rtd.downcast::<Rtd>());
         self.depend_on_record(op.rtd);
-        // No type extends a sealed one, so its instances are exactly the
-        // tuples whose type slot is `rtd`: the predicate is one compare, with
-        // no ancestry lookup.
+        // No type extends a sealed one, so the predicate is one type-slot compare.
         let depth = if descriptor.is_some_and(|rtd| rtd.is_sealed()) {
             u32::MAX
         } else {
             op.depth as u32
         };
-        // The flat `tuple-ref` index becomes payload word `offset + 1`.
         let field = u32::try_from(op.offset)
             .ok()
             .and_then(|offset| offset.checked_add(1))
@@ -210,9 +200,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.value_op(Op::Load { field, region }, &[tuple], Type::Any, None)
     }
 
-    /// Stores `value` in word `field` of the record `obj`, with the same
-    /// guards as [`Self::record_access`]. Only a mutable field has a mutator,
-    /// so the store is in the heap region.
+    /// Stores into field `field` of record `obj`. Only mutable fields have a
+    /// mutator, so the store is in the heap region.
     fn record_store(
         &mut self,
         obj: IrValue,
@@ -223,7 +212,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     ) {
         let tuple = self.check_class(obj, ClassRef::TUPLE, frame);
         self.guard_rtd_exact(tuple, rtd, frame);
-        // Before the store, because the SATB barrier must see the old field value.
         self.write_barrier(tuple, value);
         self.effect_op(
             Op::Store {
@@ -254,8 +242,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.value_op(Op::Load { field, region }, &[obj], Type::Any, None)
     }
 
-    /// `#t`/`#f` for `obj` being a record of `rtd` or one of its subtypes.
-    /// `depth` is the RTD's ancestry index; `u32::MAX` checks identity only.
+    /// Whether `obj` is a record of `rtd` or a subtype. `depth` is the RTD's
+    /// ancestry index; `u32::MAX` checks identity only.
     fn record_test(
         &mut self,
         obj: IrValue,
@@ -278,13 +266,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             then,
             otherwise,
         });
-        // Not a tuple: #f.
         self.cur = miss;
         let edge = self.func.edge(join, &[no]);
         self.terminate(Terminator::Jump(edge));
-        // A tuple: compare its RTD. For a sealed type this compare is the
-        // whole test. The type slot is fixed, so `gvn` reuses a dominating
-        // read of it, such as an earlier accessor's guard on the same object.
+        // The type slot is fixed, so `gvn` can reuse a dominating read of it.
         self.cur = check;
         let actual = self.load_fixed(obj, 1);
         let same = self.value_op(Op::EqBits, &[actual, rtd], Type::Bool, None);
@@ -306,9 +291,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 then,
                 otherwise,
             });
-            // Not the exact type: its RTD may still be a descendant. RTDs
-            // carry an ancestry tuple `#f ... parent self`, so index it
-            // directly; there is no parent-pointer walk.
+            // A descendant's ancestry tuple `#f ... parent self` is indexed by depth.
             self.cur = ancestry;
             let is_rtd = self.value_op(Op::TestClass(ClassRef::RTD), &[actual], Type::Bool, None);
             let then = self.func.edge(indexed, &[]);
@@ -336,10 +319,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 then,
                 otherwise,
             });
-            // `depth < len` here, so the indexed load is in bounds. The load
-            // must live in its own block: doing it in `indexed` would both
-            // overwrite that block's terminator and read past a shallower
-            // ancestry (a parented predicate applied to a root instance).
+            // The load needs its own block: in `indexed` it would overwrite the terminator
+            // and read past a shallower ancestry (a parented predicate on a root instance).
             self.cur = in_bounds;
             let value = self.load_fixed(ancestors, depth + 1);
             let matches = self.value_op(Op::EqBits, &[value, rtd], Type::Bool, None);
@@ -358,7 +339,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(result)
     }
 
-    /// `(record? obj)`: a tuple whose slot 0 is a record type descriptor.
     pub(super) fn record_p(&mut self, obj: IrValue, frame: FrameState) -> IrValue {
         let nonempty = self.func.new_block();
         let check = self.func.new_block();
@@ -387,8 +367,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         result
     }
 
-    /// `(record-rtd obj)`. A non-record deopts to the native call, which
-    /// raises the violation.
+    /// `(record-rtd obj)`; a non-record deopts to the native call, which raises.
     pub(super) fn record_rtd_value(&mut self, obj: IrValue, frame: FrameState) -> IrValue {
         let tuple = self.check_class(obj, ClassRef::TUPLE, frame);
         let len = self.value_op(Op::VectorLength, &[tuple], Type::Int32, Some(frame));
@@ -401,9 +380,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         first
     }
 
-    /// `(rtd-ancestor? parent rtd)`: `rtd` is `parent` or a descendant, read
-    /// from `rtd`'s ancestry vector at `parent`'s depth. A `parent` that is no
-    /// descriptor deopts to the native call, which raises the violation.
+    /// `(rtd-ancestor? parent rtd)`. A `parent` that is no descriptor deopts to
+    /// the native call, which raises.
     pub(super) fn rtd_ancestor_value(
         &mut self,
         parent: IrValue,
@@ -441,7 +419,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let len = self.value_op(Op::VectorLength, &[ancestry], Type::Int32, Some(frame));
         let within = self.value_op(Op::CmpI32(Cmp::Gt), &[len, depth], Type::Bool, None);
         self.branch_to(within, in_range, miss);
-        // `depth < len` here, so the indexed load is in bounds.
         self.cur = in_range;
         let slot = match known_depth {
             Some(depth) => self.load_fixed(ancestry, depth + 1),
@@ -466,7 +443,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.guard_true(same, frame);
     }
 
-    /// Ends the current block with a branch to a deopt on a false guard.
     pub(super) fn guard_true(&mut self, cond: IrValue, frame: FrameState) {
         let cont = self.func.new_block();
         let fail = self.func.new_block();
@@ -505,6 +481,5 @@ fn field_is_immutable(rtd: &Rtd<'_>, offset: i32) -> bool {
         }
         fields = fields.cdr();
     }
-    // Each entry is `(mutable? . name)`.
     fields.is_pair() && fields.car().is_pair() && fields.car().car() == SchemeValue::new(false)
 }

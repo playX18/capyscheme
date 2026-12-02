@@ -19,16 +19,6 @@ pub struct Cenv<'gc> {
 }
 
 impl<'gc> Cenv<'gc> {
-    pub fn toplevel(ctx: MutationContext<'gc>) -> Self {
-        Cenv {
-            ctx,
-            expression_name: Value::undefined(),
-            frames: None,
-            denotations: super::core::denotations(ctx),
-            boot: None,
-        }
-    }
-
     pub fn new(
         ctx: MutationContext<'gc>,
         expression_name: Value<'gc>,

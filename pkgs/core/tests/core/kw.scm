@@ -7,8 +7,6 @@
 (define (kw-values proc)
   (call-with-values (lambda () (procedure-keywords proc)) list))
 
-;; ---- plain and optional-only definitions (no keyword machinery) ----
-
 (define (plain x) (+ x 1))
 (test-equal "plain define call" 11 (plain 10))
 
@@ -25,8 +23,6 @@
 (test-equal "optional-only procedure-keywords" '(() ()) (kw-values with-opts))
 (test-assert "optional-only is a procedure" (procedure? with-opts))
 
-;; ---- optional keywords ----
-
 (define (greet name #:greeting [g "hello"] #:punct [p "!"])
   (string-append g " " name p))
 (test-equal "kw defaults" "hello ada!" (greet "ada"))
@@ -39,8 +35,6 @@
 (test-error "kw too many positionals" #t (greet "a" "b"))
 (test-error "kw too few positionals" #t (greet))
 
-;; ---- required keywords ----
-
 (define (need-kw x #:req r #:opt [o 0]) (list x r o))
 (test-equal "required minimal" '(1 2 0) (need-kw 1 #:req 2))
 (test-equal "required full" '(1 2 3) (need-kw 1 #:req 2 #:opt 3))
@@ -49,8 +43,6 @@
 (test-error "required missing, no kws" #t (need-kw 1))
 (test-error "required missing, other kw" #t (need-kw 1 #:opt 5))
 (test-error "required unknown kw" #t (need-kw 1 #:req 2 #:bogus 3))
-
-;; ---- rest arguments ----
 
 (define (with-rest a [b 1] . r) (list a b r))
 (test-equal "rest empty" '(0 1 ()) (with-rest 0))
@@ -61,8 +53,6 @@
 (test-equal "kw+rest defaults" '(1 0 ()) (kw-rest 1))
 (test-equal "kw+rest full" '(1 2 (3 4)) (kw-rest 1 3 4 #:k 2))
 (test-equal "kw+rest kw only" '(1 2 ()) (kw-rest 1 #:k 2))
-
-;; ---- dependent and effectful defaults ----
 
 (define (dep a [b a] #:k [k b]) (list a b k))
 (test-equal "dependent defaults" '(1 1 1) (dep 1))
@@ -76,8 +66,6 @@
 (test-equal "default skipped when supplied" 99 (counting #:n 99))
 (test-equal "counter untouched by supplied call" 2 counter)
 
-;; ---- slow path: computed rators ----
-
 (test-equal "slow path if-rator"
   "hi ada?" ((if #t greet plain) "ada" #:greeting "hi" #:punct "?"))
 (define greet-alias greet)
@@ -88,8 +76,6 @@
 (test-error "slow path plain proc rejects kws" #t ((if #f greet plain) 1 #:k 2))
 (test-error "slow path non-procedure" #t ((if #f greet 42) 1 #:k 2))
 (test-error "slow path bad arity" #t (greet-alias "a" "b" #:punct "?"))
-
-;; ---- keyword-apply ----
 
 (test-equal "keyword-apply basic"
   "hi ada?" (keyword-apply greet '(#:greeting #:punct) '("hi" "?") '("ada")))
@@ -105,16 +91,12 @@
 (test-error "keyword-apply missing required" #t
   (keyword-apply need-kw '() '() '(1)))
 
-;; ---- make-keyword-procedure ----
-
 (define kp (make-keyword-procedure (lambda (kws vals x) (list kws vals x))))
 (test-equal "make-keyword-procedure call" '((#:a) (1) 5) (kp 5 #:a 1))
 (test-equal "make-keyword-procedure any kws"
   '((#:a #:z) (1 2) 5) (kp 5 #:z 2 #:a 1))
 (test-equal "make-keyword-procedure keywords" '(() #f) (kw-values kp))
 (test-equal "make-keyword-procedure no-kw call" '(() () 5) (kp 5))
-
-;; ---- procedure-reduce-keyword-arity ----
 
 (define greet-g (procedure-reduce-keyword-arity greet 1 '(#:greeting) '(#:greeting)))
 (test-equal "reduced keeps allowed kw" "hi ada!" (greet-g "ada" #:greeting "hi"))
@@ -130,8 +112,6 @@
 (define plain-only (procedure-reduce-keyword-arity greet 1 '() '()))
 (test-equal "reduced to plain" "hello ada!" (plain-only "ada"))
 (test-error "reduced to plain rejects kws" #t (plain-only "ada" #:greeting "hi"))
-
-;; ---- expansion-time errors (via expand + guard) ----
 
 (define (expand-error-message expr)
   (guard (c [#t (condition-message c)])
@@ -156,14 +136,9 @@
 (test-assert "define plain rhs expands"
   (not (expand-error-message '(define plain-rhs-val 5))))
 
-;; ---- keyword utilities ----
-
 (test-assert "keyword<?" (keyword<? '#:a '#:b))
 (test-assert "keyword<? not reversed" (not (keyword<? '#:b '#:a)))
 (test-equal "string->keyword" '#:hi (string->keyword "hi"))
-
-
-;; ---- keyword-aware apply ----
 
 (test-equal "apply plain" 6 (apply + 1 '(2 3)))
 (test-equal "apply keywords" "hi ada?"
@@ -172,16 +147,11 @@
   (apply greet #:greeting "hi" '("bo")))
 (test-equal "apply as value" 3 ((lambda (f) (f + 1 '(2))) apply))
 
-
-;; ---- plain procedures receive keywords as trailing arguments ----
-
 (define (collect . args) args)
 (test-equal "keywords pass through to plain procedures"
   '(1 #:a 2 #:b 3) (collect 1 #:a 2 #:b 3))
 (test-equal "|#%plain-app| leaves keywords alone"
   '(#:a 2) (|#%plain-app| collect #:a 2))
-
-;; ---- define-method with keyword formals, make-instance ----
 
 (define klass (make-class 'kw-point '(x y)))
 (define inst (make-instance klass #:y 2 #:x 1))

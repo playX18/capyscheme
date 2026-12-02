@@ -45,14 +45,12 @@
 (define (keep x) x)
 (set! keep keep)
 
-;; A comparison that is the test of a branch.
 (define (compare x)
   (keep x)
   (if (< x 1)
     (keep 1)
     (keep 2)))
 
-;; A mutated variable.
 (define (mutated x)
   (define v x)
   (keep v)
@@ -61,14 +59,12 @@
   (keep
     (car v)))
 
-;; Bindings of a body.
 (define (bound x)
   (define a (keep x))
   (define b
     (vector-ref a 0))
   (keep b))
 
-;; An expression after others in a body.
 (define (sequenced x)
   (keep x)
   (keep x)

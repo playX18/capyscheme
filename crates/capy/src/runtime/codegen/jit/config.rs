@@ -92,7 +92,6 @@ impl PassToggles {
     }
 }
 
-/// Tier 2 (optimizing) settings
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OptConfig {
     /// Baseline entries or back-edges before a unit is considered for Tier 2.
@@ -171,12 +170,10 @@ fn parse_regalloc(spec: &str) -> Vec<RegAllocKind> {
 }
 
 impl OptConfig {
-    /// The allocator whose result is emitted.
     pub(crate) fn regalloc(&self) -> RegAllocKind {
         self.regallocs[0]
     }
 
-    /// The allocators to run in compare mode after the active one.
     pub(crate) fn regalloc_compare(&self) -> &[RegAllocKind] {
         &self.regallocs[1..]
     }
@@ -247,7 +244,6 @@ pub(crate) static SLOW_HELPER: std::sync::atomic::AtomicU64 = std::sync::atomic:
 pub(crate) static SLOW_CONTROL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Lazily generated stubs.
 pub(crate) static MATH_STUBS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Tier 2 units installed
 pub(crate) static OPT_INSTALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Entries into installed Tier 2 code through its normal entry. The prologue
 /// bumps it with a plain add, and only when `CAPY_JIT_STATS` was on at its
@@ -303,17 +299,14 @@ pub(crate) fn bailout_reason(message: &str) -> String {
 
 static EVICTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Counts one queued compile dropped because the queue was full.
 pub(crate) fn record_eviction() {
     EVICTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Queued compiles dropped so far because the queue was full.
 pub(crate) fn evictions() -> u64 {
     EVICTIONS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Counts one Tier 2 build that failed with `message`.
 pub(crate) fn record_bailout(message: &str) {
     let reason = bailout_reason(message);
     let mut table = BAILOUTS
@@ -325,7 +318,6 @@ pub(crate) fn record_bailout(message: &str) {
     }
 }
 
-/// The bailout reasons with their counts, the most frequent first.
 pub(crate) fn bailouts() -> Vec<(String, u64)> {
     let mut rows = BAILOUTS
         .lock()
@@ -411,17 +403,10 @@ extern "C" fn print_jit_stats() {
     }
 }
 
-unsafe extern "C" {
-    fn atexit(callback: extern "C" fn());
-}
-
 /// Install the `CAPY_JIT_STATS=1` exit report, once per process.
 pub fn maybe_report_jit_stats() {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    if flags::jit_stats() {
-        // SAFETY: the callback only reads atomics and logs.
-        ONCE.call_once(|| unsafe { atexit(print_jit_stats) });
-    }
+    crate::utils::report_at_exit(flags::jit_stats(), &ONCE, print_jit_stats);
 }
 
 /// Addresses in the interpreter image that compiled code jumps to.

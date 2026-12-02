@@ -1,5 +1,3 @@
-//! Typed addresses and offsets for generated code.
-
 use std::ops::Add;
 use std::sync::atomic::Ordering;
 
@@ -12,8 +10,6 @@ use mmtk::util::Address;
 pub struct CodeOffset(pub u32);
 
 impl CodeOffset {
-    /// The offset of `at` from `base`, if it is at or above `base` and the
-    /// distance fits.
     pub fn between(base: Address, at: Address) -> Option<Self> {
         if at < base {
             return None;
@@ -56,14 +52,10 @@ impl BytecodePc {
     }
 }
 
-/// What a [`CodeEntry`] holds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CodeState {
-    /// Not compiled (yet).
     None,
-    /// Never to be compiled.
     Poisoned,
-    /// Compiled: the machine address a call enters at.
     Entry(Address),
 }
 
@@ -86,13 +78,11 @@ impl CodeEntry {
         }
     }
 
-    /// Whether the word is not [`CodeState::None`]: the block has code, or
-    /// is marked never to get any.
+    /// True also for a block marked never to get code.
     pub fn is_decided(&self, order: Ordering) -> bool {
         self.load(order) != CodeState::None
     }
 
-    /// The entry address, if the procedure has code.
     pub fn entry(&self, order: Ordering) -> Option<Address> {
         match self.load(order) {
             CodeState::Entry(entry) => Some(entry),
@@ -107,7 +97,6 @@ impl CodeEntry {
         self.0.store(entry, Ordering::Release);
     }
 
-    /// Reset to [`CodeState::None`], so the next reader takes the slow path.
     pub fn reset(&self) {
         self.0.store(Address::ZERO, Ordering::Release);
     }
@@ -151,7 +140,6 @@ pub fn imm(address: Address) -> i64 {
     address.as_usize() as i64
 }
 
-/// An atomic [`Address`] that starts out [`Address::ZERO`] (none).
 #[repr(transparent)]
 pub struct AtomicAddress(Atomic<Address>);
 

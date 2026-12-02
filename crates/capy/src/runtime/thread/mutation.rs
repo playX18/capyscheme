@@ -3,7 +3,6 @@ use super::*;
 pub type MutationContext<'gc> = Mutation<'gc>;
 
 impl<'gc> Mutation<'gc> {
-    /// Open a [`crate::runtime::root::RootScope`] on this thread's root stack.
     #[inline]
     pub fn roots(self) -> crate::runtime::root::RootScope<'gc, 'gc> {
         crate::runtime::root::RootScope::new(self)
@@ -11,10 +10,6 @@ impl<'gc> Mutation<'gc> {
 
     pub fn dynamic_state(self) -> Value<'gc> {
         self.state().dynamic_state.save(self)
-    }
-
-    pub fn set_dynamic_state(self, state: Value<'gc>) {
-        self.state().dynamic_state.restore(self, state);
     }
 
     pub fn current_continuation_marks(self) -> Gc<'gc, ContinuationMarks<'gc>> {
@@ -68,11 +63,8 @@ impl<'gc> Mutation<'gc> {
             .make_cont_closure(self, proc, free_vars, meta)
     }
 
-    /// Builds a native procedure closure with three free variables, reusing
-    /// the cached proc wrapper and code block for `proc`.
-    ///
-    /// This is the `call/cc`-family fast path, see
-    /// [`crate::runtime::objectmodel::ProcedureRegistry::make_cached_closure`].
+    /// Native closure with three free variables, reusing the cached proc wrapper and code
+    /// block (the `call/cc` fast path), see [`crate::runtime::objectmodel::ProcedureRegistry::make_cached_closure`].
     pub fn make_cached_native_closure(
         self,
         proc: NativeFn<'gc>,
@@ -84,10 +76,8 @@ impl<'gc> Mutation<'gc> {
             .make_cached_closure(self, proc, captured, meta)
     }
 
-    /// Builds a `%call/cc`- or `%call/1cc`-family reified continuation
-    /// without taking any lock on hits; `meta` only runs on the first
-    /// capture. See
-    /// [`crate::runtime::objectmodel::ProcedureRegistry::make_reified_closure`].
+    /// Reified `%call/cc`/`%call/1cc` continuation, lock-free on hits; `meta` only runs on
+    /// first capture, see [`crate::runtime::objectmodel::ProcedureRegistry::make_reified_closure`].
     pub fn make_reified_native_closure<F>(
         self,
         proc: NativeFn<'gc>,
@@ -123,13 +113,9 @@ impl<'gc> Mutation<'gc> {
             .register_static_cont_closure(self, proc, meta)
     }
 
-    /// Run `f` outside the GC-mutating world (`InNative`).
-    ///
-    /// Preparation that needs `MutationContext`, allocation, or tracing must happen before calling
-    /// this function. The closure must not capture GC handles or interior pointers into
-    /// movable objects unless they are rooted on [`SchemeState::root_stack`] /
-    /// [`crate::runtime::root`] or in OopStorage. After return, reload Values from those
-    /// slots, stack copies are not updated by moving GC.
+    /// Run `f` in `InNative`; allocate and trace first. `f` must not capture unrooted GC handles
+    /// or interior pointers. Afterwards reload Values from [`SchemeState::root_stack`],
+    /// [`crate::runtime::root`] or OopStorage: a moving GC does not update copies.
     pub fn call_in_native<T>(self, f: impl FnOnce() -> T) -> T {
         use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -142,8 +128,7 @@ impl<'gc> Mutation<'gc> {
         }
 
         self.state().stats.start_blocking();
-        // A thread that blocks in native code stays on this worker until
-        // it returns, see `PinGuard`.
+        // A thread blocked in native code stays on this worker, see `PinGuard`.
         let _pin = crate::runtime::sched::scheduler::pin_current();
         Thread::enter_native();
         let result = {
@@ -158,21 +143,18 @@ impl<'gc> Mutation<'gc> {
         }
     }
 
-    /// Alias for [`Self::call_in_native`].
     pub fn outside_gc_world<T>(self, f: impl FnOnce() -> T) -> T {
         self.call_in_native(f)
     }
 
     /// Stage a return of `values` to the current frame's caller (`fp[0]`).
     ///
-    /// The driver (`native_continue_step`) copies the values into `fp[2..]`
-    /// and returns to the frame's return address.
+    /// The driver (`native_continue_step`) copies the values into `fp[2..]` and returns to `fp[0]`.
     pub fn stage_return_values(self, values: &[Value<'gc>]) -> ReturnCode {
         self.prepare_call_data(Value::current_k(), values, None);
         ReturnCode::Continue
     }
 
-    /// Stage a tail call of `proc` with `args` from the current frame.
     pub fn stage_tail_call(self, proc: Value<'gc>, args: &[Value<'gc>]) -> ReturnCode {
         self.prepare_call_data(proc, args, Some(Value::current_k()));
         ReturnCode::Continue
@@ -198,21 +180,15 @@ impl<'gc> Mutation<'gc> {
         ReturnCode::Continue
     }
 
-    /// Stage the call a native procedure asks the interpreter to make when
-    /// it returns `ReturnCode::Continue`.
-    ///
-    /// The wire format below is private to this module and the driver
-    /// (`native_continue_step`): `retk` is `Some(current_k)` for a tail
-    /// call, `Some(k)` for a native continuation `k`, and `None` when
-    /// `rator` is itself a continuation being invoked.
+    /// Stage the call made on `ReturnCode::Continue`. The format is private to this and
+    /// `native_continue_step`: `retk` is `Some(current_k)` for a tail call, `Some(k)` for a native
+    /// continuation `k`, `None` when `rator` is itself a continuation.
     fn prepare_call_data(self, rator: Value<'gc>, args: &[Value<'gc>], retk: Option<Value<'gc>>) {
         use crate::runtime::interp::stack;
-        // `args` arrives already collected outside the frame: reserving room
-        // below may move the frame, so the copy must not alias it.
+        // `args` must not alias the frame: reserving room below may move it.
         let stack_state = &self.tc().stack;
-        // SAFETY: a native procedure owns the top frame, so `sp` is the
-        // first free slot. Four slots are skipped so the arguments sit
-        // above wherever the interpreter will move them to.
+        // SAFETY: the native procedure owns the top frame, so `sp` is the first free slot.
+        // Four slots are skipped so arguments sit above where the interpreter moves them.
         unsafe {
             stack::reserve(self, args.len() + 8);
             let staging = stack_state.sp.get().add(4);
@@ -306,8 +282,6 @@ impl<'gc> Mutation<'gc> {
         self.state().winders.set(winders);
     }
 
-    /// Given a key, get the associated continuation mark from the current marks.
-    ///
     /// Returns `None` if the mark is not found.
     pub fn get_mark_first(self, key: Value<'gc>) -> Option<Value<'gc>> {
         let mut set = self.state().current_marks();
@@ -324,9 +298,7 @@ impl<'gc> Mutation<'gc> {
         None
     }
 
-    /// Return the current exception handler, if any.
-    ///
-    /// Searches the current continuation marks for a mark with the key `|exception-handler-key aeee9cb5-b850-45ad-b460-c9868b7f2736|` and returns its value if found.
+    /// Looks up the `exception-handler-key` continuation mark.
     pub fn exception_handler(&self) -> Option<Value<'gc>> {
         let key = self.intern("exception-handler-key aeee9cb5-b850-45ad-b460-c9868b7f2736");
         self.get_mark_first(key)

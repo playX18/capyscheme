@@ -1,9 +1,6 @@
-//! `proportional` GC trigger.
-//!
-//! Collect once the mutator has allocated a fixed fraction of the live data
-//! that survived the previous GC.  This is similar to BDWGC/Chez Scheme:
-//! (`min_bytes_allocd = scan_size / GC_free_space_divisor`, divisor 3) with
-//! 8 MiB as the floor, so a tiny live set does not turn into a collection every few pages.
+//! `proportional` GC trigger, like BDWGC and Chez Scheme: collect once allocation reaches
+//! a fraction (divisor 3) of the data live after the previous GC. The 8 MiB floor keeps a
+//! tiny live set from collecting every few pages.
 
 use crate::utils::FormattedSize;
 
@@ -13,10 +10,8 @@ pub(super) const DEFAULT_DIVISOR: usize = 3;
 pub(super) const DEFAULT_MIN_TRIP_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const GUARANTEED_GC_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Allocation volume that triggers the next GC.
-///
-/// `max_trip == 0` means "half of the heap".  Before the first GC `live` is
-/// zero, which yields `min_trip`.
+/// `max_trip == 0` means half of the heap. Before the first GC `live` is zero,
+/// which yields `min_trip`.
 pub(super) fn trip_bytes(
     live: usize,
     divisor: usize,

@@ -1,19 +1,9 @@
-//! Slot storage of Scheme instances.
-//!
-//! A [`SlotStorage`] carries the layout stamp of the class descriptor it was
-//! built for, so one object holds both what an inline cache checks (the
-//! stamp) and the data it then loads (the values). An instance points at its
-//! storage with one word; migrating to a new layout allocates a new storage
-//! and publishes that one pointer.
-//!
+//! Slot storage of Scheme instances. It pairs the layout stamp an inline cache checks with the
+//! values, behind one instance pointer that migration replaces.
 //! ```text
-//! +0  stamp: u32     layout stamp of the descriptor, fixed at allocation
-//! +4  len:   u32     number of values, fixed at allocation
-//! +8  values[len]: Lock<Value>
+//! +0 stamp: u32   +4 len: u32   (both fixed at allocation)
+//! +8 values[len]: Lock<Value>   (offset indexed by compiled code)
 //! ```
-//!
-//! The values stay at offset 8 where the array length word used to be
-//! followed by its elements, which is what compiled code indexes.
 
 use crate::heap::Space;
 use std::alloc::Layout;
@@ -34,7 +24,6 @@ use crate::runtime::objectmodel::Value;
 
 /// Offset of the values from the start of the object.
 pub const STORAGE_DATA_OFFSET: usize = 8;
-/// Offset of the stamp.
 pub const STORAGE_STAMP_OFFSET: usize = 0;
 
 #[repr(C)]
@@ -92,10 +81,8 @@ extern "C" fn storage_weak(obj: GcObject, weak_processor: &mut WeakProcessor) {
     }
 }
 
-/// The type-class header word of [`SlotStorage`], when its type class has
-/// already been registered. Compiled code writes it into the header of an
-/// inline instance's slot storage; a build that finds it absent keeps the
-/// generic `make-instance` call.
+/// The header word of [`SlotStorage`] if its type class is registered. Compiled code stamps
+/// it on inline instance storage, else keeps the generic `make-instance` call.
 pub(crate) fn registered_header_word() -> Option<u64> {
     registered_type_class_header_word::<SlotStorage<'static>>()
 }

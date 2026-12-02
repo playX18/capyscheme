@@ -1,4 +1,4 @@
-;;; Tests for the SRFI 47 names. The array behaviour itself is tested in tests/srfi/63.scm.
+;;; The array behaviour of these names is tested in tests/srfi/63.scm.
 (import (rnrs) (srfi 64) (srfi 47))
 
 (test-begin "srfi 47")

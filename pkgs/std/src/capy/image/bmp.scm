@@ -1,12 +1,6 @@
-;;; Windows bitmaps (BMP) for (capy image).
-;;;
-;;; Reading takes the OS/2 core header and the Windows headers (BITMAPINFOHEADER and its V2
-;;; to V5 extensions); 1, 4 and 8 bits per pixel with a palette, uncompressed or RLE8/RLE4;
-;;; 16 and 32 bits with the default layout or BI_BITFIELDS masks (alpha too); 24 bits; rows
-;;; bottom-up or top-down. A 32-bit image without an alpha mask is opaque.
-;;;
-;;; Writing makes a 24-bit BMP when every pixel is opaque, else a 32-bit one with a V4 header
-;;; and an alpha mask, rows bottom-up.
+;;; BMP for (capy image). Reads OS/2 core and Windows headers; 1/4/8-bit palette (RLE4/8),
+;;; 16/32-bit (default or BI_BITFIELDS masks) and 24-bit, either row order; 32-bit without an
+;;; alpha mask is opaque. Writes bottom-up 24-bit when opaque, else 32-bit V4 with an alpha mask.
 
 (library (capy image bmp)
   (export bmp->image image->bmp bmp-bytes?)
@@ -24,7 +18,7 @@
   (define (u32 bv i) (bytevector-u32-ref bv i (endianness little)))
   (define (s32 bv i) (bytevector-s32-ref bv i (endianness little)))
 
-  ;; A channel mask: (shift . bits), or #f for none. Contiguous masks only.
+  ;; (shift . bits) or #f for none; contiguous masks only.
   (define (mask-info m)
     (if (= m 0)
       #f
@@ -39,7 +33,7 @@
                 (cons shift bits))))
           (loop (+ shift 1))))))
 
-  ;; The 8-bit value of channel INFO in pixel V.
+  ;; The channel scaled to 8 bits.
   (define (channel v info default)
     (if info
       (let* ([bits (cdr info)]
@@ -49,7 +43,6 @@
               [else (div (+ (* x 255) (div (- (expt 2 bits) 1) 2)) (- (expt 2 bits) 1))]))
       default))
 
-  ;; The image of the BMP file BV.
   (define (bmp->image bv)
     (unless (bmp-bytes? bv) (bad "not a BMP file"))
     (let* ([data-offset (u32 bv 10)]
@@ -79,7 +72,6 @@
                [img (make-image w h)]
                [out (image-data img)]
                [stride (* 4 (div (+ (* bpp w) 31) 32))])
-          ;; The output row of file row r.
           (define (out-row r) (if top-down? r (- h 1 r)))
           (do ([i 0 (+ i 1)]) ((= i (min ncolors 256)))
             (let ([p (+ palette-at (* entry i))])
@@ -139,8 +131,7 @@
             (bytevector-u8-set! out (+ d 2) (channel v b 0))
             (bytevector-u8-set! out (+ d 3) (channel v a 255)))))))
 
-  ;; RLE8 (RLE4 if four?): runs, absolute runs and escapes, into palette colors. Pixels the
-  ;; data skips stay transparent.
+  ;; RLE4 if four?. Pixels the data skips stay transparent.
   (define (decode-rle bv pos w h four? palette out out-row)
     (define (put! x r index)
       (when (and (< x w) (< r h))
@@ -161,7 +152,7 @@
             [(= value 1) #f]                                 ; end of bitmap
             [(= value 2) (loop (+ p 4) (+ x (byte (+ p 2))) (+ r (byte (+ p 3))))]
             [else
-             ;; An absolute run of VALUE pixels, padded to a 16-bit boundary.
+             ;; An absolute run, padded to a 16-bit boundary.
              (let ([nbytes (if four? (div (+ value 1) 2) value)])
                (do ([k 0 (+ k 1)]) ((= k value))
                  (put! (+ x k) r
@@ -171,7 +162,6 @@
                          (byte (+ p 2 k)))))
                (loop (+ p 2 nbytes (mod nbytes 2)) (+ x value) r))])))))
 
-  ;; IMG as a BMP file.
   (define (image->bmp img)
     (unless (image? img) (assertion-violation 'image->bmp "expected an image" img))
     (let* ([w (image-width img)] [h (image-height img)]

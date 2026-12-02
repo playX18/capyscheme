@@ -1,4 +1,3 @@
-;;; Tests for SRFI 109. Ported from the old smoke test; each case is one test-equal.
 (import (rnrs) (srfi 64) (srfi 109) (rnrs eval) (scheme repl))
 
 (define (check name got want)
@@ -6,8 +5,6 @@
 
 (test-begin "srfi 109")
 
-;; Smoke test for SRFI 109 (extended string quasi-literals).
-;; Run: capy -L . -s test-109.scm
 (define (read-form s)
   (extended-string-read (open-string-input-port s)))
 (define (eval-form form)

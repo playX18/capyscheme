@@ -6,7 +6,6 @@ pub struct LirBlock {
     pub insts: Vec<LirInst>,
     /// `None` only while the block is being built.
     pub term: Option<LirTerm>,
-    /// The IR block this came from, if any.
     pub source: Option<Block>,
 }
 

@@ -295,4 +295,4 @@
                 (loop (bitwise-ior (bitwise-arithmetic-shift reversed 1) 1)
                   (bitwise-arithmetic-shift-right field 1)
                   (- width 1)))))
-          n))))) ;[end]
+          n)))))

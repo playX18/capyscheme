@@ -1,10 +1,8 @@
 ;; (c-include "stdio.h" option ...)
 ;;
-;; Parses the header with the host C compiler's view of the world, generates a Scheme
-;; library for it (a library of the package being compiled, written to the compile output
-;; directory, see (capy c driver)) and imports it at the point of use. The headers that were
-;; parsed are compile-time dependencies of the library that includes them: it is compiled again
-;; when one of them changes.
+;; Parses the header as the host C compiler sees it, generates a library of the including
+;; package (see (capy c driver)) and imports it there. The parsed headers are compile-time
+;; dependencies: the includer is recompiled when one changes.
 ;;
 ;;   (import (capy c))
 ;;   (c-include "math.h" #:link '("m"))
@@ -46,10 +44,9 @@
 ;;   NAME-names, NAME->symbol, symbol->NAME, NAME-flags->list   (enums)
 ;;   NAME-string, NAME-string-set!                          (char arrays in structs)
 ;;
-;; A function parameter of a function-pointer type takes a Scheme procedure. The callback
-;; made for it lives only for that call and is freed afterwards, so a C function that keeps
-;; the pointer (a registered signal handler, say) must be given a callback made with
-;; make-NAME instead, and that callback freed with free-callback-pointer when no longer used.
+;; A function-pointer parameter takes a Scheme procedure, wrapped in a callback freed after
+;; the call. If C keeps the pointer (a signal handler, say), pass a callback made with
+;; make-NAME and free it with free-callback-pointer when done.
 ;;
 ;; (with-c-out ((p int)) body ...) gives scratch memory for the body; (c-out-ref p int)
 ;; reads a value stored in it, so a C out-parameter can be filled and read back.

@@ -13,16 +13,6 @@
 
   (define *enable-well-known-expansion? #f)
 
-  ;; A `proc' binder list may be improper: the dotted tail is the rest
-  ;; (variadic) parameter.
-  (define (split-formals args)
-    (if (list? args)
-      (values args #f)
-      (let loop ([a args] [fixed '()])
-        (if (pair? a)
-          (loop (cdr a) (cons (car a) fixed))
-          (values (reverse fixed) a)))))
-
   ;; For every let/fix-bound proc, count total references and
   ;; operator-position references.  A proc with exactly one reference,
   ;; that being in operator position, becomes well-known.
@@ -82,17 +72,16 @@
     (define src (term-src lexical))
     (define args (proc-args proc))
     (define ids (proc-ids proc))
-    (receive (fixed-args variadic) (split-formals args)
-      (receive (fixed-ids _) (split-formals ids)
-        (define var-refs (map (lambda (s) (make-lref src 'arg s)) fixed-args))
-        (define body
-          (if variadic
-            (make-primcall src
-              'apply
-              (cons lexical
-                (append var-refs (list (make-lref src 'rest variadic)))))
-            (make-application src lexical var-refs)))
-        (make-proc src args body (proc-meta proc) ids))))
+    (receive (fixed-args variadic fixed-ids variadic-id) (split-formals args ids)
+      (define var-refs (map (lambda (s) (make-lref src 'arg s)) fixed-args))
+      (define body
+        (if variadic
+          (make-primcall src
+            'apply
+            (cons lexical
+              (append var-refs (list (make-lref src 'rest variadic)))))
+          (make-application src lexical var-refs)))
+      (make-proc src args body (proc-meta proc) ids)))
 
   ;; Collapse (lambda (a b) (f a b)) back to a reference to f: a proc
   ;; whose body is just a call of a lexical with exactly its own formals.
@@ -117,7 +106,7 @@
           (make-lref (term-src body) 'proc var)
           #f)]
       [(~primcall _ 'apply rands)
-        (receive (fixed variadic) (split-formals args)
+        (receive (fixed variadic fixed-ids variadic-id) (split-formals args (proc-ids proc))
           (if (and variadic
                (pair? rands)
                (lref? (car rands))

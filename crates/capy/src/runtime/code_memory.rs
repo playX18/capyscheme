@@ -1,36 +1,16 @@
 //! Executable memory for generated code, over onlineasm's asmkit allocator.
-//!
-//! Spans are the allocator's plain `Copy` handles.
 
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::Release;
-#[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{io, sync::LazyLock};
 
 use parking_lot::Mutex;
 
 use onlineasm::asmkit::{JitAllocator, JitAllocatorOptions, Span};
 
-#[cfg(test)]
-static RELEASED_SPANS: AtomicUsize = AtomicUsize::new(0);
-
-#[cfg(test)]
-pub fn released_span_count() -> usize {
-    RELEASED_SPANS.load(Ordering::SeqCst)
-}
-
-/// The executable memory of the whole runtime: one allocator behind one
-/// lock, shared by baseline images, lazy cells, call IC stubs and the
-/// template image.
-///
-/// Every method locks internally and for the duration of one allocator
-/// call only, so callers never hold the lock across their own work and an
-/// image may release its span from `Drop` wherever it is dropped.
-///
-/// Instruction-cache coherency after code writes/patches is handled by
-/// `JitAllocator`, which manages the underlying memory mappings (including
-/// the MAP_JIT per-thread write toggle and icache flush on Apple Silicon).
+/// The runtime's executable memory: one allocator behind a lock held only per allocator
+/// call, so images may release spans from `Drop`. `JitAllocator` handles the MAP_JIT
+/// write toggle and icache flush.
 pub struct CodeMemory {
     allocator: Mutex<Box<JitAllocator>>,
 }
@@ -41,19 +21,14 @@ pub struct CodeMemory {
 unsafe impl Send for CodeMemory {}
 unsafe impl Sync for CodeMemory {}
 
-/// A code span nothing executes yet, the only kind [`CodeMemory::patch`] and
-/// [`CodeMemory::patch_many`] accept: they rewrite whole ranges, so a thread running the range
-/// would see torn instructions. Publishing the code ends the span's unpublished state.
+/// A span nothing executes yet, the only kind [`CodeMemory::patch`] and
+/// [`CodeMemory::patch_many`] accept: rewriting running code would tear instructions.
 pub struct UnpublishedSpan<'a>(&'a mut Span);
 
 impl<'a> UnpublishedSpan<'a> {
-    /// Claim `span` as unpublished for the borrow `'a`.
-    ///
+    /// Claims `span` as unpublished for `'a`.
     /// # Safety
-    ///
-    /// No thread executes any byte of the span, and none will before the borrow ends: the code
-    /// has not been handed to the interpreter, installed in a code block, or linked from any
-    /// other code.
+    /// No thread executes or can reach (installed or linked) any byte before the borrow ends.
     pub unsafe fn new(span: &'a mut Span) -> Self {
         Self(span)
     }
@@ -61,7 +36,6 @@ impl<'a> UnpublishedSpan<'a> {
 
 static CODE_MEMORY: LazyLock<CodeMemory> = LazyLock::new(CodeMemory::new);
 
-/// The runtime-wide executable memory.
 pub fn code_memory() -> &'static CodeMemory {
     &CODE_MEMORY
 }
@@ -123,7 +97,6 @@ impl CodeMemory {
         Ok(())
     }
 
-    /// [`CodeMemory::patch`] for several ranges in one write.
     pub fn patch_many(
         &self,
         span: UnpublishedSpan<'_>,
@@ -153,14 +126,9 @@ impl CodeMemory {
         Ok(())
     }
 
-    /// Store the 32-bit `word` at `offset` of `span` while threads may be
-    /// executing the span, as one atomic store through the RW alias. The
-    /// allocator's `write` does the W^X toggle and flushes the icache. Used
-    /// to retarget a patch-aligned direct jump in place: the old and the new
-    /// word are both valid instructions (or displacements), so a thread
-    /// racing the store sees one or the other.
-    ///
-    /// `offset` must be 4-byte aligned and inside the span.
+    /// Atomically stores a 32-bit `word` at `offset` (4-byte aligned, in the span) while
+    /// threads may execute it, to retarget a patch-aligned direct jump: old and new words
+    /// are both valid, so a racing thread sees one or the other.
     pub fn patch_live_u32(&self, span: &mut Span, offset: usize, word: u32) -> io::Result<()> {
         if offset % 4 != 0 {
             return Err(io::Error::new(
@@ -169,10 +137,8 @@ impl CodeMemory {
             ));
         }
         validate_patch_bounds(span, offset, &[0; 4])?;
-        // SAFETY: `span` is a live allocation of this allocator, the word is
-        // aligned and inside it (the RW alias shares the RX alias' offsets,
-        // and spans start at least 4-byte aligned), and the store is
-        // atomic, so concurrent executors read a whole word.
+        // SAFETY: live span, aligned in-bounds word (RW and RX aliases share offsets), and an
+        // atomic store, so executors read a whole word.
         unsafe {
             self.allocator
                 .lock()
@@ -185,16 +151,12 @@ impl CodeMemory {
     }
 
     pub fn release_span(&self, span: Span) -> io::Result<()> {
-        // SAFETY: the caller hands over a live span of this allocator, after
-        // this call it must not be used. `Span` is a plain handle, so there is
-        // nothing else to drop.
+        // SAFETY: the caller hands over a live span of this allocator and never uses it again.
         unsafe {
             self.allocator.lock().release(span.rx()).map_err(|err| {
                 io::Error::other(format!("failed to release JIT memory: {err:?}"))
             })?;
         }
-        #[cfg(test)]
-        RELEASED_SPANS.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 }

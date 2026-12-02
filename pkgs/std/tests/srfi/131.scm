@@ -1,4 +1,4 @@
-;;; Tests for SRFI 131 (ERR5RS record syntax), adapted from the SRFI 131 test suite.
+;;; Adapted from the SRFI 131 test suite.
 (import (except (rnrs) define-record-type) (srfi 64) (srfi 131) (rnrs records inspection))
 
 (test-begin "srfi 131")

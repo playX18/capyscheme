@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::runtime::objectmodel::Value;
 
 use super::block::ActiveArray;
-use super::storage::OopStorage;
+use super::storage::{OopStorage, visit_or_clear};
 
 struct IterationData {
     segment_start: usize,
@@ -13,7 +13,6 @@ struct IterationData {
     processed: usize,
 }
 
-/// Core parallel iteration state shared by [`ParState`].
 pub struct BasicParState<'a> {
     storage: &'a OopStorage,
     active_array: *mut ActiveArray,
@@ -24,7 +23,6 @@ pub struct BasicParState<'a> {
     num_dead: AtomicUsize,
 }
 
-// SAFETY: HotSpot concurrent iteration protocol.
 unsafe impl Send for BasicParState<'_> {}
 unsafe impl Sync for BasicParState<'_> {}
 
@@ -51,7 +49,7 @@ impl<'a> BasicParState<'a> {
     }
 
     pub fn default_estimated_thread_count(concurrent: bool) -> u32 {
-        // HotSpot uses ConcGCThreads / ParallelGCThreads, default to 1.
+        // Default to 1 thread.
         let _ = concurrent;
         1
     }
@@ -152,10 +150,8 @@ impl Drop for BasicParState<'_> {
     }
 }
 
-/// Parallel iteration over an [`OopStorage`].
-///
-/// - `CONCURRENT`: suppress empty-block deletion for the state's lifetime
-/// - `CONST_ITER`: reserved for API parity (Rust always uses `*mut Value`)
+/// Parallel iteration over an [`OopStorage`]. `CONCURRENT` suppresses empty-block deletion
+/// for the state's lifetime; `CONST_ITER` only mirrors the HotSpot API.
 pub struct ParState<'a, const CONCURRENT: bool, const CONST_ITER: bool> {
     basic: BasicParState<'a>,
 }
@@ -222,15 +218,6 @@ impl<'a> ParState<'a, false, false> {
         A: FnMut(Value<'static>) -> bool,
         F: FnMut(*mut Value<'static>),
     {
-        self.iterate(|p| {
-            let v = unsafe { *p };
-            if !v.is_empty() {
-                if is_alive(v) {
-                    f(p);
-                } else {
-                    unsafe { *p = Value::empty() };
-                }
-            }
-        });
+        self.iterate(|p| unsafe { visit_or_clear(p, &mut is_alive, &mut f) });
     }
 }

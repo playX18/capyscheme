@@ -1,19 +1,12 @@
-//! Metadata shared by the object model and the compilers.
-
 use std::fmt::{self, Display, Formatter};
 
-/// The check that guards a deopt exit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GuardKind {
     /// A fixnum check (`CheckInt32`, or the fixnum test in a bounds check).
     Fixnum,
-    /// A flonum check.
     Flonum,
-    /// A character check.
     Char,
-    /// A class check.
     Class,
-    /// A code-block check.
     Code,
     /// The post-call invalidation check.
     Invalidated,

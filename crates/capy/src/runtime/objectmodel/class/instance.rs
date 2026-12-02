@@ -91,18 +91,14 @@ impl<'gc> SchemeInstance<'gc> {
                 slot_index < instance.storage.len(),
                 "scheme instance slot out of bounds"
             );
-            // SAFETY: the storage is fresh (allocated above), so these
-            // init stores need no write barrier, matching the template
-            // allocators' raw init stores.
+            // SAFETY: the storage is freshly allocated, so these init stores need no write barrier.
             unsafe {
                 instance.storage.values()[slot_index].as_cell().set(value);
             }
             explicit_slots.push(slot_index);
         }
 
-        // Most classes have no init thunks: scan first and return without
-        // rooting a frame. Nothing above can collect, so the fresh
-        // instance cannot have moved.
+        // No init thunks: return without rooting a frame. Nothing above collects, so no move.
         let slot_count = class.slots().len();
         let mut needs_thunks = false;
         for index in 0..slot_count {
@@ -116,9 +112,7 @@ impl<'gc> SchemeInstance<'gc> {
             return Ok(instance);
         }
 
-        // An init thunk may collect: the instance and the class are rooted
-        // across each call and reloaded. The count is read once: `class`
-        // below is stale after the first call.
+        // An init thunk may collect: root instance and class across each call and reload them.
         let mut frame = crate::runtime::sni::LocalFrame::push();
         let instance_slot = frame.new_local_ref(instance.into()).as_ptr();
         let class_slot = frame.new_local_ref(class.into()).as_ptr();
@@ -175,7 +169,6 @@ impl<'gc> SchemeInstance<'gc> {
     }
 
     /// Slot `index` without bounds or binding checks.
-    ///
     /// # Safety
     /// `index < self.slot_count()`.
     #[inline(always)]
@@ -205,13 +198,9 @@ impl<'gc> SchemeInstance<'gc> {
         );
 
         Gc::write(ctx, instance);
-        // Publish the class, then the storage (both Release); the storage
-        // store is the publish point, since cache hits read only it. The
-        // header id follows for `change-class`, which changes the identity
-        // id. A slot write racing this migration of the same instance may
-        // be lost.
-        // SAFETY: `class` and `storage` are single `Gc` words; this is the
-        // only writer, and readers load them atomically.
+        // Release-store class then storage (the publish point cache hits read), then the header id.
+        // A racing slot write may be lost.
+        // SAFETY: both are single `Gc` words with this the only writer and atomic readers.
         unsafe {
             let instance_ptr = instance.as_gc_object().to_address().to_mut_ptr::<Self>();
             let class = &*(&raw const (*instance_ptr).class as *const AtomicUsize);
@@ -282,8 +271,7 @@ impl<'gc> SchemeInstance<'gc> {
         index: usize,
         value: Value<'gc>,
     ) {
-        // One snapshot for the check and the store: a migration between two
-        // loads of `storage` must not turn the check into a stale one.
+        // One snapshot for check and store, so a migration cannot make the check stale.
         let storage = instance.storage();
         assert!(index < storage.len(), "scheme instance slot out of bounds");
         Gc::write(ctx, storage)[index].unlock().set(value);
@@ -374,7 +362,7 @@ pub fn try_scheme_instance<'gc>(
     if class.category() != ClassCategory::Scheme || class.layout_family() != LayoutFamily::None {
         return None;
     }
-    // SAFETY: The pointer references a valid GC-managed object of the expected type
+    // SAFETY: a Scheme class with no layout family has `SchemeInstance` instances.
     Some(unsafe { Gc::from_gc_object(value.as_cell_raw()) })
 }
 
@@ -383,7 +371,7 @@ pub fn print_primitive_value(
     value: Value<'_>,
 ) -> Option<fmt::Result> {
     let class = scheme_instance_class_for_primitive_value(value)?;
-    // SAFETY: The pointer references a valid GC-managed object of the expected type
+    // SAFETY: `scheme_instance_class_for_primitive_value` only accepts `SchemeInstance`s.
     let instance: Gc<'_, SchemeInstance<'_>> = unsafe { Gc::from_gc_object(value.as_cell_raw()) };
     debug_assert_eq!(instance.class().id(), class.id());
     class
@@ -394,7 +382,7 @@ pub fn print_primitive_value(
 
 pub fn compare_primitive_values(lhs: Value<'_>, rhs: Value<'_>) -> Option<bool> {
     let class = scheme_instance_class_for_primitive_value(lhs)?;
-    // SAFETY: The pointer references a valid GC-managed object of the expected type
+    // SAFETY: as in `print_primitive_value`.
     let instance: Gc<'_, SchemeInstance<'_>> = unsafe { Gc::from_gc_object(lhs.as_cell_raw()) };
     debug_assert_eq!(instance.class().id(), class.id());
     class
@@ -405,7 +393,7 @@ pub fn compare_primitive_values(lhs: Value<'_>, rhs: Value<'_>) -> Option<bool> 
 
 pub fn hash_primitive_value(value: Value<'_>) -> Option<u64> {
     let class = scheme_instance_class_for_primitive_value(value)?;
-    // SAFETY: The pointer references a valid GC-managed object of the expected type
+    // SAFETY: as in `print_primitive_value`.
     let instance: Gc<'_, SchemeInstance<'_>> = unsafe { Gc::from_gc_object(value.as_cell_raw()) };
     debug_assert_eq!(instance.class().id(), class.id());
     class
@@ -664,8 +652,7 @@ pub(crate) fn initargs_with_default_initargs<'gc>(
         }
     }
 
-    // Walking the list from its head yields the most recent pair first, so
-    // collecting it into a vector and reversing gives the pairs in order.
+    // The head holds the most recent pair, so reversing the walk gives them in order.
     let class = reload(class_slot).downcast::<ClassDescriptor>();
     let mut recent_first = Vec::new();
     let mut cursor = reload(pairs_slot);

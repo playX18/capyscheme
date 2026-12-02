@@ -1,5 +1,3 @@
-//! Scheduler for threads
-
 use std::any::Any;
 use std::cell::{Cell, UnsafeCell};
 use std::collections::HashMap;
@@ -54,23 +52,20 @@ impl SchemeStart {
 
 pub(crate) const NO_AFFINITY: usize = usize::MAX;
 
-/// Number of queue levels. Level `0` is the most urgent.
+/// Level `0` is the most urgent.
 pub(crate) const NLEVELS: u8 = 4;
 
 /// Why a thread left its worker, as seen by [`next_level`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SwitchOut {
-    /// It ran its whole quantum, or sysmon preempted it for a more urgent
-    /// thread. Its level goes down one.
+    /// Used up its quantum or was preempted for a more urgent thread; level goes down one.
     Quantum,
-    /// It yielded voluntarily. Its level stays the same.
+    /// Yielded voluntarily; level stays.
     Yield,
-    /// It parked before its quantum ran out, for example on I/O or a channel.
-    /// Its level goes up one.
+    /// Parked early, for example on I/O or a channel; level goes up one.
     Blocked,
 }
 
-/// The level a thread is queued at after it leaves a worker
 pub(crate) fn next_level(base: u8, level: u8, leave: SwitchOut) -> u8 {
     let level = match leave {
         SwitchOut::Quantum => level.saturating_add(1).min(NLEVELS - 1),
@@ -81,32 +76,25 @@ pub(crate) fn next_level(base: u8, level: u8, leave: SwitchOut) -> u8 {
 }
 
 const PHASE_RUNNABLE: u8 = 0;
-/// Spawned but never switched in
 const PHASE_NEW: u8 = 6;
 const PHASE_RUNNING: u8 = 1;
-/// Switched out to park
 const PHASE_PARKING: u8 = 2;
 const PHASE_PARKED: u8 = 3;
 const PHASE_YIELDING: u8 = 4;
 const PHASE_DONE: u8 = 5;
-/// Preempted at a yieldpoint because its quantum ran out or a more urgent
-/// thread is waiting.
 const PHASE_PREEMPTED: u8 = 7;
 
-/// Kill states of a thread: `Live -> Requested -> Dying ->
-/// Done`. `Requested` is a pending kill, `Dying` is the unwind, during which
-/// further kills and interrupts are ignored.
+/// Kill states: `Live -> Requested` (pending) `-> Dying` (unwinding; further
+/// kills and interrupts are ignored) `-> Done`.
 pub(crate) const KILL_LIVE: u8 = 0;
 pub(crate) const KILL_REQUESTED: u8 = 1;
 pub(crate) const KILL_DYING: u8 = 2;
 pub(crate) const KILL_DONE: u8 = 3;
 
-/// Marks a thread unwinding because it was killed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Killed;
 
 impl Killed {
-    /// Unwind the current Rust stack with this marker.
     pub(crate) fn unwind(self) -> ! {
         std::panic::resume_unwind(Box::new(self))
     }
@@ -115,12 +103,10 @@ impl Killed {
 /// VirtualThread id of the main thread started by [`run_main`], or 0
 static MAIN_VIRTUAL_THREAD: AtomicU64 = AtomicU64::new(0);
 
-/// A thread ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct VirtualThreadId(u64);
 
 impl VirtualThreadId {
-    /// The raw id
     pub fn as_u64(self) -> u64 {
         self.0
     }
@@ -130,19 +116,14 @@ impl VirtualThreadId {
     }
 }
 
-/// Why a thread did not finish normally.
 #[derive(Debug)]
 pub enum JoinError {
-    /// The thread body panicked.
     Panicked(Box<dyn Any + Send>),
-    /// The thread was killed and unwound.
     Killed,
 }
 
-/// Configuration for a [`Scheduler`].
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
-    /// Number of worker OS threads.
     pub workers: usize,
     /// Usable stack size of a spawned thread, in KiB.
     pub stack_kb: usize,
@@ -155,8 +136,6 @@ const DEFAULT_STACK_KB: usize = 2048;
 const DEFAULT_QUANTUM_MS: u64 = 10;
 
 impl Config {
-    /// Read the `workers`, `thread_stack_kb` and `thread_quantum_ms`
-    /// flags.
     pub(crate) fn from_env() -> Self {
         let workers = Some(flags::workers())
             .filter(|&n| n > 0)
@@ -178,7 +157,6 @@ impl Config {
 static RUNTIMES: Mutex<Vec<Weak<Shared>>> = Mutex::new(Vec::new());
 static NEXT_VIRTUAL_THREAD_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Every thread that has not finished.
 static LIVE: [LiveShard; LIVE_SHARDS] =
     [const { LiveShard(Mutex::new(HashMap::with_hasher(IdHash))) }; LIVE_SHARDS];
 
@@ -215,25 +193,18 @@ impl std::hash::Hasher for IdHasher {
     }
 }
 
-/// The shard of [`LIVE`] that holds thread `id`.
 fn live_shard(id: u64) -> &'static Mutex<LiveMap> {
     &LIVE[id as usize % LIVE_SHARDS].0
 }
 
-/// Set while the collector walks [`LIVE`]. A thread must not wake or
-/// interrupt another while its state is being traced.
 static SCANNING: AtomicBool = AtomicBool::new(false);
 
-/// A pool of worker threads that run threads.
-///
-/// Workers are OS threads bound to the collector. They run until
-/// [`Scheduler::shutdown`] is called. Dropping a runtime without shutting it down
-/// leaves its workers running.
+/// A pool of worker OS threads bound to the collector. Dropping it without
+/// [`Scheduler::shutdown`] leaves the workers running.
 pub struct Scheduler {
     shared: Arc<Shared>,
 }
 
-/// Initialise the collector once per process.
 pub(crate) fn ensure_gc() {
     crate::runtime::thread::SCM_INITIALIZED.call_once(|| {
         crate::heap::logging::init_rust_logger();
@@ -242,7 +213,6 @@ pub(crate) fn ensure_gc() {
     });
 }
 
-/// Bring the VM core up before any thread builds its state.
 fn bring_up_vm() {
     static VM_BOOT: std::sync::Once = std::sync::Once::new();
     VM_BOOT.call_once(|| {
@@ -255,7 +225,6 @@ fn bring_up_vm() {
     });
 }
 
-/// Start the workers, reactor and sysmon for a new runtime.
 fn start_workers(cfg: Config) -> Arc<Shared> {
     install_guard_handler();
     preempt::install();
@@ -280,17 +249,14 @@ fn start_workers(cfg: Config) -> Arc<Shared> {
 }
 
 impl Scheduler {
-    /// Start a runtime with the workers, reactor and sysmon from `cfg`.
     pub fn start(cfg: Config) -> Self {
         let shared = start_workers(cfg);
         let _ = GLOBAL.set(shared.clone());
         Self { shared }
     }
 
-    /// Run `f` as a thread on this runtime and block the calling OS thread
-    /// until it finishes.
-    ///
-    /// Must not be called from a thread, because it blocks a worker.
+    /// Run `f` as a thread and block the calling OS thread until it finishes. Must not be
+    /// called from a thread, because it blocks a worker.
     pub fn block_on_main<F>(&self, f: F) -> Result<(), JoinError>
     where
         F: FnOnce(SchedContext) + Send + 'static,
@@ -298,7 +264,6 @@ impl Scheduler {
         self.spawn(f).join_blocking()
     }
 
-    /// Stop the workers and wait up to one second for them to exit.
     pub fn shutdown(self) {
         self.shared.stop.store(true, Ordering::SeqCst);
         let deadline = std::time::Instant::now() + Duration::from_secs(1);
@@ -318,15 +283,12 @@ impl Scheduler {
         self.shared.clone()
     }
 
-    /// The OS threads of the workers that have started.
     pub(crate) fn worker_pthreads(&self) -> Vec<libc::pthread_t> {
         self.shared
             .slots
             .iter()
             .filter_map(|slot| slot.thread.get())
             .map(|thread| {
-                // SAFETY: a bound worker's native data lives as long as the worker,
-                // which is for the life of this runtime.
                 let native = unsafe { &*thread.native_data_mut_ptr() };
                 native.pthread.load(Ordering::Relaxed)
             })
@@ -336,8 +298,8 @@ impl Scheduler {
     }
 }
 
-/// The process-wide runtime, started with [`Config::from_env`] on first use
-/// unless [`Scheduler::start`] or [`run_main`] came first.
+/// Started with [`Config::from_env`] on first use unless [`Scheduler::start`]
+/// or [`run_main`] came first.
 static GLOBAL: OnceLock<Arc<Shared>> = OnceLock::new();
 
 fn global() -> &'static Arc<Shared> {
@@ -350,7 +312,6 @@ thread_local! {
     static WORKER_INDEX: Cell<usize> = const { Cell::new(usize::MAX) };
 }
 
-/// The stack pool of the worker running the calling thread.
 pub(crate) fn stack_pool() -> Option<&'static StackPool> {
     let cx = current()?;
     let g = cx.g();
@@ -376,7 +337,6 @@ fn dynamic_pool() -> Option<&'static Mutex<Vec<PooledDynamic>>> {
     Some(unsafe { &(&(*shared).slots)[g.sched.worker.get()].dynamic_pool })
 }
 
-/// Empty every worker's stack pool
 fn clear_stack_pools() {
     for shared in RUNTIMES.lock().iter().filter_map(Weak::upgrade) {
         for slot in &shared.slots {
@@ -386,12 +346,10 @@ fn clear_stack_pools() {
     }
 }
 
-/// Whether the caller is a thread other than the main one.
 pub(crate) fn is_spawned_virtual_thread() -> bool {
     current().is_some_and(|cx| cx.id().as_u64() != MAIN_VIRTUAL_THREAD.load(Ordering::Relaxed))
 }
 
-/// Spawn a thread on the process wide runtime
 pub fn spawn<F>(f: F) -> JoinHandle
 where
     F: FnOnce(SchedContext) + Send + 'static,
@@ -399,7 +357,6 @@ where
     Builder::new().spawn(f)
 }
 
-/// Spawn a thread that runs Scheme code
 pub(crate) fn spawn_scheme(
     start: SchemeStart,
     entry: impl FnOnce(SchedContext) + Send + 'static,
@@ -446,13 +403,10 @@ where
         let entry = entry;
         cx.with_mutation(|_| (entry.0)(cx));
     });
-    // SAFETY: the box is consumed by the main thread before this function
-    // returns
     let main: Entry =
         unsafe { std::mem::transmute::<Box<dyn FnOnce(SchedContext) + '_>, Entry>(main) };
 
-    // Build the main thread's start state and queue it while the other
-    // workers are not running yet
+    // Queue the main thread before the other workers run.
     mutator.mutate(|mc, _| {
         let thread = ThreadObject::new(mc, None);
         let dynamic = mc.dynamic_state();
@@ -483,23 +437,19 @@ where
 
     worker_loop(&shared, 0, mutator);
 
-    // Give the other workers a moment to notice the stop flag
     let deadline = std::time::Instant::now() + Duration::from_secs(1);
     while shared.running_workers() > 0 && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(1));
     }
 }
 
-/// Why [`SchedContext::pin_to_worker`] failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PinError {
-    /// No running worker has that index.
     NoSuchWorker,
     /// The thread is inside a native call and cannot change threads.
     InNativeFrame,
 }
 
-/// Options for a thread before it is spawned.
 #[derive(Default)]
 pub struct Builder {
     stack_size: Option<usize>,
@@ -509,7 +459,6 @@ pub struct Builder {
 }
 
 impl Builder {
-    /// Default options
     pub fn new() -> Self {
         Self::default()
     }
@@ -521,29 +470,26 @@ impl Builder {
         self
     }
 
-    /// A name for thread. See [`SchedContext::name`].
+    /// See [`SchedContext::name`].
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
-    /// Run the thread only on worker `worker`. Worker 0 is the thread that called
-    /// `run_main`, the process's main thread. You can use this for e.g UI libraries or OpenGL
-    /// which require code to run on main thread.
+    /// Run the thread only on worker `worker`. Worker 0 is the process's main
+    /// thread, which some code (e.g. UI libraries, OpenGL) requires.
     pub fn pinned_to(mut self, worker: usize) -> Self {
         self.affinity = Some(worker);
         self
     }
 
-    /// The base priority, `0` (most urgent) to `NLEVELS - 1`. Values past the
-    /// last level are clamped. A thread's level moves away from this base as
-    /// it runs, but never becomes more urgent than it. See [`Task::base`].
+    /// The base priority, `0` (most urgent) to `NLEVELS - 1`; larger values are
+    /// clamped. The level moves from this base but never above it, see [`Task::base`].
     pub fn priority(mut self, level: u8) -> Self {
         self.priority = Some(level.min(NLEVELS - 1));
         self
     }
 
-    /// Spawn the thread on the process-wide runtime.
     pub fn spawn<F>(self, f: F) -> JoinHandle
     where
         F: FnOnce(SchedContext) + Send + 'static,
@@ -614,7 +560,7 @@ impl Builder {
     }
 }
 
-/// Queue a new task. Queues to local worker if there is any, otherwise to global queue.
+/// Queues to the local worker if there is one, otherwise to the global queue.
 fn submit(shared: &Arc<Shared>, task: Arc<Task>) {
     let affinity = task.affinity.load(Ordering::SeqCst);
     if affinity != NO_AFFINITY {
@@ -627,7 +573,6 @@ fn submit(shared: &Arc<Shared>, task: Arc<Task>) {
     }
 }
 
-/// The worker running the calling thread, if it belongs to `shared`.
 fn current_worker_of(shared: &Shared) -> Option<usize> {
     let cx = current()?;
     let g = cx.g();
@@ -663,18 +608,16 @@ pub(crate) struct Task {
     /// An unpark arrived while the thread was not parked. The next park
     /// returns at once. Spurious early returns are allowed, lost wakes are not.
     pub(crate) notified: AtomicBool,
-    /// Native depth
     pub(crate) pins: AtomicU32,
     /// The worker the thread last ran on. A pinned thread resumes here.
     pub(crate) home: AtomicUsize,
-    /// The only worker allowed to run this thread, or [`NO_AFFINITY`]. Unlike
-    /// `pins` this is chosen by the program (see [`SchedContext::pin_to_worker`]):
-    /// it is honoured when the thread is woken, yielded, spawned or stolen from.
+    /// The only worker allowed to run this thread, or [`NO_AFFINITY`]. Chosen by
+    /// the program (unlike `pins`) and honoured on wake, yield, spawn and steal.
     pub(crate) affinity: AtomicUsize,
     /// The priority the program asked for, `0` (most urgent) to `NLEVELS - 1`.
     pub(crate) base: AtomicU8,
-    /// The queue level, within `base..NLEVELS`. It goes down on a full quantum
-    /// and up on a park, and sysmon's boost resets it to `base`.
+    /// Queue level in `base..NLEVELS`: down on a full quantum, up on a park,
+    /// reset to `base` by sysmon's boost.
     pub(crate) level: AtomicU8,
     /// Generation of the current reactor wait (fd or timer). The reactor
     /// ignores a waiter whose generation is no longer this one.
@@ -683,9 +626,7 @@ pub(crate) struct Task {
     pub(crate) wake_reason: AtomicU8,
     /// Set by `interrupt_virtual_thread`, cleared when an await reports it.
     pub(crate) interrupted: AtomicBool,
-    /// The thread that spawned this one, or zero.
     pub(crate) parent: u64,
-    /// When the thread was spawned.
     pub(crate) born: std::time::Instant,
     /// What the thread is parked for, a [`wait`] kind. Written by the thread
     /// itself around a park, read by introspection.
@@ -698,13 +639,10 @@ pub(crate) struct Task {
     pub(crate) label: Mutex<Option<String>>,
 }
 
-// SAFETY: a task is handed between workers through the run queues, one worker runs it at a time,
-// and the fields other threads read (`wait_gen`, `wake_reason`, `interrupted`) are atomics.
 unsafe impl Send for Task {}
 unsafe impl Sync for Task {}
 
 impl Task {
-    /// Move the level for a thread that just left its worker
     pub(crate) fn adapt_level(&self, leave: SwitchOut) {
         let base = self.base.load(Ordering::Relaxed);
         let level = self.level.load(Ordering::Relaxed);
@@ -712,7 +650,6 @@ impl Task {
             .store(next_level(base, level, leave), Ordering::Relaxed);
     }
 
-    /// Start a new reactor wait with generation `generation`
     pub(crate) fn arm_wait(&self, generation: u64) {
         self.wake_reason.store(WAKE_NONE, Ordering::SeqCst);
         self.wait_gen.store(generation, Ordering::SeqCst);
@@ -736,7 +673,6 @@ impl Task {
         unsafe { (*gp).sched.kill.load(Ordering::SeqCst) }
     }
 
-    /// The header of a task
     fn header(&self) -> *mut VirtualThread {
         let gp = self.thread.load(Ordering::Acquire);
         debug_assert!(!gp.is_null(), "header of a finished task");
@@ -786,7 +722,6 @@ impl Task {
     }
 }
 
-/// Every thread that has not finished, ordered by id.
 pub(crate) fn snapshot() -> Vec<ThreadInfo> {
     let mut tasks: Vec<Arc<Task>> = Vec::new();
     for shard in LIVE.iter() {
@@ -797,8 +732,6 @@ pub(crate) fn snapshot() -> Vec<ThreadInfo> {
     infos
 }
 
-/// Marks the running thread as waiting until it is dropped. See
-/// [`SchedContext::waiting`].
 pub(crate) struct WaitGuard {
     task: *const Task,
     set: bool,
@@ -832,7 +765,6 @@ impl Drop for Task {
     }
 }
 
-/// Request that thread `id` be killed
 pub(crate) fn kill_virtual_thread(id: VirtualThreadId) -> bool {
     debug_assert!(
         !(SCANNING.load(Ordering::SeqCst) && current().is_some()),
@@ -893,8 +825,6 @@ pub(crate) fn kill_current() -> bool {
     true
 }
 
-/// Deliver a pending kill of the running thread, if any, at a switch point
-/// in Rust code (the end of a `preemptible` region).
 pub(crate) fn check_kill_now() -> Result<(), Killed> {
     match current() {
         Some(cx) => cx.check_kill(),
@@ -902,16 +832,11 @@ pub(crate) fn check_kill_now() -> Result<(), Killed> {
     }
 }
 
-/// Called at a yieldpoint, after GC blocking and before interrupts. A kill
-/// that is due starts the unwind through Scheme: the thread goes `Dying`,
-/// and the exit longjmps to the innermost Scheme activation, which the nearest
-/// `call_scheme` return turns into a [`Killed`] panic. A pinned thread
-/// keeps the request pending and re-arms its yieldpoint.
+/// Delivers a due kill: the thread goes `Dying` and longjmps to the innermost Scheme
+/// activation, where `call_scheme` panics with [`Killed`]. A pinned thread keeps it.
 ///
 /// # Safety
-///
-/// Must be called from a yieldpoint inside a Scheme activation, where
-/// [`crate::runtime::vm::scheme_longjmp`] has a target.
+/// Must be called at a yieldpoint inside a Scheme activation, so the longjmp has a target.
 pub(crate) unsafe fn kill_at_yieldpoint(ctx: MutationContext<'_>) {
     let Some(cx) = current() else {
         return;
@@ -938,22 +863,18 @@ pub(crate) unsafe fn kill_at_yieldpoint(ctx: MutationContext<'_>) {
     }
 }
 
-/// Whether the running thread is unwinding. Interrupts are ignored and
-/// parks run to completion while it is.
 pub(crate) fn is_dying() -> bool {
     current().is_some_and(|cx| cx.g().sched.kill.load(Ordering::SeqCst) == KILL_DYING)
 }
 
-/// Consume the kill-exit marker of the running thread. `call_scheme`
-/// calls this when an activation ends with an error, and a `true` answer
-/// means that error is a kill and must unwind the Rust stack.
+/// Consume the running thread's kill-exit marker. `true` means the activation's
+/// error is a kill and must unwind the Rust stack.
 pub(crate) fn take_kill_exit() -> bool {
     current().is_some_and(|cx| cx.g().sched.kill_exit.replace(false))
 }
 
-/// Mark the running thread as unwinding through a Scheme exit. Used when a
-/// [`Killed`] panic reaches a native call boundary and has to become a Scheme
-/// exit again. The caller then longjmps to the enclosing activation.
+/// Turn a [`Killed`] panic at a native call boundary back into a Scheme exit;
+/// the caller then longjmps to the enclosing activation.
 pub(crate) fn begin_kill_exit() {
     if let Some(cx) = current() {
         cx.g().sched.kill.store(KILL_DYING, Ordering::SeqCst);
@@ -961,7 +882,6 @@ pub(crate) fn begin_kill_exit() {
     }
 }
 
-/// Make a parked task runnable.
 pub(crate) fn unpark(task: &Arc<Task>) {
     debug_assert!(
         !(SCANNING.load(Ordering::SeqCst) && current().is_some()),
@@ -992,10 +912,8 @@ pub(crate) enum Woken<R> {
     Interrupted,
 }
 
-/// Scheduler fields of a thread, the tail of its [`VirtualThread`] header.
 #[allow(clippy::type_complexity)]
 pub(crate) struct VirtualThreadSched {
-    /// The thread's own saved stack pointer while it is switched out.
     saved: UnsafeCell<SavedContext>,
     /// Where to switch when the thread parks or finishes: the worker's
     /// saved context.
@@ -1003,34 +921,26 @@ pub(crate) struct VirtualThreadSched {
     task: *const Task,
     entry: Cell<Option<Entry>>,
     stack: Cell<Option<Stack>>,
-    /// Guard page of `stack`, read by the fault handler.
     guard: Cell<(Address, Address)>,
-    /// The worker's mutator, set at each switch-in.
     mutator: Cell<*const Mutator<crate::Rootable!(())>>,
-    /// Index of the worker that last ran this thread.
     worker: Cell<usize>,
-    /// The runtime that owns this thread's worker.
     shared: Cell<*const Shared>,
     /// The worker's switch-in counter when this thread was installed. Sysmon
     /// compares it to identify one slice.
     pub(crate) epoch: Cell<u64>,
     /// Set by sysmon: yield at the next yieldpoint.
     pub(crate) preempt: AtomicBool,
-    /// Whether `SchemeState` has been built for this thread.
     pub(crate) state_ready: Cell<bool>,
-    /// `with_mutation` scopes currently open on this thread.
     mutating: Cell<u32>,
     start: Cell<Option<SchemeStart>>,
     locks_held: Cell<u32>,
     pub(crate) kill: AtomicU8,
-    /// Set by the yieldpoint that starts a kill unwind through Scheme. The
-    /// nearest `call_scheme` return turns the resulting exit into a [`Killed`]
-    /// panic, see `take_kill_exit`.
+    /// Set by the yieldpoint that starts a kill unwind through Scheme, consumed
+    /// by `take_kill_exit`.
     pub(crate) kill_exit: Cell<bool>,
 }
 
 impl VirtualThread {
-    /// Make a header from the free list ready for a new task
     fn reinit(&mut self, task: *const Task, entry: Entry, start: Option<SchemeStart>) {
         self.ap = Address::ZERO;
         self.eap = Address::ZERO;
@@ -1064,22 +974,18 @@ impl VirtualThreadSched {
         }
     }
 
-    /// The header of a worker's own thread thread, which runs no task.
     pub(crate) fn home() -> Self {
         Self::new(std::ptr::null(), None, None)
     }
 
-    /// True for a worker's home context, which has no task.
     pub(crate) fn task_is_null(&self) -> bool {
         self.task.is_null()
     }
 
-    /// Visit the Scheme values a thread holds before its first run. The
-    /// world must be stopped, or the thread must be the caller's own.
+    /// Visit the Scheme values a thread holds before its first run.
     ///
     /// # Safety
-    ///
-    /// No other code may touch `start` during the call.
+    /// The world is stopped or the thread is the caller's own; nothing else touches `start`.
     pub(crate) unsafe fn trace_start(&self, visitor: &mut crate::heap::Visitor) {
         // SAFETY: forwarded from the caller's contract.
         if let Some(start) = unsafe { &mut *self.start.as_ptr() } {
@@ -1092,41 +998,31 @@ impl VirtualThreadSched {
         unsafe { &*self.start.as_ptr() }.is_some()
     }
 
-    /// Whether the thread has a stack, which is from its first switch-in.
     pub(crate) fn has_stack(&self) -> bool {
         unsafe { &*self.stack.as_ptr() }.is_some()
     }
 }
 
-/// The guard page of the thread running on this thread, if any.
 pub(crate) fn current_guard_range() -> Option<(Address, Address)> {
     try_current_native_data().map(|nd| nd.virtual_thread().sched.guard.get())
 }
 
-/// Direction of readiness that [`SchedContext::await_fd`] waits for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Interest {
-    /// Readable.
     Read,
-    /// Writable.
     Write,
 }
 
-/// How a [`SchedContext::await_fd`] wait ended.
 #[derive(Debug)]
 pub enum FdWait {
-    /// The fd is ready in the requested direction.
     Ready,
-    /// The timeout passed before the fd was ready.
     TimedOut,
-    /// The fd was closed while the thread was waiting.
     Closed,
     /// The fd cannot be polled, for example a regular file. Such fds are
     /// always ready, so the caller may retry the operation directly.
     Failed(std::io::Error),
 }
 
-/// A thread's handle to the scheduler.
 #[derive(Clone, Copy)]
 pub struct SchedContext {
     g: NonNull<VirtualThread>,
@@ -1152,19 +1048,16 @@ impl SchedContext {
             .expect("running task is alive")
     }
 
-    /// This thread's id.
     pub fn id(&self) -> VirtualThreadId {
         self.task().id
     }
 
-    /// Set or clear the name that dumps and snapshots show.
     pub(crate) fn set_label(&self, label: Option<String>) {
         *self.task().label.lock() = label;
     }
 
-    /// Record that the thread is about to wait for `kind` on `arg`, until the
-    /// guard drops. A wait that is already recorded wins, so a high level
-    /// caller (a mutex acquire) is not overwritten by the park it ends in.
+    /// Record a wait on `arg` until the guard drops. An already recorded wait wins,
+    /// so a mutex acquire is not overwritten by the park it ends in.
     pub(crate) fn waiting(&self, kind: u8, arg: u64) -> WaitGuard {
         let task = self.task();
         let set = task.wait_kind.load(Ordering::Relaxed) == wait::NONE;
@@ -1180,12 +1073,10 @@ impl SchedContext {
         }
     }
 
-    /// The name set with [`Builder::name`], if any.
     pub fn name(&self) -> Option<&str> {
         self.task().name.as_deref()
     }
 
-    /// The worker this thread last ran on.
     pub(crate) fn worker_index(&self) -> usize {
         self.g().sched.worker.get()
     }
@@ -1195,7 +1086,6 @@ impl SchedContext {
         self.task().shared.slots.len()
     }
 
-    /// The worker this thread is restricted to, if any.
     pub(crate) fn affinity(&self) -> Option<usize> {
         match self.task().affinity.load(Ordering::SeqCst) {
             NO_AFFINITY => None,
@@ -1203,12 +1093,8 @@ impl SchedContext {
         }
     }
 
-    /// Restrict this thread to `worker` and move there: if it is running on
-    /// another worker it yields, and the scheduler resumes it only on `worker`.
-    /// `None` lifts the restriction. Returns once the thread is on `worker`.
-    ///
-    /// Fails when `worker` does not exist, or when the thread is inside a
-    /// native frame (`pins > 0`), which cannot move between threads.
+    /// Restrict this thread to `worker`, moving there before returning; `None` lifts
+    /// it. Fails if `worker` does not exist or the thread is in a native frame (`pins > 0`).
     pub(crate) fn pin_to_worker(&self, worker: Option<usize>) -> Result<(), PinError> {
         let task = self.task();
         let Some(target) = worker else {
@@ -1233,17 +1119,14 @@ impl SchedContext {
         Ok(())
     }
 
-    /// A handle that can wake this thread from any thread. See [`Waker`].
     pub fn waker(&self) -> Waker {
         Waker {
             task: self.task_arc(),
         }
     }
 
-    /// Block until a [`Waker`] fires or another wake arrives. The call may
-    /// return early, so re-check the condition after it returns.
-    ///
-    /// Must not be called inside [`with_mutation`](Self::with_mutation).
+    /// Block until a [`Waker`] fires or another wake arrives. May return early, so re-check
+    /// the condition. Must not be called inside [`with_mutation`](Self::with_mutation).
     pub fn park(&self) -> Result<(), Killed> {
         assert_eq!(
             self.g().sched.mutating.get(),
@@ -1265,11 +1148,8 @@ impl SchedContext {
         self.check_kill()
     }
 
-    /// Park from inside a mutation scope. The context is consumed, and the
-    /// one returned is built again after the thread resumes. Anything
-    /// rooted only on the Rust stack is stale after this call. The context is
-    /// returned even when the park ends with `Err(Killed)`, so the caller can
-    /// still run its cleanup.
+    /// Park from inside a mutation scope. Use the returned context: anything rooted
+    /// only on the Rust stack is stale. It is returned even on `Err(Killed)` for cleanup.
     pub(crate) fn park_with<'gc>(
         &self,
         mc: MutationContext<'gc>,
@@ -1303,9 +1183,8 @@ impl SchedContext {
             );
         }
         let _wait = self.waiting(wait::PARK, 0);
-        // The window must be back with the worker before the collector can
-        // run while we are off-CPU, and only a mutating thread may touch the
-        // allocator. So flush here, then leave the mutating state.
+        // Only a mutating thread may touch the allocator, and the window must be back
+        // with the worker before the collector can run: flush, then leave mutating.
         self.flush_own_lab();
         Thread::enter_native();
         self.switch_out(PHASE_PARKING);
@@ -1327,9 +1206,8 @@ impl SchedContext {
         )
     }
 
-    /// Deliver a pending kill at a switch point. A kill that is requested and
-    /// not held back by a pin moves the thread to `Dying` and returns
-    /// `Err(Killed)`. Any other state is a no-op.
+    /// Deliver a requested, unpinned kill at a switch point: the thread goes
+    /// `Dying` and gets `Err(Killed)`. Otherwise a no-op.
     pub(crate) fn check_kill(&self) -> Result<(), Killed> {
         let sched = &self.g().sched;
         if sched.kill.load(Ordering::SeqCst) != KILL_REQUESTED
@@ -1347,8 +1225,7 @@ impl SchedContext {
         Thread::enter_native();
     }
 
-    /// Hand the LAB window back to the worker before a switch-out. Called
-    /// while the thread is still mutating.
+    /// Hand the LAB window back to the worker. Call while still mutating.
     fn flush_own_lab(&self) {
         let g = self.g.as_ptr();
         // SAFETY: the thread is running on this thread, so its worker
@@ -1359,22 +1236,13 @@ impl SchedContext {
         }
     }
 
-    /// Whether a kill of this thread is requested and not yet delivered.
-    pub(crate) fn kill_pending(&self) -> bool {
-        self.g().sched.kill.load(Ordering::SeqCst) == KILL_REQUESTED
-    }
-
-    /// Whether a yieldpoint request is pending on this thread.
     pub(crate) fn yieldpoint_pending(&self) -> bool {
         self.g().take_yieldpoint.load(Ordering::SeqCst) != 0
     }
 
-    /// Park until the reactor reports `fd` ready in direction `dir`, or the
-    /// thread is interrupted or the fd closes.
-    ///
-    /// Returns the refreshed context, which must replace the one passed in.
-    /// Registration failure (an fd that cannot be polled) is an `Err` with
-    /// the errno.
+    /// Park until the reactor reports `fd` ready, or the thread is interrupted or
+    /// the fd closes. The returned context replaces the one passed in. An fd that cannot
+    /// be polled yields `Err` with the errno.
     pub(crate) fn await_fd_in<'gc, R>(
         &self,
         ctx: MutationContext<'gc>,
@@ -1398,8 +1266,8 @@ impl SchedContext {
         (ctx, parked.map(|()| Ok(self.woken())))
     }
 
-    /// Park until `deadline`. Returns `Woken::Ready` when the deadline has
-    /// passed or the wake was spurious, so the caller re-checks the time.
+    /// `Woken::Ready` means the deadline passed or the wake was spurious, so the
+    /// caller re-checks the time.
     pub(crate) fn sleep_until<'gc>(
         &self,
         ctx: MutationContext<'gc>,
@@ -1413,7 +1281,6 @@ impl SchedContext {
         (ctx, parked.map(|()| self.woken()))
     }
 
-    /// Classify why the current reactor wait ended.
     fn woken<R>(&self) -> Woken<R> {
         match self.task().wake_reason.load(Ordering::SeqCst) {
             WAKE_READY | WAKE_TIMER => Woken::Ready,
@@ -1424,10 +1291,8 @@ impl SchedContext {
         }
     }
 
-    /// Park until `fd` is ready for `interest` or `timeout` passes.
-    ///
-    /// The fd should be nonblocking. Readiness is only a hint, so retry the
-    /// operation after [`FdWait::Ready`]. A `timeout` of `None` has no deadline.
+    /// Park until `fd` (nonblocking) is ready for `interest` or `timeout` passes (`None`: no
+    /// deadline). Readiness is a hint, so retry the operation after [`FdWait::Ready`].
     pub fn await_fd(
         &self,
         fd: std::os::fd::RawFd,
@@ -1441,10 +1306,8 @@ impl SchedContext {
         self.await_fd_dirs(fd, read, write, timeout)
     }
 
-    /// Park until `fd` is ready in any of the directions set in `read` and
-    /// `write`, or `timeout` passes. Both directions share one wait, so a
-    /// readable event does not leave the writable waiter behind. With neither
-    /// direction set this only waits out the timeout.
+    /// Like `await_fd` for both directions in one wait, so a readable event leaves
+    /// no writable waiter behind. With neither set this only waits out the timeout.
     pub fn await_fd_dirs(
         &self,
         fd: std::os::fd::RawFd,
@@ -1484,7 +1347,6 @@ impl SchedContext {
         outcome
     }
 
-    /// One wait on `fd` in the directions set in `read` and `write`.
     pub(crate) fn await_fd_dirs_in<'gc, R>(
         &self,
         ctx: MutationContext<'gc>,
@@ -1517,7 +1379,6 @@ impl SchedContext {
         (ctx, parked.map(|()| Ok(self.woken())))
     }
 
-    /// Park for at least `duration`.
     pub fn sleep(&self, duration: Duration) -> Result<(), Killed> {
         let task = self.task_arc();
         let _wait = self.waiting(wait::SLEEP, duration.as_nanos() as u64);
@@ -1543,8 +1404,6 @@ impl SchedContext {
         )
     }
 
-    /// Give the worker to the next runnable thread. Returns `Err(Killed)`
-    /// if the thread was killed while it was switched out.
     pub fn yield_now(&self) -> Result<(), Killed> {
         assert_eq!(
             self.g().sched.mutating.get(),
@@ -1556,19 +1415,16 @@ impl SchedContext {
         self.check_kill()
     }
 
-    /// Preempt from a yieldpoint, where the thread is `Mutating`. The thread
-    /// goes to the back of its worker's queue, one level down.
+    /// The thread is `Mutating`; it is requeued one level down.
     pub(crate) fn preempt_switch(&self) {
         self.switch_from_yieldpoint(PHASE_PREEMPTED);
     }
 
-    /// Yield from a yieldpoint, where the thread is `Mutating`. The thread
-    /// goes to the back of its worker's queue at the same level.
+    /// The thread is `Mutating`; it is requeued at the same level.
     pub(crate) fn yield_switch(&self) {
         self.switch_from_yieldpoint(PHASE_YIELDING);
     }
 
-    /// Switch out with `phase` from a yieldpoint.
     fn switch_from_yieldpoint(&self, phase: u8) {
         self.flush_own_lab();
         Thread::enter_native();
@@ -1576,14 +1432,12 @@ impl SchedContext {
         Thread::leave_native();
     }
 
-    /// This thread's base priority, `0` (most urgent) to `NLEVELS - 1`.
     pub fn priority(&self) -> u8 {
         self.task().base.load(Ordering::SeqCst)
     }
 
-    /// Set this thread's base priority. The current level moves to the new
-    /// base if the level was more urgent than it. Queued threads keep their
-    /// level until they next leave a worker.
+    /// The current level drops to the new base if it was more urgent. Queued
+    /// threads keep their level until they next leave a worker.
     pub fn set_priority(&self, level: u8) {
         let level = level.min(NLEVELS - 1);
         let task = self.task();
@@ -1615,7 +1469,6 @@ impl SchedContext {
         }
     }
 
-    /// Hand the task to its worker with `phase`, then switch to the worker.
     fn switch_out(&self, phase: u8) {
         let g = self.g();
         self.task().phase.store(phase, Ordering::SeqCst);
@@ -1642,8 +1495,8 @@ impl Drop for Scope<'_> {
 /// Native-depth guard: while alive the thread is pinned to its worker.
 pub(crate) struct PinGuard(Option<NonNull<Task>>);
 
-/// Pin the running thread, if any. Called by `call_in_native` and the nest
-/// API. The count is per task and only the owning worker writes it.
+/// Pin the running thread, if any. The count is per task and only the owning
+/// worker writes it.
 pub(crate) fn pin_current() -> PinGuard {
     match current() {
         Some(cx) => {
@@ -1709,7 +1562,6 @@ pub(crate) unsafe fn flush_queued_labs() {
     }
 }
 
-/// Wakes a thread parked in [`SchedContext::park`].
 #[derive(Clone)]
 pub struct Waker {
     task: Arc<Task>,
@@ -1730,24 +1582,17 @@ pub struct JoinHandle {
 }
 
 impl JoinHandle {
-    /// The thread's id.
     pub fn id(&self) -> VirtualThreadId {
         self.task.id
     }
 
-    /// Whether the thread has finished.
     pub fn is_finished(&self) -> bool {
         self.task.phase.load(Ordering::SeqCst) == PHASE_DONE
     }
 
-    /// Wait for the thread to finish, parking the calling thread.
-    ///
-    /// If the caller is killed while waiting, the call unwinds instead of
-    /// returning, as a kill does at any park. Use [`JoinHandle::join_blocking`]
-    /// from plain threads.
-    ///
-    /// The result is taken on the first successful join. Later joins of the
-    /// same thread panic.
+    /// Wait for the thread to finish, parking the caller. A caller killed while
+    /// waiting unwinds; plain OS threads use [`JoinHandle::join_blocking`]. Joining the
+    /// same thread again after a successful join panics.
     pub fn join(self, cx: &SchedContext) -> Result<(), JoinError> {
         match self.wait(cx) {
             Ok(()) => self.take_result(),
@@ -1771,7 +1616,6 @@ impl JoinHandle {
         }
     }
 
-    /// Take the result of a finished thread. Panics if it was already taken.
     pub(crate) fn take_result(&self) -> Result<(), JoinError> {
         self.task
             .inner
@@ -1781,21 +1625,18 @@ impl JoinHandle {
             .expect("join result taken once")
     }
 
-    /// Ask the thread to die. The request is delivered at its next switch
-    /// point and unwinds it. Returns `false` when a kill was already requested
-    /// or the thread has finished, so repeated calls are no-ops.
+    /// Request a kill, delivered at the next switch point. Returns `false` if one
+    /// was already requested or the thread finished.
     pub fn kill(&self) -> bool {
         kill_virtual_thread(self.task.id)
     }
 
-    /// Wait for the thread from a thread that is not a thread. This
-    /// blocks the OS thread. Do not call it from a thread.
+    /// Blocks the calling OS thread, so do not call it from a scheduler thread.
     pub fn join_blocking(self) -> Result<(), JoinError> {
         self.wait_blocking();
         self.take_result()
     }
 
-    /// The blocking wait behind [`JoinHandle::join_blocking`], by reference.
     pub(crate) fn wait_blocking(&self) {
         let mut inner = self.task.inner.lock();
         while self.task.phase.load(Ordering::SeqCst) != PHASE_DONE {
@@ -1805,13 +1646,11 @@ impl JoinHandle {
 }
 
 fn worker_main(shared: Arc<Shared>, index: usize) {
-    // Binds this OS thread to the GC. VirtualThreads build their own state.
     let mutator = Mutator::new(|_mc| ());
     worker_loop(&shared, index, &mutator);
 }
 
-/// Run threads on the calling thread, which must already be bound to
-/// `mutator`, until the runtime stops.
+/// The calling thread must already be bound to `mutator`.
 fn worker_loop(shared: &Arc<Shared>, index: usize, mutator: &Mutator<crate::Rootable!(())>) {
     WORKER_INDEX.with(|w| w.set(index));
     let thread = current_thread();
@@ -1825,8 +1664,7 @@ fn worker_loop(shared: &Arc<Shared>, index: usize, mutator: &Mutator<crate::Root
     let mut home = SavedContext::default();
     let mut stacks = StackCache::default();
     let mut rng = WorkerRng::new(index);
-    // Alternate signal stack for SIGURG, restored when the loop ends. Std's
-    // stack for this thread is put back by the drop, see `preempt`.
+    // Alternate signal stack for SIGURG; drop restores std's, see `preempt`.
     let _altstack = preempt::AltStack::install().expect("failed to install worker signal stack");
     // SAFETY: `pthread_self` has no preconditions.
     unsafe {
@@ -1858,7 +1696,6 @@ fn worker_loop(shared: &Arc<Shared>, index: usize, mutator: &Mutator<crate::Root
     shared.worker_stopped();
 }
 
-/// Switch into `task`'s thread and handle how it came back.
 #[allow(clippy::too_many_arguments)]
 fn run(
     shared: &Arc<Shared>,
@@ -1873,10 +1710,8 @@ fn run(
     let gp = task.header();
     let slot = &shared.slots[w];
     let no_preempt = preempt::NoPreempt::enter();
-    // SAFETY: the task is alive for the whole run (we hold an `Arc`), and the
-    // thread is not running anywhere else. The header is accessed through
-    // the raw pointer because the thread itself runs on the other side of
-    // the switch.
+    // SAFETY: we hold an `Arc` to the task and the thread runs nowhere else. The header is
+    // used through the raw pointer because the thread runs on the other side of the switch.
     unsafe {
         let stack = match (*gp).sched.stack.take() {
             Some(stack) => stack,
@@ -1907,9 +1742,8 @@ fn run(
 
         task.phase.store(PHASE_RUNNING, Ordering::SeqCst);
         slot.slice_id.store(epoch, Ordering::Release);
-        // A thread that was parked or queued missed the lazy-deopt
-        // handshakes since it last ran: its frames that return into units
-        // invalidated meanwhile are patched before it runs.
+        // A switched-out thread missed lazy-deopt handshakes: patch its frames that
+        // return into invalidated units before it runs.
         crate::runtime::codegen::opt::deopt::lazy::on_switch_in((*gp).tc_ptr());
         (*native).thread().publish_current_virtual_thread(gp);
         slot.running_level
@@ -1948,8 +1782,7 @@ fn run(
                 shared.gfree_put(w, Box::from_raw(header));
             }
             PHASE_PARKING => {
-                // Invariant: the thread flushed its window before switching
-                // out, so a parked thread holds nothing.
+                // The thread flushes its window before switching out.
                 debug_assert!((*gp).ap.is_zero(), "parked thread still holds a LAB window");
                 task.adapt_level(SwitchOut::Blocked);
                 task.phase.store(PHASE_PARKED, Ordering::SeqCst);
@@ -1992,12 +1825,10 @@ fn unregister_live(id: VirtualThreadId) {
     live_shard(id.0).lock().remove(&id.0);
 }
 
-/// Call `f` for every thread whose Scheme state is a root
+/// Call `f` for every thread whose Scheme state is a root.
 ///
 /// # Safety
-///
-/// Only the collector may call this, with every worker blocked. The callback
-/// must not keep the reference past the call.
+/// Only the collector, with every worker blocked; `f` must not keep the reference.
 pub(crate) unsafe fn trace_registered_virtual_threads(mut f: impl FnMut(&VirtualThread)) {
     check_worker_registry();
     clear_stack_pools();
@@ -2051,7 +1882,6 @@ fn check_worker_registry() {
     }
 }
 
-/// Request a yieldpoint on thread `id` and wake it if it is parked.
 pub(crate) fn interrupt_virtual_thread(id: VirtualThreadId) -> bool {
     debug_assert!(
         !(SCANNING.load(Ordering::SeqCst) && current().is_some()),
@@ -2066,8 +1896,7 @@ pub(crate) fn interrupt_virtual_thread(id: VirtualThreadId) -> bool {
         if gp.is_null() {
             return false;
         }
-        // SAFETY: `inner` is held, so the header is not recycled. The flag and
-        // `esp` are atomic and are the only fields written here.
+        // SAFETY: `inner` is held so the header is not recycled; only the atomic flag and `esp` are written.
         unsafe {
             (*gp).take_yieldpoint.store(1, Ordering::SeqCst);
             (*(*gp).tc.get())
@@ -2119,10 +1948,8 @@ pub(crate) extern "C" fn virtual_thread_entry(gp: *mut VirtualThread) -> ! {
 }
 
 fn run_entry(gp: *mut VirtualThread) -> Result<(), JoinError> {
-    // SAFETY: called from `virtual_thread_entry` with the live header.
     let g = unsafe { &*gp };
     let entry = g.sched.entry.take().expect("thread entry is set once");
-    // SAFETY: `gp` is non-null.
     let cx = SchedContext {
         g: unsafe { NonNull::new_unchecked(gp) },
         _not_send: PhantomData,
@@ -2150,10 +1977,8 @@ fn run_entry(gp: *mut VirtualThread) -> Result<(), JoinError> {
     }
 }
 
-/// Build the thread's `SchemeState` the first time it runs. A thread started
-/// from a Scheme spawn runs as its `ThreadObject` with its spawner's dynamic
-/// state, and both are read back from the header after each allocation, since
-/// a collection may have moved the dynamic state.
+/// A thread spawned from Scheme runs as its `ThreadObject` with the spawner's dynamic
+/// state. Both are re-read from the header after each allocation: a GC may move them.
 fn ensure_state(cx: SchedContext) {
     if cx.g().sched.state_ready.get() {
         return;
@@ -2224,12 +2049,8 @@ fn finish(gp: *mut VirtualThread, result: Result<(), JoinError>) {
     }
 }
 
-/// The thread running on this thread. `None` on a worker's own context or
-/// an unbound thread.
-///
-/// Never inlined: a thread can resume on a different worker after a park or
-/// yield, and an inlined read of the `#[thread_local]` slot lets the compiler
-/// reuse the previous worker's slot address in the caller.
+/// Never inlined: a thread can resume on another worker after a park or yield, and an
+/// inlined `#[thread_local]` read could reuse the previous worker's slot address.
 #[inline(never)]
 pub(crate) fn current() -> Option<SchedContext> {
     let nd = try_current_native_data()?;

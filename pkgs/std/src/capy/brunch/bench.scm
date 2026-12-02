@@ -120,7 +120,6 @@
               ((bench-spacer? b)
                 (loop (cons #f summary) (cdr bs)))
               (else 
-               ; (define time (stats-nice-mean (bench-stats b)))
                 (let-values (((time) (stats-nice-mean (bench-stats b)))
                              ((valid total) (stats-samples (bench-stats b))))
                   (define p (open-output-string))
@@ -159,7 +158,6 @@
                     (write-string (number->string valid) file)
                     (write-string "/" file)
                     (write-string (number->string total) file)
-                    ;(write-string "," file)
                     (if (not (null? (cdr bs))) (write-string "\n" file))
                     (loop (cdr bs)))))))))))
 
@@ -210,9 +208,6 @@
               (write-string (substring pad 0 (- w3 c3)) port)
               (write-string v3 port)
 
-              ;(write-string "    " port)
-              ;(write-string (substring pad 0 (- w4 c4)) port)
-              ;(write-string v4 port)
               (write-string "\n" port)
               (loop (cdr rows))))))))
 

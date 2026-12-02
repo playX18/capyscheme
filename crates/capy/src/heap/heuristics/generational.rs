@@ -21,14 +21,12 @@ pub(super) const OLD_GROWTH_IGNORE_PERCENT: usize = 40;
 /// Consecutive young cycles after which old growth is never ignored
 pub(super) const OLD_GROWTH_IGNORE_YOUNG_CYCLES: usize = 100;
 
-/// Which generational cycle the pending/active GC runs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum GenerationalCycleKind {
     Young,
     Old,
 }
 
-/// Scheduling state for generational mode.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct GenerationalState {
     pub(super) consecutive_young_cycles: usize,
@@ -61,7 +59,6 @@ impl HeuristicState {
         now: Instant,
         planned_sleep_interval: Duration,
     ) -> bool {
-        // The old generation gets first claim on a trigger, then young.
         if self.generational_old_should_start(snapshot) {
             return true;
         }
@@ -124,7 +121,7 @@ impl HeuristicState {
         false
     }
 
-    /// the lower of relative growth over the last mark and growth into a share of the remaining heap.
+    /// Old usage that triggers: the lower of relative growth over the last mark and growth into a share of the remaining heap.
     fn old_usage_trigger_threshold(&self, live: usize, capacity: usize) -> usize {
         let by_growth = live.saturating_add(percent_of(live, self.config.old_growth_percent));
         if live >= capacity {
@@ -137,7 +134,6 @@ impl HeuristicState {
         by_growth.min(by_remaining)
     }
 
-    /// Young trigger: yield to a fresh old cycle, then run the adaptive triggers.
     fn generational_young_should_start(
         &mut self,
         snapshot: HeapSnapshot,

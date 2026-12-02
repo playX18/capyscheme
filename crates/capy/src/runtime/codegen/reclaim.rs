@@ -1,21 +1,8 @@
-//! Deferred release of dead machine code.
-//!
-//! A [`CodeImage`] owns native state outside the heap: the machine code, its
-//! unwind and debug registrations and its tables ([`PublishedCode`]). When
-//! the collector finds the image unreachable it takes that native part out
-//! of the dead image, inside the pause, and queues it here
-//! ([`DeadImages::reclaim`]). Dropping it takes the code-memory locks, the
-//! registries and the profiler and debugger maps, which a collector thread
-//! must not do, so a mutator drops it later, from a point that holds none
-//! of those locks ([`drain`]).
-//!
-//! The image is not resurrected. The collector marks nothing on behalf of
-//! dead code, so the constants an image holds die with it in the same
-//! collection, and the same collection clears every weak reference to the
-//! image (a watchpoint dependent, say) because the image is unmarked when
-//! the weak reference is processed. After the pause nothing can name the
-//! image or enter its code, so one drain releases it. No image waits in a
-//! retired but still reachable state.
+//! Deferred release of dead machine code. The collector detaches a dead
+//! [`CodeImage`]'s [`PublishedCode`] in the pause and queues it; a mutator
+//! drops it later ([`drain`]), because dropping takes locks a collector thread
+//! must not. Images are never resurrected, and weak references to them are
+//! cleared in the same collection.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};

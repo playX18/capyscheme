@@ -1,27 +1,9 @@
-//! `tax` allocation pacer.
-//!
-//! A bounded mutator stall while a concurrent mark is running, modelled on
-//! Shenandoah's pacer.  Triggers can only decide when a
-//! GC starts and they cannot slow an allocation that is already happening. The
-//! pacer solves this: during a concurrent cycle each allocation slow path
-//! is *taxed*, and a mutator that has run ahead of the collector sleeps (at
-//! most `max_delay`) before it is allowed to continue.
-//!
-//! MMTk exposes no marking-progress counter, so progress is proxied by elapsed
-//! time against the expected cycle duration (upper bound of recent cycle
-//! times). The allowance at time `t` is
-//!
-//! ```text
-//! allowed(t) = slack + (free - slack) * min(1, t / expected) / surcharge
-//! ```
-//!
-//! where `slack` is the untaxed share of free space and `surcharge` (default 1.1) keeps the
-//! mutator slightly behind the collector.  Allocation past the allowance sleeps
-//! with exponential backoff capped at `max_delay`, then proceeds anyway: the
-//! pacer never blocks forever, so a slow collector degrades into the existing
-//! full-GC fallback instead of a deadlock.
-//!
-//! The state is global because mutators cannot reach the boxed trigger policy.
+//! `tax` allocation pacer, modelled on Shenandoah's: during a concurrent mark, a mutator
+//! ahead of `slack + (free - slack) * min(1, t / expected) / surcharge` sleeps with
+//! exponential backoff. Elapsed time against the expected cycle duration stands in for
+//! progress (MMTk exposes no counter). It never blocks forever, so a slow collector
+//! falls back to a full GC instead of deadlocking. The state is global because
+//! mutators cannot reach the boxed trigger policy.
 
 use std::{
     sync::{
@@ -45,7 +27,6 @@ pub(crate) struct PacerConfig {
     pub(crate) surcharge: f64,
 }
 
-/// What a finished pacing window cost the mutators.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PaceSummary {
     pub(crate) stalls: u64,
@@ -73,7 +54,6 @@ fn now_nanos() -> u64 {
     ORIGIN.get_or_init(Instant::now).elapsed().as_nanos() as u64
 }
 
-/// Bytes the mutators may have allocated `elapsed_nanos` into the cycle.
 pub(super) fn allowance(
     free_bytes: usize,
     slack_bytes: usize,
@@ -119,7 +99,6 @@ impl Pacer {
         self.is_active() && !self.exhausted.swap(true, Ordering::Relaxed)
     }
 
-    /// Starts taxing allocation; call when concurrent marking begins.
     pub(crate) fn arm(&self, free_bytes: usize, expected_cycle: Duration, config: PacerConfig) {
         self.free_bytes.store(free_bytes, Ordering::Relaxed);
         self.slack_bytes.store(
@@ -140,7 +119,6 @@ impl Pacer {
         self.active.store(true, Ordering::Release);
     }
 
-    /// Stops taxing allocation and reports the stalls it caused.
     pub(crate) fn disarm(&self) -> Option<PaceSummary> {
         if !self.active.swap(false, Ordering::AcqRel) {
             return None;
@@ -161,8 +139,7 @@ impl Pacer {
         )
     }
 
-    /// Charges `bytes` against the cycle's allowance, sleeping if the mutator
-    /// is ahead of the collector.  `sleep` must keep the thread GC-safe.
+    /// Charges `bytes` against the allowance; `sleep` must keep the thread GC-safe.
     pub(crate) fn pace(&self, bytes: usize, sleep: impl FnMut(Duration)) {
         self.pace_with(bytes, now_nanos, sleep);
     }

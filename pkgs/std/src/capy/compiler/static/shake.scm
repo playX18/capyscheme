@@ -1,26 +1,8 @@
-;;; Tree shaker of the whole-program static linker
-;;;
-;;; The linker merges the linklets of a program into the bindings of one `letrec*`: a
-;;; definition binds a variable to a value, an effect binding runs an expression of the top
-;;; level of a linklet. The shaker decides which of the bindings the program needs.
-;;;
-;;; Effects
-;;; -------
-;;; The analysis gives every expression an effect, one of
-;;;
-;;;   pure           nothing observable happens when the value is not used (it may allocate,
-;;;                  read, or raise on bad arguments)
-;;;   (target ...)   the only effect is to mutate objects that top-level variables hold
-;;;   impure         anything else
-;;;
-;;; A binding is a root when it is impure. A definition that is pure and an effect that is
-;;; pure are dropped when nothing uses them. An effect that mutates objects of the variables
-;;; T is attached to T: it matters when one of the variables of T is live, and only then.
-;;; Marking is a worklist, so a registration that became live by a root keeps what it references,
-;;; and the fixpoint is the closure.
-;;;
-;;; `shake` returns a `shaken` record with the live bindings, the chain that made each
-;;; one live, the roots and what each root keeps alive.
+;;; Tree shaker of the whole-program static linker: decides which of the merged linklet bindings
+;;; are needed. Each expression is pure (no observable effect if unused, though it may allocate or
+;;; raise), impure, or a list of targets: it only mutates objects held by those top-level variables.
+;;; Impure bindings are roots; a binding with targets is kept only when one of them is live.
+;;; `shake` returns a `shaken` record: live bindings, why each is live, roots and what they keep.
 (library (capy compiler static shake)
   (export make-sbinding
     sbinding?
@@ -53,10 +35,10 @@
 
   (define (shaken-live? s b)
     (and (hashtable-ref (shaken-live-table s) (sbinding-lhs b) #f) #t))
-  ;; The binding whose liveness made B live, #f for a root.
+  ;; #f for a root.
   (define (shaken-why s b)
     (hashtable-ref (shaken-why-table s) (sbinding-lhs b) #f))
-  ;; The bindings that made B live, the root first and B last.
+  ;; The root first, B last.
   (define (retention-chain s b)
     (let loop ([b b] [chain '()])
       (if b (loop (shaken-why s b) (cons b chain)) chain)))
@@ -65,8 +47,6 @@
   (define (shaken-conditional-live s) (shaken-conditional-live-count s))
   (define (shaken-conditional-dropped s) (shaken-conditional-dropped-count s))
   (define (shaken-root-causes s limit) ((shaken-causes-proc s) limit))
-
-  ;;; Flattening
 
   (define (flatten-effect t fresh-name)
     (reverse (flatten-effect* t fresh-name '())))
@@ -86,7 +66,7 @@
               acc (fix-ids t) (fix-lhs t) (fix-rhs t)))]
         [else (cons (list '%effect (fresh-name) t) acc)])))
 
-  ;;; Children of a term, in evaluation order
+  ;; In evaluation order.
   (define (term-children t)
     (cond
       [(or (constant? t) (void? t) (lref? t) (primref? t) (global-ref? t)) '()]
@@ -104,7 +84,6 @@
       [(wcm? t) (list (wcm-key t) (wcm-mark t) (wcm-result t))]
       [else '()]))
 
-  ;; The lexical variables T refers to or assigns.
   (define (term-refs t)
     (let ([acc '()])
       (let walk ([t t])
@@ -131,10 +110,8 @@
       [(primcall? t) (primcall-prim t)]
       [else 'expression]))
 
-  ;;; Effects
-
-  ;; An effect is `pure`, `impure` or a list of targets: symbols (top-level variables) and
-  ;; `(param . i)` pairs (the i-th argument of the procedure being analysed).
+  ;; A target is a symbol (top-level variable) or `(param . i)`, an argument of the analysed
+  ;; procedure.
   (define (join a b)
     (cond
       [(or (eq? a 'impure) (eq? b 'impure)) 'impure]
@@ -155,8 +132,8 @@
     (define by-lhs (make-eq-hashtable))
     (for-each (lambda (b) (hashtable-set! by-lhs (sbinding-lhs b) b)) bindings)
     (define (top-level? v) (hashtable-ref by-lhs v #f))
-    ;; Why the binding being analysed is impure: the first thing found.
-    ;; How many branches of an `if` the expression being analysed is under.
+    ;; The first thing found that makes the analysed binding impure.
+    ;; How many `if` branches surround the expression.
     (define branch-depth 0)
     (define culprit #f)
     (define culprits (make-eq-hashtable))
@@ -166,7 +143,6 @@
     (define unknown-calls (make-eq-hashtable))
     (define trace-unknown? (memq 'trace-unknown options))
 
-    ;; aliases
     (define (canonical v)
       (let loop ([v v] [n 0])
         (let ([b (hashtable-ref by-lhs v #f)])
@@ -175,12 +151,11 @@
             (loop (lref-sym (sbinding-rhs b)) (+ n 1))
             v))))
 
-    ;; the locals of the expressions: variable -> provenance
-    ;; fresh | (top . v) | (param . i) | unknown
+    ;; local -> provenance: fresh | (top . v) | (param . i) | unknown
     (define prov (make-eq-hashtable))
-    (define local-procs (make-eq-hashtable))     ; local variable -> proc term
+    (define local-procs (make-eq-hashtable))  ; local variable -> proc term
 
-    ;; The summaries: lhs -> #(effect fresh-result?) | in-progress
+    ;; lhs -> #(effect fresh-result?) | in-progress
     (define summaries (make-eq-hashtable))
 
     ;; The primitive an operator is: a reference to one, or a variable bound to one.
@@ -201,7 +176,7 @@
       (let ([p (and (or (global-ref? rhs) (primref? rhs) (lref? rhs)) (prim-name rhs))])
         (when p (hashtable-set! local-prims v p))))
 
-    ;; Whether the expression makes a new object nothing else refers to.
+    ;; Whether the new object is referred to by nothing else.
     (define (fresh? t)
       (cond
         [(proc? t) #t]
@@ -215,8 +190,7 @@
         [(lref? t) (eq? (hashtable-ref prov (lref-sym t) #f) 'fresh)]
         [else #f]))
 
-    ;; The targets an expression used as the object of a mutation stands for: 'none (a fresh
-    ;; or local object), a list of targets, or 'impure.
+    ;; The targets of a mutated object: 'none (fresh or local), a list of targets, or 'impure.
     (define (target-of e)
       (cond
         [(lref? e)
@@ -232,8 +206,7 @@
         [(fresh? e) 'pure]
         [else 'impure]))
 
-    ;; Whether the variable V of a `let` can be reached by anything but the primitives that
-    ;; read it or change it, in BODY
+    ;; Whether V can be reached by anything but primitives that read or change it, in BODY.
     (define (escapes? v body)
       (let walk ([t body] [in-proc? #f])
         (cond
@@ -251,8 +224,7 @@
                  (exists (lambda (a) (walk a in-proc?)) (cddr info)))]
           [else (exists (lambda (c) (walk c in-proc?)) (term-children t))])))
 
-    ;; The provenance a binding gives its variable. A fresh object stays fresh only while it
-    ;; does not escape
+    ;; A fresh object stays fresh only while it does not escape.
     (define (provenance-of rhs)
       (cond
         [(fresh? rhs) 'fresh]
@@ -266,8 +238,7 @@
           'state]
         [else 'unknown]))
 
-    ;; The binding of the procedure B calls to make its value, when B is bound to `(f ...)`
-    ;; with F a top-level variable.
+    ;; For B bound to `(f ...)` with F top-level, the binding of F.
     (define (maker-of b)
       (and (not (eq? (sbinding-id b) '%effect))
         (let ([rhs (sbinding-rhs b)])
@@ -280,12 +251,11 @@
         (and ob
           (system-ref record-factories (sbinding-owner ob) (sbinding-id ob)))))
 
-    ;; Whether B is bound to `(make-parameter ...)` of the runtime.
+    ;; Bound to the runtime's `(make-parameter ...)`.
     (define (parameter-binding? b)
       (let ([ob (maker-of b)])
         (and ob (system-binding? parameter-makers (sbinding-owner ob) (sbinding-id ob)))))
 
-    ;; the effect of an expression
     (define (eff t)
       (cond
         [(or (constant? t) (void? t) (lref? t) (primref? t) (global-ref? t) (proc? t)) 'pure]
@@ -295,8 +265,8 @@
               (cond
                 [(let ([p (hashtable-ref prov v #f)])
                    (and (pair? p) (eq? (car p) 'top) (list (cdr p))))
-                  => (lambda (targets) targets)]       ; variable of a closure
-                [(hashtable-ref prov v #f) 'pure]    ; a local of the expression
+                  => (lambda (targets) targets)]  ; variable of a closure
+                [(hashtable-ref prov v #f) 'pure]  ; a local of the expression
                 [(top-level? v) (list (canonical v))]
                 [else 'pure])))]
         [(global-set? t) (impure! (list 'global-set (global-set-name t)))]
@@ -326,7 +296,7 @@
             (fix-lhs t) (fix-rhs t))
           (join (join* (map eff (fix-rhs t))) (eff (fix-body t)))]
         [(receive? t)
-          (let loop ([vs (receive-vars t)])   ; a list, improper with a rest variable, or a symbol
+          (let loop ([vs (receive-vars t)])  ; a list, improper with a rest variable, or a symbol
             (cond
               [(pair? vs) (hashtable-set! prov (car vs) 'unknown) (loop (cdr vs))]
               [(symbol? vs) (hashtable-set! prov vs 'unknown)]))
@@ -345,8 +315,7 @@
           [(and (eq? name 'apply) (pair? args) (prim-name (car args)))
             => (lambda (inner) (prim-effect inner (cdr args) args-effect))]
           [(and (eq? name 'apply) (pair? args) (lref? (car args)))
-            ;; (apply f arg ...): what a call of f does, when it does not depend on the
-            ;; arguments it is given.
+            ;; (apply f arg ...), only when f's effect does not depend on its arguments.
             (let ([e (procedure-argument-effect (car args))])
               (if (eq? e 'impure)
                 (impure! (list 'apply (lref-name (car args))))
@@ -387,7 +356,6 @@
     (define (raising-effect who)
       (if (> branch-depth 0) 'pure (impure! (list 'always-raises who))))
 
-    ;; The effect of calling the procedure bound to V with ARGS.
     (define (call-effect v args)
       (let* ([b (hashtable-ref by-lhs (canonical v) #f)]
              [owner (and b (sbinding-owner b))]
@@ -444,8 +412,7 @@
                     (impure! 'missing-argument)))]
               [else (loop (cdr ts) (join out (list (car ts))))]))]))
 
-    ;; The effect of calling the procedure the expression A evaluates to, whatever it is
-    ;; called with: only when that does not depend on the arguments.
+    ;; Effect of calling A's value with any arguments, only when it does not depend on them.
     (define (procedure-argument-effect a)
       (define (clean e) (if (and (pair? e) (exists pair? e)) 'impure e))
       (cond
@@ -464,10 +431,7 @@
             (if s (clean (vector-ref s 0)) 'impure))]
         [else 'impure]))
 
-    (define (callee-summary op)
-      (and (lref? op) (summary-of (lref-sym op))))
-
-    ;; #(effect fresh-result? culprit) of the procedure bound to V, #f when V is not known.
+    ;; #(effect fresh-result? culprit), #f when V is not known.
     (define (closure-proc rhs)
       (cond
         [(proc? rhs) rhs]
@@ -528,8 +492,7 @@
       (let ([e (eff (proc-body p))])
         (vector (if (eq? e 'impure) 'impure e) (fresh? (proc-body p)) #f)))
 
-    ;; the classification of the bindings
-    ;; effect-of: lhs -> effect of the value of the binding
+    ;; lhs -> effect of the binding's value
     (define forced-owner
       (cond [(find (lambda (o) (and (pair? o) (eq? (car o) 'forced-owner))) options) => cdr] [else #f]))
     (define (binding-effect b)
@@ -543,12 +506,11 @@
         (when (eq? e 'impure) (hashtable-set! culprits (sbinding-lhs b) culprit))
         e))
 
-    ;;; Marking
     (define live (make-eq-hashtable))
     (define why (make-eq-hashtable))
-    (define attached (make-eq-hashtable))        ; target variable -> (binding ...)
+    (define attached (make-eq-hashtable))  ; target variable -> (binding ...)
     (define root-list '())
-    (define classes (make-eq-hashtable))         ; lhs -> 'pure | 'root | targets
+    (define classes (make-eq-hashtable))  ; lhs -> 'pure | 'root | targets
     (define current #f)
 
     (for-each
@@ -592,8 +554,7 @@
                 (for-each mark-var! (term-refs t)))
       roots-terms)
 
-    ;;; The roots and what each keeps alive
-    ;; The effect bindings that are roots, and for each the number of bindings only it keeps.
+    ;; Each root effect binding, with the number of bindings only it keeps.
     (define (closure-of b stop)
       (let ([seen (make-eq-hashtable)])
         (define (visit-binding b)

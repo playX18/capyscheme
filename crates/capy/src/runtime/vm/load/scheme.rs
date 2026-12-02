@@ -56,10 +56,8 @@ pub(super) mod load_ops {
     }
 
     /// `(%compile-seed expanded destination [load-thunk? [dump-selections [preprocessed]]])`:
-    /// compiles the expanded Scheme EXPANDED (the output of psyntax) to the artifact
-    /// DESTINATION with the seed emitter and returns its load thunk. Bootstrap builds only.
-    /// The installed runtime has no compiler here, and `(core compiler)` does this in Scheme.
-    /// The trailing arguments are accepted for the callers of `%compile` and ignored.
+    /// seed-compiles psyntax output to DESTINATION and returns its load thunk (bootstrap builds
+    /// only). Trailing arguments are accepted for `%compile` callers and ignored.
     #[scheme(name = "%compile-seed")]
     pub fn compile_seed(
         expanded: Value<'gc>,
@@ -95,8 +93,7 @@ pub(super) mod load_ops {
         }
     }
 
-    /// Compiles the source file `source` to the artifact `destination` with the Rust boot
-    /// expander
+    /// Compiles `source` to `destination` with the Rust boot expander.
     #[scheme(name = "%compile-boot-file")]
     pub fn compile_boot_file(
         source: StringRef<'gc>,
@@ -133,18 +130,15 @@ pub(super) mod load_ops {
         }
     }
 
-    /// `(%load-program-bytevector bv)`: the load thunk of the FASL code image in the
-    /// bytevector BV, what `%compile` returns with `load-thunk?` true. BV is the output of
-    /// `fasl-write->bytevector` on a program datum.
+    /// `(%load-program-bytevector bv)`: load thunk of the FASL code image in BV, the output
+    /// of `fasl-write->bytevector` on a program datum.
     #[scheme(name = "%load-program-bytevector")]
     pub fn load_program_bytevector(bv: Gc<'gc, ByteVector>) -> LoadResult<'gc> {
         super::super::compile::load_unsaved(ctx, bv.as_slice(), Path::new("<bytevector>"))
     }
 
-    /// `(%store-compiled-image bv path)`: writes the compiled image BV (the output of
-    /// `fasl-write->bytevector` on a program datum) to the artifact PATH, as `%compile` does:
-    /// extension, lock and atomic rename. Returns the path written, or #f when an image for
-    /// the compile cache cannot be stored (the caller then loads BV from memory).
+    /// `(%store-compiled-image bv path)`: writes image BV like `%compile` (extension, lock,
+    /// atomic rename). Returns the path, or #f when a cache image cannot be stored.
     #[scheme(name = "%store-compiled-image")]
     pub fn store_compiled_image(bv: Gc<'gc, ByteVector>, path: StringRef<'gc>) -> LoadResult<'gc> {
         match super::super::compile::store_compiled_image(
@@ -157,9 +151,8 @@ pub(super) mod load_ops {
         }
     }
 
-    /// `(%bytecode-isa)`: the instruction set of `bytecode/def.rs` as an alist, see
-    /// `boundary::bytecode_isa`. `tools/gen-isa.scm` writes it to
-    /// `core/compiler/bytecode/isa.scm`.
+    /// `(%bytecode-isa)`: the instruction set of `bytecode/def.rs`, see
+    /// `boundary::bytecode_isa`; `tools/gen-isa.scm` writes it to `core/compiler/bytecode/isa.scm`.
     #[scheme(name = "%bytecode-isa")]
     pub fn bytecode_isa() -> LoadResult<'gc> {
         super::super::boundary::bytecode_isa(ctx).map_err(|message| {
@@ -172,18 +165,15 @@ pub(super) mod load_ops {
         })
     }
 
-    /// `(%primitive-table)`: what the compiler asks of each primitive, see
-    /// `boundary::primitive_table`.
+    /// `(%primitive-table)`: see `boundary::primitive_table`.
     #[scheme(name = "%primitive-table")]
     pub fn primitive_table() -> Value<'gc> {
         super::super::boundary::primitive_table(ctx)
     }
 
-    /// `(try-load-thunk-in-vicinity filename resolve-relative [vicinity])`: the thunk of a
-    /// compiled file named by FILENAME, or for a source file the list
-    /// `(source full-source cache-artifact candidates)`: the artifact the source is compiled
-    /// to in the compile cache, and the existing artifacts that may hold its compiled form.
-    /// Which of them is fresh is for the caller to decide, see `fasl-needs-recompile?`.
+    /// `(try-load-thunk-in-vicinity filename resolve-relative [vicinity])`: a compiled file's
+    /// thunk, or `(source full-source cache-artifact candidates)` for a source, whose freshness
+    /// the caller decides (`fasl-needs-recompile?`).
     #[scheme(name = "try-load-thunk-in-vicinity")]
     pub fn scm_try_load_thunk_in_vicinity(
         filename: StringRef<'gc>,
@@ -211,15 +201,13 @@ pub(super) mod load_ops {
         Str::new(ctx, super::hash::hash_datum(datum), true).into()
     }
 
-    /// `(%compiler-id)`: the id of this compiler, see `compiler_id`.
     #[scheme(name = "%compiler-id")]
     pub fn compiler_id() -> Value<'gc> {
         Str::new(ctx, super::hash::compiler_id(), true).into()
     }
 
-    /// `(%fasl-directory path)`: the directory header of the FASL image `path` as
-    /// `fasl-read-directory` reads it, or `#f` when the file is missing, is not an image
-    /// of this compiler, or has no directory.
+    /// `(%fasl-directory path)`: the image's directory header, or `#f` if the file is missing,
+    /// not an image of this compiler, or has none.
     #[scheme(name = "%fasl-directory")]
     pub fn fasl_directory(path: StringRef<'gc>) -> Value<'gc> {
         use crate::runtime::fasl::Reader;
@@ -247,9 +235,8 @@ pub(super) mod load_ops {
         }
     }
 
-    /// `(%static-bundle-file? path)`: whether the file is a static bundle, the output of
-    /// `capyc --static`. A bundle carries its own boot linklets, so it cannot be loaded into
-    /// a booted image, see `%run-static-bundle`.
+    /// `(%static-bundle-file? path)`: whether the file is a `capyc --static` bundle, which
+    /// cannot be loaded into a booted image, see `%run-static-bundle`.
     #[scheme(name = "%static-bundle-file?")]
     pub fn static_bundle_file(path: StringRef<'gc>) -> bool {
         use std::io::Read;
@@ -260,8 +247,8 @@ pub(super) mod load_ops {
             && crate::runtime::fasl::is_static_bundle_image(&head)
     }
 
-    /// `(%run-static-bundle path args)`: runs the static bundle in a process of its own, as
-    /// `capy path args...` does, and returns its exit status. The standard streams are shared.
+    /// `(%run-static-bundle path args)`: runs the bundle in its own process (shared stdio)
+    /// and returns its exit status.
     #[scheme(name = "%run-static-bundle")]
     pub fn run_static_bundle_process(path: StringRef<'gc>, args: Value<'gc>) -> LoadResult<'gc> {
         let mut command = std::process::Command::new(std::env::current_exe().map_err(|err| {
@@ -402,8 +389,7 @@ pub(super) mod load_ops {
                     let after_call =
                         make_closure_continue_loading_k(ctx, [thunk, Value::current_k()]);
                     let program = Value::list_from_slice(ctx, program);
-                    // `k` also gets the path of the file, to hash its source. The decl of a
-                    // library in it is then the same as when the file is compiled the usual way.
+                    // `k` gets the path too, to hash the source, so the library decl matches a normal compile.
                     let source = Value::from(Str::new(ctx, &file, true));
                     call.call_with(k, &[program, env, source], after_call.into());
                     return Ok(Value::undefined());
@@ -592,7 +578,6 @@ pub(crate) fn continue_loading_k(ir: Value<'gc>) -> LoadResult<'gc> {
     }
 }
 
-/// Seed-compile and write `job` on a compile thread.
 #[cfg(feature = "bootstrap")]
 pub(crate) fn run_expanded_job<'gc>(
     ctx: MutationContext<'gc>,

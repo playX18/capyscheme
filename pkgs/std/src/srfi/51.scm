@@ -1,14 +1,6 @@
 ;;; SRFI 51: Handling rest list.
-;;;
-;;; rest-values is a plain procedure that spreads a rest list (with an optional caller and
-;;; limit/default list) into multiple values. The arg-and/err-and families are macros that
-;;; raise a condition-like value when a test fails. Errors are raised as (srfi-51-error ...)
-;;; lists, not as R6RS conditions.
-;;;
-;;; Deviations from the specification:
-;;; - Errors are raised as a list whose car is the symbol srfi-51-error, not as a condition.
-;;; - Argument-checking failures are reported through that same list; the SRFI leaves the
-;;;   error object unspecified.
+;;; Deviation: errors, including argument-check failures, are raised as lists headed by the
+;;; symbol srfi-51-error, not as conditions.
 (library (srfi 51)
   (export rest-values
           arg-and arg-ands err-and err-ands
@@ -17,10 +9,8 @@
 
     (define (%fail51 . args) (raise (cons 'srfi-51-error args)))
 
-    ;; (rest-values [caller] rest-list [limit default ...])
-    ;; The caller is omitted when the first argument is a list; with
-    ;; exactly two arguments a limit-like second argument selects the
-    ;; (rest-list limit) form, otherwise (caller rest-list).
+    ;; (rest-values [caller] rest-list [limit default ...]). The caller is omitted when the first
+    ;; argument is a list; with two arguments, a limit-like second selects (rest-list limit).
     (define rest-values
       (lambda args
         (cond ((null? args)
@@ -66,11 +56,8 @@
                        (else
                         (%fail51 'bad-optional-argument limit caller))))))
 
-    ;; Mode 1: check each rest element against the corresponding default.
-    ;; A default is a list of acceptable values or a pair whose cdr is
-    ;; a predicate.  Missing elements are filled with the car of the
-    ;; remaining defaults.  Extra rest elements are kept when there is
-    ;; no limit or the whole rest list fits in the limit.
+    ;; Mode 1: check each element against its default (a list of allowed values, or (x . pred)).
+    ;; Missing ones get the car of the default; extras stay if there is no limit or all fit it.
     (define (%mode1 caller rest-list maxlen defaults)
       (let ((total (length rest-list)))
         (when (and maxlen (> total maxlen))
@@ -116,7 +103,6 @@
                                              (cons (car ds) acc)))))))
                 (else (loop (cdr rs) ds (cons (car rs) out) (+ n 1)))))))
 
-    ;; Drop the first n elements of list xs (at most its length).
     (define (%drop n xs)
       (if (or (<= n 0) (null? xs))
           xs
@@ -155,16 +141,13 @@
                                     (cons (car elems) out)))
                              (else (find (cdr elems)))))))))))
 
-    ;; Remove the first occurrence of x from list rs (x is present).
     (define (%remove-one x rs)
       (cond ((null? rs) '())
             ((equal? (car rs) x) (cdr rs))
             (else (cons (car rs) (%remove-one x (cdr rs))))))
 
-    ;; Checking conditionals.  A form whose second element is a list
-    ;; is caller-less (variable followed by expressions); otherwise
-    ;; the first element is the caller.  A two-element form is always
-    ;; caller-less.
+    ;; Checking conditionals. A form is caller-less (variable then expressions) if its second
+    ;; element is a list or it has two elements; otherwise the first element is the caller.
     (define-syntax arg-and
       (syntax-rules ()
         ((arg-and var e) (arg-and #f var e))

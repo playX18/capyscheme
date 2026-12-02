@@ -12,8 +12,7 @@ use crate::runtime::objectmodel::class::{ClassCategory, OP_REF, OP_SET, class_ta
 
 use super::{Builder, Flow};
 
-/// The layout an inline entry describes, fixed into the code by
-/// [`Builder::baked_slot`].
+/// The layout an inline entry describes, fixed into the code.
 #[derive(Clone, Copy)]
 struct BakedSlot {
     class_id: u32,
@@ -23,24 +22,16 @@ struct BakedSlot {
     index: u32,
 }
 
-/// Whether a site speculates on its inline entry: the entry is filled and the
-/// site has seen one class only. A polymorphic site keeps the helper, which
-/// searches the extra entries. A miss would deopt, and the budget would then
-/// recompile the unit with the helper.
+/// Whether a site speculates on its inline entry: filled, one class only. A
+/// polymorphic site keeps the helper, which searches the extra entries.
 fn warm(cache: &SlotSite) -> bool {
     cache.mono().is_some() && cache.poly().is_none()
 }
 
 impl<'s, 'gc> Builder<'s, 'gc> {
-    /// The inline entry of a warm site as constants, with the unit depending
-    /// on what makes them true: the class stays the current descriptor for
-    /// its id (its layout), and its slot protocol stays the stock one for
-    /// `op`. The code then checks only the class and the storage's layout
-    /// word, both plain IR that GVN and LICM can share or hoist, where the
-    /// `SlotGet`/`SlotPut` probe re-reads the entry on every access.
-    ///
-    /// `None` when the entry no longer describes the class table: the site
-    /// then keeps the probe.
+    /// A warm site's inline entry as constants, with dependencies on the class
+    /// descriptor and its stock slot protocol, so code checks only class and layout
+    /// word (plain IR for GVN/LICM). `None` if the entry no longer matches.
     fn baked_slot(&mut self, cache: &SlotSite, op: usize) -> Option<BakedSlot> {
         let entry = cache.mono()?;
         let class = class_table(self.ctx).lookup(ClassId::new(entry.class_id)?)?;
@@ -76,10 +67,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         })
     }
 
-    /// The storage of `obj`, deopting unless `obj` is an instance of the
-    /// baked class whose storage has the baked layout. An obsolete instance
-    /// of a redefined class keeps its class id and its old storage, so the
-    /// class check alone does not prove the layout.
+    /// The storage of `obj`, deopting unless class and storage layout match. An
+    /// obsolete instance of a redefined class keeps its class id and old storage,
+    /// so the layout check is needed.
     fn baked_storage(&mut self, obj: IrValue, baked: BakedSlot, frame: FrameState) -> IrValue {
         let obj = self.check_class(obj, ClassRef::from_class_id(baked.class_id), frame);
         let storage = self.value_op(
@@ -111,7 +101,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         storage
     }
 
-    /// Whether the `get_slot` site has a filled inline entry to check.
     pub(super) fn get_slot_warm(&self, op: &OpGetSlot) -> bool {
         // SAFETY: the metadata area holds this opcode's entries
         unsafe {
@@ -121,7 +110,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    /// Whether the `put_slot` site has a filled inline entry to check.
     pub(super) fn put_slot_warm(&self, op: &OpPutSlot) -> bool {
         // SAFETY: as in `get_slot_warm`.
         unsafe {
@@ -131,7 +119,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    /// `dst = obj.slot` through the inline entry of its site.
     pub(super) fn lower_get_slot(&mut self, pc: usize, op: &OpGetSlot) -> Result<Flow, String> {
         let frame = self.frame(pc, pc)?;
         let obj = self.reg(op.obj.0)?;
@@ -166,7 +153,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(Flow::Next)
     }
 
-    /// `obj.slot = src` through the inline entry of its site.
     pub(super) fn lower_put_slot(&mut self, pc: usize, op: &OpPutSlot) -> Result<Flow, String> {
         let frame = self.frame(pc, pc)?;
         let obj = self.reg(op.obj.0)?;
@@ -176,7 +162,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         // SAFETY: as above.
         if let Some(baked) = self.baked_slot(unsafe { &(*meta).cache }, OP_SET) {
             let storage = self.baked_storage(obj, baked, frame);
-            // Before the store: the SATB barrier must see the old value.
             self.write_barrier(storage, src);
             self.effect_op(
                 Op::Store {

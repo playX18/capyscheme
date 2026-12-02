@@ -31,12 +31,6 @@
             port
             #f)]))))
 
-;(print
-;    (string-append "#<procedure" (let ([name (procedure-name proc)])
-;        (if name (string-append " " (if (symbol? name) (symbol->string name) name)) "")) " " (number->string (hash proc) 16) ">")
-;    port
-;    #f))))
-
 (define (print x p slashify)
   (define quoters '(quote quasiquote unquote unquote-splicing
                     syntax
@@ -325,8 +319,6 @@
                 [(8) (write-char #\b p)]
                 [(9) (write-char #\t p)]
                 [(10) (write-char #\n p)]
-                ;[(11) (write-char #\v p)]
-                ;[(12) (write-char #\f p)]
                 [(13) (write-char #\r p)]
                 [else
                   (let ([hexstring (number->string sv 16)])
@@ -592,16 +584,12 @@
     (let ((p (if (pair? rest) (car rest) (current-output-port))))
       (print-with-shared-structure x p write-simple))))
 
-;;; An R7RS-conforming write procedure.
-
 (define write
   (lambda (x . rest)
     (let ((p (if (pair? rest) (car rest) (current-output-port))))
       (if (object-is-circular? x)
         (print-with-shared-structure x p write-simple)
         (write-simple x p)))))
-
-;;; An R7RS-conforming display procedure.
 
 (define display
   (lambda (x . rest)
@@ -622,25 +610,15 @@
             (else
              (display-simple x p))))))
 
-;;; Is the given object circular?
-;;;
-;;; First see if a depth-first traversal completes in bounded time.
-;;; If not, perform a more expensive traversal that keeps track of
-;;; all possibly circular objects in scope.
-;;;
-;;; See implementation of the equal? procedure for a more complicated
-;;; example of this technique.
+;;; Is the object circular? A bounded depth-first traversal is tried first, then one that
+;;; keeps track of the objects in scope (the technique of `equal?`).
 
 (define circularity:bound-on-recursion 100000)
 
 (define (object-is-circular? x)
 
-  ; Fast traversal with bounded recursion.
-  ; Returns an exact integer n.
-  ; If n > 0, then x is not circular and the traversal performed
-  ; bound - n recursive calls.
-  ; If n <= 0, then the bound was exceeded before the traversal
-  ; could determine whether x is circular.
+  ; Returns n: if n > 0, x is not circular and bound - n recursive calls were made; else
+  ; the bound was exceeded before circularity could be determined.
 
   (define (small? x bound)
     (cond ((<= bound 0)

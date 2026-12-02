@@ -1,7 +1,4 @@
-//! Function-related attribute handling.
-//!
-//! Handles `#[scheme]` and `#[continuation]` attributes on `fn` items.
-//!
+//! Handling of `#[scheme]` and `#[continuation]` on `fn` items.
 
 use quote::{ToTokens, quote, quote_spanned};
 use syn::spanned::Spanned;
@@ -100,12 +97,8 @@ pub fn handle(Input { meta: args }: Input, fun: syn::ItemFn) -> syn::Result<Func
     Ok(function_definition)
 }
 
-#[allow(dead_code)]
 pub struct SchemeAttribute {
-    /// Path in a Scheme module where this function should be defined.
-    ///
-    /// When `Capy`, the function is defined in the same module
-    /// that loaded the Rust code.
+    /// Module to define the function in; `Capy` is the module that loaded the Rust code.
     pub module_path: ModulePath,
     /// Name under which this function should be defined in Scheme.
     ///
@@ -116,9 +109,6 @@ pub struct SchemeAttribute {
     /// increase nest level or trigger GC.
     pub is_unsafe: bool,
 }
-/// A result of processing a function with `#[scheme]` or `#[continuation]`.
-///
-///
 pub struct FunctionDefinition {
     is_continuation: bool,
     pub call: syn::Ident,

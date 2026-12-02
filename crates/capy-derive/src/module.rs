@@ -28,8 +28,6 @@ pub struct Module {
     pub items: Vec<ModuleItem>,
 }
 
-/// Convert Rust module into Scheme module. Collect all items within the module
-/// and process them accordingly.
 pub fn handle(Input { meta: args }: Input, input: syn::ItemMod) -> syn::Result<Module> {
     let module_name = get_path(Some("path"), &args)?.ok_or_else(|| {
         syn::Error::new_spanned(
@@ -122,7 +120,6 @@ impl Module {
                 ModuleItem::Use(_) => None,
             })
             .collect::<Vec<_>>();
-        let hint = register_calls.len();
         let item_tokens = items.iter_mut().map(|item| match item {
             ModuleItem::Function(fun) => fun.emit_tokens(),
             ModuleItem::Variable(var) => var.to_tokens(),
@@ -175,7 +172,6 @@ impl Module {
             rust_name.span() =>
 
             pub fn register<'gc>(ctx: MutationContext<'gc>) -> Gc<'gc, crate::runtime::linklet::LibraryInstance<'gc>> {
-                let _ = #hint;
                 #(#register_calls)*
                 ctx.globals().capy_instance()
             }

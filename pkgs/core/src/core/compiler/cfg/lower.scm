@@ -193,8 +193,6 @@
                          (make-operand-local (uvar (car vs)))))
             (loop (cdr vs) (+ index 1)))))
 
-      ;; Build the return-point block for a call whose continuation is the
-      ;; local continuation CONTINUATION (block TARGET).
       (define (return-point continuation target)
         (let* ([fm (formals-of continuation)]
                [formals (car fm)]

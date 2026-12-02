@@ -1,13 +1,4 @@
-//! R7RS Number Parser
-//!
-//! This module implements parsing of R7RS numbers according to the specification.
-//! It handles the complete numerical tower including:
-//! - Integers (exact and inexact)
-//! - Rationals
-//! - Real numbers
-//! - Complex numbers
-//! - Various radixes (binary, octal, decimal, hexadecimal)
-//! - Exactness prefixes (#e, #i)
+//! R7RS number parser of the bootstrap reader.
 use crate::frontend::error::NumberParseError;
 use crate::heap::Trace;
 use num::{BigInt, BigRational, Num, One, ToPrimitive, Zero};
@@ -16,40 +7,26 @@ use std::{fmt, hash::Hash, rc::Rc};
 use crate::runtime::MutationContext;
 use crate::runtime::objectmodel::Complex;
 
-/// R6RS Numerical Tower
 #[derive(Debug, Clone, PartialEq)]
 pub enum Number {
     ExactFixnum(i64),
-    /// Exact integers (arbitrary precision)
     ExactInteger(Rc<BigInt>),
 
-    /// Exact rationals
     ExactRational(Rc<BigRational>),
 
-    /// Inexact reals (typically f64)
     InexactReal(f64),
 
-    /// Exact complex numbers
     ExactComplex(Rc<(BigInt, BigInt)>), // real and imaginary parts
-    /// Inexact complex numbers
-    InexactComplex {
-        real: f64,
-        imag: f64,
-    },
+    InexactComplex { real: f64, imag: f64 },
 
-    PartiallyExactComplex {
-        real: f64,
-        imag: Rc<BigInt>,
-    },
+    PartiallyExactComplex { real: f64, imag: Rc<BigInt> },
 }
 // SAFETY: GC trace for `Number`, all reachable heap fields are visited
 unsafe impl Trace for Number {
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, weak_processor: &mut crate::heap::WeakProcessor) {
         let _ = weak_processor;
     }
 
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, visitor: &mut crate::heap::collection::Visitor) {
         let _ = visitor;
     }
@@ -112,11 +89,6 @@ impl Number {
                 RNumber::Rational(rational)
             }
         }
-    }
-
-    pub fn from_uinteger(digits: &str, radix: u32) -> Self {
-        let value = BigInt::from_str_radix(digits, radix).expect("invariant holds");
-        Number::ExactInteger(Rc::new(value))
     }
 }
 
@@ -300,7 +272,6 @@ impl fmt::Display for Number {
 }
 
 impl Number {
-    /// Check if the number is exact
     pub fn is_exact(&self) -> bool {
         matches!(
             self,
@@ -308,12 +279,10 @@ impl Number {
         )
     }
 
-    /// Check if the number is inexact
     pub fn is_inexact(&self) -> bool {
         !self.is_exact()
     }
 
-    /// Check if the number is real (not complex)
     pub fn is_real(&self) -> bool {
         matches!(
             self,
@@ -321,7 +290,6 @@ impl Number {
         )
     }
 
-    /// Check if the number is complex
     pub fn is_complex(&self) -> bool {
         matches!(
             self,
@@ -329,7 +297,6 @@ impl Number {
         )
     }
 
-    /// Check if the number is an integer
     pub fn is_integer(&self) -> bool {
         match self {
             Number::ExactInteger(_) => true,
@@ -363,7 +330,6 @@ impl Number {
     }
 }
 
-/// Number prefix information (exactness and radix)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NumberPrefix {
     pub exactness: Option<Exactness>,
@@ -377,16 +343,6 @@ impl NumberPrefix {
             radix: Radix::Decimal,
         }
     }
-
-    pub fn with_exactness(mut self, exactness: Exactness) -> Self {
-        self.exactness = Some(exactness);
-        self
-    }
-
-    pub fn with_radix(mut self, radix: Radix) -> Self {
-        self.radix = radix;
-        self
-    }
 }
 
 impl Default for NumberPrefix {
@@ -395,34 +351,25 @@ impl Default for NumberPrefix {
     }
 }
 
-/// Exactness specification
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Exactness {
-    /// #e prefix - force exact
     Exact,
 
-    /// #i prefix - force inexact
     Inexact,
 }
 
-/// Radix specification
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Radix {
-    /// #b prefix - binary
     Binary,
 
-    /// #o prefix - octal
     Octal,
 
-    /// #d prefix - decimal (default)
     Decimal,
 
-    /// #x prefix - hexadecimal
     Hexadecimal,
 }
 
 impl Radix {
-    /// Get the numeric base for this radix
     pub fn base(&self) -> u32 {
         match self {
             Radix::Binary => 2,
@@ -433,7 +380,6 @@ impl Radix {
     }
 }
 
-/// Parse a number string into a Number AST node
 pub fn parse_number(text: &str) -> Result<Number, NumberParseError> {
     let mut parser = NumberParser::new(text);
     parser.parse().map(|x| x.normalize())
@@ -464,7 +410,6 @@ impl<'a> NumberParser<'a> {
             return Err(NumberParseError::EmptyNumber);
         }
 
-        // Parse prefix (exactness and radix)
         let prefix = self.parse_prefix()?;
 
         self.parse_number_with_prefix(prefix)
@@ -474,7 +419,7 @@ impl<'a> NumberParser<'a> {
         let mut prefix = NumberPrefix::new();
 
         while self.pos < self.input.len() && self.current_char() == '#' {
-            self.advance(); // consume '#'
+            self.advance();
 
             if self.pos >= self.input.len() {
                 return Err(NumberParseError::InvalidFormat(
@@ -525,7 +470,6 @@ impl<'a> NumberParser<'a> {
                             "Duplicate radix prefix".to_string(),
                         ));
                     }
-                    // Radix is already decimal by default
                     self.advance();
                 }
                 'x' | 'X' => {
@@ -556,17 +500,14 @@ impl<'a> NumberParser<'a> {
     ) -> Result<Number, NumberParseError> {
         let remaining = &self.input[self.pos..];
 
-        // Check for complex numbers (contains 'i' or 'j' at the end, or '+' or '-' in the middle)
         if self.is_complex_number(remaining) {
             return self.parse_complex_number(prefix);
         }
 
-        // Check for rational numbers (contains '/')
         if remaining.contains('/') {
             return self.parse_rational_number(prefix);
         }
 
-        // Check for decimal numbers (contains '.' or scientific notation)
         if prefix.radix != Radix::Hexadecimal
             && (remaining.contains('.') || remaining.to_lowercase().contains('e'))
         {
@@ -577,20 +518,16 @@ impl<'a> NumberParser<'a> {
     }
 
     fn is_complex_number(&self, s: &str) -> bool {
-        // Check if it ends with 'i' (imaginary number)
         if s.ends_with('i') || s.ends_with('I') {
             return true;
         }
 
-        // Check for '+' or '-' in the middle, but exclude scientific notation
-        // Scientific notation like "1e-6" or "2.5e+10" should not be treated as complex
         if s.len() > 1 {
-            // Look for '+' or '-' that are not part of scientific notation
             for (i, ch) in s.char_indices().skip(1) {
                 if ch == '+' || ch == '-' {
-                    // Check if this is part of scientific notation (e.g., "1e-6").
+                    // Skip the sign of an exponent, as in `1e-6`.
                     if s[..i].ends_with(['e', 'E']) {
-                        continue; // This is scientific notation, not complex
+                        continue;
                     }
                     return true;
                 }
@@ -622,24 +559,19 @@ impl<'a> NumberParser<'a> {
             }
         }
 
-        // Parse the integer
-
         let abs_value = BigInt::from_str_radix(digits, radix)
             .map_err(|_| NumberParseError::InvalidFormat(remaining.to_string()))?;
 
         let value = if sign == -1 { -abs_value } else { abs_value };
 
-        // Determine if should be exact or inexact
         let should_be_inexact = matches!(prefix.exactness, Some(Exactness::Inexact));
 
         if should_be_inexact {
-            // Convert to inexact (floating point)
             let float_val = value.to_string().parse::<f64>().map_err(|_| {
                 NumberParseError::InvalidFormat("Number too large for f64".to_string())
             })?;
             Ok(Number::InexactReal(float_val))
         } else {
-            // Check if it fits in a fixnum (i64)
             if let Some(fixnum) = value.to_i64() {
                 Ok(Number::ExactFixnum(fixnum))
             } else {
@@ -701,11 +633,9 @@ impl<'a> NumberParser<'a> {
 
         let rational = BigRational::new(numerator, denominator);
 
-        // Determine if should be exact or inexact
         let should_be_inexact = matches!(prefix.exactness, Some(Exactness::Inexact));
 
         if should_be_inexact {
-            // Convert to inexact (floating point)
             let float_val = rational.to_f64().unwrap_or(f64::NAN);
             Ok(Number::InexactReal(float_val))
         } else {
@@ -716,7 +646,6 @@ impl<'a> NumberParser<'a> {
     fn parse_decimal_number(&mut self, prefix: NumberPrefix) -> Result<Number, NumberParseError> {
         let remaining = &self.input[self.pos..];
 
-        // For non-decimal radix, decimal points are not allowed
         if prefix.radix != Radix::Decimal && remaining.contains('.') {
             return Err(NumberParseError::InvalidFormat(
                 "Decimal point not allowed in non-decimal radix".to_string(),
@@ -727,18 +656,13 @@ impl<'a> NumberParser<'a> {
             .parse::<f64>()
             .map_err(|_| NumberParseError::InvalidFormat(remaining.to_string()))?;
 
-        // Determine if should be exact or inexact
         let should_be_exact = matches!(prefix.exactness, Some(Exactness::Exact));
 
         if should_be_exact {
-            // Try to convert to exact rational
-            // This is a simplified approach - a full implementation would need more sophisticated conversion
             if float_val.fract() == 0.0 && float_val.is_finite() {
-                // It's actually an integer
                 let int_val = float_val as i64;
                 Ok(Number::ExactFixnum(int_val))
             } else {
-                // Convert to rational (simplified - would need better precision handling)
                 let rational = BigRational::from_float(float_val).ok_or_else(|| {
                     NumberParseError::InvalidFormat("Cannot convert to exact rational".to_string())
                 })?;
@@ -752,9 +676,6 @@ impl<'a> NumberParser<'a> {
     fn parse_complex_number(&mut self, prefix: NumberPrefix) -> Result<Number, NumberParseError> {
         let remaining = &self.input[self.pos..];
 
-        // Handle pure imaginary numbers like "3i" or "+i" or "-i"
-
-        // Handle complex numbers like "3+4i" or "3-4i"
         // Find the last '+' or '-' that's not at the beginning
         let mut split_pos = None;
         for (i, ch) in remaining.char_indices().skip(1) {
@@ -770,7 +691,6 @@ impl<'a> NumberParser<'a> {
             let real_part = &remaining[..pos];
             let imag_part = &remaining[pos..];
 
-            // Parse imaginary part (remove 'i' at the end)
             let imag_str = if imag_part.ends_with('i') || imag_part.ends_with('I') {
                 &imag_part[..imag_part.len() - 1]
             } else {
@@ -792,25 +712,14 @@ impl<'a> NumberParser<'a> {
                 })?
             };
 
-            // Determine if real part is exact or inexact
-            let real_is_exact = if real_part.contains('.') || real_part.to_lowercase().contains('e')
-            {
-                false // Contains decimal point or scientific notation - inexact
-            } else {
-                true // Integer format - exact
-            };
+            let real_is_exact =
+                !(real_part.contains('.') || real_part.to_lowercase().contains('e'));
 
-            // Determine if imaginary part is exact or inexact
-            let imag_is_exact = if imag_str.contains('.') || imag_str.to_lowercase().contains('e') {
-                false // Contains decimal point or scientific notation - inexact
-            } else {
-                true // Integer format - exact
-            };
+            let imag_is_exact = !(imag_str.contains('.') || imag_str.to_lowercase().contains('e'));
 
             let should_be_exact = matches!(prefix.exactness, Some(Exactness::Exact));
             let should_be_inexact = matches!(prefix.exactness, Some(Exactness::Inexact));
 
-            // Override exactness if prefix specifies it
             let (real_is_exact, imag_is_exact) = if should_be_exact {
                 (true, true)
             } else if should_be_inexact {
@@ -825,7 +734,6 @@ impl<'a> NumberParser<'a> {
 
             match (real_is_exact, imag_is_exact) {
                 (true, true) => {
-                    // Both exact - create ExactComplex
                     let real_big = BigInt::from_str_radix(
                         real_part.trim_start_matches(['+', '-']),
                         prefix.radix.base(),
@@ -862,15 +770,11 @@ impl<'a> NumberParser<'a> {
 
                     Ok(Number::ExactComplex(Rc::new((real_big, imag_big))))
                 }
-                (false, false) => {
-                    // Both inexact - create InexactComplex
-                    Ok(Number::InexactComplex {
-                        real: real_val,
-                        imag: imag_val,
-                    })
-                }
+                (false, false) => Ok(Number::InexactComplex {
+                    real: real_val,
+                    imag: imag_val,
+                }),
                 (false, true) => {
-                    // Real inexact, imag exact - create PartiallyExactComplex
                     let imag_big = if imag_str == "+" {
                         BigInt::one()
                     } else if imag_str == "-" {
@@ -897,25 +801,20 @@ impl<'a> NumberParser<'a> {
                         imag: Rc::new(imag_big),
                     })
                 }
-                (true, false) => {
-                    // Real exact, imag inexact - create InexactComplex (since we don't have ExactPartiallyInexactComplex)
-                    Ok(Number::InexactComplex {
-                        real: real_val,
-                        imag: imag_val,
-                    })
-                }
+                (true, false) => Ok(Number::InexactComplex {
+                    real: real_val,
+                    imag: imag_val,
+                }),
             }
         } else {
             let without_i = &remaining[..remaining.len() - 1];
 
             if without_i.is_empty() || without_i == "+" {
-                // Just "i" or "+i" means 0+1i
                 return Ok(Number::InexactComplex {
                     real: 0.0,
                     imag: 1.0,
                 });
             } else if without_i == "-" {
-                // "-i" means 0-1i
                 return Ok(Number::InexactComplex {
                     real: 0.0,
                     imag: -1.0,

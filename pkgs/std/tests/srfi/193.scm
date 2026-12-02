@@ -1,5 +1,5 @@
-;;; Tests for SRFI 193 (command line). The runner runs this file as `capy FILE` with no
-;;; arguments, so the command arguments are empty and the script is this file.
+;;; The runner runs this file as `capy FILE` with no arguments, so the command arguments are
+;;; empty and the script is this file.
 (import (rnrs)
   (srfi 64)
   (srfi 193))

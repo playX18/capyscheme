@@ -1,9 +1,8 @@
 (|#%require| (boot prim))
 (|#%provide| all-defined)
 
-;; The lexical mode a new port reader starts in. The loader binds it to the
-;; language of the file it is about to read, so a .sls/.sps file is read with
-;; R6RS lexical rules and a .sld file with R7RS ones even without a directive.
+;; The lexical mode of a new port reader: the loader binds it to the file's language, so that
+;; .sls/.sps read as R6RS and .sld as R7RS even without a directive.
 (define %source-reader-mode (make-parameter 'capy))
 
 
@@ -11,19 +10,15 @@
 
 (define (identity x) x)
 
-;; Hook installed by `(core suggest)` to append "did you mean" hints to
-;; import-related error messages.  Called as (hook kind . args) with kinds:
-;;   (module name)     - unknown library name -> "did you mean (import ...)?"
-;;   (binding sym mod) - binding not in library -> "sym is exported by ..."
-;; Returns a suggestion string or #f.
+;; Hook from `(core suggest)`: (hook 'module name) or (hook 'binding sym mod) returns a
+;; "did you mean" string or #f.
 (define %import-suggestion-hook (make-parameter #f))
 
 (define (import-suggestion-string kind . args)
   (let ([hook (%import-suggestion-hook)])
     (if hook (apply hook kind args) #f)))
 
-;; Setter for the suggestion hook, callable from other libraries (the
-;; %-prefixed parameter itself is awkward to reference cross-library).
+;; The %-prefixed parameter is awkward to reference across libraries.
 (define (install-import-suggestion-hook! hook)
   (%import-suggestion-hook hook))
 
@@ -32,24 +27,6 @@
 
 (define current-exception-handler
   (let ([f (make-thread-local-fluid #f)])
-    (lambda args
-      (if (null? args)
-        (fluid-ref f)
-        (let ([old (fluid-ref f)])
-          (fluid-set! f (car args))
-          old)))))
-
-(define parent-exception-handler
-  (let ([f (make-thread-local-fluid #f)])
-    (lambda args
-      (if (null? args)
-        (fluid-ref f)
-        (let ([old (fluid-ref f)])
-          (fluid-set! f (car args))
-          old)))))
-
-(define current-dynamic-wind-record
-  (let ([f (make-thread-local-fluid '())])
     (lambda args
       (if (null? args)
         (fluid-ref f)
@@ -66,8 +43,7 @@
     (assertion-violation 'dynamic-wind "not a procedure" out))
   (let ((old-winders ($winders)))
     (in)
-    ;; A winder is `(in out marks)`; the marks snapshot is what the
-    ;; in/out thunks observe when this winder is crossed
+        ;; A winder is `(in out marks)`; in/out observe the marks snapshot when crossed.
     ($winders (cons (list in out ($continuation-marks-markss (current-continuation-marks)))
                     old-winders))
     (call-with-values
@@ -77,14 +53,13 @@
         (out)
         (apply values ans)))))
 
-;; Native reified continuation: winders + raw marks live in free vars.
 (define (call/cc f)
   (%call/cc f))
 
 (define call-with-current-continuation call/cc)
 
-;; One-shot call/cc: the continuation traps if invoked more than once, and
-;; must be invoked before returning past the capture.
+;; The continuation traps if invoked twice, and must be invoked before returning past
+;; the capture.
 (define (call/1cc f)
   (%call/1cc f))
 
@@ -104,7 +79,6 @@
     [(null? args)
       (unless (procedure? proc)
         ($boot-error 'call-in-continuation "not a procedure" proc))
-      ;; Wind to the target before running proc
       ($do-wind ($continuation-winders c))
       (%set-continuation-marks! c)
       (receive vals (proc)
@@ -120,8 +94,7 @@
           ($boot-error 'call-in-continuation
             "expected continuation-marks object"
             set))
-        ;; The marks must be the continuation's own marks or a one-frame
-        ;; extension of them
+                ;; Must be the continuation's marks or a one-frame extension of them.
         (let ([markss ($continuation-marks-markss set)]
               [c-markss ($continuation-marks-markss (%continuation-next-marks c))])
           (unless (or (eq? markss c-markss)
@@ -133,5 +106,3 @@
         ($set-attachments! set)
         (receive vals (proc)
           (apply c vals)))]))
-
-(define $null-continuation (%null-continuation))

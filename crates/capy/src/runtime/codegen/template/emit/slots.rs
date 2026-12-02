@@ -1,4 +1,4 @@
-//! Instance slots: `get_slot`/`put_slot` monomorphic inline caches.
+//! Instance slots: the `get_slot`/`put_slot` inline caches.
 
 use core::mem::{offset_of, size_of};
 
@@ -15,32 +15,16 @@ use crate::runtime::objectmodel::class::SchemeInstance;
 use crate::runtime::objectmodel::class::storage::{STORAGE_DATA_OFFSET, STORAGE_STAMP_OFFSET};
 use crate::runtime::sabi::{self, regs};
 
-/// Offset of `SchemeInstance::storage`, the `SlotStorage` reference.
 const INSTANCE_STORAGE_OFF: i32 = 8;
-/// Offset of the values of a `SlotStorage`.
 const STORAGE_DATA_OFF: i32 = STORAGE_DATA_OFFSET as i32;
-/// Offset of its layout stamp.
 const STORAGE_STAMP_OFF: i32 = STORAGE_STAMP_OFFSET as i32;
 
 const _: () = assert!(size_of::<SchemeInstance<'static>>() == 16);
 const _: () = assert!(size_of::<Lock<Value<'static>>>() == 8);
 
-/// The shared hit check of both slot templates: `obj` (a heap cell in
-/// `tmp::T1`) against the `SlotSite` of metadata `cache_field` in `kind`.
-///
-/// On a hit `tmp::T2` holds the validated slot index, `tmp::T1` the
-/// instance's `SlotStorage` (whose stamp matched) and `tmp::T0` the site
-/// address, every other outcome jumps to `miss` with `RV` zero. The index is
-/// in bounds of that storage: both the entry and the storage carry the
-/// layout stamp, and a stamp fixes the slot count.
-///
-/// # Memory ordering
-///
-/// No fence here: the loads of the entry's fields depend on the address
-/// loaded from the site, and the stamp load depends on the storage pointer,
-/// so neither can run early on x86-64 or aarch64. A stale entry is either
-/// still correct or cleared by a watchpoint, and the grace period
-/// covers readers that loaded it earlier.
+/// Hit check of both slot templates for `obj` in `T1`. A hit leaves the slot index in `T2`,
+/// the matching `SlotStorage` in `T1` and the site in `T0`; misses jump with `RV` zero.
+/// No fence: address dependencies order the loads, and the grace period covers stale readers.
 fn cache_check<C: TemplateContext>(
     masm: &mut Masm,
     context: &mut C,
@@ -102,8 +86,6 @@ pub fn op_get_slot<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
         OpGetSlot::METADATA_CACHE,
         miss,
     );
-    // `T2` is the validated index and `T1` the storage it indexes: load the
-    // slot and reject unbound reads.
     let slot = masm
         .assembler()
         .mem_indexed(tmp::T1, tmp::T2, 8, STORAGE_DATA_OFF);
@@ -147,7 +129,6 @@ pub fn op_put_slot<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
         OpPutSlot::METADATA_CACHE,
         miss,
     );
-    // `T2` is the validated index and `T1` the storage it indexes.
     let gc = GcCodegen::new();
     // The barrier needs two scratches (`T0`, `T3`), `src` loads after it.
     let barrier = gc.emit_store_barrier(masm, tmp::T1, tmp::T0, tmp::T3, &[tmp::T2]);

@@ -12,14 +12,11 @@ pub struct LibraryInstance<'gc> {
 }
 
 fn instance_header_word() -> u64 {
-    class_header_word(
-        ClassId::new(builtin_class_ids::INSTANCE).expect("builtin class id is nonzero"),
-    )
+    builtin_header_word(builtin_class_ids::INSTANCE)
 }
 
 unsafe impl<'gc> Trace for LibraryInstance<'gc> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`, the caller
-    // guarantees the visitor outlives this call.
+    // SAFETY: every GC-reachable field is traced.
     unsafe fn trace(&mut self, visitor: &mut crate::heap::Visitor) {
         unsafe {
             self.name.trace(visitor);
@@ -39,7 +36,6 @@ unsafe impl<'gc> ClassTagged for LibraryInstance<'gc> {
 }
 
 impl<'gc> LibraryInstance<'gc> {
-    /// Allocates an empty instance named `name` (a symbol list or `#f`).
     pub fn new(ctx: MutationContext<'gc>, name: Value<'gc>, mutable: bool) -> Gc<'gc, Self> {
         ctx.allocate_with(
             Self {
@@ -51,12 +47,10 @@ impl<'gc> LibraryInstance<'gc> {
         )
     }
 
-    /// The instance's name, as a list of symbols or `#f`.
     pub fn name(&self) -> Value<'gc> {
         self.name.get()
     }
 
-    /// Whether variables may be added after creation.
     pub fn is_mutable(&self) -> bool {
         self.mutable.get()
     }
@@ -86,8 +80,7 @@ impl<'gc> LibraryInstance<'gc> {
         self.vars.get(ctx, sym).map(|var| var.downcast())
     }
 
-    /// Returns the variable for `sym`, creating an unbound one if the instance
-    /// does not have it yet.
+    /// The variable for `sym`, created unbound if missing.
     pub fn ensure_variable(
         &self,
         ctx: MutationContext<'gc>,
@@ -102,21 +95,18 @@ impl<'gc> LibraryInstance<'gc> {
         var
     }
 
-    /// The value of `sym`, or `None` if the instance has no variable for it or
-    /// the variable is unbound.
+    /// The value of `sym`, or `None` if it has no variable or is unbound.
     pub fn get(&self, ctx: MutationContext<'gc>, sym: Value<'gc>) -> Option<Value<'gc>> {
         self.variable(ctx, sym)
             .filter(|var| var.is_bound())
             .map(|var| var.get())
     }
 
-    /// Stores `value` in the variable for `sym`, creating the variable if needed.
     pub fn set(&self, ctx: MutationContext<'gc>, sym: Value<'gc>, value: Value<'gc>) {
         let var = self.ensure_variable(ctx, sym);
         var.set(ctx, value);
     }
 
-    /// Defines `sym` as `value`, creating the variable if needed, and returns it.
     pub fn define(
         &self,
         ctx: MutationContext<'gc>,
@@ -128,8 +118,6 @@ impl<'gc> LibraryInstance<'gc> {
         var
     }
 
-    /// Like [`Self::define`], with the name as a Rust string slice and the value as any
-    /// type convertible into a GC value.
     pub fn define_rs(
         &self,
         ctx: MutationContext<'gc>,

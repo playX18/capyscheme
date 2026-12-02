@@ -1,43 +1,22 @@
-;;; Native extension handling
 (library (capy pkg native)
   (export build-natives!
     native-key)
   (import (rnrs)
     (rnrs hashtables)
     (only (capy) getenv file-exists? file-directory? directory-list create-directory*
-      delete-file rename-file dll-prefix dll-suffix current-directory)
+      delete-file rename-file dll-prefix dll-suffix current-directory string-prefix? string-contains)
     (only (capy libmap) file-hash)
     (capy crypto sha256)
+    (only (capy encoding hex) bytevector->hex-string)
     (capy path)
     (capy process)
     (capy pkg manifest)
     (capy pkg ui)
     (capy pkg util))
 
-  ;; The key of the extension NAME of the package whose libraries have the id ID.
   (define (native-key id name) (list '|#%native| id name))
 
   (define hex-digits "0123456789abcdef")
-
-  (define (hex bytes)
-    (let ([out (make-string (* 2 (bytevector-length bytes)))])
-      (do ([i 0 (+ i 1)]) ((= i (bytevector-length bytes)) out)
-        (let ([b (bytevector-u8-ref bytes i)])
-          (string-set! out (* 2 i) (string-ref hex-digits (div b 16)))
-          (string-set! out (+ 1 (* 2 i)) (string-ref hex-digits (mod b 16)))))))
-
-  (define (string-suffix? s suffix)
-    (let ([n (string-length s)] [m (string-length suffix)])
-      (and (>= n m) (string=? (substring s (- n m) n) suffix))))
-
-  (define (string-prefix? s prefix)
-    (let ([n (string-length s)] [m (string-length prefix)])
-      (and (>= n m) (string=? (substring s 0 m) prefix))))
-
-  (define (join strings separator)
-    (if (null? strings)
-      ""
-      (fold-left (lambda (out s) (string-append out separator s)) (car strings) (cdr strings))))
 
   (define (read-datum path)
     (guard (e [#t #f])
@@ -47,20 +26,12 @@
     (write-file-atomically! path
       (lambda (port) (write datum port) (newline port))))
 
-  ;;; The files
-
-  ;; The files below DIR, as paths that start with DIR, sorted; the directories `target` and the
-  ;; ones whose name starts with a dot are left out.
+    ;; Skips `target` and dot directories.
   (define (files-below dir)
-    (let walk ([dir dir])
-      (apply append
-        (map (lambda (name)
-              (let ([path (string-append dir "/" name)])
-                (cond
-                  [(or (string=? name "target") (char=? (string-ref name 0) #\.)) '()]
-                  [(file-directory? path) (walk path)]
-                  [else (list path)])))
-          (list-sort string<? (directory-list dir))))))
+    (map (lambda (file) (path-join dir file))
+      (walk-files dir
+        (lambda (name) (or (string=? name "target") (char=? (string-ref name 0) #\.)))
+        file-directory?)))
 
   (define (copy-file! from to)
     (let ([bytes (call-with-port (open-file-input-port from) get-bytevector-all)])
@@ -68,16 +39,14 @@
       (call-with-port (open-file-output-port to (file-options no-fail))
         (lambda (port) (put-bytevector port bytes)))))
 
-  ;; PATH as it is recorded: relative to the directory BASE when it is below it.
   (define (recorded-path path base)
     (let ([prefix (string-append base "/")])
-      (if (string-prefix? path prefix) (substring path (string-length prefix) (string-length path)) path)))
+      (if (string-prefix? prefix path) (substring path (string-length prefix) (string-length path)) path)))
 
   (define (absolute path) (if (path-absolute? path) path (path-join (current-directory) path)))
 
   (define (absolute-path recorded base) (if (path-absolute? recorded) recorded (string-append base "/" recorded)))
 
-  ;; The `(recorded-path . hash)` pairs of the files PATHS, sorted, without repeats.
   (define (input-hashes paths base)
     (let ([table (make-hashtable string-hash string=?)])
       (for-each
@@ -89,11 +58,10 @@
         (list-sort (lambda (a b) (string<? (car a) (car b)))
           (map cons (vector->list keys) (vector->list values))))))
 
-  ;; The identity of an extension built with FLAGS from INPUTS: the places outside the package
-  ;; are known by their file names.
+    ;; Places outside the package are known by their file names.
   (define (identity-of flags inputs)
     (substring
-      (hex (sha256
+      (bytevector->hex-string (sha256
             (string->utf8
               (apply string-append flags "\n"
                 (map (lambda (input)
@@ -103,10 +71,7 @@
                   inputs)))))
       0 32))
 
-  ;;; Running programs
-
-  ;; Runs PROGRAM with ARGS; returns the exit status and what it wrote (both streams). A program
-  ;; that cannot be run fails the build with a message that names it.
+    ;; Returns the exit status and both output streams.
   (define (run-program program args env cwd)
     (let ([p (guard (e [#t (fail (string-append "cannot run " program ":")
                              (if (message-condition? e) (condition-message e) "not found in the PATH"))])
@@ -117,23 +82,12 @@
   (define (run-program! what program args env cwd)
     (let-values ([(status output) (run-program program args env cwd)])
       (unless (eqv? status 0)
-        (fail (string-append what " failed (" program " " (join args " ") ")\n" output)))
+        (fail (string-append what " failed (" program " " (string-join args " ") ")\n" output)))
       output))
 
-  (define (lines text)
-    (let loop ([i 0] [start 0] [out '()])
-      (cond
-        [(= i (string-length text)) (reverse (if (> i start) (cons (substring text start i) out) out))]
-        [(char=? (string-ref text i) #\newline) (loop (+ i 1) (+ i 1) (cons (substring text start i) out))]
-        [else (loop (+ i 1) start out)])))
-
-  ;;; The kinds
-
-  ;; What a kind of extension is built with. CONTEXT is the build.
   (define-record-type context
     (fields profile runtime compiler-id build-directory ui include-directories static?))
 
-  ;; The libcapy of the toolchain: beside the runtime (a build tree) or in ../lib of it (an install).
   (define (libcapy-directory runtime)
     (let* ([directory (path-directory runtime)]
            [name (string-append (dll-prefix) "capy" (dll-suffix))])
@@ -143,13 +97,10 @@
           (path-join directory (path-join ".." "lib"))]
         [else (fail (string-append "cannot find " name " of the toolchain (next to, or in ../lib of)") runtime)])))
 
-  ;; The toolchain is built for use: its extensions (cparse, which `c-include` parses headers
-  ;; with) are optimized like a release.
+    ;; Toolchain extensions are optimized like a release.
   (define (release? context) (member (context-profile context) '("release" "toolchain")))
 
-  ;; A kind gives: the files its sources are, the text of its flags, and a procedure that builds
-  ;; it into the file OUT and returns the extra files it was built from.
-  ;; `(sources files)` -> the files that decide the build, from the directory of the package.
+    ;; The files that decide the build.
   (define (extension-sources ext directory)
     (case (extension-kind ext)
       [(cargo)
@@ -181,7 +132,7 @@
                 (list path (path-join directory archive))])))]))
 
   (define (extension-flags ext context)
-    (join
+    (string-join
       (case (extension-kind ext)
         [(cargo) (list "cargo" (context-profile context))]
         [(c) (append (list "c" (c-compiler) (if (release? context) "release" "debug") "cflags")
@@ -191,8 +142,17 @@
 
   (define (c-compiler) (or (let ([cc (getenv "CC")]) (and cc (not (string=? cc "")) cc)) "cc"))
 
-  ;; Builds a C extension: the files are compiled one by one, with the headers they include
-  ;; recorded in a dependency file, and linked. Returns the headers.
+  (define (compile-arguments ext context mode object source)
+    (append (list "-fPIC" "-c") mode
+      (if (release? context) (list "-O2") (list "-g"))
+      (apply append (map (lambda (dir) (list "-I" dir)) (context-include-directories context)))
+      (extension-cflags ext)
+      (list "-o" object source)))
+
+  (define (link-flags ext)
+    (map (lambda (lib) (if (string-prefix? "-" lib) lib (string-append "-l" lib))) (extension-link ext)))
+
+    ;; Returns the headers, as recorded in the dependency files.
   (define (build-c! ext directory work out context)
     (let* ([cc (c-compiler)]
            [objects '()]
@@ -204,11 +164,7 @@
                 [deps (path-join work (string-append (number->string i) ".d"))])
             (run-program! (string-append "compiling " (path-file-name (car files)))
               cc
-              (append (list "-fPIC" "-c" "-MMD" "-MF" deps)
-                (if (release? context) (list "-O2") (list "-g"))
-                (apply append (map (lambda (dir) (list "-I" dir)) (context-include-directories context)))
-                (extension-cflags ext)
-                (list "-o" object (car files)))
+              (compile-arguments ext context (list "-MMD" "-MF" deps) object (car files))
               '() directory)
             (set! objects (append objects (list object)))
             (set! headers (append headers (dependency-file-paths deps)))
@@ -221,12 +177,12 @@
             (list "-shared"))
           (list "-o" out)
           objects
-          (map (lambda (lib) (if (string-prefix? lib "-") lib (string-append "-l" lib))) (extension-link ext)))
+          (link-flags ext))
         '() directory)
       (map (lambda (path) (recorded-path path directory)) headers)))
 
-  ;; The paths a Makefile-style dependency file lists after the colon, without the sources
-  ;; themselves being singled out: backslash-newlines and `\ ` are understood.
+    ;; Paths after the colon of a Makefile-style dependency file; handles backslash-newline
+    ;; and `\ `.
   (define (dependency-file-paths path)
     (if (not (file-exists? path))
       '()
@@ -254,19 +210,18 @@
                     [(memv c '(#\space #\newline #\tab)) (loop (+ i 1) '() (flush))]
                     [else (loop (+ i 1) (cons c current) out)]))]))))))
 
-  ;; The `.dylib` or `.so` a cargo build left in the directory DIR (not in its subdirectories).
+    ;; Does not search subdirectories.
   (define (cargo-library dir)
-    (let ([found (filter (lambda (name) (and (string-suffix? name (dll-suffix)) (string-prefix? name (dll-prefix))))
+    (let ([found (filter (lambda (name) (and (string-suffix? name (dll-suffix)) (string-prefix? (dll-prefix) name)))
                    (list-sort string<? (directory-list dir)))])
       (cond
         [(and (pair? found) (null? (cdr found))) (path-join dir (car found))]
         [(null? found) (fail "cargo built no shared library (is the crate-type of the crate cdylib?) in" dir)]
-        [else (fail "cargo built several shared libraries in" dir (join found " "))])))
+        [else (fail "cargo built several shared libraries in" dir (string-join found " "))])))
 
-  ;; The directories of the packages cargo takes from paths (the crate itself, the crates of its
-  ;; workspace it depends on) in the `cargo tree` text.
+    ;; Directories of the path packages listed in `cargo tree` output.
   (define (path-dependency-directories text)
-    (let loop ([ls (lines text)] [out '()])
+    (let loop ([ls (split-lines text)] [out '()])
       (cond
         [(null? ls) (reverse out)]
         [else
@@ -286,8 +241,7 @@
                   (if (member dir out) out (cons dir out)))
                 out)))])))
 
-  ;; Builds a crate with cargo. Returns the extra files the library was built from: the lock file,
-  ;; the manifest of the workspace and the files of the path dependencies.
+    ;; Returns the extra inputs: lock file, workspace manifest, path dependency files.
   (define (build-cargo! ext directory work out context)
     (let* ([crate (path-join directory (car (extension-files ext)))]
            [manifest (path-join crate "Cargo.toml")]
@@ -306,7 +260,7 @@
                                       (list "locate-project" "--workspace" "--message-format" "plain"
                                         "--manifest-path" manifest)
                                       env crate)])
-                          (car (lines text)))]
+                          (car (split-lines text)))]
              [workspace-directory (path-directory workspace)]
              [tree (run-program! "listing the dependencies" "cargo"
                      (list "tree" "--manifest-path" manifest "--prefix" "none" "--format" "{p}"
@@ -314,21 +268,18 @@
                      env crate)]
              [dependency-directories
                (filter (lambda (dir) (not (string=? dir crate))) (path-dependency-directories tree))])
-        ;; the files of the workspace are recorded relative to the package, wherever it is
+                ;; workspace files are recorded relative to the package, wherever it is
         (map (lambda (path)
-              (if (string-prefix? path (string-append workspace-directory "/"))
+              (if (string-prefix? (string-append workspace-directory "/") path)
                 (path-relative path directory)
                 path))
           (append
             (filter file-exists? (list workspace (path-join workspace-directory "Cargo.lock")))
             (apply append (map files-below (filter file-directory? dependency-directories))))))))
 
-  ;;; The static form
-
   (define (hex-byte n) (string (string-ref hex-digits (div n 16)) (string-ref hex-digits (mod n 16))))
 
-  ;; The symbol the entry point of the extension KEY has in an executable: letters and digits stay,
-  ;; any other character of the package id or the name is written `_` and its code in hex.
+    ;; Entry point symbol in an executable: letters and digits stay, others become `_` + hex.
   (define (init-symbol key)
     (define (encode text)
       (apply string-append
@@ -348,22 +299,14 @@
         [(memv (string-ref text i) '(#\space #\newline #\tab #\return)) (loop (+ i 1) #f (flush))]
         [else (loop (+ i 1) (or start i) out)])))
 
-  (define (string-search needle text)
-    (let ([n (string-length needle)] [m (string-length text)])
-      (let loop ([i 0])
-        (cond
-          [(> (+ i n) m) #f]
-          [(string=? (substring text i (+ i n)) needle) i]
-          [else (loop (+ i 1))]))))
-
-  ;; The system libraries rustc says a static library needs: the text after `native-static-libs:`.
-  ;; `-lcapy` is what `capy-sni-sys` asks for; the runtime is in the executable.
+    ;; The text after rustc's `native-static-libs:`; `-lcapy` is dropped, as the runtime is
+    ;; in the executable.
   (define (native-static-libs output)
     (let ([marker "native-static-libs:"])
-      (let loop ([ls (lines output)])
+      (let loop ([ls (split-lines output)])
         (cond
           [(null? ls) '()]
-          [(string-search marker (car ls))
+          [(string-contains (car ls) marker)
             => (lambda (at)
                 (filter (lambda (w) (not (string=? w "-lcapy")))
                   (split-words (substring (car ls) (+ at (string-length marker)) (string-length (car ls))))))]
@@ -371,23 +314,22 @@
 
   (define (archiver) (or (let ([ar (getenv "AR")]) (and ar (not (string=? ar "")) ar)) "ar"))
 
-  ;; The static archive a cargo build left in the directory DIR.
   (define (cargo-archive dir)
-    (let ([found (filter (lambda (name) (and (string-suffix? name ".a") (string-prefix? name "lib")))
+    (let ([found (filter (lambda (name) (and (string-suffix? name ".a") (string-prefix? "lib" name)))
                    (list-sort string<? (directory-list dir)))])
       (cond
         [(and (pair? found) (null? (cdr found))) (path-join dir (car found))]
         [(null? found) (fail "cargo built no static library in" dir)]
-        [else (fail "cargo built several static libraries in" dir (join found " "))])))
+        [else (fail "cargo built several static libraries in" dir (string-join found " "))])))
 
-  ;; Builds the crate of EXT as a static library into ARCHIVE; returns the linker arguments.
+    ;; Returns the linker arguments.
   (define (build-cargo-static! ext directory work archive init context)
     (let* ([crate (path-join directory (car (extension-files ext)))]
            [manifest (path-join crate "Cargo.toml")]
            [target (path-join work "static")]
            [libcapy (libcapy-directory (context-runtime context))]
-           ;; cargo is run by make-like tools that pass a jobserver it cannot use. The runtime does not
-           ;; unwind (panic = "abort"), and the crate has to agree with it where both are in one program.
+                       ;; cargo is run by make-like tools that pass a jobserver it cannot use. The runtime
+                       ;; has panic = "abort", and the crate must agree where both are in one program.
            [env (list (cons "CAPY_LIB_DIR" libcapy) (cons "CAPY_SNI_ONLOAD_SYMBOL" init)
                   (cons "CARGO_PROFILE_DEV_PANIC" "abort") (cons "CARGO_PROFILE_RELEASE_PANIC" "abort")
                   (cons "MAKEFLAGS" #f) (cons "MAKELEVEL" #f) (cons "MFLAGS" #f))]
@@ -401,8 +343,7 @@
       (copy-file! (cargo-archive (path-join target (if (release? context) "release" "debug"))) archive)
       (native-static-libs output)))
 
-  ;; Compiles the C sources of EXT again with the entry point under the name INIT and archives the
-  ;; objects into ARCHIVE; returns the linker arguments (the libraries).
+    ;; Rebuilds with the entry point renamed to INIT; returns the linker arguments.
   (define (build-c-static! ext directory work archive init context)
     (let ([cc (c-compiler)] [objects '()])
       (create-directory* work)
@@ -411,21 +352,16 @@
           (let ([object (path-join work (string-append "static-" (number->string i) ".o"))])
             (run-program! (string-append "compiling " (path-file-name (car files)) " for a static executable")
               cc
-              (append (list "-fPIC" "-c" (string-append "-DSNI_OnLoad=" init))
-                (if (release? context) (list "-O2") (list "-g"))
-                (apply append (map (lambda (dir) (list "-I" dir)) (context-include-directories context)))
-                (extension-cflags ext)
-                (list "-o" object (car files)))
+              (compile-arguments ext context (list (string-append "-DSNI_OnLoad=" init)) object (car files))
               '() directory)
             (set! objects (append objects (list object)))
             (loop (cdr files) (+ i 1)))))
       (when (file-exists? archive) (delete-file archive))
       (run-program! (string-append "archiving " (symbol->string (extension-name ext)))
         (archiver) (append (list "rcs" archive) objects) '() directory)
-      (map (lambda (lib) (if (string-prefix? lib "-") lib (string-append "-l" lib))) (extension-link ext))))
+      (link-flags ext)))
 
-  ;; The archive of a `prebuilt` extension, copied to ARCHIVE. An extension that has no archive cannot
-  ;; be linked into an executable.
+    ;; An extension with no archive cannot be linked into an executable.
   (define (copy-prebuilt-static! ext directory archive)
     (unless (extension-archive ext)
       (fail (string-append "the prebuilt extension " (symbol->string (extension-name ext))
@@ -434,8 +370,7 @@
     (copy-file! (path-join directory (extension-archive ext)) archive)
     '())
 
-  ;; Makes the static form of the extension EXT (NAME.a and NAME.link in OUT-DIRECTORY) if it is not
-  ;; current for IDENTITY.
+    ;; Writes NAME.a and NAME.link unless current for IDENTITY.
   (define (ensure-static! ext directory key identity out-directory work-directory context label)
     (let* ([name (symbol->string (extension-name ext))]
            [archive-name (string-append name ".a")]
@@ -455,11 +390,7 @@
                        [else (copy-prebuilt-static! ext directory archive)])])
           (write-datum! descriptor-path (list 'static-native key identity init archive-name flags))))))
 
-  ;;; Building
-
-  ;; The entry `(key file identity)` of the extension EXT of the package in DIRECTORY, built if it
-  ;; is not current. KEY-ID is the id of the libraries of the package; OUT-DIRECTORY the directory
-  ;; of the shared libraries; WORK-DIRECTORY the one the build may leave its files in.
+    ;; Returns `(key file identity)`, building if stale. OUT-DIRECTORY gets the shared libraries.
   (define (ensure-extension! ext directory0 key-id out-directory0 work-directory0 context label)
     (let* ([directory (absolute directory0)]
            [out-directory (absolute out-directory0)]
@@ -508,14 +439,8 @@
               (list 'native key identity file (context-compiler-id context) flags extras inputs))
             (entry identity))])))
 
-  ;; Builds the native extensions of PACKAGES. For each package PACKAGE:
-  ;;   (package-extensions package)   its extensions
-  ;;   (package-directory package)    the directory of its manifest
-  ;;   (package-key-id package)       the id of its libraries
-  ;;   (package-native-directory package)  where its shared libraries go
-  ;;   (package-work-directory package)    where it may leave files of its build
-  ;;   (package-label package)        its name in the status lines
-  ;; Returns the entries `(key file identity)` of all the extensions, with absolute paths.
+    ;; The package-* arguments are accessors on a package. Returns `(key file identity)` entries
+    ;; for all extensions, with absolute paths.
   (define (build-natives! packages package-extensions package-directory package-key-id
             package-native-directory package-work-directory package-label
             profile runtime compiler-id ui include-directories static?)

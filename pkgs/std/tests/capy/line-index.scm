@@ -97,7 +97,6 @@
     (test-equal "empty last line" '(1 0) (pos e 2 'utf-32))
     (test-equal "position on the empty last line" 2 (line-index-position->offset e 1 0 'utf-32))))
 
-;; Updating gives the same index as building a new one.
 (define (same-index? a b)
   (and (string=? (line-index-text a) (line-index-text b))
     (= (line-index-line-count a) (line-index-line-count b))

@@ -3,8 +3,6 @@
 ;;; Extends (srfi 128) with comparator-max and -min, the -in-list variants, and the
 ;;; comparators for the common types. Everything in (srfi 128) is re-exported unchanged,
 ;;; so a program that imports (srfi 162) need not import (srfi 128) as well.
-;;;
-;;; Deviations from the specification: none known.
 (library (srfi 162)
   (export
     comparator? comparator-ordered? comparator-hashable?

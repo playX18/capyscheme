@@ -1,34 +1,8 @@
-;;; HTML5 from SXML, so that pages are quasiquoted data:
-;;;
-;;;   (sxml->html `(ul (@ (class "items"))
-;;;                  ,@(map (lambda (x) `(li ,x)) '("a" "b <c>"))))
-;;;     => "<ul class=\"items\"><li>a</li><li>b &lt;c&gt;</li></ul>"
-;;;
-;;;   (sxml->html '(html (head (title "Hi")) (body (p "x"))) #:doctype? #t)
-;;;     => "<!DOCTYPE html>\n<html><head><title>Hi</title></head><body><p>x</p></body></html>"
-;;;
-;;;   (define-template (card title . body)
-;;;     (div (@ (class "card")) (h2 ,title) ,@body))
-;;;   (sxml->html `(main (,card (@) "Title" (p "text"))))   ; a procedure as a tag: a component
-;;;
-;;; The nodes are those of (capy sxml): (tag (@ (name value) ...) child ...), text, and
-;;; (*TOP* ...), (*COMMENT* "...") and (*RAW* "...") (written as it is, not escaped); the
-;;; lower-case *comment* and *raw* work too. Text is escaped; numbers and characters are text.
-;;; For templates, a list whose head is not a symbol or a procedure is spliced into its
-;;; parent, and #f, () and the unspecified value write nothing, so `,@` and `,(and test node)`
-;;; both work.
-;;;
-;;; HTML5 rules are followed: void elements (br, img, input, meta, ...) have no end tag and
-;;; cannot have children; the text of script and style is written unescaped (and may not
-;;; contain its own end tag); attribute values are quoted and escaped.
-;;;
-;;; Attributes: #f leaves the attribute out and #t (or no value) writes a boolean attribute,
-;;; `(disabled ,editing?)`. A list as the value is joined with spaces, without its #f
-;;; elements: `(class ("btn" ,(and primary? "btn-primary")))`.
-;;;
-;;; A procedure in the place of a tag is a component: (,proc (@ attribute ...) child ...)
-;;; is written as the result of (proc ATTRIBUTES CHILD ...), where ATTRIBUTES is the list
-;;; ((name value) ...), empty when there is no (@ ...).
+;;; HTML5 from (capy sxml) nodes: (sxml->html '(ul (li "b <c>")) #:doctype? #t). Text is escaped,
+;;; except in script and style and in (*RAW* "..."). Non-symbol, non-procedure list heads are
+;;; spliced; #f, () and unspecified write nothing. Attributes: #f omits, #t or no value is boolean,
+;;; lists are space-joined. Void elements take no children. A procedure as a tag is a component:
+;;; (,proc (@ attr ...) child ...) writes (proc ATTRIBUTES CHILD ...). See `define-template`.
 
 (library (capy html)
   (export sxml->html
@@ -37,16 +11,17 @@
     define-template
     html-void-element?)
   (import (except (rnrs) define)
-    (rename (only (core kw) new-define) (new-define define)))
+    (rename (only (core kw) new-define) (new-define define))
+    (only (capy) string-contains))
 
   (define void-elements
     '(area base br col embed hr img input link meta source track wbr))
 
-  ;; Whether the element NAME (a symbol) is void: it has no end tag and no children.
+  ;; Void elements have no end tag and no children.
   (define (html-void-element? name)
     (and (memq name void-elements) #t))
 
-  ;; Elements whose text is not parsed as HTML: escaping it would change it.
+  ;; Escaping their text would change it.
   (define raw-text-elements '(script style))
 
   (define (fail who message . irritants)
@@ -70,7 +45,7 @@
       [(symbol? x) (symbol->string x)]
       [else (fail who "not text" x)]))
 
-  ;; Writes S with & < > escaped, and '"' too when ATTRIBUTE?.
+  ;; '"' too when ATTRIBUTE?.
   (define (write-escaped s out attribute?)
     (let ([n (string-length s)])
       (let loop ([i 0] [from 0])
@@ -86,11 +61,11 @@
               [(and attribute? (char=? c #\")) (escape "&quot;")]
               [else (loop (+ i 1) from)]))))))
 
-  ;; The text S with & < > and " escaped, for HTML text or attribute values.
+  ;; For HTML text or attribute values.
   (define (html-escape s)
     (call-with-string-output-port (lambda (out) (write-escaped s out #t))))
 
-  ;; Tag names: a letter, then letters, digits, '-', '_', '.' or ':' (custom elements, SVG).
+  ;; A letter, then letters, digits, '-', '_', '.' or ':'.
   (define (check-tag name who)
     (let* ([s (symbol->string name)] [n (string-length s)])
       (unless (and (> n 0)
@@ -105,7 +80,7 @@
         (fail who "not a valid HTML tag name" name))
       s))
 
-  ;; Attribute names: anything but whitespace, controls and " ' > / =.
+  ;; Anything but whitespace, controls and " ' > / =.
   (define (check-attribute-name name who)
     (let* ([s (symbol->string name)] [n (string-length s)])
       (unless (and (> n 0)
@@ -162,13 +137,6 @@
         (and (<= (+ i m) n)
           (or (string-ci=? (substring s i (+ i m)) part) (loop (+ i 1)))))))
 
-  (define (contains? s part)
-    (let ([n (string-length s)] [m (string-length part)])
-      (let loop ([i 0])
-        (and (<= (+ i m) n)
-          (or (string=? (substring s i (+ i m)) part) (loop (+ i 1)))))))
-
-  ;; The text of the children of a script or style element.
   (define (raw-text name children who)
     (let ([text (apply string-append
                   (map (lambda (c)
@@ -197,7 +165,7 @@
               (for-each (lambda (c) (unless (attribute-list? c) (write-node c out who))) (cdr x))]
             [(memq head '(*COMMENT* *comment*))
               (let ([text (apply string-append (map (lambda (c) (text-of c who)) (cdr x)))])
-                (when (or (contains? text "-->") (contains? text "--!>")
+                (when (or (string-contains text "-->") (string-contains text "--!>")
                         (and (> (string-length text) 0) (char=? (string-ref text 0) #\>)))
                   (fail who "this text cannot be in an HTML comment" text))
                 (put-string out "<!--")
@@ -242,24 +210,21 @@
           (for-each (lambda (c) (write-node c out who)) children)
           (put-string out "</") (put-string out name) (put-char out #\>)])))
 
-  ;; Writes NODE as HTML to PORT; #:doctype? first writes <!DOCTYPE html> and a newline.
+  ;; #:doctype? first writes <!DOCTYPE html> and a newline.
   (define (write-html node [port (current-output-port)] #:doctype? [doctype? #f])
     (when doctype? (put-string port "<!DOCTYPE html>\n"))
     (write-node node port 'write-html))
 
-  ;; NODE as an HTML string; #:doctype? starts it with <!DOCTYPE html> and a newline.
+  ;; #:doctype? starts it with <!DOCTYPE html> and a newline.
   (define (sxml->html node #:doctype? [doctype? #f])
     (call-with-string-output-port
       (lambda (out)
         (when doctype? (put-string out "<!DOCTYPE html>\n"))
         (write-node node out 'sxml->html))))
 
-  ;; (define-template (name formal ...) template) defines a procedure that returns TEMPLATE
-  ;; quasiquoted, so `,x` and `,@xs` in it refer to the formals. The formals are those of
-  ;; `define`: optional and keyword arguments work.
-  ;;
-  ;;   (define-template (link href text #:new-tab? [new-tab? #f])
-  ;;     (a (@ (href ,href) (target ,(and new-tab? "_blank"))) ,text))
+  ;; (define-template (name formal ...) template) defines a procedure returning TEMPLATE
+  ;; quasiquoted; formals are as in `define`, with optional and keyword arguments.
+  ;;   (define-template (link href text) (a (@ (href ,href)) ,text))
   (define-syntax define-template
     (syntax-rules ()
       [(_ (name . formals) template)

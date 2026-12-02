@@ -2,8 +2,6 @@
 ;;;
 ;;; A deque is a record holding a front list, a reversed back list and the length, so the
 ;;; end operations are O(1) and the length is O(1). Indexed operations walk the lists.
-;;;
-;;; Deviations from the specification: none known.
 
 (define-library (srfi 134)
   (export ideque ideque-tabulate ideque-unfold ideque-unfold-right
@@ -22,7 +20,8 @@
           ideque-take-while ideque-take-while-right
           ideque-drop-while ideque-drop-while-right
           ideque->list list->ideque)
-  (import (scheme base))
+  (import (scheme base)
+          (only (srfi 1) any drop-while every filter fold-right iota take-while))
   (begin
     (define-record-type <ideque>
       (%make-ideque front back len)
@@ -39,7 +38,7 @@
       (let ((lists (map ideque->list dqs)))
         (or (null? lists)
             (let ((first (car lists)))
-              (and (for-all (lambda (l) (= (length l) (length first))) (cdr lists))
+              (and (every (lambda (l) (= (length l) (length first))) (cdr lists))
                    (let loop ((ls lists))
                      (or (null? (car ls))
                          (and (let car-loop ((rest (map car ls)))
@@ -47,7 +46,6 @@
                                     (and (elt=? (car rest) (cadr rest))
                                          (car-loop (cdr rest)))))
                               (loop (map cdr ls))))))))))
-    (define (for-all p lst) (or (null? lst) (and (p (car lst)) (for-all p (cdr lst)))))
     (define (ideque-front dq)
       (if (ideque-empty? dq) (error "ideque-front of empty deque")
           (if (pair? (dq-front dq)) (car (dq-front dq)) (car (dq-back dq)))))
@@ -87,10 +85,6 @@
       (list->ideque (reverse (ideque->list dq))))
     (define (ideque-count pred dq)
       (length (filter pred (ideque->list dq))))
-    (define (filter p lst)
-      (cond ((null? lst) '())
-            ((p (car lst)) (cons (car lst) (filter p (cdr lst))))
-            (else (filter p (cdr lst)))))
     (define (ideque-zip . dqs) (list->ideque (apply map list (map ideque->list dqs))))
     (define (ideque-map proc . dqs)
       (list->ideque (apply map proc (map ideque->list dqs))))
@@ -113,9 +107,6 @@
           (apply fold-left proc (apply proc knil (map car lists)) (map cdr lists))))
     (define (ideque-fold-right proc knil . dqs)
       (apply fold-right proc knil (map ideque->list dqs)))
-    (define (fold-right proc knil . lists)
-      (if (any-null? lists) knil
-          (apply proc (append (map car lists) (list (apply fold-right proc knil (map cdr lists)))))))
     (define (ideque-append-map proc . dqs)
       (list->ideque (apply append (apply map proc (map ideque->list dqs)))))
     (define (ideque-filter pred dq) (list->ideque (filter pred (ideque->list dq))))
@@ -131,31 +122,21 @@
     (define (ideque-find-right pred dq . maybe-def)
       (apply ideque-find pred (ideque-reverse dq) maybe-def))
     (define (ideque-any pred . dqs)
-      (apply any-p pred (map ideque->list dqs)))
-    (define (any-p pred . lists)
-      (if (any-null? lists) #f
-          (or (apply pred (map car lists)) (apply any-p pred (map cdr lists)))))
+      (apply any pred (map ideque->list dqs)))
     (define (ideque-every pred . dqs)
       (apply every-p pred (map ideque->list dqs)))
     (define (every-p pred . lists)
       (or (any-null? lists) (and (apply pred (map car lists)) (apply every-p pred (map cdr lists)))))
     (define (ideque-take-while pred dq)
       (list->ideque (take-while pred (ideque->list dq))))
-    (define (take-while pred lst)
-      (if (or (null? lst) (not (pred (car lst)))) '()
-          (cons (car lst) (take-while pred (cdr lst)))))
     (define (ideque-take-while-right pred dq)
       (ideque-reverse (ideque-take-while pred (ideque-reverse dq))))
     (define (ideque-drop-while pred dq)
       (list->ideque (drop-while pred (ideque->list dq))))
-    (define (drop-while pred lst)
-      (if (or (null? lst) (not (pred (car lst)))) lst
-          (drop-while pred (cdr lst))))
     (define (ideque-drop-while-right pred dq)
       (ideque-reverse (ideque-drop-while pred (ideque-reverse dq))))
     (define (ideque-tabulate n proc)
       (list->ideque (map proc (iota n))))
-    (define (iota n) (let loop ((i 0)) (if (= i n) '() (cons i (loop (+ i 1))))))
     (define (ideque-unfold stop? mapper successor seed)
       (let loop ((s seed) (acc '()))
         (if (stop? s) (list->ideque (reverse acc))

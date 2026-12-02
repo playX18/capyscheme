@@ -1,4 +1,3 @@
-;; Multimethod benchmark.
 (import (rnrs) (scheme time) (capy))
 
 (define-class <mm-a> () ())

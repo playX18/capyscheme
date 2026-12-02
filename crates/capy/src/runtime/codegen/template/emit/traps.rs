@@ -1,4 +1,4 @@
-//! Traps: opcodes with no inline fast path, always leaving for Rust.
+//! Opcodes with no inline fast path.
 
 use crate::runtime::codegen::masm::Masm;
 use crate::runtime::codegen::template::{SlowPath, TemplateContext};

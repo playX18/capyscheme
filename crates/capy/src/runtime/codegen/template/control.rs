@@ -9,17 +9,15 @@ use super::{SlowPath, SlowPaths};
 use crate::runtime::objectmodel::Value;
 use crate::runtime::sabi::{self, regs};
 
-/// Stage the loop parking mask early: the loop helpers park the frame
-/// under it, so it is staged from the slow jump on.
+/// The loop helpers park the frame under this mask, so it is staged from the slow jump on.
 fn stage_loop_top_ip(masm: &mut Masm) {
     let (tc, pc) = (regs::TC, regs::PC);
     let top = masm.assembler().mem(tc, sabi::TC_STACK_TOP_IP as i32);
     onlineasm!(*masm.assembler(); storep {top}, {pc};);
 }
 
-/// Leave through a control slow path: stage `ThreadContext::ip` from `PC`, and
-/// whatever `path` reads, then call it and jump where it says. The JIT
-/// context loads `PC` (and, for a call, `MD`) with immediates first.
+/// Leaves through a control slow path: stages `ThreadContext::ip` and what `path` reads,
+/// calls it and jumps where it says. The JIT first loads `PC` (and `MD`) with immediates.
 pub(crate) fn emit_control(masm: &mut Masm, paths: &SlowPaths, path: SlowPath) {
     {
         let (tc, pc, ac, rv) = (regs::TC, regs::PC, regs::AC, regs::RV);
@@ -78,8 +76,7 @@ pub(crate) fn emit_control(masm: &mut Masm, paths: &SlowPaths, path: SlowPath) {
             SlowPath::RuntimeProc => paths.runtime_proc,
             SlowPath::Nop => paths.nop,
         };
-        // `AC` is preserved for helpers that ignore it and staged for the
-        // ones that read it (`argc`, the link metadata, the count, a kind).
+        // `AC` is preserved for helpers that ignore it and staged for those that read it.
         let ac_slot = masm.assembler().mem(tc, sabi::TC_AC as i32);
         let ip_slot = masm.assembler().mem(tc, sabi::TC_IP as i32);
         onlineasm!(*masm.assembler();
@@ -97,19 +94,16 @@ pub(crate) fn emit_control(masm: &mut Masm, paths: &SlowPaths, path: SlowPath) {
     }
 }
 
-/// Where a stub slow block finds its site address: the origin image's
-/// slow block inherits it in a register from its slow edge, while a
-/// lazily generated stub bakes it as an immediate.
+/// Where a stub slow block finds its site address: the origin image's inherits a register
+/// from its slow edge, a lazily generated stub bakes an immediate.
 #[derive(Clone, Copy)]
 pub(crate) enum SiteOperand {
     Register(VReg),
     Cell(usize),
 }
 
-/// Leave through a stub repatching slow path: exactly [`emit_control`]'s
-/// staging (the caller staged `PC`, and `AC` carries whatever the template
-/// left), plus the site address in the second C argument. Terminal: calls
-/// and jumps where the helper says.
+/// Leaves through a stub-repatching slow path: [`emit_control`]'s staging (the caller
+/// staged `PC`) plus the site address in the second C argument. Terminal.
 pub(crate) fn emit_site_slow_call(masm: &mut Masm, target: Extern, site: SiteOperand) {
     let (tc, ac) = (regs::TC, regs::AC);
     let ac_slot = masm.assembler().mem(tc, sabi::TC_AC as i32);
@@ -135,8 +129,8 @@ pub(crate) fn emit_site_slow_call(masm: &mut Masm, target: Extern, site: SiteOpe
     stubs::emit_control_tail(masm);
 }
 
-/// Leave through `path`, staging the interpreter's `PC` (and `MD` for
-/// the call link) from the captured instruction values.
+/// Leaves through `path`, staging the interpreter's `PC` (and `MD` for the call link) from
+/// the captured instruction values.
 pub(crate) fn emit_staged_control(
     masm: &mut Masm,
     paths: &SlowPaths,

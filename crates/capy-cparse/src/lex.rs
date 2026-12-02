@@ -112,7 +112,9 @@ impl Lexer<'_> {
                     space = true;
                 }
                 b'/' if self.peek(1) == b'*' => {
-                    let end = find(&self.s[self.i + 2..], b"*/")
+                    let end = self.s[self.i + 2..]
+                        .windows(2)
+                        .position(|w| w == b"*/")
                         .map_or(self.s.len(), |p| self.i + 2 + p + 2);
                     self.advance_to(end);
                     space = true;
@@ -148,7 +150,6 @@ impl Lexer<'_> {
             return self.number();
         }
         if is_ident_start(c) || (c == b'\\' && matches!(self.peek(1), b'u' | b'U')) {
-            // String/char prefixes: u8 u U L.
             for p in ["u8", "u", "U", "L"] {
                 if self.src[start..].starts_with(p) {
                     let q = self.s.get(start + p.len()).copied();
@@ -307,8 +308,4 @@ impl Lexer<'_> {
         }
         if q == b'"' { Kind::Str } else { Kind::Char }
     }
-}
-
-fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    hay.windows(needle.len()).position(|w| w == needle)
 }

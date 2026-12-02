@@ -426,17 +426,4 @@ impl<'gc> Term<'gc> {
     ) -> ACC {
         fold_tree(self, &down, &up, init)
     }
-
-    pub fn for_each<F>(self: TermRef<'gc>, f: F)
-    where
-        F: Fn(TermRef<'gc>),
-    {
-        self.fold(
-            |t, ()| {
-                f(t);
-            },
-            |_, ()| {},
-            (),
-        );
-    }
 }

@@ -1,5 +1,3 @@
-//! Machine code generator.
-
 #[allow(unused_macros)]
 macro_rules! unsupported_target {
     () => {

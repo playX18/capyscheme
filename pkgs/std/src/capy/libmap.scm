@@ -1,20 +1,8 @@
-;;; Builds libmaps.
-;;;
-;;; A libmap says where the compiled form of every library is, and what names the code of each
-;;; package can import (see "The libmap" and "Library keys of packages, and views" in
-;;; boot/linker.scm). This library writes one for the compiled files of a directory tree. It
-;;; reads the directory headers of the files, `%fasl-directory`, and never runs any library
-;;; code, so it is cheap and cannot be affected by the libraries it describes.
-;;;
+;;; Builds libmaps (see boot/linker.scm): where each compiled library is and what each package can
+;;; import, read from `%fasl-directory` headers without running library code.
 ;;;   (write-libmap! "stage-1/capy.libmap" '("stage-1/core/fasl") '(("pkgs/core/src" . core)) '())
-;;;
-;;; The toolchain's own libmap is made like that by `write-toolchain-libmap!` in (capy pkg dist).
-;;; A package manager passes the views of its packages too, built with `make-package-view`.
-;;;
-;;; A package manager that compiles library by library (the `capy` driver, which writes the
-;;; libmap of a build after each file it compiles) makes the libmap from entries instead:
-;;; `read-libmap` reads one, `fasl-libraries` lists what a compiled file holds, `make-libmap`
-;;; and `write-libmap-file!` put the entries and the views together.
+;;; A driver building library by library uses `read-libmap`, `fasl-libraries`, `make-libmap` and
+;;; `write-libmap-file!` instead.
 
 (library (capy libmap)
   (export build-libmap
@@ -50,20 +38,14 @@
   (import (rnrs)
     (rnrs hashtables)
     (rnrs sorting)
+    (only (capy path) path-relative)
     (capy))
-
-  ;;; Files
 
   (define (string-suffix? s suffix)
     (let ([n (string-length s)] [m (string-length suffix)])
       (and (>= n m) (string=? (substring s (- n m) n) suffix))))
 
-  (define (string-prefix? s prefix)
-    (let ([n (string-length s)] [m (string-length prefix)])
-      (and (>= n m) (string=? (substring s 0 m) prefix))))
-
-  ;; The files under DIR whose name ends in one of the SUFFIXES, sorted, as paths that start
-  ;; with DIR.
+  ;; Sorted paths, starting with DIR, of files with one of the SUFFIXES.
   (define (files-under dir suffixes)
     (let walk ([dir dir])
       (apply append
@@ -75,19 +57,15 @@
                   [else '()])))
           (list-sort string<? (directory-list dir))))))
 
-  ;; The language of a source file from its extension: r7rs for `.sld`, r6rs for `.sls` and
-  ;; `.sps`, #f for the others (`.scm` is written in the edition of the package).
+  ;; r7rs for `.sld`, r6rs for `.sls`/`.sps`, else #f (`.scm` follows the package edition).
   (define (source-file-family path)
     (cond
       [(string-suffix? path ".sld") 'r7rs]
       [(or (string-suffix? path ".sls") (string-suffix? path ".sps")) 'r6rs]
       [else #f]))
 
-  ;; FILES without the ones that have a twin of the language EDITION: `foo.sls` is dropped when
-  ;; `foo.sld` is there and EDITION is r7rs, with a warning that names both. A package holding
-  ;; both files is portable to the two standards; its edition says which one Capy builds. With
-  ;; EDITION #f nothing is dropped. Variants (`foo.capy.sld`) have a stem of their own and are
-  ;; never twins.
+  ;; Drops the twin (e.g. `foo.sls` beside `foo.sld` under r7rs) not matching EDITION, with a
+  ;; warning; #f drops nothing. Variants like `foo.capy.sld` have their own stem.
   (define (prefer-edition-sources files edition)
     (if (not edition)
       files
@@ -117,47 +95,20 @@
                 [else #t])))
           files))))
 
-  ;; The components of the absolute path PATH.
-  (define (path-components path)
-    (let loop ([chars (string->list path)] [current '()] [out '()])
-      (define (flush) (if (null? current) out (cons (list->string (reverse current)) out)))
-      (cond
-        [(null? chars) (reverse (flush))]
-        [(char=? (car chars) #\/) (loop (cdr chars) '() (flush))]
-        [else (loop (cdr chars) (cons (car chars) current) out)])))
-
-  ;; PATH relative to DIRECTORY, with `..` where it has to leave the directory, so that a
-  ;; libmap and the files it names can be moved together.
+  ;; Relative, so a libmap and the files it names can be moved together.
   (define (relative-path path directory)
-    (let loop ([path (path-components (canonicalize-path-string path))]
-               [base (path-components (canonicalize-path-string directory))])
-      (cond
-        [(and (pair? path) (pair? base) (string=? (car path) (car base)))
-          (loop (cdr path) (cdr base))]
-        [else
-          (let ([parts (append (map (lambda (_) "..") base) path)])
-            (if (null? parts)
-              "."
-              (let join ([parts parts])
-                (if (null? (cdr parts))
-                  (car parts)
-                  (string-append (car parts) "/" (join (cdr parts)))))))])))
+    (path-relative (canonicalize-path-string path) (canonicalize-path-string directory)))
 
-  ;;; The sources
-  ;;;
-  ;;; The source of a library is found by reading the headers of the files of a package: the
-  ;;; `(library name ...)` forms at the top of a file, and nothing else is read, so no library
-  ;;; code is run and none is expanded.
+  ;; Sources are found by reading only the library form headers: nothing is run or expanded.
 
-  ;; The name of a library form without its version, `(a b (1 2))` -> `(a b)`.
+  ;; `(a b (1 2))` -> `(a b)`.
   (define (library-name-without-version name)
     (if (and (pair? name) (pair? (cdr name)) (let last? ([l name]) (if (null? (cdr l)) (list? (car l)) (last? (cdr l)))))
       (let drop-last ([l name])
         (if (null? (cdr l)) '() (cons (car l) (drop-last (cdr l)))))
       name))
 
-  ;; The names of the libraries a source file defines: the `library` and `define-library` forms at
-  ;; its top.
+  ;; Top-level `library` and `define-library` forms.
   (define (source-library-names path)
     (call-with-input-file path
       (lambda (port)
@@ -167,10 +118,8 @@
               (loop (cons (library-name-without-version (cadr form)) out))
               (reverse out)))))))
 
-  ;; The `(key . source-path)` of the libraries defined by the files under SRC-DIR, which hold
-  ;; the libraries of the package whose libraries have the keys made by KEY-ID. EDITION (r6rs,
-  ;; r7rs or #f) chooses between an `.sld` and an `.sls` of one library, see
-  ;; `prefer-edition-sources`. A key in two other files is an error.
+  ;; `(key . source-path)` pairs of the libraries under SRC-DIR; EDITION picks between `.sld` and
+  ;; `.sls`. A key in two other files is an error.
   (define (source-entries src-dir key-id edition)
     (let loop ([files (prefer-edition-sources (files-under src-dir '(".scm" ".sld" ".sls")) edition)]
                [out '()])
@@ -188,11 +137,8 @@
                           key (cdr other) (car files)))]
                   [else (inner (cdr names) (cons (cons key (car files)) out))]))))))))
 
-  ;;; The compiled files
-
-  ;; The compiled libraries in the file FASL as a list of `(key index decl wpo)`. DECL is the
-  ;; decl of the library, #f for a boot file, which has none. WPO is the `.wpo` file when it was
-  ;; made by the same compilation as the file, else #f.
+  ;; `(key index decl wpo)`. DECL is #f for boot files; WPO is the `.wpo` file only if from the
+  ;; same compilation.
   (define (file-libraries fasl)
     (let ([dir (%fasl-directory fasl)]
           [decls (fasl-library-decls fasl)])
@@ -217,14 +163,13 @@
                       out)
                     out)))))))))
 
-  ;; Whether the `.wpo` file WPO was left by the compilation that made the decls DECLS.
+  ;; From the same compilation as DECLS.
   (define (wpo-current? wpo decls)
     (let ([wpo-decls (fasl-library-decls wpo)])
       (and wpo-decls (pair? wpo-decls)
         (equal? (library-compile-id wpo-decls) (library-compile-id decls)))))
 
-  ;; The compiled libraries under the directories DIRS as `(key fasl-path index decl wpo)`. A
-  ;; library in two files is an error.
+  ;; `(key fasl-path index decl wpo)`; a library in two files is an error.
   (define (compiled-libraries dirs)
     (let ([seen (make-hashtable equal-hash equal?)])
       (let loop ([files (apply append (map (lambda (dir) (files-under dir '(".fasl"))) dirs))]
@@ -243,12 +188,8 @@
                   (hashtable-set! seen (car (car libs)) (car files))
                   (inner (cdr libs) (cons (cons (car (car libs)) (cons (car files) (cdr (car libs)))) out))])))))))
 
-  ;;; Which compiled libraries are current
-  ;;;
-  ;;; The libmap trusts the compiled file of a library it lists, so it lists only the ones that
-  ;;; are current: made by this compiler (`%compiler-id`), from the source as it is now, and
-  ;;; against the libraries as they are now. The others are listed without a compiled file and
-  ;;; are compiled from their source when something imports them.
+  ;; Only current libraries (this compiler, unchanged source and dependencies) are listed with a
+  ;; compiled file; the others are compiled from source on import.
 
   (define (decl-current? decl source deps-hash)
     (and (equal? (library-decl-compiler-id decl) (%compiler-id))
@@ -262,15 +203,12 @@
             (or (eq? hash 'unknown) (equal? hash (cdr dep)))))
         (library-decl-deps decl))))
 
-  ;; The compiled libraries of COMPILED, `(key fasl-path index decl wpo)`, that are current,
-  ;; given SOURCES, the `(key . source-path)` pairs. Whether a library is current depends on
-  ;; whether the ones it imports are, so this is repeated until nothing changes.
+  ;; SOURCES are `(key . source-path)`. Currency depends on imports, so iterate to a fixpoint.
   (define (current-libraries compiled sources)
     (let loop ([live compiled])
       (let ([hashes (make-hashtable equal-hash equal?)])
-        ;; the interface hash of every library whose compiled file is believed current; a library
-        ;; the libmap knows (it has a source) and has no such file has the hash #f, which no
-        ;; dependency matches.
+        ;; Interface hashes of libraries believed current; a library with a source but no such file
+        ;; gets #f, which no dependency matches.
         (for-each (lambda (source) (hashtable-set! hashes (car source) #f)) sources)
         (for-each
           (lambda (lib)
@@ -286,9 +224,7 @@
                       live)])
           (if (= (length kept) (length live)) kept (loop kept))))))
 
-  ;;; The entries
-
-  ;; The source file of the boot library KEY, `(boot name)`, in one of the SOURCE-DIRS, or #f.
+  ;; `(boot name)` source in SOURCE-DIRS, or #f.
   (define (boot-source key source-dirs)
     (and (pair? key) (eq? (car key) 'boot) (pair? (cdr key)) (null? (cddr key))
       (let ([file (string-append "boot/" (symbol->string (cadr key)) ".scm")])
@@ -298,13 +234,11 @@
             [(file-exists? (string-append (car dirs) "/" file)) (string-append (car dirs) "/" file)]
             [else (loop (cdr dirs))])))))
 
-  ;; The entries `(key source fasl index interface-hash wpo)` of the libraries of the packages
-  ;; whose sources are in SOURCE-ROOTS, `(dir . key-id)` or `(dir key-id edition)` lists, and of the compiled files in
-  ;; the directories FASL-DIRS. The paths are relative to DIRECTORY.
+  ;; `(key source fasl index interface-hash wpo)`, paths relative to DIRECTORY. SOURCE-ROOTS are
+  ;; `(dir . key-id)` or `(dir key-id edition)`.
   (define (library-entries fasl-dirs source-roots directory)
     (let* ([sources (apply append
                       (map (lambda (root)
-                             ;; `(dir . key-id)`, or `(dir key-id edition)`
                              (if (pair? (cdr root))
                                (source-entries (car root) (cadr root) (caddr root))
                                (source-entries (car root) (cdr root) #f)))
@@ -328,36 +262,17 @@
       (append
         (map (lambda (source) (entry (car source) (cdr source) (assoc (car source) compiled)))
           sources)
-        ;; the compiled libraries no source was found for: the boot files, whose source is
-        ;; `boot/NAME.scm`, and the libraries of a tree that was only compiled
+        ;; compiled libraries with no source found: boot files (`boot/NAME.scm`) and compiled-only
+        ;; trees
         (map (lambda (lib) (entry (car lib) (boot-source (car lib) source-dirs) lib))
           (filter (lambda (lib) (not (assoc (car lib) sources))) compiled)))))
 
   (define (libmap-library-keys libmap)
     (map car (vector-ref libmap 3)))
 
-  ;;; Views
-  ;;;
-  ;;; (make-package-view id provides deps no-std? [key-id])
-  ;;;
-  ;;;   id        the package id, a symbol such as |github.com/x/json@1|
-  ;;;   provides  the library name patterns the package provides: (json) is that library,
-  ;;;             (json *) every library below it
-  ;;;   deps      a list of (id provides renames): the dependencies of the package, what
-  ;;;             they provide, and (from . to) pairs that put the names beginning with the
-  ;;;             list FROM under the list TO instead
-  ;;;   no-std?   #t leaves the standard libraries out: the view shows only what the package
-  ;;;             and the dependencies in DEPS provide, so a package that has no std lists the
-  ;;;             package `core` among its dependencies. Otherwise every other name is a name
-  ;;;             of `std`.
-  ;;;   key-id    the package id the libraries of this package have in their keys, ID by
-  ;;;             default. The packages of the toolchain (`core`, `std` and the packages that
-  ;;;             ship with them) pass `core` or `std`, which have plain keys.
-  ;;;
-  ;;; Two dependencies that provide the same name are an error, the message suggests the
-  ;;; `rename` that resolves it. What the package provides itself takes precedence. Besides
-  ;;; PROVIDES the package provides `(capy c gen *)` to itself: the libraries its code generates
-  ;;; into the compile output directory (the `core` package has none).
+  ;; (make-package-view id provides deps no-std? [key-id]): PROVIDES are patterns, (json *) for
+  ;; all below; DEPS are (id provides renames); two providing one name is an error. NO-STD? hides
+  ;; std (list `core` in DEPS). Own names win, plus the generated `(capy c gen *)`.
 
   (define (pattern-prefix? pattern)
     (and (pair? pattern)
@@ -366,14 +281,13 @@
   (define (pattern-base pattern)
     (if (null? (cdr pattern)) '() (cons (car pattern) (pattern-base (cdr pattern)))))
 
-  ;; The rest of LIST after the list PREFIX, or #f.
+  ;; #f if PREFIX does not match.
   (define (list-tail-after prefix list)
     (cond
       [(null? prefix) list]
       [(and (pair? list) (equal? (car prefix) (car list))) (list-tail-after (cdr prefix) (cdr list))]
       [else #f]))
 
-  ;; The pattern PATTERN, renamed with the pairs RENAMES.
   (define (rename-pattern pattern renames)
     (let* ([prefix? (pattern-prefix? pattern)]
            [base (if prefix? (pattern-base pattern) pattern)])
@@ -389,15 +303,14 @@
   (define (name->string name)
     (call-with-string-output-port (lambda (port) (write name port))))
 
-  ;; The libraries the code of a package generates while it is compiled (`c-include`) are libraries of
-  ;; the package, named `(capy c gen ...)`, and its view sees them as its own. They are in the
-  ;; package's own entries only: a package that depends on it does not see them.
+  ;; Libraries a package generates at compile time (`c-include`): visible to its own view, not to
+  ;; dependents.
   (define generated-libraries-pattern '((capy c gen *)))
 
   (define (make-package-view id provides deps no-std? . maybe-key-id)
     (let ([table (make-hashtable equal-hash equal?)]
           [key-id (if (pair? maybe-key-id) (car maybe-key-id) id)])
-      ;; The visible pattern -> the dependency that provides it.
+      ;; visible pattern -> providing dependency
       (for-each
         (lambda (dep)
           (let ([dep-id (car dep)] [renames (if (pair? (cddr dep)) (caddr dep) '())])
@@ -430,27 +343,16 @@
   (define (pattern-base-or-name pattern)
     (if (pattern-prefix? pattern) (pattern-base pattern) pattern))
 
-  ;;; The libmap
-
-;; The libmap of the packages as a datum. FASL-DIRS are the directories with the compiled files
-  ;; and SOURCE-ROOTS `(dir . key-id)` or `(dir key-id edition)` lists for the source directory
-  ;; of each package (KEY-ID is the package id its libraries have in their keys, `core` and `std`
-  ;; for the toolchain's; EDITION picks between the `.sld` and `.sls` of one library).
-  ;; VIEWS is a list of views made by `make-package-view`. DIRECTORY is the directory the libmap
-  ;; file is in, the paths in it are relative to that.
-  ;;
-  ;; NATIVE-DIRS are the directories with the native extensions built for the packages
-  ;; (`<package>/native`), see `native-entries`.
+  ;; The libmap datum; SOURCE-ROOTS as in `library-entries`, VIEWS from `make-package-view`, paths
+  ;; relative to DIRECTORY (the libmap's). NATIVE-DIRS hold packages' `<package>/native`.
   (define (build-libmap fasl-dirs source-roots views directory . maybe-native-dirs)
     (vector '|#%libmap| 2 (%compiler-id)
       (library-entries fasl-dirs source-roots directory)
       (map (lambda (view) (cons (vector-ref view 1) view)) views)
       (native-entries (if (pair? maybe-native-dirs) (car maybe-native-dirs) '()) directory)))
 
-  ;; The native extensions in the directories DIRS as `(key path identity)` entries, the paths
-  ;; relative to DIRECTORY. An extension is a shared library with a descriptor beside it,
-  ;; `NAME.native`, which holds `(native KEY IDENTITY FILE ...)`: FILE is the name of the shared
-  ;; library in the directory. The directory of a package that has no extensions need not exist.
+  ;; `(key path identity)` per shared library, described by `NAME.native`:
+  ;; `(native KEY IDENTITY FILE ...)`. A missing directory is fine.
   (define (native-entries dirs directory)
     (apply append
       (map
@@ -469,15 +371,14 @@
             '()))
         dirs)))
 
-;; The libmap of a package manager: ENTRIES are `(key source fasl index interface-hash wpo)`
-  ;; lists (the paths are relative to the directory of the file, or absolute) and VIEWS the views
-  ;; of the packages.
+  ;; ENTRIES are `(key source fasl index interface-hash wpo)`, paths relative to the file or
+  ;; absolute.
   (define (make-libmap entries views . maybe-native)
     (vector '|#%libmap| 2 (%compiler-id) entries
       (map (lambda (view) (cons (vector-ref view 1) view)) views)
       (if (pair? maybe-native) (car maybe-native) '())))
 
-  ;; The libmap in the file PATH, which has to be made by this compiler.
+  ;; It must have been made by this compiler.
   (define (read-libmap path)
     (let ([data (fasl-read path)])
       (cond
@@ -492,8 +393,7 @@
   (define (libmap-entries libmap) (vector-ref libmap 3))
   ;; ((package-id . view) ...)
   (define (libmap-views libmap) (vector-ref libmap 4))
-  ;; ((key path identity) ...): the native extensions, see `native-entries`. The paths are relative
-  ;; to the directory of the libmap file, or absolute.
+  ;; ((key path identity) ...), see `native-entries`; paths relative to the libmap or absolute.
   (define (libmap-native libmap) (vector-ref libmap 5))
   (define (libmap-view libmap package)
     (let ([found (assq package (libmap-views libmap))])
@@ -503,11 +403,11 @@
   (define (view-package view) (linker-view-package view))
   (define (view-entries view) (linker-view-entries view))
 
-  ;; The compiled libraries in the file FASL as `(key index decl wpo)`, see `file-libraries`.
+  ;; See `file-libraries`.
   (define (fasl-libraries fasl) (file-libraries fasl))
 
   (define (decl-key decl) (library-decl-key decl))
-  ;; ((external internal kind origin) ...): `kind` is `macro` or `variable`; `origin` is the
+  ;; ((external internal kind origin) ...): kind is `macro` or `variable`; origin is the
   ;; `(key . name)` a re-export resolves to, else #f.
   (define (decl-exports decl) (library-decl-exports decl))
   ;; ((name procedure arity-mask) | (name constant datum) ...): what an importer may rely on.
@@ -516,28 +416,23 @@
   (define (decl-interface-hash decl) (library-decl-interface-hash decl))
   (define (decl-deps decl) (library-decl-deps decl))
   (define (decl-compiler-id decl) (library-decl-compiler-id decl))
-  ;; ((path . hash) ...): the files the expansion of the library read, see `note-compile-dependency!`
+  ;; ((path . hash) ...): files the expansion read, see `note-compile-dependency!`.
   (define (decl-compile-deps decl) (library-decl-compile-deps decl))
-  ;; Whether the compile-time dependencies DEPS of the library whose source is SOURCE are as they
-  ;; were: the files have the hashes they had, and the native extensions the identities they had.
-  ;; Relative files are found from SOURCE. NATIVE-IDENTITY, if it is given, gives the identity an
-  ;; extension has now (a procedure of its key); otherwise the extensions of the libmap that is
-  ;; installed are the ones looked at.
+  ;; Whether files hash and native identities are unchanged; relative files resolve against SOURCE.
+  ;; NATIVE-IDENTITY maps a key to its identity, by default from the installed libmap.
   (define decl-compile-deps-current?
     (case-lambda
       [(deps source) (compile-dependencies-current? deps source)]
       [(deps source native-identity) (compile-dependencies-current?/native deps native-identity source)]))
   (define (file-hash path) (%file-hash path))
 
-  ;; Writes the libmap LIBMAP to the file PATH: to another file first, so that a process that
-  ;; reads the libmap meanwhile sees the old one or the new one.
+  ;; Written to another file first, so concurrent readers see the old or new libmap.
   (define (write-libmap-file! path libmap)
     (let ([tmp (string-append path ".tmp")])
       (fasl-write libmap tmp)
       (rename-file tmp path)
       path))
 
-  ;; Writes the libmap to the file PATH.
   (define (write-libmap! path fasl-dirs source-roots views . maybe-native-dirs)
     (let ([directory (let loop ([i (- (string-length path) 1)])
                        (cond

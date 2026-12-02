@@ -1,43 +1,25 @@
-;;; SRFI 189: Maybe and Either: optional container types.
-;;;
-;;; A Just, Left or Right holds a list of payload values. A payload of one value is the common
-;;; case; it is still kept as a one-element list so that every procedure has one shape.
-;;; Nothing is a single object.
-;;;
-;;; Notes on the specification:
-;;;
-;;; - `maybe-unfold`/`either-unfold` check that one step of SUCCESSOR reaches STOP?, as the
-;;;   specification describes.
-;;; - The trivalent procedures follow Kleene's logic: `tri-and` is Just #f as soon as one
-;;;   argument is false, even if another is Nothing; `tri=?` is Nothing when any argument is.
+;;; SRFI 189: Maybe and Either. Payloads are lists, even single values; Nothing is one object.
+;;; `maybe-unfold`/`either-unfold` check that one SUCCESSOR step reaches STOP?; trivalent logic is
+;;; Kleene's: `tri-and` is Just #f once any argument is false, `tri=?` is Nothing if any is.
 (library (srfi 189)
   (export
-    ;; constructors
     just nothing left right list->just list->left list->right
     maybe->either either->maybe either-swap
-    ;; predicates
     just? nothing? left? right? maybe? either? maybe= either=
-    ;; accessors
     maybe-ref maybe-ref/default either-ref either-ref/default
-    ;; join and bind
     maybe-join either-join maybe-compose either-compose maybe-bind either-bind
-    ;; sequence operations
     maybe-length either-length maybe-filter maybe-remove either-filter either-remove
     maybe-sequence either-sequence
-    ;; protocol conversion
     maybe->list either->list list->maybe list->either
     maybe->truth either->truth truth->maybe truth->either
     maybe->list-truth either->list-truth list-truth->maybe list-truth->either
     maybe->generation either->generation generation->maybe generation->either
     maybe->values either->values values->maybe values->either
     maybe->two-values two-values->maybe exception->either
-    ;; map, fold and unfold
     maybe-map either-map maybe-for-each either-for-each maybe-fold either-fold
     maybe-unfold either-unfold
-    ;; syntax
     maybe-if maybe-and maybe-or maybe-let* maybe-let*-values
     either-and either-or either-let* either-let*-values either-guard
-    ;; trivalent logic
     tri-not tri=? tri-and tri-or tri-merge)
   (import (rnrs))
 
@@ -74,10 +56,6 @@
 
   (define (check-either who obj)
     (unless (either? obj) (assertion-violation who "not an Either" obj)))
-
-  ;; The payload of a Left or a Right.
-  (define (either-objs e)
-    (if (right? e) (right-objs e) (left-objs e)))
 
   (define (maybe->either maybe . objs)
     (check-maybe 'maybe->either maybe)
@@ -121,8 +99,6 @@
                    [else (and (left? f) (payloads=? equal (left-objs e) (left-objs f)))])
                  (loop f (cdr es)))))))
 
-  ;; Accessors
-
   (define maybe-ref
     (case-lambda
       [(maybe failure) (maybe-ref maybe failure values)]
@@ -146,8 +122,6 @@
   (define (either-ref/default either . defaults)
     (check-either 'either-ref/default either)
     (if (right? either) (apply values (right-objs either)) (apply values defaults)))
-
-  ;; Join and bind
 
   (define (maybe-join maybe)
     (check-maybe 'maybe-join maybe)
@@ -192,8 +166,6 @@
       (if (null? mprocs)
         (raw-right args)
         (apply either-bind (apply (car mprocs) args) (cdr mprocs)))))
-
-  ;; Sequence operations
 
   (define (maybe-length maybe)
     (check-maybe 'maybe-length maybe)
@@ -244,15 +216,13 @@
       [(container cmap aggregator)
        (sequence 'either-sequence container cmap aggregator right? right-objs raw-right)]))
 
-  ;; Protocol conversion
-
   (define (maybe->list maybe)
     (check-maybe 'maybe->list maybe)
     (if (just? maybe) (just-objs maybe) '()))
 
   (define (either->list either)
     (check-either 'either->list either)
-    (either-objs either))
+    (if (right? either) (right-objs either) (left-objs either)))
 
   (define (list->maybe lst)
     (if (null? lst) the-nothing (raw-just lst)))
@@ -337,8 +307,6 @@
     (guard (obj [(pred obj) (raw-left (list obj))])
       (call-with-values thunk (lambda objs (raw-right objs)))))
 
-  ;; Map, fold and unfold
-
   (define (maybe-map proc maybe)
     (check-maybe 'maybe-map maybe)
     (if (just? maybe)
@@ -382,8 +350,6 @@
 
   (define (either-unfold stop? mapper successor . seeds)
     (unfold 'either-unfold stop? mapper successor seeds raw-left raw-right))
-
-  ;; Syntax
 
   (define-syntax maybe-if
     (syntax-rules ()

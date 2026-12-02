@@ -184,8 +184,7 @@ pub fn char_to_integer<'gc>(ctx: MutationContext<'gc>, c: Value<'gc>) -> Value<'
 }
 
 pub fn integer_to_char<'gc>(ctx: MutationContext<'gc>, n: Value<'gc>) -> Value<'gc> {
-    // Fast path: an inline fixnum that is a Unicode scalar value, which is
-    // every call from a port reader. Everything else takes the checked path.
+    // Fast path: a fixnum Unicode scalar value, every call from a port reader.
     if n.is_int32()
         && let Some(c) = u32::try_from(n.as_int32()).ok().and_then(char::from_u32)
     {
@@ -266,7 +265,6 @@ pub fn set_attachments<'gc>(ctx: MutationContext<'gc>, marks: Value<'gc>) -> Val
             ),
         );
     }
-    // SAFETY: Preconditions verified by the surrounding code
     unsafe {
         ctx.state()
             .set_current_marks(marks.downcast::<ContinuationMarks>().cmarks);
@@ -275,8 +273,6 @@ pub fn set_attachments<'gc>(ctx: MutationContext<'gc>, marks: Value<'gc>) -> Val
     Value::undefined()
 }
 
-/// `$attachment-push!`: push TABLE, a mark alist from `$update-mark`, onto
-/// the current continuation marks.
 pub fn attachment_push<'gc>(ctx: MutationContext<'gc>, table: Value<'gc>) -> Value<'gc> {
     let marks = Value::cons(ctx, table, ctx.state().current_marks());
     // SAFETY: the compiler passes a mark alist from `$update-mark`, so the
@@ -287,8 +283,8 @@ pub fn attachment_push<'gc>(ctx: MutationContext<'gc>, table: Value<'gc>) -> Val
     Value::undefined()
 }
 
-/// `$attachment-pop!`: drop the innermost mark frame. The compiler emits this only on exits from an attachment scope,
-/// so the list is non-empty.
+/// `$attachment-pop!`: emitted only on exits from an attachment scope, so the list
+/// is non-empty.
 pub fn attachment_pop<'gc>(ctx: MutationContext<'gc>) -> Value<'gc> {
     let current = ctx.state().current_marks();
     debug_assert!(current.is_pair(), "pop with no attachment");
@@ -299,8 +295,8 @@ pub fn attachment_pop<'gc>(ctx: MutationContext<'gc>) -> Value<'gc> {
     Value::undefined()
 }
 
-/// `$attachment-set!`: replace the innermost mark frame with TABLE. The compiler emits this only where an attachment
-/// is known to be in place, so the list is non-empty.
+/// `$attachment-set!`: emitted only where an attachment is in place, so the list
+/// is non-empty.
 pub fn attachment_set<'gc>(ctx: MutationContext<'gc>, table: Value<'gc>) -> Value<'gc> {
     let current = ctx.state().current_marks();
     debug_assert!(current.is_pair(), "set with no attachment");
@@ -312,8 +308,7 @@ pub fn attachment_set<'gc>(ctx: MutationContext<'gc>, table: Value<'gc>) -> Valu
     Value::undefined()
 }
 
-/// `$attachment-consume!`: pop the innermost mark frame and return it. The
-/// compiler emits this only where an attachment is known to be in place.
+/// `$attachment-consume!`: emitted only where an attachment is known to be in place.
 pub fn attachment_consume<'gc>(ctx: MutationContext<'gc>) -> Value<'gc> {
     let current = ctx.state().current_marks();
     debug_assert!(current.is_pair(), "consume with no attachment");
@@ -324,10 +319,8 @@ pub fn attachment_consume<'gc>(ctx: MutationContext<'gc>) -> Value<'gc> {
     current.car()
 }
 
-/// `$attachment-consume-reify!`: the tail-position consume. When the running
-/// frame is reified and holds its own marks, pop and return them. When it is
-/// reified without marks, return DEFAULT. Otherwise reify it one-shot and
-/// return DEFAULT.
+/// `$attachment-consume-reify!`, the tail-position consume: pops the frame's own marks if
+/// reified and holding some, else returns DEFAULT (reifying one-shot if not yet reified).
 pub fn attachment_consume_reify<'gc>(ctx: MutationContext<'gc>, default: Value<'gc>) -> Value<'gc> {
     // Every engine parks the running frame before a primop (`prim_step`),
     // so this is the live top frame with its return address written.
@@ -336,7 +329,6 @@ pub fn attachment_consume_reify<'gc>(ctx: MutationContext<'gc>, default: Value<'
     // address in slot 0.
     let ref_ret = unsafe { stack::return_address(fp) };
     if ref_ret == markers::underflow() {
-        // Maybe reified.
         let link = ctx.tc().stack.stack_link.get();
         assert!(
             link.is::<stack::Continuation>(),
@@ -345,14 +337,12 @@ pub fn attachment_consume_reify<'gc>(ctx: MutationContext<'gc>, default: Value<'
         let recorded = link.downcast::<stack::Continuation>().attachments.get();
         let current = ctx.state().current_marks();
         if recorded == current {
-            // Reified, no own attachment.
             return default;
         }
         if recorded == Value::new(false) {
             // Split by overflow: fall through and reify.
         } else if current.is_pair() {
-            // Reified with own attachment: consume it.
-            // SAFETY: the popped head stays alive as the return value.
+            // SAFETY: reified with own attachment; the popped head stays alive as the return value.
             unsafe {
                 ctx.state().set_current_marks(current.cdr());
             }
@@ -363,7 +353,6 @@ pub fn attachment_consume_reify<'gc>(ctx: MutationContext<'gc>, default: Value<'
             return default;
         }
     }
-    // Not reified: reify one-shot, then the default stands.
     // SAFETY: same frame as above.
     let _ = unsafe { stack::reify_cc(ctx, fp, true) };
     default

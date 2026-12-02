@@ -1,14 +1,7 @@
-//! The metaobject mutation lock.
-//!
-//! Adding or removing a method, changing a combination or fallback, sealing, and defining or
-//! redefining a class are each a read, a decision and a write over shared descriptors. The
-//! scheduler runs Scheme threads in parallel, so without one lock two of them lose each other's
-//! update. The lock is process wide and reentrant: a mutator that calls another one keeps it.
-//!
-//! The section under the lock allocates, so it can reach a safepoint while another thread waits
-//! for the lock. A waiter therefore blocks in native state ([`MutationContext::call_in_native`]),
-//! where a stop-the-world request does not wait for it. A thread blocked here holds no Scheme
-//! values across the wait.
+//! The process-wide, reentrant metaobject mutation lock: method, combination, sealing and class
+//! changes are read-decide-write over shared descriptors, run by parallel Scheme threads.
+//! The locked section allocates, so a waiter blocks in native state, where stop-the-world does
+//! not wait for it. A thread blocked here holds no Scheme values across the wait.
 
 use parking_lot::ReentrantMutexGuard;
 
@@ -21,8 +14,7 @@ static MOP_LOCK: ReentrantMonitor = ReentrantMonitor::new(());
 #[must_use = "the lock is released when the guard is dropped"]
 pub(crate) struct MopGuard(#[allow(dead_code)] ReentrantMutexGuard<'static, ()>);
 
-/// Take the metaobject mutation lock, waiting outside the collector's mutating world if another
-/// thread holds it.
+/// Take the lock, waiting in native state if another thread holds it.
 pub(crate) fn mop_lock<'gc>(ctx: MutationContext<'gc>) -> MopGuard {
     if let Some(guard) = MOP_LOCK.try_lock() {
         return MopGuard(guard);

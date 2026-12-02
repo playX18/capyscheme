@@ -1,21 +1,8 @@
-//! Slow paths shared by the Rust engine and the template interpreter.
-//!
-//! Both engines execute the same slow paths, and they differ only in how control continues afterwards:
-//!
-//! - value bodies compute a result (and park the frame, observe profiles,
-//!   store it) and return the address of the next instruction. The Rust
-//!   engine dispatches there, the template interpreter stores `ThreadContext::ip`/`ThreadContext::cp` and resumes at
-//!   `interpreter_resume`.
-//! - the control part ([`control_enter`], [`control_return`], ...) runs the
-//!   enter/return/raise/native/continue logic in one iterative loop and
-//!   returns a [`Control<'gc>`] decision. The Rust engine maps it back to `become`
-//!   or `return` (`dispatch_control!`), while the template interpreter stores the `ThreadContext` resume slots and
-//!   jumps to the returned machine address.
-//!
-//! Native procedures run inside [`control_run_native`], wrapped in
-//! `catch_unwind`: a panic becomes a Scheme error raised above the native's
-//! frame. Thunk failures (`thunk_raise`) bypass all of this with a `longjmp` to
-//! `run_activation`.
+//! Slow paths shared by the Rust engine and the template interpreter. Value bodies compute a
+//! result and return the next instruction's address. The control core ([`control_enter`],
+//! [`control_return`], ...) loops over enter/return/raise/native work and returns a
+//! [`Control`] that each engine maps to its own transfer. Thunk failures (`thunk_raise`)
+//! bypass this with a `longjmp`.
 
 use std::sync::atomic::Ordering::{Acquire, Relaxed};
 
@@ -48,10 +35,8 @@ use crate::runtime::vm::exceptions::make_raise_condition_with_source;
 use crate::runtime::vm::thunks;
 use crate::runtime::watchpoint::{Dependent, SiteOp, WatchpointSet};
 
-/// Park the frame for the runtime before calling out of the interpreter,
-/// through a [`MutationContext`]. Only the closure slot is reported live:
-/// an outcall from the middle of a procedure body is not a safepoint for
-/// its registers.
+/// Parks the frame before calling out. Only the closure slot is live: an outcall from the
+/// middle of a procedure body is not a safepoint for its registers.
 #[inline(always)]
 pub(crate) unsafe fn park_frame<'gc>(ctx: MutationContext<'gc>, fp: Slot<'gc>) {
     unsafe {
@@ -73,12 +58,8 @@ pub(crate) fn source_at<'gc>(clo: Option<Gc<'gc, Closure<'gc>>>, ip: Ip) -> Valu
         .unwrap_or(Value::new(false))
 }
 
-/// Push a frame for the exception handler above the frame an error was
-/// raised in and return it. The handler returns to `raise_ret`, which ends
-/// the activation with the handler's result.
-///
+/// Pushes and returns a handler frame above the faulting one; it returns to `raise_ret`.
 /// # Safety
-///
 /// The stack state's `fp` must be the frame the error was raised in.
 pub unsafe fn push_raise_frame<'gc>(ctx: MutationContext<'gc>, condition: Value<'gc>) -> Slot<'gc> {
     unsafe {
@@ -95,8 +76,8 @@ pub unsafe fn push_raise_frame<'gc>(ctx: MutationContext<'gc>, condition: Value<
             faulting = stack::overflow(ctx, 16);
             top = stack.sp.get();
         }
-        // Two slots below the handler's frame: the instruction that failed,
-        // for backtraces, and the size of its frame.
+        // Two slots below the handler's frame hold the failing instruction (for backtraces) and
+        // its frame size.
         let handler_frame = top.add(2);
         *top = Value::from_raw(fault);
         *top.add(1) = Value::from_raw(handler_frame.offset_from(faulting) as u64);
@@ -109,9 +90,8 @@ pub unsafe fn push_raise_frame<'gc>(ctx: MutationContext<'gc>, condition: Value<
     }
 }
 
-/// Park for the collector if one was requested, honouring the sign
-/// (`is_loop` takes only `+1`). The caller parks its frame first (`fp`
-/// and `sp`, plus `top_ip` at a loop header).
+/// Parks for a requested collection (`is_loop` takes only `+1`). The caller parks its frame
+/// first (`fp`, `sp`, and `top_ip` at a loop header).
 #[cold]
 pub(crate) unsafe fn yield_body<'gc>(ctx: MutationContext<'gc>, is_loop: bool) {
     let flag = ctx.take_yieldpoint();
@@ -121,12 +101,9 @@ pub(crate) unsafe fn yield_body<'gc>(ctx: MutationContext<'gc>, is_loop: bool) {
     }
 }
 
-/// The `CallLinkInfo` of the `call`/`tail-call`/`call-self`/`tail-call-self` at `ip`.
-///
+/// The `CallLinkInfo` of the call at `ip`.
 /// # Safety
-/// `ip` points at a call of the running code block, and `md`
-/// is its metadata area. The link borrows a non-moving code buffer the
-/// running closure keeps alive, it must not outlive the current call.
+/// `ip` calls from the running block (metadata `md`); don't use the link past this call.
 pub(crate) unsafe fn generic_link(ip: Ip, md: *mut u8) -> &'static CallLinkInfo {
     unsafe {
         let (width, opcode, operands) = def::decode_header(ip);
@@ -160,15 +137,13 @@ pub(crate) unsafe fn generic_link(ip: Ip, md: *mut u8) -> &'static CallLinkInfo 
     }
 }
 
-/// Cached dispatch hit.
 pub(crate) enum GenericCacheHit<'gc> {
     Methods(ArrayRef<'gc, Gc<'gc, MethodDescriptor<'gc>>>),
     Emf(Gc<'gc, Closure<'gc>>),
 }
 
-/// The cached method chain when the call in `fp` hits `link`'s dispatch
-/// cache: the same generic, an unchanged epoch, at least as many arguments
-/// as the fill saw, and the same key classes.
+/// The cached method chain on a hit: same generic and epoch, same key classes, and at
+/// least as many arguments as the fill saw.
 pub(crate) unsafe fn check_generic_cache<'gc>(
     link: &CallLinkInfo,
     callee: Value<'gc>,
@@ -178,7 +153,6 @@ pub(crate) unsafe fn check_generic_cache<'gc>(
     unsafe {
         let entry = link.read_generic()?;
         let generic = callee.downcast::<GenericDescriptor>();
-        // Check generic flags.
         if !Gc::ptr_eq(entry.generic, generic)
             || entry.emf.is_some() == generic.flags().simple()
             || generic.flags().resolved_keys()
@@ -212,7 +186,34 @@ pub(crate) unsafe fn check_generic_cache<'gc>(
     }
 }
 
-/// Cache EMF.
+/// The class ids and length of the call-site key, or `None` for a call it cannot describe.
+fn generic_cache_key<'gc>(
+    generic: Gc<'gc, GenericDescriptor<'gc>>,
+    args: &[Value<'gc>],
+    simple: bool,
+) -> Option<([u32; 2], usize)> {
+    let key_len = generic.max_required_dispatch_args();
+    if key_len > 2
+        || generic.flags().simple() != simple
+        || generic.flags().resolved_keys()
+        || generic.flags().has_eql()
+    {
+        return None;
+    }
+    // Nothing may specialize past the key or require more arguments than this call passed, so
+    // a hit with at least as many arguments dispatches identically.
+    for method in generic.methods().iter() {
+        if method.specializers().len() > key_len || method.required_arg_count() > args.len() {
+            return None;
+        }
+    }
+    let mut class_ids = [0u32; 2];
+    for (index, arg) in args.iter().take(key_len).enumerate() {
+        class_ids[index] = GenericDescriptor::dispatch_class_id(*arg)?.bits();
+    }
+    Some((class_ids, key_len))
+}
+
 pub(crate) fn fill_generic_emf<'gc>(
     ctx: MutationContext<'gc>,
     link: &CallLinkInfo,
@@ -225,38 +226,20 @@ pub(crate) fn fill_generic_emf<'gc>(
     if !emf.is::<Closure>() || epoch & 1 != 0 {
         return;
     }
-    let key_len = generic.max_required_dispatch_args();
-    if key_len > 2
-        || generic.flags().simple()
-        || generic.flags().resolved_keys()
-        || generic.flags().has_eql()
-    {
+    let Some((class_ids, key_len)) = generic_cache_key(generic, args, false) else {
         return;
-    }
-    for method in generic.methods().iter() {
-        if method.specializers().len() > key_len || method.required_arg_count() > args.len() {
-            return;
-        }
-    }
-    let mut class_ids = [0u32; 2];
-    for (index, arg) in args.iter().take(key_len).enumerate() {
-        let Some(class_id) = GenericDescriptor::dispatch_class_id(*arg) else {
-            return;
-        };
-        class_ids[index] = class_id.bits();
-    }
+    };
     let barrier = Gc::write(ctx, buffer.downcast::<CodeBuffer>());
-    link.fill_generic_emf(
+    link.fill_generic(
         barrier,
         generic,
         epoch,
         &class_ids[..key_len],
         args.len() as u32,
-        emf.downcast::<Closure>(),
+        GenericCacheHit::Emf(emf.downcast::<Closure>()),
     );
 }
 
-/// Enter EMF.
 unsafe fn enter_emf<'gc>(ctx: MutationContext<'gc>, emf: Value<'gc>, argc: usize) -> Work<'gc> {
     unsafe {
         let stack = &ctx.tc().stack;
@@ -274,7 +257,6 @@ unsafe fn enter_emf<'gc>(ctx: MutationContext<'gc>, emf: Value<'gc>, argc: usize
     }
 }
 
-/// Next-method lead.
 fn next_method_lead<'gc>(
     ctx: MutationContext<'gc>,
     generic: Gc<'gc, GenericDescriptor<'gc>>,
@@ -284,9 +266,7 @@ fn next_method_lead<'gc>(
     NextMethodDescriptor::lead(ctx, generic, methods, 0, Value::empty(), args)
 }
 
-/// Cache a dispatch the miss path computed. Skips generics the key cannot
-/// describe: more than two dispatch arguments, or methods that specialize
-/// or require beyond the key.
+/// Caches a computed dispatch, skipping generics the key cannot describe.
 pub(crate) fn fill_generic_cache<'gc>(
     ctx: MutationContext<'gc>,
     link: &CallLinkInfo,
@@ -295,32 +275,9 @@ pub(crate) fn fill_generic_cache<'gc>(
     methods: ArrayRef<'gc, Gc<'gc, MethodDescriptor<'gc>>>,
     args: &[Value<'gc>],
 ) {
-    let key_len = generic.max_required_dispatch_args();
-    // Keys of a resolved generic are not the header ids this cache checks, and
-    // an eql generic's methods depend on the argument objects. A combined
-    // generic's first method is not its effective method.
-    if key_len > 2
-        || !generic.flags().simple()
-        || generic.flags().resolved_keys()
-        || generic.flags().has_eql()
-    {
+    let Some((class_ids, key_len)) = generic_cache_key(generic, args, true) else {
         return;
-    }
-    // Every method must be decided by the key: nothing specialized past
-    // it, and nothing requiring more arguments than this call passed, so a
-    // hit with at least as many arguments dispatches identically.
-    for method in generic.methods().iter() {
-        if method.specializers().len() > key_len || method.required_arg_count() > args.len() {
-            return;
-        }
-    }
-    let mut class_ids = [0u32; 2];
-    for (index, arg) in args.iter().take(key_len).enumerate() {
-        let Some(class_id) = GenericDescriptor::dispatch_class_id(*arg) else {
-            return;
-        };
-        class_ids[index] = class_id.bits();
-    }
+    };
     let barrier = Gc::write(ctx, buffer.downcast::<CodeBuffer>());
     link.fill_generic(
         barrier,
@@ -328,7 +285,7 @@ pub(crate) fn fill_generic_cache<'gc>(
         generic.epoch(),
         &class_ids[..key_len],
         args.len() as u32,
-        methods,
+        GenericCacheHit::Methods(methods),
     );
 }
 
@@ -365,9 +322,8 @@ macro_rules! arith_slow_arm {
     }};
 }
 
-/// One `arith_slow` arm for a unary arithmetic instruction (`neg`, `abs`):
-/// decode it, run it through its thunk, record the profile with the
-/// operand mirrored into both halves, and store the result.
+/// An `arith_slow` arm for a unary instruction, mirroring the operand into both profile
+/// halves.
 macro_rules! arith_slow_unary_arm {
     ($op:ident, $thunk:expr, $ctx:expr, $fp:expr, $md:expr, $operands:expr, $width:expr) => {{
         let (op, _) = def::$op::decode_from_ptr($operands, $width);
@@ -381,11 +337,8 @@ macro_rules! arith_slow_unary_arm {
     }};
 }
 
-/// The slow path of `add`, `sub`, `mul`, `add-immediate`, `lt`, `le`, `numeq`, `ge`,
-/// `gt`, `div`, `quotient`, `remainder`, `modulo`, `neg`, `abs`, `sqrt`:
-/// anything the inline fast paths decline. Parks the frame, runs the
-/// operation through its thunk (which `longjmp`s on a type error), and
-/// returns the next instruction.
+/// The slow path of the arithmetic and ordered-comparison instructions. Runs the thunk
+/// (which `longjmp`s on a type error) and returns the next instruction.
 pub(crate) unsafe fn arith_slow_body<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -437,8 +390,6 @@ pub(crate) unsafe fn arith_slow_body<'gc>(
                 let profile = &(*def::OpAddImmediate::metadata_ptr(md, op.metadata_id)).profile;
                 profile.observe_operands(x, y);
                 let result = thunks::number_plus(ctx, x, y);
-                // The immediate is always a fixnum, so a fixnum `x` here
-                // means the fast path failed on overflow.
                 profile.observe_result(Some(result), x.is_int32());
                 *frame.register(op.dst) = result;
             }
@@ -449,7 +400,6 @@ pub(crate) unsafe fn arith_slow_body<'gc>(
                 let profile = &(*def::OpAddImmediateMove::metadata_ptr(md, op.metadata_id)).profile;
                 profile.observe_operands(x, y);
                 let result = thunks::number_plus(ctx, x, y);
-                // As in `OpAddImmediate`: a fixnum `x` here means overflow.
                 profile.observe_result(Some(result), x.is_int32());
                 *frame.register(op.tmp) = result;
                 *frame.register(op.dst) = result;
@@ -566,11 +516,8 @@ pub(crate) unsafe fn arith_slow_body<'gc>(
                 let x = *frame.register(op.src);
                 let profile = &(*def::OpSqrt::metadata_ptr(md, op.metadata_id)).profile;
                 profile.observe_unary(x);
-                // Mirror `prims.rs`: flonums take hardware sqrt even when
-                // negative (`NaN`, never complex). `Number::sqrt` would
-                // complex a negative flonum, so the thunk only sees the
-                // rest. Fixnums take the slow path however square they are,
-                // so this never counts as overflow.
+                // As in `prim_sqrt`, a negative flonum gives `NaN`, never complex
+                // (`Number::sqrt` would). Fixnums are never counted as overflow.
                 let result = if x.is_flonum() {
                     Value::from_f64(x.as_flonum().sqrt())
                 } else {
@@ -585,8 +532,6 @@ pub(crate) unsafe fn arith_slow_body<'gc>(
     }
 }
 
-/// One `compare_slow` arm: decode a numeric jump, run the comparison through
-/// its thunk, and return the jump target or the fall-through.
 macro_rules! compare_slow_arm {
     ($op:ident, $thunk:expr, $sense:expr, $ctx:expr, $fp:expr, $md:expr, $ip:expr, $operands:expr, $width:expr, $next_ip:expr) => {{
         let (op, _) = def::$op::decode_from_ptr($operands, $width);
@@ -603,8 +548,6 @@ macro_rules! compare_slow_arm {
     }};
 }
 
-/// The slow path of the numeric jumps: non-fixnum operands. Parks the frame
-/// and returns where to continue.
 pub(crate) unsafe fn compare_slow_body<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -744,8 +687,6 @@ pub(crate) unsafe fn compare_slow_body<'gc>(
 }
 
 pub(crate) fn array_bits<'gc>(vector: Value<'gc>, index: Value<'gc>) -> u32 {
-    // A fast path that already checked everything ORs `ARRAY_FAST` instead,
-    // this classifies all three axes for the slow paths.
     if prims::has_heap_class(vector, builtin_class_ids::VECTOR) && index.is_int32() {
         let index = index.as_int32();
         // SAFETY: `vector` is a vector.
@@ -768,10 +709,8 @@ pub(crate) fn array_bits<'gc>(vector: Value<'gc>, index: Value<'gc>) -> u32 {
     bits
 }
 
-/// The slow path of a fused `vector_ref` + `mul`: either half may miss,
-/// so the pair re-runs whole through the thunks. The fast path may have
-/// already run (and profiled) the vector half, profile observations are
-/// monotonic, so re-observing is benign.
+/// A fused `vector_ref` + `mul` re-runs whole when either half misses; re-observing the
+/// monotonic profiles is benign.
 unsafe fn vector_ref_mul_slow_body<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -799,10 +738,8 @@ unsafe fn vector_ref_mul_slow_body<'gc>(
     }
 }
 
-/// The slow path of `vector_ref`/`vector_set`: a bad vector or index. The
-/// thunks raise the proper condition (via `longjmp`), otherwise the profile
-/// is observed and, for `ref`, the value stored. Returns the next
-/// instruction.
+/// Slow `vector_ref`/`vector_set`: the thunks raise (via `longjmp`) on a bad vector or
+/// index. Returns the next instruction.
 pub(crate) unsafe fn vector_slow_body<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -845,9 +782,7 @@ pub(crate) unsafe fn vector_slow_body<'gc>(
     }
 }
 
-/// The slow path of `vector_length`: recheck (the value may have been a
-/// vector after all), else stage an assertion condition for an in-frame
-/// raise. Returns the next instruction, or `None` to raise.
+/// Rechecks `vector_length`, else stages an assertion condition and returns `None`.
 pub(crate) unsafe fn vector_length_step<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -878,7 +813,6 @@ pub(crate) unsafe fn vector_length_step<'gc>(
     }
 }
 
-/// Binary search `count` `[key][disp]` pairs starting at `table`.
 #[inline(always)]
 pub(crate) unsafe fn switch_search(table: *const u32, count: usize, key: i32) -> Option<isize> {
     unsafe {
@@ -899,9 +833,8 @@ pub(crate) unsafe fn switch_search(table: *const u32, count: usize, key: i32) ->
     }
 }
 
-/// The displacement for `key` from an int switch table at `table` (either
-/// [`SWITCH_DENSE_FLAG`](def::SWITCH_DENSE_FLAG) layout), `default` on a
-/// miss. The count word was already read by the caller.
+/// The displacement for `key` in an int switch table (either layout, see
+/// [`SWITCH_DENSE_FLAG`](def::SWITCH_DENSE_FLAG)); the caller already read the count.
 #[inline(always)]
 pub(crate) unsafe fn switch_int_disp(
     table: *const u32,
@@ -925,17 +858,8 @@ pub(crate) unsafe fn switch_int_disp(
     }
 }
 
-/// A `switch-fixnum`/`switch_char`/`switch-symbol`: the displacement to continue at
-/// (a table hit, the default, or the fall-through). Reads the aux pool
-/// through the running closure.
-/// Looks symbol `v` up in the symbol switch table at `table` (the
-/// `OpSwitchSymbol` layout: default displacement, entry count, a 64-bit mask,
-/// then sorted `(key, displacement)` triples). `None` when `v` is not a
-/// symbol, which falls through. `Some(None)` is the default, and
-/// `Some(Some(entry))` names the triple at index `entry`.
-///
+/// `v` in an `OpSwitchSymbol` table: `None` non-symbol, `Some(None)` default, else triple.
 /// # Safety
-///
 /// `table` must point at a well-formed switch table in a live code buffer.
 pub(crate) unsafe fn switch_symbol_probe(v: Value<'_>, table: *const u32) -> Option<Option<usize>> {
     unsafe {
@@ -964,10 +888,8 @@ pub(crate) unsafe fn switch_symbol_probe(v: Value<'_>, table: *const u32) -> Opt
     }
 }
 
-/// The displacement of triple `entry` of a symbol switch table at `table`.
-///
+/// The displacement of triple `entry` of a symbol switch table.
 /// # Safety
-///
 /// As [`switch_symbol_probe`], with `entry` below the table's count.
 pub(crate) unsafe fn switch_symbol_disp(table: *const u32, entry: usize) -> isize {
     unsafe { table.add(4 + entry * 3 + 2).read() as i32 as isize }
@@ -1021,8 +943,7 @@ pub(crate) unsafe fn switch_body<'gc>(ctx: MutationContext<'gc>, fp: Slot<'gc>, 
     }
 }
 
-/// `cons`: allocate the pair and store it. Allocation never collects
-/// mid-body, so no parking.
+/// Allocation never collects mid-body, so no parking.
 pub(crate) unsafe fn cons_body<'gc>(ctx: MutationContext<'gc>, frame: CallFrame<'gc>, op: &OpCons) {
     unsafe {
         *frame.register(op.dst) =
@@ -1076,7 +997,6 @@ pub(crate) unsafe fn make_env_body<'gc>(
     }
 }
 
-/// Cons `values[from..to)` of the frame into a list.
 pub(crate) unsafe fn cons_range<'gc>(
     ctx: MutationContext<'gc>,
     frame: CallFrame<'gc>,
@@ -1120,9 +1040,8 @@ pub(crate) unsafe fn values_rest_body<'gc>(
     }
 }
 
-/// A `primitive0`..`primitive_n`: run the primitive. Parks the frame like the
-/// interpreter handlers, on failure stages the irritant for an in-frame
-/// raise and returns the kind code.
+/// Runs a primitive. On failure stages the irritant for an in-frame raise and returns the
+/// kind code.
 pub(crate) unsafe fn prim_step<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -1185,8 +1104,7 @@ pub(crate) unsafe fn prim_step<'gc>(
     }
 }
 
-/// The instance of `obj` when the published `entry` describes it: a
-/// matching class and storage carrying the entry's layout stamp, so
+/// The instance of `obj` if `entry` matches its class and its storage layout stamp, so
 /// `entry.index` is in bounds.
 #[inline(always)]
 unsafe fn slot_entry_instance<'gc>(
@@ -1200,23 +1118,19 @@ unsafe fn slot_entry_instance<'gc>(
         if obj.as_cell_raw().class_id().bits() != entry.class_id {
             return None;
         }
-        // SAFETY: a Scheme class id on the header means a `SchemeInstance`
-        // layout. The validated entry pairs `index` with `stamp`, and storage
-        // carrying that stamp was built for the descriptor `index` came from.
+        // SAFETY: a Scheme class id means a `SchemeInstance`, and the matching stamp means its
+        // storage was built for the descriptor `index` came from.
         let instance: Gc<SchemeInstance> = Gc::from_gc_object(obj.as_cell_raw());
         (instance.storage().stamp() == entry.stamp).then_some(instance)
     }
 }
 
-/// The class id on `obj`'s header, if it is a heap cell.
 #[inline(always)]
 unsafe fn cell_class_bits(obj: Value<'_>) -> Option<u32> {
     unsafe { obj.is_cell().then(|| obj.as_cell_raw().class_id().bits()) }
 }
 
-/// The `get_slot` fast path: the site's entry for the object's class, the
-/// instance carrying the entry's layout stamp, and a bound slot. Returns the
-/// value without storing or profiling it.
+/// Returns the slot value on a cache hit with a bound slot, without storing or profiling it.
 pub(crate) unsafe fn get_slot_fast<'gc>(
     obj: Value<'gc>,
     meta: &OpGetSlotMetadata,
@@ -1229,8 +1143,7 @@ pub(crate) unsafe fn get_slot_fast<'gc>(
     }
 }
 
-/// Empty the cache of the `get_slot`/`put_slot` site `metadata_id` of
-/// `buffer`: a watchpoint it depended on fired.
+/// A watchpoint fired: empties the cache of the slot site `metadata_id` of `buffer`.
 pub(crate) fn clear_slot_site<'gc>(buffer: Gc<'gc, CodeBuffer<'gc>>, metadata_id: u32, op: SiteOp) {
     let id = def::MetadataId(metadata_id);
     // SAFETY: the dependent was registered for a site of this buffer, so the
@@ -1244,9 +1157,6 @@ pub(crate) fn clear_slot_site<'gc>(buffer: Gc<'gc, CodeBuffer<'gc>>, metadata_id
     }
 }
 
-/// Fill a slot site after a lookup: publish an immutable entry, in the
-/// inline slot when it is free or already this class, else among the extra
-/// ones.
 fn fill_slot_site<'gc>(
     ctx: MutationContext<'gc>,
     buffer: Gc<'gc, CodeBuffer<'gc>>,
@@ -1275,8 +1185,7 @@ fn fill_slot_site<'gc>(
     stored
 }
 
-/// The `get_slot` miss path: look the access up, fill the cache on a hit,
-/// and return the value, or `None` to run the out-of-line `slot-ref`.
+/// Looks up and caches the access; `None` means run the out-of-line `slot-ref`.
 pub(crate) unsafe fn get_slot_miss_body<'gc>(
     ctx: MutationContext<'gc>,
     frame: CallFrame<'gc>,
@@ -1314,7 +1223,6 @@ pub(crate) unsafe fn get_slot_miss_body<'gc>(
     }
 }
 
-/// The `put_slot` fast path: like `get_slot`'s, storing `src` on a hit.
 pub(crate) unsafe fn put_slot_fast<'gc>(
     ctx: MutationContext<'gc>,
     obj: Value<'gc>,
@@ -1335,8 +1243,7 @@ pub(crate) unsafe fn put_slot_fast<'gc>(
     }
 }
 
-/// The `put_slot` miss path: look the access up, fill the cache, store, and
-/// return whether the out-of-line `slot-set!` can be skipped.
+/// Looks up, caches and stores; returns whether the out-of-line `slot-set!` can be skipped.
 pub(crate) unsafe fn put_slot_miss_body<'gc>(
     ctx: MutationContext<'gc>,
     frame: CallFrame<'gc>,
@@ -1370,12 +1277,9 @@ pub(crate) unsafe fn put_slot_miss_body<'gc>(
     }
 }
 
-/// What the shared control core decided. Both engines map it to their own
-/// transfer: the Rust engine dispatches (`become`) or returns, the template interpreter stages
-/// the `ThreadContext` resume slots and jumps to a machine address.
+/// The control core's decision: the Rust engine dispatches or returns, the template
+/// interpreter stages the `ThreadContext` resume slots and jumps.
 pub(crate) enum Control<'gc> {
-    /// Resume bytecode at `ip` with `fp`, running closure `cp`, count `ac`,
-    /// and, for a single value, `rv`.
     Resume {
         fp: Slot<'gc>,
         cp: Value<'gc>,
@@ -1385,9 +1289,8 @@ pub(crate) enum Control<'gc> {
     },
     /// End the activation with `code`/`value` (through `scheme_exit`).
     Exit { code: ReturnCode, value: Value<'gc> },
-    /// Continue at the machine address `addr` in compiled code, with `fp`,
-    /// count `ac` and, for a single value, `rv`: a return to a compiled
-    /// return point, or an OSR entry.
+    /// Continue in compiled code at `addr`: a return point or an OSR entry. `ac` counts values,
+    /// `rv` holds a single one.
     Jump {
         fp: Slot<'gc>,
         addr: crate::runtime::sabi::Ra,
@@ -1403,9 +1306,7 @@ pub(crate) struct EnterLink<'gc> {
     pub(crate) buffer: Value<'gc>,
 }
 
-/// One step of the control loop. `Enter` carries a link only on its first
-/// iteration (from a `call`/`tail-call` instruction), everything the loop
-/// reaches afterwards enters link-free.
+/// One control loop step. Only the first `Enter` (from a call instruction) carries a link.
 enum Work<'gc> {
     Enter {
         fp: Slot<'gc>,
@@ -1431,13 +1332,7 @@ enum Work<'gc> {
     RaiseOutOfFrame,
 }
 
-/// Drive `work` to completion: entering, returning, raising and running
-/// natives until bytecode resumes or the activation exits. This loop is the
-/// shared body behind `call_closure!`/`return_values!`/`finish_native!` and
-/// the cold handlers `enter_overflow`, `enter_arity`,
-/// `call_slow`, `call_non_closure`, `record_callee`, `call_native`,
-/// `native_continue`, `raise_in_frame`, `raise_out_of_frame`, `raise_kind`,
-/// `wrong_value_count`, `do_return` and `do_return_stub`.
+/// Drives `work` until bytecode resumes or the activation exits.
 fn drive<'gc>(ctx: MutationContext<'gc>, mut work: Work<'gc>) -> Control<'gc> {
     loop {
         work = match work {
@@ -1502,9 +1397,8 @@ fn enter_step<'gc>(
     }
 }
 
-/// Rewrite the frame at `fp` (a call of the generic `callee` with `argc` arguments that found no
-/// method) into a call of `(no-applicable-method callee . args)`. `None` before boot has
-/// installed that hook, when the caller raises the error itself.
+/// Rewrites a generic call with no applicable method into `(no-applicable-method gf . args)`.
+/// `None` before boot installs the hook.
 unsafe fn enter_no_applicable_method<'gc>(
     ctx: MutationContext<'gc>,
     callee: Value<'gc>,
@@ -1528,15 +1422,8 @@ unsafe fn enter_no_applicable_method<'gc>(
     }
 }
 
-/// Enter a native closure. `fp[0]` is the native's return address and
-/// `fp[1]` the closure, the arguments sit above at `fp[2..]`. The native
-/// stages a follow-up call (`Continue`), raises out of frame (`Raise`, with
-/// the condition already in `exit_value`), exits the activation with the
-/// error at `fp[2]` (`ReturnErr`), or returns the value at `fp[2]` to its
-/// caller (`ReturnOne`).
-///
-/// There is no `catch_unwind` here: natives are `extern "C"` and report
-/// their own panics through `NativeCall::invoke`.
+/// Enters a native (`fp[0]` return address, `fp[1]` closure, arguments above) and acts on
+/// its `ReturnCode`. No `catch_unwind` here: `NativeCall::invoke` reports native panics.
 fn run_native<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -1547,9 +1434,7 @@ fn run_native<'gc>(
         let stack = &ctx.tc().stack;
         stack.fp.set(fp);
         stack.sp.set(fp.add(2 + argc));
-        // Published for `NativeCall::from_sfp`, which counts the frame's arguments
-        // from it, the machine stub spills the same slot, and publishes
-        // `sp` above like here (staging writes at `sp`).
+        // `NativeCall::from_sfp` counts the arguments from this, as the machine stub's spill.
         ctx.tc().ac.set(argc as u64);
         let native = Closure::free_get(clo, 0).downcast_unchecked::<NativeProc>();
         let proc: NativeFn<'gc> = std::mem::transmute(native.proc.to_ptr::<()>());
@@ -1587,9 +1472,8 @@ unsafe fn enter_body_work<'gc>(ctx: MutationContext<'gc>) -> Work<'gc> {
     }
 }
 
-/// A native procedure asked for a call (`ReturnCode::Continue`). The request
-/// is staged in the stack state, `fp` there is the native's frame, which may
-/// have moved to a new segment while the arguments were staged.
+/// A native asked for a call (`ReturnCode::Continue`), staged in the stack state; its frame
+/// may have moved to a new segment.
 unsafe fn native_continue_step<'gc>(ctx: MutationContext<'gc>) -> Work<'gc> {
     unsafe {
         let stack = &ctx.tc().stack;
@@ -1603,7 +1487,6 @@ unsafe fn native_continue_step<'gc>(ctx: MutationContext<'gc>) -> Work<'gc> {
 
         let k_is_current = k.raw_i64() == Value::VALUE_UNDEFINED || k.is_current_k();
         if k.raw_i64() == Value::VALUE_UNDEFINED {
-            // A continuation is being invoked with values.
             if rator.is_current_k() {
                 std::ptr::copy(args, fp.add(2), argc);
                 return Work::Return {
@@ -1613,8 +1496,7 @@ unsafe fn native_continue_step<'gc>(ctx: MutationContext<'gc>) -> Work<'gc> {
                 };
             }
             if rator.is::<stack::Continuation>() {
-                // Throw to a captured continuation: abandon the frames above
-                // the base and continue it (`nuate`).
+                // Throw to a captured continuation: abandon the frames above the base (`nuate`).
                 let Some((fp, ra)) = stack::nuate(ctx, rator.downcast(), args, argc) else {
                     return shot_continuation(ctx, fp);
                 };
@@ -1626,7 +1508,6 @@ unsafe fn native_continue_step<'gc>(ctx: MutationContext<'gc>) -> Work<'gc> {
             }
         }
         if k_is_current {
-            // Tail call from the native's frame.
             *fp.add(1) = rator;
             std::ptr::copy(args, fp.add(2), argc);
             return Work::Enter {
@@ -1636,8 +1517,8 @@ unsafe fn native_continue_step<'gc>(ctx: MutationContext<'gc>) -> Work<'gc> {
                 site: None,
             };
         }
-        // Call with a native continuation: the native's frame becomes the
-        // continuation's callee_frame, and the callee returns to it through `subr_ret`.
+        // A native continuation: the native's frame becomes the continuation's callee frame, and
+        // the callee returns to it through `subr_ret`.
         debug_assert!(
             k.is::<Closure>(),
             "return continuation is not a continuation: {k}"
@@ -1656,8 +1537,7 @@ unsafe fn native_continue_step<'gc>(ctx: MutationContext<'gc>) -> Work<'gc> {
     }
 }
 
-/// The callee is not a closure: apply a generic function, or raise. `site`
-/// is `None` at activation entry, where there is no link to probe or fill.
+/// Applies a generic function or raises. `site` is `None` at activation entry.
 unsafe fn call_non_closure_step<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -1694,8 +1574,7 @@ unsafe fn call_non_closure_step<'gc>(
                     }
                     return enter_emf(ctx, emf, argc);
                 }
-                // Combined methods: the effective method is built by Scheme
-                // (uncached here), with the generic as its first argument.
+                // The effective method of a combined generic is built by Scheme, uncached here.
                 let frame_args = std::slice::from_raw_parts(fp.add(2), argc);
                 let epoch = generic.epoch();
                 let condition = match crate::runtime::objectmodel::class::GenericDescriptor::applicable_methods_at(
@@ -1758,18 +1637,15 @@ unsafe fn call_non_closure_step<'gc>(
                 return Work::RaiseInFrame { fp };
             }
             let link = site.as_ref().map(|site| site.link);
-            // The caller's arguments stay on the stack and are read through a
-            // slice: the stack never moves except in `reserve`, after which
-            // `fp` is reloaded, so no copy is needed.
+            // The stack only moves in `reserve`, after which `fp` is reloaded, so the arguments are
+            // read in place without a copy.
             if let Some(link) = link
                 && let Some(GenericCacheHit::Methods(methods)) =
                     check_generic_cache(link, callee, fp, argc)
             {
                 let body = methods[0].body();
                 if body.is::<Closure>() {
-                    // Reserve first: nothing is held across it, and everything
-                    // below only reads the reloaded frame. The shifted frame is
-                    // written directly, no intermediate array is needed.
+                    // Reserve first so nothing is held across it, then shift in place.
                     stack::reserve(ctx, argc + 1 + 8);
                     let fp = stack.fp.get();
                     let frame_args = std::slice::from_raw_parts(fp.add(2), argc);
@@ -1778,9 +1654,7 @@ unsafe fn call_non_closure_step<'gc>(
                     let lead = next_method_lead(ctx, generic, methods, frame_args);
                     let argc = argc + 1;
                     *fp.add(1) = body;
-                    // Shift right by one first (`copy` tolerates the overlap),
-                    // then plant the next method: writing it first would
-                    // destroy the argument being shifted.
+                    // Shift before planting the next method, which would overwrite an argument.
                     std::ptr::copy(frame_args.as_ptr(), fp.add(3), argc - 1);
                     *fp.add(2) = lead;
                     return Work::Enter {
@@ -1791,9 +1665,8 @@ unsafe fn call_non_closure_step<'gc>(
                     };
                 }
             }
-            // `GenericDescriptor::invocation` inlined: the miss path needs the
-            // method chain to fill the cache, and a fallback call must not
-            // fill it.
+            // `GenericDescriptor::invocation` inlined: the miss path needs the method
+            // chain to fill the cache, and a fallback call must not fill it.
             let frame_args = std::slice::from_raw_parts(fp.add(2), argc);
             let applicable = match GenericDescriptor::applicable_methods(ctx, generic, frame_args) {
                 Ok(methods) if methods.is_empty() => Err(GenericDispatchError::NoApplicableMethod),
@@ -1837,8 +1710,6 @@ unsafe fn call_non_closure_step<'gc>(
                     if body.is::<Closure>() {
                         stack::reserve(ctx, argc + 8);
                         let fp = stack.fp.get();
-                        // The arguments are already in place, only the callee
-                        // changes.
                         *fp.add(1) = body;
                         return Work::Enter {
                             fp,
@@ -1876,8 +1747,7 @@ unsafe fn call_non_closure_step<'gc>(
     }
 }
 
-/// Call the exception handler with the condition in `exit_value`, as a tail
-/// call from the frame at `fp`: the handler returns to that frame's caller.
+/// Tail-calls the exception handler with `exit_value` from the frame at `fp`.
 unsafe fn raise_in_frame_step<'gc>(ctx: MutationContext<'gc>, fp: Slot<'gc>) -> Work<'gc> {
     unsafe {
         let condition = ctx.state().exit_value.replace(Value::undefined());
@@ -1893,9 +1763,7 @@ unsafe fn raise_in_frame_step<'gc>(ctx: MutationContext<'gc>, fp: Slot<'gc>) -> 
     }
 }
 
-/// Call the exception handler with the condition in `exit_value` from a
-/// native frame that asked for a raise. The handler's result ends the
-/// activation.
+/// Like [`raise_in_frame_step`], from a native: the handler's result ends the activation.
 unsafe fn raise_out_of_frame_step<'gc>(ctx: MutationContext<'gc>) -> Work<'gc> {
     unsafe {
         let condition = ctx.state().exit_value.replace(Value::undefined());
@@ -1910,9 +1778,8 @@ unsafe fn raise_out_of_frame_step<'gc>(ctx: MutationContext<'gc>) -> Work<'gc> {
     }
 }
 
-/// The caller through a return point: the frame below `fp` by the return
-/// point's `frame` operand. Every `return-point-forward` shares its `frame` with the
-/// multiple-value entry after it.
+/// The caller through a return point's `frame` operand, which a `return-point-forward`
+/// shares with the multiple-value entry after it.
 unsafe fn caller_cp<'gc>(fp: Slot<'gc>, ip: Ip) -> Value<'gc> {
     unsafe {
         let (width, opcode, operands) = def::decode_header(ip);
@@ -1947,9 +1814,8 @@ unsafe fn caller_cp<'gc>(fp: Slot<'gc>, ip: Ip) -> Value<'gc> {
     }
 }
 
-/// Return `count` values, already in `fp[2..]`, to the return address `ra`
-/// (`fp[0]`, except after `underflow`, which supplies its own: an in-place
-/// resume leaves `fp[0]` holding the `underflow` marker).
+/// Returns `count` values in `fp[2..]` to `ra`: `fp[0]`, except after `underflow`, where
+/// `fp[0]` still holds the marker.
 unsafe fn return_step<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -2004,8 +1870,7 @@ unsafe fn return_step<'gc>(
     }
 }
 
-/// The frames below were a one-shot continuation that has already been
-/// resumed in place: raise from the frame at `fp`.
+/// A one-shot continuation below was already resumed in place: raise from `fp`.
 unsafe fn shot_continuation<'gc>(ctx: MutationContext<'gc>, fp: Slot<'gc>) -> Work<'gc> {
     unsafe {
         let stack = &ctx.tc().stack;
@@ -2021,8 +1886,6 @@ unsafe fn shot_continuation<'gc>(ctx: MutationContext<'gc>, fp: Slot<'gc>) -> Wo
     }
 }
 
-/// Return `count` values, already in `fp[2..]`, to the stub return address
-/// `ra`. A stub takes any count itself.
 unsafe fn return_stub_step<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -2045,18 +1908,13 @@ unsafe fn return_stub_step<'gc>(
             return Ok(Work::Return { fp, ra, count });
         }
         if ra == markers::subr_ret() {
-            // The continuation's frame is the two slots below, compact the
-            // values down onto it so the continuation runs on a genuine
-            // frame: `[ra, k, v0..]`.
+            // Compact the values onto the continuation's two-slot frame: `[ra, k, v0..]`.
             let stack = &ctx.tc().stack;
             let cont_frame = fp.sub(2);
             let k = *cont_frame.add(1);
-            // The returning frame's header lies inside what is now reported as the
-            // continuation's live slots, its return address must not look like a
-            // value.
+            // The old header is now a live continuation slot and must not look like a value.
             *fp = Value::undefined();
-            // Overlapping move down (`memmove`): the source sits two slots
-            // above the destination.
+            // The ranges overlap.
             std::ptr::copy(fp.add(2), cont_frame.add(2), count as usize);
             stack.fp.set(cont_frame);
             stack.sp.set(cont_frame.add(2 + count as usize));
@@ -2082,8 +1940,7 @@ unsafe fn return_stub_step<'gc>(
                 ReturnCode::ResumeTemplate => unreachable!("ResumeTemplate never escapes the bail"),
             };
         }
-        // A return point in compiled code: its header names the code that
-        // owns it. Any count but one follows `%mv-jump`.
+        // A compiled return point: any count but one follows `%mv-jump`.
         assert!(
             crate::runtime::sabi::entry_offset(ra) != 0,
             "return to unknown stub {ra:?}"
@@ -2105,8 +1962,6 @@ unsafe fn return_stub_step<'gc>(
     }
 }
 
-/// Stage a wrong-value-count condition for the return point at `ip` and
-/// raise it from the already-popped frame `fp`.
 unsafe fn wrong_count_work<'gc>(
     ctx: MutationContext<'gc>,
     ip: Ip,
@@ -2141,8 +1996,6 @@ unsafe fn wrong_count_work<'gc>(
     }
 }
 
-/// `count` values were returned from the frame at `fp` to a return point
-/// that takes exactly one (`values_error`): raise there.
 pub(crate) unsafe fn control_values_error<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -2167,8 +2020,7 @@ pub(crate) unsafe fn control_values_error<'gc>(
     }
 }
 
-/// Enter `callee` with `argc` arguments in `fp[2..]`. `site` links a
-/// `call`/`tail-call` instruction, enters from anywhere else pass `None`.
+/// `site` links a `call`/`tail-call` instruction; other entries pass `None`.
 pub(crate) fn control_enter<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -2187,11 +2039,8 @@ pub(crate) fn control_enter<'gc>(
     )
 }
 
-/// The condition-raising tail call `apply` makes for a bad argument, as the
-/// call `(assertion-violation 'apply message [irritants])` from the frame at
-/// `frame`. `rands` are the arguments of the `apply` call after the
-/// procedure. The message and irritants are the ones the procedure `apply`
-/// builds (`NativeCall::wrong_argument_violation`).
+/// The `(assertion-violation 'apply ...)` tail call for a bad `apply` argument, with the
+/// message and irritants of the procedure `apply`. `rands` follow the procedure.
 unsafe fn apply_violation<'gc>(
     ctx: MutationContext<'gc>,
     frame: Slot<'gc>,
@@ -2243,13 +2092,8 @@ unsafe fn apply_violation<'gc>(
     }
 }
 
-/// `(apply f a ... lst)` at an `apply` or `tail-apply`: the callee is in
-/// `frame[1]` and the `argc` arguments at `frame[2..]`, the last of them the
-/// list. Spreads the list over the argument area in place, growing the stack
-/// first when it does not fit, and enters the callee with the new count. Does
-/// not allocate. A callee that is not a procedure, and a last argument that
-/// is not a proper list (a circular list is not), raise what the procedure
-/// `apply` raises.
+/// `apply`/`tail-apply`: spreads the final list over the arguments in place (growing the
+/// stack first) and enters the callee. Does not allocate. Errors match procedure `apply`.
 pub(crate) unsafe fn control_apply<'gc>(
     ctx: MutationContext<'gc>,
     frame: Slot<'gc>,
@@ -2317,7 +2161,6 @@ unsafe fn apply_work<'gc>(
     }
 }
 
-/// Run the native closure `clo` with `argc` arguments in `fp[2..]`.
 pub(crate) fn control_run_native<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -2327,12 +2170,10 @@ pub(crate) fn control_run_native<'gc>(
     drive(ctx, Work::RunNative { fp, clo, argc })
 }
 
-/// Continue a native's staged `Continue` request.
 pub(crate) fn control_native_continue<'gc>(ctx: MutationContext<'gc>) -> Control<'gc> {
     drive(ctx, Work::NativeContinue)
 }
 
-/// Return `count` values in `fp[2..]` to `ra`.
 pub(crate) fn control_return<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -2342,8 +2183,7 @@ pub(crate) fn control_return<'gc>(
     drive(ctx, Work::Return { fp, ra, count })
 }
 
-/// Raise the condition in `State::exit_value` from the frame at `fp`, whose
-/// instruction at `ip` failed.
+/// Raises `State::exit_value` from the frame at `fp`, whose instruction at `ip` failed.
 pub(crate) unsafe fn control_raise_in_frame<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -2357,14 +2197,12 @@ pub(crate) unsafe fn control_raise_in_frame<'gc>(
     drive(ctx, Work::RaiseInFrame { fp })
 }
 
-/// Raise the condition in `State::exit_value` above the parked frame, in a
-/// fresh handler frame. The handler's result ends the activation.
+/// Raises `State::exit_value` in a fresh handler frame, whose result ends the activation.
 pub(crate) fn control_raise_out_of_frame<'gc>(ctx: MutationContext<'gc>) -> Control<'gc> {
     drive(ctx, Work::RaiseOutOfFrame)
 }
 
-/// Raise condition kind `kind` with the irritant in `State::exit_value`, at
-/// the instruction `ip`, whose source location goes into the condition.
+/// Raises condition `kind` with irritant `State::exit_value`, located at `ip`.
 pub(crate) unsafe fn control_raise_kind<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -2383,7 +2221,6 @@ pub(crate) unsafe fn control_raise_kind<'gc>(
     }
 }
 
-/// Raise the `raise` at `ip`, with its values in `fp[2..]`.
 pub(crate) unsafe fn control_raise<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -2404,8 +2241,6 @@ pub(crate) unsafe fn control_raise<'gc>(
     }
 }
 
-/// Raise a wrong-value-count error for the return point at `ip` from the
-/// already-popped frame `fp`.
 pub(crate) unsafe fn control_wrong_count<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -2415,15 +2250,9 @@ pub(crate) unsafe fn control_wrong_count<'gc>(
     unsafe { drive(ctx, wrong_count_work(ctx, ip, fp, count)) }
 }
 
-/// The `enter` yield path: a cross-thread `esp = 0` poke landed here via
-/// the overflow check. Restore the real limit, park the entry frame,
-/// yield, and resume the entry instruction from its frame slot (it may
-/// have moved).
-///
-/// The instruction must be resumed, not the callee re-entered through its
-/// code-block entry: a `case-lambda` clause is entered mid-block with the
-/// *clause* closure in `r1`, and the group entry would treat it as the
-/// group closure and dispatch on its free slots.
+/// A cross-thread `esp = 0` poke: restore the limit, yield, resume the entry instruction.
+/// Not the code-block entry: a `case-lambda` clause runs mid-block with the clause closure
+/// in `r1`, which the group entry would misread as the group closure.
 pub(crate) unsafe fn control_enter_yield<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -2466,10 +2295,8 @@ pub(crate) unsafe fn control_enter_yield<'gc>(
     }
 }
 
-/// The `enter` hot path: the block fired its heat threshold. Park the
-/// entry frame, ask the broker to tier it up, and continue after the
-/// `enter`: arity and overflow were already validated, so this never
-/// re-enters.
+/// The `enter` heat threshold fired: request tier-up and continue after `enter`, whose
+/// arity and overflow checks already passed.
 #[cfg(all(not(windows), any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub(crate) unsafe fn control_enter_hot<'gc>(
     ctx: MutationContext<'gc>,
@@ -2490,8 +2317,7 @@ pub(crate) unsafe fn control_enter_hot<'gc>(
             &ThresholdPolicy::current(),
             Some(Closure::from_value(*fp.add(1))),
         );
-        // The request may have installed optimized code. The frame slot is
-        // reloaded, since a synchronous compile can move the closure.
+        // Reload: the request may have installed code, and compiling can move the closure.
         let closure = Closure::from_value(*fp.add(1));
         heal_to_entry(closure, Closure::code_block(closure));
         let next_ip = ip.add(def::instruction_size(ip));
@@ -2505,8 +2331,6 @@ pub(crate) unsafe fn control_enter_hot<'gc>(
     }
 }
 
-/// The `loop_hint` yield path: park the frame under its mask, yield, and
-/// resume after the hint.
 pub(crate) unsafe fn control_loop_yield<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -2517,8 +2341,7 @@ pub(crate) unsafe fn control_loop_yield<'gc>(
         let stack = &ctx.tc().stack;
         stack.fp.set(fp);
         stack.sp.set(fp.add(2));
-        // The live registers of this frame are the ones in the mask of the
-        // instruction the frame is parked at.
+        // The frame's live registers are those in the mask of the instruction it is parked at.
         stack.top_ip.set(ip);
         yield_body(ctx, true);
         // A compile finished while parked: install so the resume below
@@ -2550,9 +2373,6 @@ pub(crate) unsafe fn control_loop_yield<'gc>(
     }
 }
 
-/// The `loop_hint` hot path: the block fired its heat threshold. Park the
-/// frame under its mask, ask the broker to tier it up, and resume after
-/// the hint.
 #[cfg(all(not(windows), any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub(crate) unsafe fn control_loop_hot<'gc>(
     ctx: MutationContext<'gc>,
@@ -2564,8 +2384,7 @@ pub(crate) unsafe fn control_loop_hot<'gc>(
         let stack = &ctx.tc().stack;
         stack.fp.set(fp);
         stack.sp.set(fp.add(2));
-        // The live registers of this frame are the ones in the mask of the
-        // instruction the frame is parked at.
+        // The frame's live registers are those in the mask of the instruction it is parked at.
         stack.top_ip.set(ip);
         // Optimized code with an OSR entry here takes the frame over. The
         // block is read from its frame slot: it may have moved.
@@ -2586,8 +2405,6 @@ pub(crate) unsafe fn control_loop_hot<'gc>(
             &ThresholdPolicy::current(),
             Some(Closure::from_value(*fp.add(1))),
         );
-        // The request may have installed optimized code, which can be
-        // entered at this loop now.
         let code_block = Closure::code_block(Closure::from_value(*fp.add(1)));
         if let Some(addr) = osr_entry(ctx, code_block, fp, ip) {
             stack.top_ip.set(std::ptr::null());
@@ -2611,8 +2428,6 @@ pub(crate) unsafe fn control_loop_hot<'gc>(
     }
 }
 
-/// The `enter` arity path: stage a wrong-arguments condition and raise it
-/// from the callee frame.
 pub(crate) unsafe fn control_enter_arity<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -2635,9 +2450,7 @@ pub(crate) unsafe fn control_enter_arity<'gc>(
     }
 }
 
-/// The `enter_case` no-match path: raise the same condition the old
-/// `case-lambda` macro produced, `(assertion-violation 'case-lambda
-/// "unexpected number of arguments, got N" args)`.
+/// `enter_case` with no matching clause: raises the `case-lambda` assertion violation.
 pub(crate) unsafe fn control_enter_case_arity<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -2701,9 +2514,7 @@ unsafe fn enter_overflow_size(ip: Ip, argc: usize, pool: &[u32]) -> usize {
     }
 }
 
-/// The `enter` overflow path: on an `esp = 0` poke from another thread take
-/// the event path instead of growing the stack, else continue on a fresh
-/// segment and resume the entry instruction.
+/// On a cross-thread `esp = 0` poke, yield; else continue on a fresh stack segment.
 pub(crate) unsafe fn control_enter_overflow<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -2713,8 +2524,6 @@ pub(crate) unsafe fn control_enter_overflow<'gc>(
     unsafe {
         let tc = ctx.tc();
         if tc.esp.load(Acquire).is_null() {
-            // An `esp = 0` poke from another thread: yield instead
-            // of growing the stack.
             return control_enter_yield(ctx, fp, argc, ip);
         }
 

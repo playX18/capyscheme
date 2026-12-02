@@ -54,8 +54,6 @@
 
     (test (fxreverse-bit-field #b1010010 1 4)     88) ; #b1011000
 
-    ;; ----------------------------------------
-
     (test (least-fixnum) (- (expt 2 (- (fixnum-width) 1))))
     (test (greatest-fixnum) (- (expt 2 (- (fixnum-width) 1)) 1))
 
@@ -334,7 +332,5 @@
     (test (fxrotate-bit-field 10 1 4 2) 12)
     (test (fxrotate-bit-field 10 1 4 1) 6)
     (test (fxrotate-bit-field 10 2 4 1) 6)
-
-    ;;
     ))
 

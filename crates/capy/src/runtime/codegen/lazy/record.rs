@@ -1,21 +1,7 @@
-//! Record accessor lazy sites.
-//!
-//! A call site whose recorded callee is a record accessor (a native procedure
-//! whose code-block metadata carries the private `(kind, rtd, offset)`
-//! descriptor) materializes an RTD-guarded direct tuple load instead of
-//! entering the native accessor:
-//!
-//! - the callee's code block must be one of the site's recorded cases, so
-//!   the stub only runs the accessor body for the closure it observed;
-//! - the argument must be a `Tuple` of the accessor's RTD (read from the
-//!   closure's second free slot, never baked: heap objects move);
-//! - the flat field index, also read from the closure, must be inside the
-//!   tuple's length word.
-//!
-//! Every failed guard enters the callee normally, which raises the exact
-//! condition the accessor would have raised. This module is driven by
-//! [`super::call::CallSite::materialize`]; it is a [`Lazy`] impl so the same
-//! planner can be reused by a standalone cell later.
+//! Record accessor lazy sites: for a recorded callee that is a record accessor, an
+//! RTD-guarded direct tuple load replaces the native call. The RTD and field index
+//! are read from the closure, never baked, since heap objects move. A failed guard
+//! enters the callee normally, which raises the accessor's own condition.
 
 use onlineasm::{Label, onlineasm};
 
@@ -57,7 +43,6 @@ impl RecordPlan {
         }
     }
 
-    /// Emit and install the stub.
     pub(crate) fn materialize<'gc>(&self, cx: &mut MaterializeCx<'gc>) -> Materialize {
         let mut masm = cx.masm();
         let start = masm.label();
@@ -68,12 +53,9 @@ impl RecordPlan {
         let generic = masm.label();
         let fallback = masm.label();
 
-        // Guard the recorded code blocks. A known accessor enters the direct
-        // load, a known non-accessor the generic call entry, and an unknown
-        // callee goes back through the cell so the site records it. `T3` is
-        // the callee code block the template left there.
-        // The edge also serves the template's non-closure fallthrough, so
-        // take the callee's block from `CP` rather than trusting `T3`.
+        // Guard the recorded code blocks; an unknown callee goes back through the cell.
+        // The edge also serves the template's non-closure fallthrough, so take the
+        // callee's block from `CP` rather than trusting `T3`.
         let block_at = masm
             .assembler()
             .mem(regs::CP, crate::runtime::sabi::CLOSURE_CODE_BLOCK as i32);
@@ -106,7 +88,6 @@ impl RecordPlan {
         }
         onlineasm!(*masm.assembler(); jmp {fallback};);
 
-        // The direct accessor body.
         masm.bind(access);
         self.emit_access(&mut masm, generic);
 
@@ -130,7 +111,6 @@ impl RecordPlan {
         }
     }
 
-    /// The guarded direct load and the accessor's return.
     fn emit_access(&self, masm: &mut Masm, generic: Label) {
         let (t0, t2, t3) = (tmp::T0, tmp::T2, tmp::T3);
         // The accessor takes exactly one argument.
@@ -141,7 +121,6 @@ impl RecordPlan {
         let arg = masm.assembler().mem(frame, 16);
         onlineasm!(*masm.assembler(); loadq {t0}, {arg};);
         masm.branch_if_not_cell(t0, t2, generic);
-        // Tuple class.
         let header = masm.assembler().mem(t0, HEADER_OFFSET as i32);
         onlineasm!(*masm.assembler();
             loadq {t2}, {header};

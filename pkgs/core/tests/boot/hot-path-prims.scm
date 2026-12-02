@@ -15,8 +15,6 @@
   (let loop ((i (+ from n -1)) (acc '()))
     (if (< i from) acc (loop (- i 1) (cons i acc)))))
 
-;;; memv / memq / eqv? against constants
-
 (define (ws? c) (memv c '(#\space #\tab #\newline #\return #\page)))
 
 (test-equal "memv 5-element constant list, first" '(#\space #\tab #\newline #\return #\page) (ws? #\space))
@@ -53,8 +51,6 @@
 (test-assert "eqv? bignum computed" (eqv-big (* 10000000000 10000000000)))
 (test-assert "eqv? flonum" (eqv-flo 1.5))
 
-;;; char comparisons
-
 (define (char-chain a b c) (char<? a b c))
 (test-assert "char=? 2" (char=? #\a #\a))
 (test-assert "char=? 3 true" (char=? #\a #\a #\a))
@@ -62,8 +58,6 @@
 (test-assert "char<? chain" (char-chain #\a #\b #\c))
 (test-assert "char<? chain false" (not (char-chain #\a #\c #\b)))
 (test-error "char=? rejects a non-char" (char=? #\a 97))
-
-;;; reverse
 
 (test-equal "reverse" '(3 2 1) (reverse '(1 2 3)))
 (test-equal "reverse empty" '() (reverse '()))
@@ -73,8 +67,6 @@
 (test-error "reverse circular" (reverse (circular 1 2 3)))
 (test-equal "reverse as a value" '((3 2 1)) (map reverse '((1 2 3))))
 
-;;; list->string
-
 (test-equal "list->string" "abc" (list->string '(#\a #\b #\c)))
 (test-equal "list->string empty" "" (list->string '()))
 (test-equal "list->string non-ascii" "λx" (list->string (list #\λ #\x)))
@@ -83,8 +75,6 @@
 (test-error "list->string circular" (list->string (circular #\a #\b)))
 (test-equal "string->number via reversed digits" 1234
   (string->number (list->string (reverse (list #\4 #\3 #\2 #\1)))))
-
-;;; ports
 
 (let ((p (open-input-string "xyz")))
   (test-equal "peek-char" #\x (peek-char p))

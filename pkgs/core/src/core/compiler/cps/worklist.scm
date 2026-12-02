@@ -13,7 +13,7 @@
     graph-worklist-add-known-occurrences! graph-worklist-get-next-live-subterm!)
   (import (core) (capy) (core compiler cps graph))
 
-  ;; --- FIFO queue: a front list and a reversed rear list ---------------
+  ;; FIFO queue: a front list and a reversed rear list
 
   (define worklist-queue-none (list 'none))
 
@@ -53,9 +53,7 @@
   (define (worklist-queue->list q)
     (append (queue-front q) (reverse (queue-rear q))))
 
-  ;; --- ordered id set with pop-min (BTreeSet<BoundVar>) -------------------
-  ;; A binary min-heap plus a membership set; ids are inserted at most once
-  ;; until popped.
+  ;; A binary min-heap plus a membership set; ids are inserted at most once until popped.
 
   (define-record-type (min-set %make-min-set min-set?)
     (fields

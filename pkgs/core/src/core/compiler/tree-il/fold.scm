@@ -1,20 +1,8 @@
 ;; TreeIL traversal combinators.
 ;;
-;; This library provides the generic walkers used by the compiler passes
-;; that massage TreeIL terms:
-;;
-;;   * `make-tree-il-folder' builds a closure that visits every sub-term
-;;     of a tree in pre-order, threading one or more seed values through
-;;     a `down' callback (called on entry to a node) and an `up' callback
-;;     (called once the node's children have been visited);
-;;
-;;   * `pre-post-order' / `pre-order' / `post-order' rebuild a term from
-;;     the bottom up.  Each node is first rewritten by the `pre'
-;;     callback, its children are then visited and stitched back together
-;;     with the record constructors, and the result is finally handed to
-;;     the `post' callback.  When no child changed, the original node
-;;     object is returned unchanged, so callers can detect a no-op pass
-;;     with an eq?-test.
+;; `make-tree-il-folder' visits every sub-term in pre-order, threading seeds through `down'
+;; and `up'. `pre-order' and friends rebuild a term; when no child changed they return the
+;; original node, so callers can detect a no-op pass with eq?.
 
 (library (core compiler tree-il fold)
   (export
@@ -28,21 +16,13 @@
     (core compiler tree-il terms)
     (core pattern-match))
 
-  ;; make-tree-il-folder: expand into a folder closure with the given
-  ;; seed names.  The closure is invoked as
-  ;;
-  ;;   (folder tree down up seed ...)
-  ;;
-  ;; where `down' is called as (down node seed ...) before the node's
-  ;; children are visited and `up' as (up node seed ...) afterwards. The
-  ;; values returned by `up' are the result of the fold.  Children are
-  ;; visited in evaluation order: operator before operands, binding
-  ;; values before the body, test before branches, and so on.
+  ;; (folder tree down up seed ...) calls (down node seed ...) before a node's children and
+  ;; (up node seed ...) after them; the result is that of `up'. Children are visited in
+  ;; evaluation order.
   (define-syntax make-tree-il-folder
     (syntax-rules ()
       [(_ seed ...)
         (lambda (tree down up seed ...)
-          ;; Thread the seeds through a list of child terms.
           (define (sweep-children visit exps seed ...)
             (if (null? exps)
               (values seed ...)
@@ -54,12 +34,10 @@
               (([seed ...] (down node seed ...))
                 ([seed ...]
                   (match node
-                    ;; single-expression nodes
                     [(~or
                         (~lset _ _ _ exp)
                         (~global-set _ _ _ _ exp))
                       (recur exp seed ...)]
-                    ;; binding forms: values first, then the body
                     [(~or
                         (~let _ _ _ _ init body)
                         (~fix _ _ _ init body))
@@ -111,14 +89,12 @@
       (post
         (let ([node (pre node)])
           (cond
-            ;; leaves: nothing to rebuild
             [(or (void? node)
                 (constant? node)
                 (lref? node)
                 (primref? node)
                 (global-ref? node))
               node]
-            ;; single-expression nodes
             [(lset? node)
               (let ([value* (walk (lset-value node))])
                 (if (not (eq? value* (lset-value node)))
@@ -133,7 +109,6 @@
                     (global-set-slot node)
                     value*)
                   node))]
-            ;; conditionals
             [(if? node)
               (let* ([test* (walk (if-test node))]
                     [then* (walk (if-then node))]
@@ -143,7 +118,6 @@
                          (eq? else* (if-else node))))
                   (make-if (term-src node) test* then* else*)
                   node))]
-            ;; binding forms
             [(let? node)
               (unless (list? (let-rhs node))
                 (assertion-violation 'fold "malformed let" (let-rhs node) (let-ids node) (let-lhs node) (term-src node)))
@@ -182,7 +156,6 @@
                     producer*
                     consumer*)
                   node))]
-            ;; calls
             [(application? node)
               (let ([operator* (walk (application-operator node))])
                 (unless (list? (application-operands node))
@@ -203,7 +176,6 @@
                     (primcall-prim node)
                     args*)
                   node))]
-            ;; procedures
             [(proc? node)
               (let ([body* (walk (proc-body node))])
                 (if (not (eq? body* (proc-body node)))
@@ -224,7 +196,6 @@
                     body*
                     (linklet-term-meta node))
                   node))]
-            ;; multiple values
             [(values? node)
               (unless (list? (values-values node))
                 (assertion-violation 'fold "malformed values" (values-values node) (term-src node)))
@@ -233,7 +204,6 @@
                   (make-values (term-src node)
                     vals*)
                   node))]
-            ;; sequencing
             [(sequence? node)
               (let* ([head* (walk (sequence-head node))]
                     [tail* (walk (sequence-tail node))])
@@ -243,7 +213,6 @@
                     head*
                     tail*)
                   node))]
-            ;; continuation marks
             [(wcm? node)
               (let* ([key* (walk (wcm-key node))]
                     [mark* (walk (wcm-mark node))]

@@ -1,4 +1,3 @@
-;;; Adapted from the SRFI 25 smoke test (old Capy port), with extra cases.
 (import (rnrs)
   (srfi 64)
   (srfi 25))

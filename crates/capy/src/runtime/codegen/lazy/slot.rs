@@ -1,17 +1,7 @@
-//! Lazy slot sites: `get_slot`/`put_slot` misses materialize a direct,
-//! class- and layout-stamp-guarded access.
-//!
-//! The inline template only checks the site's single inline (`mono`) entry;
-//! every other class, including the polymorphic ones the slow body has
-//! already cached, runs the whole instruction through the Rust slow path.
-//! This site keeps that miss edge lazy: the first miss runs the existing
-//! slow path (`capy_get_slot`/`capy_put_slot`, which fills the cache), then
-//! materializes a stub that checks every live cache entry:
-//!
-//! - the object's class id against the entry's, and its storage's layout
-//!   stamp against the entry's, exactly as the template's inline check does;
-//! - then the slot load, or the slot store with the same write barrier as
-//!   the template.
+//! Lazy slot sites: the inline template checks only the site's `mono` entry. The
+//! first miss runs the slow path (which fills the cache), then materializes a stub
+//! guarding every live entry by class id and layout stamp, with the template's
+//! slot load, or store and write barrier.
 
 use crate::runtime::codegen::import::ImportKey;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -35,7 +25,6 @@ use crate::runtime::sabi::{CLASS_ID_MASK, HEADER_OFFSET, regs};
 
 use super::{CellState, HitCx, Lazy, Materialize, MaterializeCx};
 
-/// Offset of `SchemeInstance::storage`.
 const INSTANCE_STORAGE_OFF: i32 = 8;
 /// Offsets of a slot site's inline entry and polymorphic array.
 const MONO_OFF: i32 = core::mem::offset_of!(SlotCache, mono) as i32;

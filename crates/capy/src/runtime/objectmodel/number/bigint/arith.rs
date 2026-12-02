@@ -144,7 +144,6 @@ impl<'gc> BigInt<'gc> {
             std::mem::swap(&mut lhs, &mut rhs);
         }
 
-        // Use Karatsuba for larger numbers, simple multiplication for smaller ones
         const KARATSUBA_THRESHOLD: usize = 32;
         if lhs.count().min(rhs.count()) >= KARATSUBA_THRESHOLD {
             Self::mul_karatsuba(lhs, rhs, ctx)
@@ -153,9 +152,7 @@ impl<'gc> BigInt<'gc> {
         }
     }
 
-    /// Multiply by a machine integer in one pass, without allocating a
-    /// `BigInt` for the factor. The factorial-style loop multiplies by a
-    /// fixnum once per iteration, so this is the hot path.
+    /// Multiplies by a machine integer in one pass without boxing the factor.
     pub fn mul_i64(this: Gc<'gc, Self>, ctx: MutationContext<'gc>, factor: i64) -> Gc<'gc, Self> {
         if this.is_zero() || factor == 0 {
             return Self::zero(ctx);
@@ -231,8 +228,6 @@ impl<'gc> BigInt<'gc> {
         .expect("infallible allocation callback")
     }
 
-    /// Karatsuba multiplication algorithm for large integers
-    /// Complexity: O(n^log₂3) ≈ O(n^1.585) vs O(n²) for simple multiplication
     pub fn mul_karatsuba(
         a: Gc<'gc, Self>,
         b: Gc<'gc, Self>,
@@ -242,43 +237,34 @@ impl<'gc> BigInt<'gc> {
             return Self::zero(ctx);
         }
 
-        // Use simple multiplication for small numbers (threshold can be tuned)
         const KARATSUBA_THRESHOLD: usize = 2;
         if a.count().min(b.count()) <= KARATSUBA_THRESHOLD {
             return Self::mul_simple(a, b, ctx);
         }
 
-        // Make both numbers the same length by padding with zeros
         let max_len = a.count().max(b.count());
         let half = max_len.div_ceil(2);
 
-        // Split numbers: a = a1 * B^half + a0, b = b1 * B^half + b0
-        // where B = 2^DIGIT_BIT
+        // a = a1 * B^half + a0, b = b1 * B^half + b0, with B = 2^DIGIT_BIT
         let (a0, a1) = a.split_at(ctx, half);
         let (b0, b1) = b.split_at(ctx, half);
 
-        // Three recursive multiplications:
-        // z0 = a0 * b0
-        // z2 = a1 * b1
-        // z1 = (a0 + a1) * (b0 + b1) - z0 - z2
+        // z0 = a0 * b0, z2 = a1 * b1, z1 = (a0 + a1) * (b0 + b1) - z0 - z2
         let z0 = Self::mul_karatsuba(a0, b0, ctx);
         let z2 = Self::mul_karatsuba(a1, b1, ctx);
 
-        // Calculate (a0 + a1) and (b0 + b1)
         let a_sum = Self::plus(a0, ctx, a1);
         let b_sum = Self::plus(b0, ctx, b1);
         let z1_temp = Self::mul_karatsuba(a_sum, b_sum, ctx);
 
-        // z1 = z1_temp - z0 - z2
         let z1 = Self::minus(Self::minus(z1_temp, ctx, z0), ctx, z2);
 
-        // Combine results: result = z2 * B^(2*half) + z1 * B^half + z0
+        // result = z2 * B^(2*half) + z1 * B^half + z0
         let z2_shifted = Self::shift_left_words(z2, ctx, 2 * half);
         let z1_shifted = Self::shift_left_words(z1, ctx, half);
 
         let result = Self::plus(Self::plus(z2_shifted, ctx, z1_shifted), ctx, z0);
 
-        // Set the correct sign
         let result_negative = a.negative() != b.negative();
         if result.negative() != result_negative {
             Self::new::<true>(ctx, &result, result_negative)
@@ -287,7 +273,7 @@ impl<'gc> BigInt<'gc> {
         }
     }
 
-    /// Shift a BigInt left by n words (multiply by B^n where B = 2^DIGIT_BIT)
+    /// Multiplies by B^n where B = 2^DIGIT_BIT.
     fn shift_left_words(num: Gc<'gc, Self>, ctx: MutationContext<'gc>, n: usize) -> Gc<'gc, Self> {
         if n == 0 || num.is_zero() {
             return num;
@@ -309,8 +295,8 @@ impl<'gc> BigInt<'gc> {
         let left = &self[..n];
         let sign = self.negative();
 
-        // An empty half is zero. Returning an empty-limb BigInt instead would
-        // break `is_zero`, `try_as_i64` and the allocation-size contract.
+        // An empty half is zero. An empty-limb BigInt would break `is_zero`,
+        // `try_as_i64` and the allocation-size contract.
         let low = if left.is_empty() {
             Self::zero(ctx)
         } else {
@@ -406,9 +392,6 @@ impl<'gc> BigInt<'gc> {
 
         Ok(Self::from_digits(ctx, &temp, negative, base))
     }
-    /// Converts the `BigInt` to a string in the given base.
-    /// `base` is used for digit mapping, `group_sep` and `group_size` for digit grouping,
-    /// `force_sign` to always show a sign, `plus_sign` and `minus_sign` for sign strings.
     pub fn to_string_with_options(&self, options: &NumberToStringOptions<'gc>) -> String {
         let NumberToStringOptions {
             base,
@@ -436,11 +419,8 @@ impl<'gc> BigInt<'gc> {
             temp.pop();
         }
 
-        // Extract a whole chunk of base digits per long division instead of
-        // one. The chunk is the largest power of the radix that fits a word
-        // (10^19 for decimal), so a conversion needs `chunk_digits` times
-        // fewer 128-by-64 divisions. A power-of-two radix turns the division
-        // into a shift and a mask.
+        // Each long division extracts the largest power of the radix that fits a word
+        // (10^19 for decimal). A power-of-two radix becomes a shift and a mask.
         let mut chunk = radix;
         let mut chunk_digits = 1usize;
         while let Some(next) = chunk.checked_mul(radix) {
@@ -475,8 +455,7 @@ impl<'gc> BigInt<'gc> {
                 temp.pop();
             }
         }
-        // The most significant chunk was padded to a full chunk; drop its
-        // leading zeros (never the final one, so zero is not produced here).
+        // The top chunk was zero-padded; drop its leading zeros, keeping the last digit.
         while digits.len() > 1 && digits.last() == Some(&0) {
             digits.pop();
         }
@@ -506,9 +485,7 @@ impl<'gc> BigInt<'gc> {
         res
     }
 
-    /// Creates a `BigInt` from a sequence of digits for a given base.
-    /// The first digit in the array is the least significant one.
-    /// `negative` indicates if the result should be negative.
+    /// `digits` are least significant first.
     pub fn from_digits(
         ctx: MutationContext<'gc>,
         digits: &[u8],
@@ -528,7 +505,6 @@ impl<'gc> BigInt<'gc> {
             let mut j = 0;
             let radix = base.radix() as u128;
 
-            // Accumulate enough digits to fill a word
             while j < digits.len() && sum < BASE {
                 sum = sum * radix + digits[j] as u128;
                 j += 1;
@@ -537,7 +513,6 @@ impl<'gc> BigInt<'gc> {
             let mut iterate = hiword(sum) > 0;
             sum = loword(sum) as u128;
 
-            // Continue for remaining digits
             while j < digits.len() {
                 sum = sum * radix + digits[j] as u128;
                 j += 1;
@@ -572,8 +547,7 @@ impl<'gc> BigInt<'gc> {
         remainder as Digit
     }
 
-    /// Divides `self` by `rhs` and returns (quotient, remainder) as BigInt.
-    /// Returns (0, self) if rhs > self, or (1, 0) if self == rhs.
+    /// Returns (quotient, remainder). Gives (0, self) if |rhs| > |self|.
     pub fn div_rem(
         this: Gc<'gc, Self>,
         ctx: MutationContext<'gc>,
@@ -586,7 +560,6 @@ impl<'gc> BigInt<'gc> {
         )
     }
 
-    /// Quotient only, skips the remainder half of [`Self::div_rem_inner`].
     pub fn div(
         this: Gc<'gc, Self>,
         ctx: MutationContext<'gc>,
@@ -597,7 +570,6 @@ impl<'gc> BigInt<'gc> {
             .expect("quotient requested")
     }
 
-    /// Remainder only, skips the quotient half of [`Self::div_rem_inner`].
     pub fn rem(
         this: Gc<'gc, Self>,
         ctx: MutationContext<'gc>,
@@ -608,9 +580,7 @@ impl<'gc> BigInt<'gc> {
             .expect("remainder requested")
     }
 
-    /// [`Self::div_rem`] with per-half construction: unrequested halves come
-    /// back `None` without allocating, so [`Self::div`] and [`Self::rem`]
-    /// cost one result instead of two.
+    /// Unrequested halves of [`Self::div_rem`] come back `None` without allocating.
     fn div_rem_inner(
         this: Gc<'gc, Self>,
         ctx: MutationContext<'gc>,
@@ -644,9 +614,8 @@ impl<'gc> BigInt<'gc> {
         }
 
         if rhs.count() == 1 {
-            // Single-word divisor: one pass, the quotient takes the xor of the
-            // signs and the remainder the dividend's, like the general path.
-            // The digit remainder is below the divisor, so it fits one word.
+            // Single-word divisor: one pass. The quotient sign is the xor of the signs,
+            // the remainder takes the dividend's.
             return match (want_quotient, want_remainder) {
                 (true, true) => {
                     let (quotient, remainder) = Self::div_digit(this, ctx, rhs[0]);
@@ -677,9 +646,8 @@ impl<'gc> BigInt<'gc> {
             };
         }
 
-        // Knuth TAOCP 4.3.1 Algorithm D on the magnitudes: normalize so the
-        // divisor's top bit is set, then every quotient digit costs one
-        // multiply-subtract plus a bounded correction.
+        // Knuth TAOCP 4.3.1 Algorithm D on the magnitudes, normalized so the
+        // divisor's top bit is set.
         let dividend = this.words_slice();
         let divisor = rhs.words_slice();
         let n = dividend.len();
@@ -698,10 +666,8 @@ impl<'gc> BigInt<'gc> {
         (quotient, remainder)
     }
 
-    /// Knuth TAOCP 4.3.1 Algorithm D over caller buffers: `u` holds `n + 1`
-    /// words, `v` holds `m`, and `quotient_digits` holds `n - m + 1` words
-    /// (or none when the quotient is unwanted, in which case digits are not
-    /// recorded). Leaves the unnormalized remainder in `u[..m]`.
+    /// Knuth TAOCP 4.3.1 Algorithm D: `u` holds `n + 1` words, `v` holds `m`, `quotient_digits`
+    /// holds `n - m + 1` (or none if unwanted). Leaves the unnormalized remainder in `u[..m]`.
     fn div_knuth(
         dividend: &[Digit],
         divisor: &[Digit],
@@ -784,8 +750,7 @@ impl<'gc> BigInt<'gc> {
             }
         }
 
-        // D8: the remainder is the low m words, shifted back in place (each
-        // word is read before it is overwritten, ascending).
+        // D8: shift the remainder back in place, ascending so each word is read first.
         if shift != 0 {
             debug_assert!(u[m] == 0);
             for i in 0..m {
@@ -833,9 +798,7 @@ impl<'gc> BigInt<'gc> {
         )
     }
 
-    /// Performs a bitwise AND operation between the BigInt and a single Digit.
-    /// The operation is performed on the magnitude of the BigInt.
-    /// The sign of the result is preserved, unless the magnitude becomes zero.
+    /// ANDs the magnitude with `digit`; the sign is kept unless the result is zero.
     pub fn and_digit(
         this: Gc<'gc, Self>,
         ctx: MutationContext<'gc>,
@@ -856,14 +819,12 @@ impl<'gc> BigInt<'gc> {
     }
 
     pub fn or_digit(this: Gc<'gc, Self>, ctx: MutationContext<'gc>, digit: Digit) -> Gc<'gc, Self> {
-        let mut result_digits = this.words_slice().to_vec(); // Clone existing words
+        let mut result_digits = this.words_slice().to_vec();
 
         if result_digits.is_empty() {
-            // self is zero
             if digit == 0 {
                 return BigInt::zero(ctx);
             } else {
-                // Result is just the digit, with positive sign
                 return BigInt::new::<true>(ctx, &[digit], false);
             }
         }
@@ -878,19 +839,16 @@ impl<'gc> BigInt<'gc> {
         ctx: MutationContext<'gc>,
         digit: Digit,
     ) -> Gc<'gc, Self> {
-        let mut result_digits = this.words_slice().to_vec(); // Clone existing words
+        let mut result_digits = this.words_slice().to_vec();
 
         if result_digits.is_empty() {
-            // self is zero
             if digit == 0 {
                 return BigInt::zero(ctx);
             } else {
-                // Result is just the digit, with positive sign
                 return BigInt::new::<true>(ctx, &[digit], false);
             }
         }
 
-        // Perform XOR on the first word (least significant)
         result_digits[0] ^= digit;
 
         BigInt::new::<true>(ctx, &result_digits, this.negative())
@@ -940,10 +898,8 @@ impl<'gc> BigInt<'gc> {
             .is_some_and(|&word| word & (1 << (DIGIT_BIT - 1)) != 0)
     }
 
-    /// Words needed for the two's complement of `left` and `right`, one more
-    /// than the longer magnitude so a negative operand's sign fits. The sign
-    /// test on the magnitude's top bit was wrong: `-2^31` (one word, bit 31
-    /// set, no bit 63) needs its sign word too.
+    /// One word more than the longer magnitude, so a negative operand's sign fits
+    /// (`-2^31` is one word with only bit 31 set and still needs it).
     pub fn twos_complement_size(left: &[Digit], right: &[Digit]) -> usize {
         left.len().max(right.len()) + 1
     }
@@ -1152,26 +1108,6 @@ impl<'gc> BigInt<'gc> {
         let swords = shift / DIGIT_BIT;
         let sbits = shift % DIGIT_BIT;
 
-        /*let mut res = vec![];
-        res.reserve(this.len() + swords);
-
-        for _ in 0..swords {
-            res.push(0);
-        }
-
-        let mut carry: Digit = 0;
-
-        for &word in this.iter() {
-            res.push((word << sbits) | carry);
-            carry = word >> (DIGIT_BIT - sbits);
-        }
-
-        if carry > 0 {
-            res.push(carry);
-        }
-
-        Self::new::<true>(ctx, &res, this.negative())*/
-
         Self::zeroed(ctx, this.len() + swords + 1, this.negative(), |res| {
             for i in 0..swords {
                 res[i] = 0;
@@ -1182,8 +1118,7 @@ impl<'gc> BigInt<'gc> {
 
             for &word in this.iter() {
                 res[offset] = (word << sbits) | carry;
-                // A whole-word shift has no carry, `>> DIGIT_BIT` would also
-                // be an overflowing shift.
+                // A whole-word shift has no carry, and `>> DIGIT_BIT` would overflow.
                 carry = if sbits == 0 {
                     0
                 } else {
@@ -1204,8 +1139,7 @@ impl<'gc> BigInt<'gc> {
         .expect("infallible allocation callback")
     }
 
-    /// Arithmetic shift right: the magnitude shifted, and a negative number
-    /// rounded toward negative infinity when any one bit is shifted out.
+    /// Arithmetic shift right: negative numbers round toward negative infinity.
     pub fn shift_right(
         this: Gc<'gc, Self>,
         ctx: MutationContext<'gc>,
@@ -1297,7 +1231,7 @@ impl<'gc> BigInt<'gc> {
         -1
     }
 
-    /// Returns true if the bit at position `n` is set in the two's complement representation.
+    /// Tests bit `n` of the two's complement representation.
     pub fn is_bit_set(&self, n: usize) -> bool {
         if self.is_zero() {
             return false;
@@ -1305,13 +1239,12 @@ impl<'gc> BigInt<'gc> {
         let nword = n / DIGIT_BIT;
         let nbit = n % DIGIT_BIT;
         if nword >= self.count() {
-            // For out-of-bounds bits, return the sign bit (infinite sign extension)
+            // Infinite sign extension.
             return self.negative();
         }
         if !self.negative() {
             return (self[nword] & (1 << nbit)) != 0;
         }
-        // For negative numbers, compute two's complement up to nword
         let mut carry = true;
         let mut word = 0;
         for i in 0..=nword {
@@ -1327,8 +1260,6 @@ impl<'gc> BigInt<'gc> {
         (word & (1 << nbit)) != 0
     }
 
-    /// Sets the bit at position `n` to `value` and returns a new BigInt.
-    /// `value == true` sets the bit, `false` clears it.
     pub fn set_bit(
         this: Gc<'gc, Self>,
         ctx: MutationContext<'gc>,
@@ -1339,7 +1270,6 @@ impl<'gc> BigInt<'gc> {
         let nbit = n % DIGIT_BIT;
         let mut words = this.words_slice().to_vec();
 
-        // Extend words if needed
         while words.len() <= nword {
             words.push(0);
         }
@@ -1353,7 +1283,6 @@ impl<'gc> BigInt<'gc> {
             return BigInt::new::<true>(ctx, &words, false);
         }
 
-        // Negative case: two's complement logic
         if Self::is_most_significant_bit_set(&words) {
             words.push(0);
         }
@@ -1448,8 +1377,7 @@ impl<'gc> BigInt<'gc> {
         for i in 0..count {
             let next = (i + swords) % count;
             res[next] |= this[i] << sbits;
-            // A whole-word rotation has no cross-word bits, `>> DIGIT_BIT`
-            // would also be an overflowing shift.
+            // `>> DIGIT_BIT` would overflow on a whole-word rotation.
             if sbits != 0 && i + 1 < count {
                 res[next] |= this[i + 1] >> (DIGIT_BIT - sbits);
             }
@@ -1471,8 +1399,7 @@ impl<'gc> BigInt<'gc> {
         for i in 0..count {
             let prev = (i + count - swords) % count;
             res[prev] |= this[i] >> sbits;
-            // A whole-word rotation has no cross-word bits, `<< DIGIT_BIT`
-            // would also be an overflowing shift.
+            // `<< DIGIT_BIT` would overflow on a whole-word rotation.
             if sbits != 0 && i > 0 {
                 res[prev] |= this[i - 1] << (DIGIT_BIT - sbits);
             }

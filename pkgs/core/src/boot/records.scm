@@ -66,9 +66,8 @@
           (lambda field-values
             (apply p field-values)))))))
 
-;; Whether DESC and all its ancestors use the default protocol: the constructor then takes every
-;; field, the inherited ones first, and allocates. That is the native constructor itself, with no
-;; rest list and no `apply` per allocation.
+;; Whether DESC and all its ancestors use the default protocol: the constructor is then the
+;; native one, with no rest list and no `apply` per allocation.
 (define (rcd-chain-default? desc)
   (and (not (rcd-protocol desc))
     (or (not (rcd-parent desc)) (rcd-chain-default? (rcd-parent desc)))))

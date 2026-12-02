@@ -1,5 +1,3 @@
-;; mop/eql: eql specializers take precedence over class specializers and
-;; are interned per object.
 (import (srfi 64)
         (capy)
         (capy mop))

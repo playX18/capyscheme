@@ -1,11 +1,8 @@
 //! Pair and list operations for Scheme values.
 
 use crate::heap::Space;
-use crate::heap::{
-    Trace, barrier,
-    cell::Lock,
-    object::{ClassId, builtin_class_ids, class_header_word},
-};
+use crate::heap::{Trace, barrier, cell::Lock, object::builtin_class_ids};
+use crate::runtime::objectmodel::class::builtin::builtin_header_word;
 use std::mem::offset_of;
 
 use crate::runtime::MutationContext;
@@ -19,7 +16,6 @@ pub fn list_value<'gc>(mc: MutationContext<'gc>, value: impl IntoValue<'gc>) -> 
 #[derive(Trace)]
 #[collect(no_drop)]
 #[repr(C, align(8))]
-/// A Scheme pair containing `car` and `cdr` fields.
 pub struct Pair<'gc> {
     pub car: Lock<Value<'gc>>,
     pub cdr: Lock<Value<'gc>>,
@@ -30,11 +26,10 @@ const _: () = {
 };
 
 fn pair_header_word() -> u64 {
-    class_header_word(ClassId::new(builtin_class_ids::PAIR).expect("builtin class id is nonzero"))
+    builtin_header_word(builtin_class_ids::PAIR)
 }
 
 impl<'gc> Pair<'gc> {
-    /// Allocates a moving pair.
     #[inline(always)]
     pub fn new(mc: MutationContext<'gc>, car: Value<'gc>, cdr: Value<'gc>) -> Gc<'gc, Self> {
         mc.allocate_with(
@@ -46,7 +41,6 @@ impl<'gc> Pair<'gc> {
         )
     }
 
-    /// Allocates a non-moving pair.
     pub fn new_nonmoving(
         mc: MutationContext<'gc>,
         car: Value<'gc>,
@@ -191,7 +185,6 @@ impl<'gc> Pair<'gc> {
     }
 }
 
-// SAFETY: `gc` for `Pair` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for Pair<'gc> {
     const CLASS_IDS: &'static [u32] = &[crate::heap::object::builtin_class_ids::PAIR];
     const TYPE_NAME: &'static str = "pair";
@@ -534,14 +527,12 @@ impl<'gc> Value<'gc> {
         vector
     }
 
-    /// Reverses a proper list in one pass. Returns `None` if `self` is
-    /// improper or circular (the traversal doubles as the list check, so
-    /// callers need no separate `is_list` walk).
+    /// Returns `None` if `self` is improper or circular, so callers need no separate
+    /// `is_list` walk.
     pub fn list_reverse_checked(self, mc: MutationContext<'gc>) -> Option<Value<'gc>> {
         let mut reversed_list = Value::null();
         let mut current = self;
-        // `slow` advances once per two steps of `current`, so they can only meet
-        // if the list is circular.
+        // `slow` advances at half speed, so they only meet if the list is circular.
         let mut slow = self;
         let mut steps = 0usize;
 
@@ -655,14 +646,12 @@ impl<'gc> Value<'gc> {
     }
 
     #[inline(always)]
-    /// Allocates a pair and returns it as a value.
     pub fn cons(mc: MutationContext<'gc>, car: Value<'gc>, cdr: Value<'gc>) -> Value<'gc> {
         let pair = Pair::new(mc, car, cdr);
         Value::from(pair)
     }
 
     #[inline]
-    /// Allocates a non-moving pair and returns it as a value.
     pub fn cons_nonmoving(
         mc: MutationContext<'gc>,
         car: Value<'gc>,
@@ -671,7 +660,6 @@ impl<'gc> Value<'gc> {
         Pair::new_nonmoving(mc, car, cdr).into()
     }
 
-    /// Constructs a dotted list from the provided arguments.
     pub fn cons_star(mc: MutationContext<'gc>, args: impl AsRef<[Value<'gc>]>) -> Value<'gc> {
         let args = args.as_ref();
 
@@ -694,7 +682,6 @@ impl<'gc> Value<'gc> {
         }
     }
 
-    /// Constructs an association-list entry and prepends it to `cdr`.
     pub fn acons(
         mc: MutationContext<'gc>,
         key: Value<'gc>,
@@ -942,7 +929,6 @@ pub struct ListIterator<'gc> {
 }
 
 impl<'gc> ListIterator<'gc> {
-    /// Creates an iterator over the proper prefix of a list.
     pub fn new(list: Value<'gc>) -> Self {
         Self {
             current: list,

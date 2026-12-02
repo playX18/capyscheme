@@ -30,7 +30,6 @@ impl mmtk::vm::Scanning<MemoryManager> for RustScanning {
         _tls: mmtk::util::VMWorkerThread,
         _object: mmtk::util::ObjectReference,
     ) -> bool {
-        // True for all objects for now.
         true
     }
 
@@ -154,12 +153,9 @@ impl mmtk::vm::Scanning<MemoryManager> for RustScanning {
         mut tracer_context: impl mmtk::vm::ObjectTracerContext<MemoryManager>,
     ) -> bool {
         let gc = crate::heap::GarbageCollector::get();
-        // Weak reference, ephemeron and finalizer processing. It may extend the
-        // transitive closure.
+        // May extend the transitive closure.
         let weak_dirty = gc.weak.run(worker, &mut tracer_context)
             || gc.finalizers.process(worker, &mut tracer_context);
-        // Runs the GreyedByMarking constraints to convergence. This may schedule
-        // VMRefClosure packets.
         let constraint_dirty = {
             let set = gc.constraints.read();
             set.execute_vmref_convergence(worker, &mut tracer_context)

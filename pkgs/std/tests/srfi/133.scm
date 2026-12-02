@@ -1,4 +1,4 @@
-;;; Adapted from the SRFI 133 test suite (vectors-test), with extra cases.
+;;; Adapted from the SRFI 133 test suite (vectors-test).
 (import (except (rnrs) vector-fill! vector->list list->vector vector-map vector-for-each)
   (srfi 64)
   (srfi 133))

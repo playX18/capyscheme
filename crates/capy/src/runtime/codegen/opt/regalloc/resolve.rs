@@ -11,10 +11,9 @@ use super::{Konst, Loc, Move, Scratch, Untag};
 use crate::runtime::codegen::opt::ir::inst::Constant;
 use crate::runtime::codegen::opt::lir::{LBlock, LirFunc, LirInst, RegClass, Role, VReg};
 
-/// Orders the moves of one parallel move so that no source is overwritten
-/// before it is read. A cycle is broken through the scratch register of its
-/// class. The scratch only holds one value at a time, because a cycle's
-/// chain drains before another cycle is broken.
+/// Orders a parallel move so no source is overwritten before it is read,
+/// breaking cycles through the class's scratch register (one cycle drains
+/// before the next is broken).
 pub(crate) fn sequentialize(moves: Vec<Move>, scratch: Scratch) -> Vec<Move> {
     // An untag reload has a placeholder `src` (its raw value is never
     // stored), so it is never a no-op.
@@ -55,9 +54,8 @@ pub(crate) fn sequentialize(moves: Vec<Move>, scratch: Scratch) -> Vec<Move> {
         match ready {
             Some(i) => out.push(pending.remove(i)),
             None => {
-                // Break the cycle by saving a destination. Prefer a register
-                // destination: the scratch save is then a register move, not
-                // a memory access through a slot.
+                // Break the cycle by saving a destination, preferably a register one: the
+                // scratch save then avoids a memory access.
                 let at = {
                     pending
                         .iter()
@@ -109,8 +107,7 @@ pub(crate) fn resolve(
     let mut remat = Remat::new(func, num, asg);
     let mut groups: BTreeMap<(u32, u8), Vec<Move>> = BTreeMap::new();
 
-    // Piece boundaries inside a block. A piece may have several ranges, so
-    // a boundary is a range of one piece that ends where a range of another
+    // A piece boundary is where a range of one piece ends and a range of another
     // piece of the same vreg begins.
     for v in func.vregs.keys() {
         let ids = &asg.vreg_children[v];
@@ -178,9 +175,8 @@ pub(crate) fn resolve(
         }
     }
 
-    // Edges. Each target with several predecessors has single-successor
-    // predecessors only, so an edge's moves go at the end of its source or
-    // at the start of its target.
+    // Every target with several predecessors has only single-successor ones, so
+    // edge moves go at the end of the source or the start of the target.
     let mut preds: SecondaryMap<LBlock, u32> = SecondaryMap::new();
     for (_, data) in func.blocks.iter() {
         if let Some(term) = &data.term {
@@ -255,20 +251,9 @@ pub(crate) fn resolve(
     Ok((out, remat.consts))
 }
 
-/// Rematerialization at reloads.
-///
-/// Constants: a vreg with one definition,
-/// a constant, is rebuilt from its immediate where it would be reloaded from
-/// its slot. Only integer immediates in a GPR qualify; the others need a
-/// scratch register or the constant table. If every access to the slot is such
-/// a reload, the spill stores are dropped too (`slot_free`). Otherwise they
-/// stay, so the slot is valid for the operands that read it directly.
-///
-/// Untags: a raw int defined once by `UntagInt`/`UntagInt64` of a tagged
-/// fixnum is rebuilt as `untag(load source slot)` where it would be reloaded
-/// from its own slot, when the source's slot holds the source there. If every
-/// access to the raw value's slot is such a reload, the slot is never read, so
-/// the spill stores are dropped too (`slot_free`).
+/// Rematerialization at reloads: a single-def integer constant, or a raw int
+/// defined by `UntagInt`/`UntagInt64` whose source slot holds the source, is
+/// rebuilt. If every slot access is such a reload, stores drop (`slot_free`).
 struct Remat<'a> {
     of: SecondaryMap<VReg, Option<Constant>>,
     index: std::collections::HashMap<VReg, u32>,

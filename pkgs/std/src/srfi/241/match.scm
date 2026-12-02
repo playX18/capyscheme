@@ -1,19 +1,7 @@
-;;; SRFI 241: Match: simple pattern-matching syntax to express catamorphisms on Scheme data.
-;;;
-;;; A port of the reference implementation by Marc Nieper-Wißkirchen (MIT license). `match`
-;;; is a syntax-case transformer that compiles each clause into nested tests in continuation
-;;; style: every subpattern yields a matcher, the pattern variables it binds (each with its
-;;; ellipsis depth) and its catamorphisms. A subpattern followed by an ellipsis is matched by a
-;;; loop over the list elements that accumulates one list per pattern variable, so compound
-;;; and nested subpatterns under ellipses bind lists of lists. The whole `match` expression is a
-;;; named `let`, and a catamorphism without an operator calls that loop, so it re-runs the same
-;;; match on the subpart. Catamorphisms under ellipses are mapped at their depth. Bodies and
-;;; guards see `quasiquote` rebound to the ellipsis-aware one of `(srfi 241 match quasiquote)`.
-;;;
-;;; A pattern variable that appears twice in a pattern is accepted, as in the reference
-;;; implementation, and both occurrences must match `equal?` values.
-;;;
-;;; Deviations from the specification: none known.
+;;; SRFI 241: Match. A port of the reference implementation by Marc Nieper-Wißkirchen (MIT
+;;; license). A syntax-case transformer compiles clauses into nested tests; the whole `match` is a
+;;; named `let` that catamorphisms without an operator call again. Bodies and guards see the
+;;; ellipsis-aware `quasiquote`. A repeated pattern variable must match `equal?` values.
 (library (srfi 241 match)
   (export match unquote unquote-splicing ... _ -> guard)
   (import (rnrs)
@@ -23,8 +11,6 @@
   (define-syntax ->
     (lambda (x)
       (syntax-violation '-> "misplaced auxiliary keyword" x)))
-
-  ;; Runtime helpers referenced by the expansion of `match`.
 
   ;; Number of pairs in the chain OBJ, or #f when it is circular.
   (define (%length+ x)

@@ -1,4 +1,3 @@
-;;; Adapted from the SRFI 5 smoke test (old Capy port), with cases from the SRFI document.
 (import (except (rnrs) let)
   (srfi 64)
   (srfi 5))

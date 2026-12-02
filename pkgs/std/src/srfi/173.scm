@@ -2,8 +2,6 @@
 ;;;
 ;;; A hook is a record holding an arity and a list of procedures. The list is kept in
 ;;; the order the procedures were added; hook-run calls each one with the same arguments.
-;;;
-;;; Deviations from the specification: none known.
 (library (srfi 173)
   (export make-hook hook? list->hook list->hook!
           hook-add! hook-delete! hook-reset! hook->list hook-run)

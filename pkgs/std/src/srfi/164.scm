@@ -1,54 +1,9 @@
-;;; SRFI 164: Enhanced multi-dimensional arrays.
-;;;
-;;; An array is a record of a rank, lower and upper bound vectors, and a payload. A simple
-;;; array shares a backing store through an affine map from indexes to positions; a general
-;;; array holds a getter (and optional setter) procedure, used for build-array and for
-;;; transformed views. Dense arrays are row-major.
-;;;
-;;; Storage. The backing store of a simple array is a vector, a string, a bytevector (which is
-;;; a u8vector) or any SRFI 4 homogeneous vector (s8 through f64). The accessors of the storage
-;;; kind are looked up once, when the array is created, and kept in the array, so element
-;;; access never re-dispatches on the kind. Vectors and SRFI 4 vectors are arrays of rank 1
-;;; (array? is true, array-ref works, share-array and array-reshape make views over them,
-;;; array->vector returns them again). Strings can back an array but are not themselves
-;;; arrays, since a string is a perfectly good rank-0 element. `array-flatten` of a simple
-;;; array keeps the storage kind of its source. Arrays with a given storage kind are made by
-;;; `make-array/storage` and `array/storage`, whose first argument is a prototype (any
-;;; vector, string or SRFI 4 vector, only its kind is used). Storing a value that does not
-;;; fit the storage kind is an error raised by the underlying accessor.
-;;;
-;;; Ranges. The specification uses Kawa's bracket syntax for ranges. Capy has no such
-;;; reader syntax, so the procedural equivalents are exported:
-;;;
-;;;   [start by: step size: n]    (make-index-range start step n)
-;;;   [start by: step <: end]     (index-range< start end [step])      step defaults to 1
-;;;   [start by: step <=: end]    (index-range<= start end [step])     step defaults to 1
-;;;   [start by: step >: end]     (index-range> start end [step])      step defaults to -1
-;;;   [start by: step >=: end]    (index-range>= start end [step])     step defaults to -1
-;;;   [start by: step]            (index-range-from start [step])      unbounded, step 1
-;;;   [<:]                        index-range-all            pseudo-range, ascending
-;;;   [>:]                        index-range-all-reverse    pseudo-range, descending
-;;;
-;;; Start, step and size are exact integers. A range is a gvector: it is an array, accepted as
-;;; an index vector by array-ref, array-set!, array-index-ref and array-index-share, and, when
-;;; bounded with step 1, as an element of a shape specifier. Unbounded ranges and the pseudo-
-;;; ranges are truncated, by array-index-ref and array-index-share, to the indexes valid in the
-;;; dimension they index. Other range operations: index-range?, index-range-start,
-;;; index-range-step, index-range-size (#f when unbounded or pseudo), index-range-ref,
-;;; index-range->vector. SRFI 196 ranges are separate objects and are not accepted.
-;;;
-;;; Array as procedure. `(array->procedure array)` returns the optional extension of the
-;;; specification as an explicit conversion: a procedure P where (P index ...) is
-;;; (array-index-ref array index ...), and, through SRFI 17, (set! (P index ...) value) is
-;;; (array-set! array index ... value) for integer indexes and
-;;; (array-copy! (array-index-share array index ...) value) otherwise.
-;;;
-;;; Deviations from the specification:
-;;; - Arrays themselves are not applicable (a record cannot be applied, and the SRFI 17
-;;;   setter table keeps its keys alive, so wrapping every array would leak); use
-;;;   `array->procedure` where the extension is wanted.
-;;; - Ranges are built with procedures, there is no bracket syntax, and they are never
-;;;   non-integer.
+;;; SRFI 164: Enhanced multi-dimensional arrays: an affine map over a backing store (simple) or a
+;;; getter and setter (general); dense arrays are row-major. Vectors and SRFI 4 vectors are rank-1
+;;; arrays; strings can back an array but are not arrays.
+;;; Deviations: arrays are not applicable (records cannot be applied, and the SRFI 17 setter table
+;;; keeps keys alive), so use `array->procedure`; ranges are made by procedures, with no bracket
+;;; syntax, and are never non-integer.
 (define-library (srfi 164)
   (import (scheme base)
           (only (rnrs base) assertion-violation)
@@ -62,11 +17,8 @@
           array-transform array-index-share
           array-reshape share-array
           array-flatten array->vector
-          ;; storage kinds
           make-array/storage array/storage
-          ;; array as procedure
           array->procedure
-          ;; ranges
           index-range? make-index-range index-range< index-range<= index-range>
           index-range>= index-range-from index-range-all index-range-all-reverse
           index-range-start index-range-step index-range-size index-range-ref
@@ -83,7 +35,19 @@
       (payload %array-payload)
       (mutable? %array-mutable?))
 
-    ;; A range: START, STEP, SIZE (#f when unbounded) and PSEUDO (#f, 'all or 'reverse).
+    ;; Procedural equivalents of the specification's bracket syntax:
+    ;;
+    ;;   [start by: step size: n]    (make-index-range start step n)
+    ;;   [start by: step <: end]     (index-range< start end [step])      step defaults to 1
+    ;;   [start by: step <=: end]    (index-range<= start end [step])     step defaults to 1
+    ;;   [start by: step >: end]     (index-range> start end [step])      step defaults to -1
+    ;;   [start by: step >=: end]    (index-range>= start end [step])     step defaults to -1
+    ;;   [start by: step]            (index-range-from start [step])      unbounded, step 1
+    ;;   [<:]                        index-range-all            pseudo-range, ascending
+    ;;   [>:]                        index-range-all-reverse    pseudo-range, descending
+    ;;
+    ;; SIZE is #f when unbounded, PSEUDO is #f, 'all or 'reverse. array-index-ref and
+    ;; array-index-share truncate unbounded and pseudo ranges to the dimension they index.
     (define-record-type <index-range>
       (%make-range start step size pseudo)
       index-range?
@@ -92,8 +56,8 @@
       (size %range-size)
       (pseudo %range-pseudo))
 
-    ;; ---- storage kinds ----
-    ;; An entry is #(predicate ref set! length make), where MAKE takes a length.
+    ;; A storage entry is #(predicate ref set! length make), MAKE taking a length. It is looked up
+    ;; once, at array creation, so element access never re-dispatches on the kind.
 
     (define %storage-table
       (list
@@ -120,7 +84,7 @@
     (define %vector-entry (car %storage-table))
 
     (define (%gvector-entry obj)
-      ;; Storage entry of OBJ when OBJ is a vector or SRFI 4 vector (strings excluded).
+      ;; strings are excluded
       (let ((e (%storage-entry obj)))
         (and e (not (string? obj)) e)))
 
@@ -128,13 +92,9 @@
       (or (%storage-entry proto)
           (assertion-violation who "expected a vector, string or SRFI 4 vector" proto)))
 
-    ;; ---- errors ----
-
     (define (%check-int who what x)
       (if (not (exact-integer? x))
           (assertion-violation who (string-append what " must be an exact integer") x)))
-
-    ;; ---- small utilities ----
 
     (define (%row-strides lens)
       ;; Row-major strides for absolute indexes into a dense layout:
@@ -205,7 +165,6 @@
                   (loop (+ d 1))))))))
 
     (define (%position p idx)
-      ;; Position in the backing store of the simple array payload P at IDX.
       (let ((n (vector-length idx))
             (strides (vector-ref p 2)))
         (let loop ((d 0) (acc (vector-ref p 1)))
@@ -247,9 +206,8 @@
                    (lambda (J) (set backing (%position p J) (proc J))))))
 
     (define (%dense-simple rank los his mutable? ent)
-      ;; Dense row-major layout with absolute indexes: subtract the
-      ;; lower bounds into the offset so valid indexes map to
-      ;; 0 .. size-1.
+      ;; Dense row-major layout with absolute indexes: the offset subtracts the lower bounds, so valid
+      ;; indexes map to 0 .. size-1.
       (let ((strides (%row-strides (%lens los his))))
         (let ((n (vector-length los)))
           (let loop ((i 0) (off 0))
@@ -261,7 +219,7 @@
                                         (vector-ref los i)))))))))
 
     (define (%fresh-shape-array los his)
-      ;; Canonical (r 2) shape array; always immutable.
+      ;; the (r 2) shape array is always immutable
       (let ((r (vector-length los)))
         (let ((backing (make-vector (* r 2))))
           (let loop ((k 0))
@@ -290,8 +248,6 @@
                                                    (vector-ref los i)))))))
                   (= ((vector-ref (vector-ref p 3) 3) (vector-ref p 0))
                      (%size-from-los-his los (%array-his arr)))))))
-
-    ;; ---- ranges ----
 
     (define (%ceil-div a b) (quotient (+ a b -1) b))
 
@@ -387,8 +343,6 @@
                         (else (+ 1 (quotient (- s lo) (- st)))))
                   #f)))))))
 
-    ;; ---- arrays from other objects ----
-
     (define (%range-array who r)
       (if (or (%range-pseudo r) (not (%range-size r)))
           (assertion-violation who "range must be bounded here" r))
@@ -413,7 +367,6 @@
       (or (array-record? k) (%gvector-entry k) (index-range? k)))
 
     (define (%index-elements who idx-obj)
-      ;; Row-major elements of a rank-1 index vector/array/range, as a vector.
       (if (vector? idx-obj)
           idx-obj
           (let ((a (%->array who idx-obj)))
@@ -427,8 +380,6 @@
                       out
                       (begin (vector-set! out (- k lo) (%ref who a (vector k)))
                              (loop (+ k 1))))))))))
-
-    ;; ---- shapes ----
 
     (define (%bounds who spec)
       ;; Shape specifier -> (values los his).
@@ -523,8 +474,6 @@
           (and (%gvector-entry obj) #t)
           (and (index-range? obj) (not (%range-pseudo obj)) (%range-bounded? obj))))
 
-    ;; ---- construction ----
-
     (define (%fill-cyclic! who a vals)
       (if (not (null? vals))
           (let ((i 0) (nv (length vals)) (vv (list->vector vals)))
@@ -581,8 +530,6 @@
                   (begin (vector-set! backing o o) (loop (+ o 1))))))
           a)))
 
-    ;; ---- indexing ----
-
     (define (array-ref arr . ks)
       (let ((a (%->array 'array-ref arr)))
         (if (and (= (length ks) 1) (%index-object? (car ks)))
@@ -612,8 +559,6 @@
       (let ((a (%->array 'array-fill! arr)))
         (%odometer (%array-los a) (%array-his a)
                    (lambda (idx) (%set 'array-fill! a idx value)))))
-
-    ;; ---- APL-style indexing ----
 
     (define (%index-spec who idx lo hi)
       ;; The index IDX of a dimension with valid indexes LO .. HI-1 -> a list
@@ -696,8 +641,6 @@
                              (lambda (J value) (%set 'array-index-share a (lookups J) value))
                              #f)))))
 
-    ;; ---- views and transformations ----
-
     (define (array-transform arr shp transform)
       (if (not (procedure? transform))
           (assertion-violation 'array-transform "transform must be a procedure" transform))
@@ -710,7 +653,6 @@
                              #f)))))
 
     (define (%row-ordinal los his idx)
-      ;; Row-major ordinal of absolute index IDX.
       (let ((strides (%row-strides (%lens los his))))
         (let ((n (vector-length idx)))
           (let loop ((d 0) (acc 0))
@@ -721,7 +663,6 @@
                                            (vector-ref los d))))))))))
 
     (define (%ordinal-index los his ord)
-      ;; Inverse of %row-ordinal: absolute index vector of ORD.
       (let ((lens (%lens los his)))
         (let ((n (vector-length los)))
           (let ((idx (make-vector n)))
@@ -843,8 +784,6 @@
         (if (%dense? a)
             (vector-ref (%array-payload a) 0)
             (array-flatten a))))
-
-    ;; ---- array as procedure ----
 
     (define (array->procedure arr)
       (let ((a (%->array 'array->procedure arr)))

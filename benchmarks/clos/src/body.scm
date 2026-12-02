@@ -7,9 +7,6 @@
   (set! seed (modulo (* seed 48271) 2147483647))
   (modulo seed n))
 
-;;; ------------------------------------------------------------------
-;;; 1. Slot reads: generic accessors vs. slot-ref
-;;; ------------------------------------------------------------------
 (define-class <vec3> ()
   (x #:init-keyword #:x #:init-value 0 #:accessor vec-x)
   (y #:init-keyword #:y #:init-value 0 #:accessor vec-y)
@@ -45,9 +42,6 @@
                        (loop (+ i 1)
                              (+ s (slot-ref v 'x) (slot-ref v 'y) (slot-ref v 'z))))))))))
 
-;;; ------------------------------------------------------------------
-;;; 2. Slot writes: particle simulation with bouncing walls
-;;; ------------------------------------------------------------------
 (define-class <particle> ()
   (x  #:init-keyword #:x  #:init-value 0 #:accessor p-x)
   (y  #:init-keyword #:y  #:init-value 0 #:accessor p-y)
@@ -77,9 +71,6 @@
           (m s)
           (loop (+ i 1) (+ s (p-x (vector-ref ps i)) (* 3 (p-y (vector-ref ps i)))))))))
 
-;;; ------------------------------------------------------------------
-;;; 3. Single dispatch over a class hierarchy (square inherits from rect)
-;;; ------------------------------------------------------------------
 (define-class <shape> () (name #:init-value 0))
 (define-class <circle> (<shape>) (r #:init-keyword #:r #:accessor circle-r))
 (define-class <rect> (<shape>)
@@ -125,9 +116,6 @@
                      (let ([sh (vector-ref shapes i)])
                        (loop (+ i 1) (+ s (area sh) (perimeter sh))))))))))
 
-;;; ------------------------------------------------------------------
-;;; 4. Multi-methods: collision table with fallbacks and specificity
-;;; ------------------------------------------------------------------
 (define-class <entity> () (hp #:init-keyword #:hp #:init-value 1 #:accessor hp))
 (define-class <asteroid> (<entity>))
 (define-class <ship> (<entity>))
@@ -170,9 +158,6 @@
                            (+ s (collide (vector-ref entities i)
                                          (vector-ref entities (modulo (+ i r 1) 1024)))))))))))
 
-;;; ------------------------------------------------------------------
-;;; 5. next-method chains: layered pricing rules
-;;; ------------------------------------------------------------------
 (define-class <item> () (price #:init-keyword #:price #:accessor item-price))
 (define-class <taxed> (<item>))
 (define-class <discounted> (<taxed>) (pct #:init-keyword #:pct #:init-value 10 #:accessor item-pct))
@@ -206,9 +191,6 @@
                      s
                      (loop (+ i 1) (+ s (cost (vector-ref items i) (+ 1 (modulo r 3)))))))))))
 
-;;; ------------------------------------------------------------------
-;;; 6. Allocation: binary trees of CLOS instances
-;;; ------------------------------------------------------------------
 (define-class <tnode> ()
   (left #:init-keyword #:left #:init-value #f #:accessor tnode-left)
   (right #:init-keyword #:right #:init-value #f #:accessor tnode-right)
@@ -231,9 +213,6 @@
         (m s)
         (loop (+ i 1) (+ s (tree-sum (build-tree 14)))))))
 
-;;; ------------------------------------------------------------------
-;;; 7. AST interpreter: closure-free tree walker with call frames
-;;; ------------------------------------------------------------------
 (define-class <node> ())
 (define-class <lit> (<node>) (val #:init-keyword #:val #:accessor lit-val))
 (define-class <ref> (<node>) (idx #:init-keyword #:idx #:accessor ref-idx))
@@ -322,9 +301,6 @@
   (mix (ev (fn-body fib-fn) (vector 27))
        (ev (fn-body loop-fn) (make-vector 3 0))))
 
-;;; ------------------------------------------------------------------
-;;; 8. AST optimiser: constant folding via multi-methods + size pass
-;;; ------------------------------------------------------------------
 (define (gen d)
   (if (= d 0)
       (if (< (rand! 10) 6) (make <lit> #:val (rand! 4)) (make <ref> #:idx (rand! 3)))
@@ -379,9 +355,6 @@
             (loop (+ i 1)
                   (mix (mix (mix s (size t)) (size u)) (mix v1 (if (= v1 v2) 0 999)))))))))
 
-;;; ------------------------------------------------------------------
-;;; Harness
-;;; ------------------------------------------------------------------
 (define warmup 2)
 (define timed 5)
 

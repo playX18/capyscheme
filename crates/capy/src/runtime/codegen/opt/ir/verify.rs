@@ -7,7 +7,6 @@ use super::func::{Block, DomTree, Func, Value, ValueDef};
 use super::inst::{Inst, Op, Terminator};
 use super::types::Type;
 
-/// Checks `func`, returning every violation found.
 pub fn verify(func: &Func<'_>) -> Result<(), Vec<String>> {
     let dom = func.dom_tree();
     let mut verifier = Verifier {
@@ -27,12 +26,10 @@ pub fn verify(func: &Func<'_>) -> Result<(), Vec<String>> {
 struct Verifier<'a> {
     func: &'a Func<'a>,
     dom: &'a DomTree,
-    /// The block and index of each placed instruction.
     pos: SecondaryMap<Inst, Option<(Block, usize)>>,
     errors: Vec<String>,
 }
 
-/// Whether `inst` stores `value` into `obj`.
 fn stores_pair(func: &Func, inst: Inst, obj: Value, value: Value) -> bool {
     let args = func.args(inst);
     let stored = match func.insts[inst].op {
@@ -53,10 +50,8 @@ impl Verifier<'_> {
             }
             let barrier_args = func.args(inst);
             let (obj, value) = (barrier_args[0], barrier_args[1]);
-            // `gvn` can make the operands of two barriers the same values when a block stores
-            // one value into several fields of one object. A store of the same operands after
-            // this barrier is then the one it guards, and an earlier one is guarded by another
-            // barrier.
+            // `gvn` can give two barriers the same operands. A later store of the same
+            // operands is then the one this barrier guards.
             if insts[index + 1..]
                 .iter()
                 .take_while(|&&later| {
@@ -138,7 +133,7 @@ impl Verifier<'_> {
             }
             self.check_barrier_order(block);
 
-            self.check_frame_uses(block, end, term_frame(term));
+            self.check_frame_uses(block, end, term.frame());
             if let Terminator::Return(value) = term {
                 self.check_not_bool(*value, block, "return value");
             }
@@ -259,7 +254,6 @@ impl Verifier<'_> {
         self.check_frame_uses(block, index, data.frame);
     }
 
-    /// Checks the values of a frame state, and of its parents, at `index`.
     fn check_frame_uses(&mut self, block: Block, index: usize, frame: Option<FrameState>) {
         let func = self.func;
         let mut cur = frame;
@@ -281,11 +275,8 @@ impl Verifier<'_> {
         }
     }
 
-    /// A value named by the state `head` (the innermost frame of the chain).
-    /// An alias of the chain's virtual objects has no runtime value: it is
-    /// not read here, only rebuilt. Any other value must be defined before.
-    /// A placeholder without fields that no entry describes would be rebuilt
-    /// from nothing (F1).
+    /// A value named by the innermost state `head`. A virtual alias is not read
+    /// here; a field-less placeholder that no entry describes is an error (F1).
     fn check_frame_value(
         &mut self,
         block: Block,
@@ -383,7 +374,6 @@ impl Verifier<'_> {
         false
     }
 
-    /// Checks that `value`, used at `index` in `block`, is defined before it.
     fn use_at(&mut self, value: Value, block: Block, index: usize, what: &str) {
         if !self.func.values.is_valid(value) {
             self.error(format!("{block} has a {what} that is not a value: {value}"));
@@ -434,15 +424,7 @@ impl Verifier<'_> {
     }
 }
 
-fn term_frame(term: &Terminator) -> Option<FrameState> {
-    match term {
-        Terminator::TailCall { frame, .. } | Terminator::Deopt { frame } => Some(*frame),
-        _ => None,
-    }
-}
-
-/// The machine representation of a type: a raw int32, a raw double, a raw
-/// flag, or a tagged Scheme value. Values of different classes cannot meet
+/// The machine representation of a type. Values of different classes cannot meet
 /// at a block parameter.
 fn repr_class(ty: Type) -> u8 {
     match ty {
@@ -625,10 +607,8 @@ mod tests {
         );
     }
 
-    /// A field of a virtual object is a value like any register: one that is
-    /// neither defined before the state nor a virtual of the same state is
-    /// rejected, whether it is a stray placeholder or a value from a block
-    /// that does not dominate.
+    /// A virtual object's field that is neither defined before the state nor a
+    /// virtual of it is rejected.
     #[test]
     fn a_virtual_field_that_is_neither_defined_nor_virtual_is_rejected() {
         // `q` is a placeholder; the state describes `p` only, and `p` holds `q`.
@@ -674,19 +654,16 @@ mod tests {
             errors.iter().any(|e| e.contains("contains itself")),
             "{errors:?}"
         );
-        // An object that names itself.
         let func = deopt_with(|x, p, _| (vec![(1, p)], vec![pair(p, [p, x])]));
         let errors = verify(&func).expect_err("p contains p");
         assert!(
             errors.iter().any(|e| e.contains("contains itself")),
             "{errors:?}"
         );
-        // A chain without a cycle is fine.
         let func = deopt_with(|x, p, q| (vec![(1, p)], vec![pair(p, [q, x]), pair(q, [x, x])]));
         verify(&func).unwrap_or_else(|errors| panic!("{errors:?}"));
     }
 
-    /// The wrong field count for a kind is rejected.
     #[test]
     fn a_virtual_with_the_wrong_field_count_is_rejected() {
         let func = deopt_with(|x, p, _| {

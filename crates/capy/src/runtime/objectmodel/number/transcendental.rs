@@ -320,7 +320,7 @@ impl<'gc> Number<'gc> {
     pub fn magnitude(ctx: MutationContext<'gc>, n: Self) -> Self {
         match n {
             Self::Complex(cn) => {
-                // (magnitude 3/22+2/11i) => 5/22
+                // e.g. magnitude of 3/22+2/11i is 5/22
                 if n.is_exact() {
                     if cn.real.is_zero() {
                         return Self::magnitude(ctx, cn.imag);

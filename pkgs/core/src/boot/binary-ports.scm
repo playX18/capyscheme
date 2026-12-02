@@ -2,10 +2,6 @@
 (|#%require| (boot prim) (boot control) (boot records) (boot conditions) (boot violations) (boot raise) (boot exceptions) (boot expand) (boot interpreter) (boot enums) (boot sys) (boot osdep) (boot ports-core) (boot transcoder))
 (|#%provide| all-defined)
 
-(define (%ports/binary-in-guard p who)
-  (unless (%ports/binary-input? p)
-    (assertion-violation who "not an open binary input port" p)))
-
 (define (get-u8 p)
   (if (%ports/binary-input? p)
     (%ports/get-byte p)
@@ -23,9 +19,7 @@
     (%ports/put-byte p b)
     (assertion-violation 'put-u8 "not an open binary output port or invalid octet" p b)))
 
-;;; Copies up to count buffered bytes (refilling as needed) into bv at
-;;; start.  Returns the number of bytes copied -- fewer than count only at
-;;; end of file.
+;;; Returns the number of bytes copied, fewer than COUNT only at end of file.
 (define (%ports/read-bytes! p bv start count)
   (when (%ports/input-output? p)
     (%ports/flush-buffer p))
@@ -62,14 +56,12 @@
        (<= 0 count))
     (if (= count 0)
       (make-bytevector 0 0)
-      ;; do not trust count for the allocation: a huge request on a
-      ;; short stream must not allocate that much up front
+            ;; do not allocate COUNT up front: it may be huge and the stream short
       (let ([bv (make-bytevector (min count %ports/file-buffer-size) 0)])
         (let loop ([bv bv] [have 0])
           (let ([n (%ports/read-bytes! p bv have (- (bytevector-length bv) have))])
             (let ([have (+ have n)])
               (cond ((< have (bytevector-length bv))
-                     ;; end of file
                      (cond ((= have 0) (eof-object))
                        (else (bytevector-copy bv 0 have))))
                 ((= have count) bv)
@@ -136,19 +128,9 @@
     (else
       (assertion-violation 'put-bytevector "too many arguments" p bv rest))))
 
-;;; ---------------------------------------------------------------
-;;; Bytevector ports.
-;;;
-;;; Input: the port's input buffer is the source bytevector itself (no
-;;; copy -- the source must not be modified while the port is in use).
-;;; Output: the port's output buffer is the growing result (see the
-;;; memory field in ports-core.scm), so bytes are written exactly once.
-;;; Input/output bytevector ports keep the generic handler design:
-;;;   (vector 'bytevector-input/output-port bv i limit)
-;;; where i is the current position and limit is the current size of
-;;; the data.  i may exceed limit after set-port-position!, matching
-;;; the R6RS lseek-like semantics.
-;;; ---------------------------------------------------------------
+;;; A bytevector input port reads the source bytevector itself, which must not change meanwhile.
+;;; Input/output ports use (vector 'bytevector-input/output-port bv i limit); i may exceed
+;;; limit after set-port-position! (R6RS lseek-like semantics).
 
 (define (%ports/make-bytevector-handler data)
   (define (read! buf start count)
@@ -202,7 +184,6 @@
     (lambda (pos) (unspecified))
     #f))
 
-;;; Creates a memory input port over bv (no copy).
 (define (%ports/make-memory-input-port bv transcoder)
   (let ([p (%ports/make-port "*bytevector*" 'input transcoder 'block
              %ports/memory-handler
@@ -211,7 +192,6 @@
     (%port-in-lim-set! p (bytevector-length bv))
     p))
 
-;;; Creates an empty memory output port -- kind is 'out or 'sout.
 (define (%ports/make-memory-output-port transcoder kind)
   (let ([p (%ports/make-port "*bytevector*" 'output transcoder 'block
              %ports/memory-handler
@@ -255,8 +235,6 @@
       'block
       (%ports/make-bytevector-handler data))))
 
-;;; Copies the bytes accumulated by a bytevector output port.
-
 (define (get-output-bytevector p)
   (if (not (bytevector-output-port? p))
     (assertion-violation 'get-output-bytevector "illegal argument" p))
@@ -283,5 +261,3 @@
         (vector-set! data 2 0)
         (vector-set! data 3 0))))
   (unspecified))
-
-;;; eof

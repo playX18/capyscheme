@@ -1,9 +1,6 @@
-//! Load a `Masm` image into executable memory with debug info.
-//!
-//! `load` resolves externs to Rust `extern "C"` addresses, patches the
-//! reserved `RpHeader`s, publishes symbols through the GDB JIT interface
-//! and a perf map, and registers synthesized CIE/FDEs with the unwinder (one
-//! `CFA = sp + K` rule per region).
+//! Loads a `Masm` image into executable memory: resolves externs, patches the reserved
+//! `RpHeader`s, publishes symbols (GDB JIT interface, perf map) and registers
+//! synthesized CIE/FDEs with the unwinder, one `CFA = sp + K` rule per region.
 
 use std::io;
 
@@ -45,9 +42,7 @@ pub struct TablePatch {
 /// What a data word that holds an address refers to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DataTarget {
-    /// The image's own byte at this offset.
     Image(usize),
-    /// A named runtime address.
     Runtime(RuntimeSym),
 }
 
@@ -75,9 +70,7 @@ pub struct LoadedImage {
     pub(crate) data_relocs: Vec<DataReloc>,
 }
 
-/// Loads the image: extern resolution, header patching, symbol publishing and
-/// FDE registration. `resolve` maps each declared extern to the address of a
-/// Rust `extern "C"` function.
+/// `resolve` maps each declared extern to a Rust `extern "C"` function address.
 pub fn load(
     image: UnloadedImage,
     resolve: impl Fn(&ExternalName) -> *const u8,
@@ -85,11 +78,8 @@ pub fn load(
     load_with(image, resolve, &|_| None)
 }
 
-/// [`load`], also filling the image's import slots: named runtime addresses
-/// resolve here, every other key through `imports`. A slot whose key
-/// resolves to `None` is an error, except the owner word and the constant slots,
-/// which the driver fills ([`LoadedImage::patch_word`]);
-/// [`LoadedImage::imports`] lists them all.
+/// [`load`], also filling import slots. An unresolved slot is an error, except the owner
+/// word and constant slots, filled by the driver via [`LoadedImage::patch_word`].
 pub fn load_with(
     image: UnloadedImage,
     resolve: impl Fn(&ExternalName) -> *const u8,
@@ -189,13 +179,10 @@ pub fn load_with(
 }
 
 impl LoadedImage {
-    /// Every data word of the image that holds an address (return-point
-    /// headers, address tables), and what it refers to.
     pub(crate) fn data_relocs(&self) -> &[DataReloc] {
         &self.data_relocs
     }
 
-    /// Every import slot of the image, resolved or not.
     pub(crate) fn imports(&self) -> &[ImportSlot] {
         &self.imports
     }
@@ -226,26 +213,20 @@ impl LoadedImage {
         self.loaded.code_size()
     }
 
-    /// The code span, for live single-word repatching (stub sites).
     pub fn span(&self) -> Span {
         *self.loaded.span()
     }
 
-    /// Write `bytes` at `offset` into the loaded code.
     pub fn patch(&mut self, offset: usize, bytes: &[u8]) -> io::Result<()> {
-        // SAFETY: `&mut self` on an image `load` has not published: it is patched during linking
-        // (`reloc::apply`, imports), before any code block points at it.
+        // SAFETY: `load` has not published this image: no code block points at it yet.
         let span = unsafe { UnpublishedSpan::new(self.loaded.span_mut()) };
         code_memory().patch(span, offset, bytes)
     }
 
-    /// Write the 8-byte word `value` at `offset` (an import slot).
     pub fn patch_word(&mut self, offset: usize, value: u64) -> io::Result<()> {
         self.patch(offset, &value.to_ne_bytes())
     }
 
-    /// Write the address `base + offset` at `offset` (an address table or
-    /// switch-table word).
     pub(crate) fn patch_reloc(&mut self, at: usize, offset: usize) -> io::Result<()> {
         let value = (self.base() + offset).as_usize() as u64;
         self.data_relocs.push(DataReloc {
@@ -255,10 +236,8 @@ impl LoadedImage {
         self.patch(at, &value.to_ne_bytes())
     }
 
-    /// Write `bytes` at `offset` into code that is not published yet, through
-    /// a shared reference: the image already sits in its heap owner.
-    ///
-    /// No thread may execute the patched range, or patch it concurrently.
+    /// Patches unpublished code through a shared reference (the image is already in its heap
+    /// owner). No thread may execute or concurrently patch the range.
     pub fn patch_unpublished(&self, offset: usize, bytes: &[u8]) -> io::Result<()> {
         let mut span = *self.loaded.span();
         // SAFETY: the caller guarantees no thread executes the range (see above).
@@ -266,9 +245,7 @@ impl LoadedImage {
     }
 }
 
-/// Deregisters the debug info and returns the span to the code memory, so
-/// an image that is dropped on any path (an error in `link`, a lost install
-/// race, a finalized owner) gives its memory back.
+/// Dropping on any path (link error, lost install race, finalized owner) frees the memory.
 impl Drop for LoadedImage {
     fn drop(&mut self) {
         self.eh_frame.take();
@@ -398,9 +375,7 @@ fn fill_imports(
         };
         match value {
             Some(value) => blobs.push((at, value.to_ne_bytes())),
-            // The owner word and the constant slots are filled when the
-            // unit is installed. Any other key left unresolved would run
-            // with its placeholder, so it fails the load.
+            // Filled at install; any other unresolved key would run with its placeholder.
             None if matches!(key, ImportKey::Owner) => {}
             None => {
                 return Err(io::Error::other(format!(
@@ -495,9 +470,8 @@ unsafe extern "C" {
     fn __deregister_frame(fde: *const u8);
 }
 
-/// Synthesized `.eh_frame` (CIE + one FDE per region + terminator), kept alive
-/// while registered. libunwind on macOS takes a single FDE pointer per call,
-/// libgcc on Linux takes the `.eh_frame` start.
+/// Synthesized `.eh_frame`, alive while registered. macOS libunwind takes one FDE
+/// pointer per call, Linux libgcc the `.eh_frame` start.
 pub(crate) struct EhFrame {
     bytes: Box<[u8]>,
     fdes: Vec<*const u8>,
@@ -506,9 +480,7 @@ pub(crate) struct EhFrame {
 const DW_CFA_NOP: u8 = 0x00;
 const DW_CFA_DEF_CFA: u8 = 0x0c;
 const DW_CFA_OFFSET: u8 = 0x80;
-/// FDE address encodings: macOS unwinding expects the same
-/// PC-relative form its static frames use, elsewhere absolute is fine. The
-/// symfile copy always uses absolute addresses (see `for_symfile`).
+/// macOS unwinding expects PC-relative FDE addresses; the symfile copy is always absolute.
 const DW_EH_PE_ABSPTR: u8 = 0x00;
 const DW_EH_PE_PCREL: u8 = 0x10;
 
@@ -516,8 +488,7 @@ const DW_EH_PE_PCREL: u8 = 0x10;
 const CFA_REG: u64 = 7; // RSP
 #[cfg(target_arch = "aarch64")]
 const CFA_REG: u64 = 31; // SP
-// The return address rule for the `scheme_entry`-style prologue: x86-64 keeps
-// the pushed return address at `[CFA-8]`. AArch64 saves `lr` at `[CFA-16]`.
+// x86-64 keeps the return address at `[CFA-8]`; AArch64 saves `lr` at `[CFA-16]`.
 #[cfg(target_arch = "x86_64")]
 const RA_REG: u64 = 16; // RIP
 #[cfg(target_arch = "x86_64")]
@@ -568,11 +539,8 @@ impl EhFrame {
 
         let (bytes, _fde_offsets) =
             Self::build_offsets(rx, regions, cfg!(target_vendor = "apple"))?;
-        // SAFETY: the pointers stay valid until `drop` deregisters them with
-        // the exact registered pointer. Concurrent registration races the
-        // exit-time static deregistration in `_dl_fini`, so the JIT exit
-        // drain stops and joins every worker before `exit()` can reach
-        // it
+        // SAFETY: the pointers stay valid until `drop` deregisters them. Registration races
+        // `_dl_fini` deregistration, so the JIT exit drain joins every worker before `exit()`.
         unsafe {
             #[cfg(target_vendor = "apple")]
             let fdes: Vec<*const u8> = {
@@ -592,11 +560,8 @@ impl EhFrame {
         }
     }
 
-    /// The same CIE/FDEs for the GDB JIT symfile, always with absolute
-    /// addresses: debuggers read the section from the symfile rather than
-    /// from relocated process memory. Without it lldb unwinds generated
-    /// frames from the frame-pointer chain instead of this CFI and shows the
-    /// bail handler twice.
+    /// CIE/FDEs for the GDB JIT symfile, with absolute addresses since debuggers read them
+    /// from the file. Without it lldb unwinds by frame pointer and shows the bail handler twice.
     fn for_symfile(
         rx: usize,
         finished: &Finished,
@@ -609,9 +574,8 @@ impl EhFrame {
         Ok(Some(bytes.into_vec()))
     }
 
-    /// Synthesize the CIE, one FDE per region and the terminator. `pcrel`
-    /// selects PC-relative FDE addresses (Apple registration), otherwise the
-    /// addresses are absolute. Returns the bytes and the FDE offsets.
+    /// `pcrel` selects PC-relative FDE addresses (Apple registration). Returns the bytes and
+    /// the FDE offsets.
     fn build(
         rx: usize,
         finished: &Finished,
@@ -627,7 +591,6 @@ impl EhFrame {
         Self::build_offsets(rx, &offsets, pcrel)
     }
 
-    /// [`Self::build`] for regions already in image offsets.
     pub(crate) fn build_offsets(
         rx: usize,
         regions: &[(usize, usize, u32)],
@@ -670,9 +633,7 @@ impl EhFrame {
             bytes.extend_from_slice(&0u32.to_le_bytes()); // length, filled below
             // CIE pointer: this field's address minus the CIE address.
             bytes.extend_from_slice(&((fde_at + 4 - cie_at) as u32).to_le_bytes());
-            // NB: in `.eh_frame` (unlike `.debug_frame`) pc_begin/pc_range
-            // come before the augmentation data length.
-            // pc_begin: absolute, or a placeholder fixed up PC-relative below.
+            // In `.eh_frame` (unlike `.debug_frame`) pc_begin/pc_range precede augmentation.
             if pcrel {
                 bytes.extend_from_slice(&0u64.to_le_bytes());
             } else {
@@ -694,9 +655,7 @@ impl EhFrame {
         bytes.extend_from_slice(&0u32.to_le_bytes()); // terminator
 
         let mut bytes = bytes.into_boxed_slice();
-        // With PC-relative addresses the fixup needs the final buffer address.
-        // pc_begin sits 8 bytes into the FDE (length + CIE pointer), the range
-        // is a plain length either way.
+        // pc_begin sits 8 bytes into the FDE (length + CIE pointer).
         if pcrel {
             let base = bytes.as_ptr() as usize;
             for (i, &fde_at) in fde_offsets.iter().enumerate() {

@@ -260,11 +260,7 @@ pub mod list_ops {
 
     #[scheme(name = "list")]
     pub fn list(args: &'gc [Value<'gc>]) -> Result<Value<'gc>, Value<'gc>> {
-        let mut ls = Value::null();
-        for v in args.iter().rev() {
-            ls = Value::cons(ctx, *v, ls);
-        }
-        Ok(ls)
+        Ok(Value::list_from_slice(ctx, args))
     }
 
     #[scheme(name = "list-head")]

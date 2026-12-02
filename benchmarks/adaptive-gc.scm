@@ -1,7 +1,6 @@
-;; A simple benchmark to test the adaptive GC performance. ;
-;; Run with deliberately small heap to test the adaptive GC performance.
-;; Example: capy --log-trace --gc-max-heap=64M --gc-heuristic=adaptive -s benchmarks/adaptive-gc.scm
-;; Compare with MMTk by setting `--gc-trigger=DynamicHeapSize:32M,64M` or `--gc-trigger=FixedHeapSize:64M`
+;; Adaptive GC heuristic benchmark; run with a deliberately small heap, e.g.
+;; capy --log-trace --gc-max-heap=64M --gc-heuristic=adaptive -s benchmarks/adaptive-gc.scm
+;; Compare with MMTk: --gc-trigger=DynamicHeapSize:32M,64M or FixedHeapSize:64M
 
 (import (core arithmetic)
   (scheme process-context)

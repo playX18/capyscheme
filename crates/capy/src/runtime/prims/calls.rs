@@ -1,5 +1,3 @@
-//! Out-of-line implementations of the compiler primitives.
-
 use super::def::Primitive;
 use super::memory::*;
 use crate::heap::Gc;
@@ -15,7 +13,6 @@ use crate::runtime::variable::Variable;
 use crate::runtime::vm::exceptions::RaiseKind;
 use crate::runtime::vm::thunks;
 
-/// A condition to raise in the frame that executed the primitive.
 pub struct PrimError<'gc> {
     pub kind: RaiseKind,
     pub irritant: Value<'gc>,
@@ -23,9 +20,7 @@ pub struct PrimError<'gc> {
 
 pub type PrimResult<'gc> = Result<Value<'gc>, PrimError<'gc>>;
 
-/// Per-prim execution counts for `CAPY_PRIM_STATS`, indexed by prim id.
-///
-/// Debug only: off by default.
+/// Per-prim execution counts for `CAPY_PRIM_STATS` (debug only), indexed by prim id.
 static PRIM_COUNTS: [std::sync::atomic::AtomicU64; 256] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 256];
 
@@ -71,7 +66,8 @@ fn prim_stats_enabled() -> bool {
 
 #[inline(always)]
 fn count_call(prim: Primitive) {
-    if prim_stats_counting() {
+    // Always counted in tests; otherwise with `CAPY_PRIM_STATS=1`, which reports at exit.
+    if cfg!(test) || prim_stats_enabled() {
         use std::sync::atomic::Ordering::Relaxed;
         if let Some(count) = PRIM_COUNTS.get(prim.id() as usize) {
             count.fetch_add(1, Relaxed);
@@ -79,10 +75,8 @@ fn count_call(prim: Primitive) {
     }
 }
 
-/// Calls of `prim` observed by `call_prim` in this process. Differential
-/// tests read it to assert an inline fired (no wrapper call) for its fast
-/// types. Counting is always on in tests, the counts are process-global,
-/// so each routing assertion retries a clean window (see the tests).
+/// Calls of `prim` seen by `call_prim`, for tests asserting an inline fired. The counts
+/// are process-global, so each assertion retries a clean window.
 #[cfg(test)]
 pub fn prim_call_count(prim: Primitive) -> u64 {
     use std::sync::atomic::Ordering::Relaxed;
@@ -90,16 +84,6 @@ pub fn prim_call_count(prim: Primitive) -> u64 {
         .get(prim.id() as usize)
         .map(|count| count.load(Relaxed))
         .unwrap_or(0)
-}
-
-/// Whether `call_prim` counts calls: always in tests (see
-/// [`prim_call_count`]), otherwise `CAPY_PRIM_STATS=1` (which also reports
-/// at exit). One predictable branch per prim call when off.
-fn prim_stats_counting() -> bool {
-    if cfg!(test) {
-        return true;
-    }
-    prim_stats_enabled()
 }
 
 #[inline(always)]
@@ -117,7 +101,7 @@ fn fx<'gc>(v: i32) -> Value<'gc> {
     Value::from_i32(v)
 }
 
-/// Low 32 bits of a value known (or assumed) to be a fixnum.
+/// `v` is known (or assumed) to be a fixnum.
 #[inline(always)]
 fn fxv(v: Value<'_>) -> i32 {
     v.bits() as i32
@@ -146,13 +130,12 @@ fn assertion<'gc>(irritant: Value<'gc>) -> PrimError<'gc> {
     }
 }
 
-/// Whether `v` is a heap object of class `class_id`.
 #[inline(always)]
 pub fn has_heap_class(v: Value<'_>, class_id: u32) -> bool {
     v.is_cell() && !v.is_empty() && v.as_cell_raw().class_id().bits() == class_id
 }
 
-/// `%class-id?`: class test that also knows the immediate classes.
+/// Also knows the immediate classes.
 pub fn has_class(v: Value<'_>, class_id: u32) -> bool {
     match class_id {
         builtin_class_ids::BOOL => v.is_bool(),
@@ -186,8 +169,6 @@ const _: () = {
     assert!(std::mem::offset_of!(Tuple<'static>, length) == 0);
 };
 
-/// Returns the length of `vector`.
-///
 /// # Safety
 ///
 /// `vector` is a vector.
@@ -196,8 +177,6 @@ pub unsafe fn vector_len(vector: Value<'_>) -> usize {
     unsafe { (vector.bits() as usize as *const usize).read() }
 }
 
-/// Returns the length of `tuple`.
-///
 /// # Safety
 ///
 /// `tuple` is a tuple.
@@ -226,8 +205,7 @@ unsafe fn tuple_slot<'gc>(tuple: Value<'gc>, index: usize) -> *mut Value<'gc> {
     }
 }
 
-/// `vector-ref` with the checks the fast path needs, `None` sends the caller
-/// to the thunk, which raises the proper condition.
+/// `None` sends the caller to the thunk, which raises.
 #[inline(always)]
 pub fn vector_ref_fast<'gc>(vector: Value<'gc>, index: Value<'gc>) -> Option<Value<'gc>> {
     if has_heap_class(vector, builtin_class_ids::VECTOR) && index.is_int32() {
@@ -345,8 +323,6 @@ fn compare_chain<'gc>(
     Value::new(true)
 }
 
-/// Run primitive `prim` on args `a`.
-///
 /// # Safety
 ///
 /// `a` must hold as many arguments as the compiler emitted for `prim`.
@@ -1295,9 +1271,8 @@ pub(crate) unsafe fn prim_string_set<'gc>(
     Ok(thunks::string_set(ctx, a, b, c))
 }
 
-/// Raises the violation a native procedure raises when argument `pos` (zero-based) of
-/// `args` is not a `T`: the same `who`, message and irritants as the argument conversion
-/// of a `#[scheme]` function.
+/// The same violation (`who`, message, irritants) as a `#[scheme]` argument conversion
+/// raises for the zero-based argument `pos`.
 #[cold]
 #[inline(never)]
 fn wrong_argument_type<'gc>(
@@ -1312,8 +1287,7 @@ fn wrong_argument_type<'gc>(
         "expected {expected}, but found, got {found}, as argument {}",
         pos + 1
     );
-    // Like the procedures' `wrong_argument_violation`: one irritant, the list of all
-    // arguments, and none for a single argument.
+    // One irritant, the list of all arguments, and none for a single argument.
     let list;
     let irritants: &[Value<'gc>] = if args.len() < 2 {
         &[]
@@ -1363,10 +1337,8 @@ fn fluid_arg<'gc>(
     }
 }
 
-/// The table `core-hash-ref` and `core-hash-contains?` read directly, when `table` is one
-/// the procedures handle without running Scheme: a table of a built-in kind (a string table
-/// needs a string key) or a weak table. Generic tables, bad keys and non-tables are left to
-/// the procedures, which call handlers or raise.
+/// The table if the hash prims can read it without running Scheme (built-in kind with a
+/// valid key, or weak); otherwise `None` and the procedures call handlers or raise.
 #[inline(always)]
 fn plain_lookup<'gc>(table: Value<'gc>, key: Value<'gc>) -> bool {
     if table.is::<HashTable>() {
@@ -1400,8 +1372,7 @@ fn lookup<'gc>(ctx: MutationContext<'gc>, who: &str, args: &[Value<'gc>]) -> Opt
     }
 }
 
-/// `(core-hash-ref table key)`: `#f` when `key` is absent. Reached only when
-/// `%core-hash-plain?` holds.
+/// `#f` when absent. Reached only when `%core-hash-plain?` holds.
 #[inline(always)]
 pub(crate) unsafe fn prim_hash_ref2<'gc>(
     ctx: MutationContext<'gc>,
@@ -1411,7 +1382,6 @@ pub(crate) unsafe fn prim_hash_ref2<'gc>(
     Ok(lookup(ctx, "core-hash-ref", &[a, b]).unwrap_or(Value::new(false)))
 }
 
-/// `(core-hash-ref table key default)`.
 #[inline(always)]
 pub(crate) unsafe fn prim_hash_ref3<'gc>(
     ctx: MutationContext<'gc>,
@@ -1445,10 +1415,8 @@ pub(crate) unsafe fn prim_hash_put<'gc>(
     Ok(Value::undefined())
 }
 
-/// The plain cases of `core-hash-set!`: a mutable table of a built-in kind, or a weak table
-/// with a heap key. Returns `#t` when it stored the entry, and `#f` without touching the
-/// table for everything else (generic tables call Scheme handlers, bad arguments raise),
-/// which the caller leaves to the procedure.
+/// `#t` when stored; `#f`, leaving the table untouched, for cases the procedure must
+/// handle (generic tables call handlers, bad arguments raise).
 #[inline(always)]
 pub(crate) unsafe fn prim_hash_try_set<'gc>(
     ctx: MutationContext<'gc>,
@@ -1485,7 +1453,7 @@ pub(crate) unsafe fn prim_fluid_ref<'gc>(
     Ok(fluid.get(ctx))
 }
 
-/// `(fluid-set! fluid value)`: returns the old value.
+/// Returns the old value.
 #[inline(always)]
 pub(crate) unsafe fn prim_fluid_set<'gc>(
     ctx: MutationContext<'gc>,
@@ -2234,7 +2202,6 @@ macro_rules! prim_entry_fixed0 {
                 a: &[Value<'gc>],
             ) -> PrimResult<'gc> {
                 let _ = a;
-                // SAFETY: see the arm's contract.
                 unsafe { [<prim_ $snake>](ctx) }
             }
 
@@ -2490,8 +2457,7 @@ macro_rules! prim_entry {
     };
 }
 
-/// The argument count of a prim's direct wrapper, or `-1` for a variadic
-/// (`..`) one, whose wrapper takes any count up to three.
+/// `-1` for a variadic (`..`) prim, whose wrapper takes up to three arguments.
 macro_rules! prim_entry_arity {
     ($variant:ident => $snake:ident($index:literal): ..) => {
         -1
@@ -2504,15 +2470,12 @@ macro_rules! prim_entry_arity {
 macro_rules! prim_tables {
     ( $( ( $($entry:tt)* ) );* ) => {
         $( prim_entry!($($entry)*); )*
-        /// Every primitive by id.
         pub(crate) const PRIM_ARMS: &[PrimArm] =
             &[ $( prim_entry_arm!($($entry)*) ),* ];
-        /// Every prim by id, `extern "C"`: generated code indexes (template interpreter)
-        /// or resolves (JIT) this.
+        /// Indexed by generated code: the template interpreter indexes it, the JIT resolves it.
         pub(crate) const PRIM_WRAPPERS: &[PrimWrapper] =
             &[ $( prim_entry_wrapper!($($entry)*) ),* ];
-        /// The direct wrapper's argument count of every prim by id, or `-1`
-        /// when it is variadic.
+        /// `-1` means variadic.
         pub(crate) const PRIM_ARITY: &[i8] =
             &[ $( prim_entry_arity!($($entry)*) ),* ];
         const _: () = {

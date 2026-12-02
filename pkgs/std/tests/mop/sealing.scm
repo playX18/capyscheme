@@ -1,5 +1,3 @@
-;; mop/sealing and mop/precompute: sealed and final classes, sealed generics,
-;; and generic-precompute!.
 (import (srfi 64)
         (capy)
         (capy mop))

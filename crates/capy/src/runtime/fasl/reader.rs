@@ -65,9 +65,8 @@ struct Roots<'gc> {
     fill_code_blocks: Monitor<Vec<Value<'gc>>>,
 }
 
-// SAFETY: `gc` for `Roots` upholds all trait invariants
+// SAFETY: `trace` visits both value vectors, the only GC references in `Roots`.
 unsafe impl<'gc> Trace for Roots<'gc> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, visitor: &mut Visitor) {
         for value in self.values.get_mut().iter_mut() {
             visitor.trace(value);
@@ -77,13 +76,12 @@ unsafe impl<'gc> Trace for Roots<'gc> {
         }
     }
 
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, _weak_processor: &mut crate::heap::WeakProcessor) {}
 }
 
-// SAFETY: `Roots` is `Send` because all mutable state is synchronized
+// SAFETY: both fields are only reached through their `Monitor`.
 unsafe impl Send for Roots<'_> {}
-// SAFETY: `Roots` is `Sync` because all mutable access is serialized
+// SAFETY: as for `Send`.
 unsafe impl Sync for Roots<'_> {}
 
 /// A constant-pool entry as read, before code blocks exist to point at.
@@ -105,7 +103,7 @@ struct ReadCode<'gc> {
     srcmap: Vec<(u32, u32, u8, u32)>,
 }
 
-fn invalid(message: impl Into<String>) -> io::Error {
+pub(super) fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
@@ -242,9 +240,8 @@ impl<'gc, R: io::Read> Reader<'gc, R> {
                             format!("Invalid UTF-8 (string): {}", String::from_utf8_lossy(&buf)),
                         )
                     })?;
-                    // Decoded constants are immutable (R6RS string literals),
-                    // the encoding carries no mutability bit and fasl only
-                    // stores compiler artifacts, never user data.
+                    // Decoded constants are immutable (R6RS literals): fasl stores only
+                    // compiler artifacts and encodes no mutability bit.
                     Value::new(Str::new(self.ctx, str, true))
                 }
                 _ => {
@@ -690,8 +687,7 @@ impl<'gc, R: io::Read> Reader<'gc, R> {
             let mut patched = false;
             for (index, constant) in spec.constants.iter().enumerate() {
                 if let ReadConst::Code(target) = constant {
-                    // SAFETY: `index` is in range of the buffer built from
-                    // the same constant list.
+                    // SAFETY: `index` is in range of the buffer built from this constant list.
                     unsafe {
                         code_block
                             .buffer

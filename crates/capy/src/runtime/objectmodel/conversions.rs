@@ -1,5 +1,4 @@
 //! Conversion traits between runtime values and Rust native values.
-//!
 //! This module is the shared adapter layer used by native procedures. It
 //! converts Scheme [`Value`] arguments into Rust types, converts Rust return
 //! values back into runtime values, and records enough arity/type information
@@ -11,22 +10,14 @@ use crate::runtime::MutationContext;
 
 /// An error produced while converting native-call arguments.
 pub enum ConversionError<'gc> {
-    /// An argument had the wrong runtime type.
     TypeMismatch {
-        /// The zero-based argument position where conversion failed.
         pos: usize,
-        /// The human-readable type expected by the converter.
         expected: &'static str,
-        /// The value that could not be converted.
         found: Value<'gc>,
     },
-    /// The argument list did not have the required number of values.
     ArityMismatch {
-        /// The zero-based argument position where arity failed.
         pos: usize,
-        /// The accepted arity at that position.
         expected: Arity,
-        /// The number of values available at that position.
         found: usize,
     },
 }
@@ -97,7 +88,6 @@ impl<'gc> ConversionError<'gc> {
         }
     }
 
-    /// Construct a type-mismatch error at `pos`.
     pub fn type_mismatch(pos: usize, expected: &'static str, found: Value<'gc>) -> Self {
         Self::TypeMismatch {
             pos,
@@ -106,7 +96,6 @@ impl<'gc> ConversionError<'gc> {
         }
     }
 
-    /// Construct an arity-mismatch error at `pos`.
     pub fn arity_mismatch(pos: usize, expected: Arity, found: usize) -> Self {
         Self::ArityMismatch {
             pos,
@@ -115,7 +104,6 @@ impl<'gc> ConversionError<'gc> {
         }
     }
 
-    /// Return the zero-based argument position where conversion failed.
     pub fn pos(&self) -> usize {
         match self {
             Self::TypeMismatch { pos, .. } => *pos,
@@ -124,20 +112,12 @@ impl<'gc> ConversionError<'gc> {
     }
 }
 
-/// A value type that can be identified by runtime class IDs.
-///
+/// A value type identified by runtime class IDs.
 /// # Safety
-///
-/// Implementors must keep the class IDs consistent with the allocation and
-/// downcast layout for the Rust type. An incorrect declaration
-/// can make [`Value::downcast`] produce a `Gc<T>` for an object with a different
-/// layout.
-// SAFETY: Invariants are upheld at this call site
+/// The IDs must match the type's layout, else [`Value::downcast`] yields a wrongly typed `Gc`.
 pub unsafe trait ClassTagged {
-    /// Human-readable name used in conversion errors.
     const TYPE_NAME: &'static str;
 
-    /// Built-in class IDs accepted for this value type.
     const CLASS_IDS: &'static [u32];
 
     /// Metaobject layout that user classes may extend. `None` for everything
@@ -147,7 +127,6 @@ pub unsafe trait ClassTagged {
 
 /// Converts a Rust value into a runtime [`Value`].
 pub trait IntoValue<'gc> {
-    /// Convert `self` into a value allocated in `mc` when allocation is needed.
     fn into_value(self, ctx: MutationContext<'gc>) -> Value<'gc>;
 }
 
@@ -162,22 +141,8 @@ impl<'gc> FromValue<'gc> for Value<'gc> {
 
 /// Converts a Rust value into either a runtime value or a runtime error value.
 pub trait TryIntoValue<'gc> {
-    /// Convert `self`, returning `Err` when the conversion represents a throw.
     fn try_into_value(self, ctx: MutationContext<'gc>) -> Result<Value<'gc>, Value<'gc>>;
 }
-/*
-impl<'gc, T, E> TryIntoValue<'gc> for Result<T, E>
-where
-    T: TryIntoValue<'gc>,
-    E: TryIntoValue<'gc>,
-{
-    fn try_into_value(self, mc: MutationContext<'gc>) -> Result<Value<'gc>, Value<'gc>> {
-        match self {
-            Ok(v) => v.try_into_value(mc),
-            Err(e) => e.try_into_value(mc),
-        }
-    }
-}*/
 
 impl<'gc, T: IntoValue<'gc>> TryIntoValue<'gc> for T {
     default fn try_into_value(self, _mc: MutationContext<'gc>) -> Result<Value<'gc>, Value<'gc>> {
@@ -187,8 +152,6 @@ impl<'gc, T: IntoValue<'gc>> TryIntoValue<'gc> for T {
 
 /// Converts one runtime [`Value`] into a Rust type.
 pub trait FromValue<'gc>: Sized {
-    /// Try to convert `value` using `ctx` for conversions that need allocation
-    /// or access to runtime state.
     fn try_from_value(
         ctx: MutationContext<'gc>,
         value: Value<'gc>,
@@ -197,7 +160,6 @@ pub trait FromValue<'gc>: Sized {
 
 /// Provides a human-readable name for values accepted by a converter.
 pub trait ExpectedValueType {
-    /// Return the type name to use in diagnostics.
     fn expected_value_type() -> &'static str;
 }
 
@@ -481,21 +443,18 @@ impl<'gc> IntoValue<'gc> for char {
 
 /// The number of values accepted by an argument converter.
 pub struct Arity {
-    /// The minimum number of required values.
     pub min: usize,
     /// The maximum accepted values, or `None` for a variadic converter.
     pub max: Option<usize>,
 }
 
 impl Arity {
-    /// Return whether `n` is accepted by this arity.
     pub fn is_valid(&self, n: usize) -> bool {
         n >= self.min && self.max.is_none_or(|max| n <= max)
     }
 
-    /// The arity mask of this arity: bit `n` is set when `n` arguments are accepted, and a
-    /// variadic arity has all the bits from `min` up, as a negative number (`-(1 << min)`).
-    /// `None` when the bits do not fit a fixnum.
+    /// Bit `n` is set when `n` arguments are accepted; variadic sets all bits from `min` up
+    /// (`-(1 << min)`). `None` if they do not fit a fixnum.
     pub fn mask(&self) -> Option<i32> {
         match self.max {
             Some(max) if max < 30 => Some(((1i64 << (max + 1)) - (1i64 << self.min)) as i32),
@@ -507,7 +466,6 @@ impl Arity {
 
 /// Converts a slice of runtime values into a typed native argument list.
 pub trait FromNativeArgs<'gc>: Sized {
-    /// Build `Self` from all values in `values`.
     fn from_native_args(
         ctx: MutationContext<'gc>,
         values: &[Value<'gc>],
@@ -545,13 +503,11 @@ where
 
 /// Converts zero or more runtime values into a Rust type.
 pub trait FromValues<'gc, 'a>: Sized {
-    /// The number of input values consumed by this converter.
     const ARITY: Arity = Arity {
         min: 1,
         max: Some(1),
     };
 
-    /// Convert values starting at `pos`, advancing `pos` past consumed values.
     fn from_values(
         ctx: MutationContext<'gc>,
         pos: &mut usize,
@@ -661,18 +617,15 @@ macro_rules! impl_tuple {
             $($rest: FromValues<'gc, 'a>,)*
         {
             #[allow(unused_mut, unused_assignments, unused_variables)]
-            // Do our best at statically checking that tuple arity is correct
-            // and tuple can be constructed from the values.
             const ARITY: Arity = {
                 let first = <$first as FromValues<'gc, 'a>>::ARITY;
                 let mut min = first.min;
                 let mut max = first.max;
-                let mut prev_was_optional = first.min == 0; // True if the first argument is Option-like (min arity 0)
+                let mut prev_was_optional = first.min == 0;
                 $(
-                    let rest = <$rest as FromValues<'gc, 'a>>::ARITY; // Arity of the current $rest element
-                    let current_is_optional = rest.min == 0; // True if current argument is Option-like
+                    let rest = <$rest as FromValues<'gc, 'a>>::ARITY;
+                    let current_is_optional = rest.min == 0;
 
-                    // Check if an optional argument is followed by a non-optional (required) one
                     if prev_was_optional && !current_is_optional {
                         panic!("Invalid argument order: An optional argument (e.g., Option<T>) cannot be followed by a required argument in a tuple definition. Example: (Option<i32>, i32) is invalid.");
                     }
@@ -680,7 +633,7 @@ macro_rules! impl_tuple {
                     min = min + rest.min;
 
                     max = match max {
-                        Some(max_val) => match rest.max { // max_val is accumulated_max_before_current, rest.max is current_element_max
+                        Some(max_val) => match rest.max {
                             Some(rest_max) => Some(max_val + rest_max),
                             None => None,
                         },
@@ -689,12 +642,11 @@ macro_rules! impl_tuple {
                         },
                     };
 
-                    prev_was_optional = current_is_optional; // Update for the next iteration
+                    prev_was_optional = current_is_optional;
                 )*
 
                 Arity { min, max }
             };
-
 
             fn from_values(ctx: MutationContext<'gc>, pos: &mut usize, values: &'a [Value<'gc>]) -> Result<Self, ConversionError<'gc>> {
 
@@ -735,7 +687,6 @@ impl_tuple!(A B C D E F G H I J K L M N O P Q R S T U V W X Y Z AA AB AC AD AE A
 
 /// Converts a Rust return value into one or more runtime values.
 pub trait IntoValues<'gc> {
-    /// Convert `self` into an iterator of returned values.
     fn into_values(self, ctx: MutationContext<'gc>) -> impl Iterator<Item = Value<'gc>>;
 }
 
@@ -747,7 +698,6 @@ impl<'gc, T: IntoValue<'gc>> IntoValues<'gc> for T {
 
 /// Converts a Rust return value into runtime values or a runtime error value.
 pub trait TryIntoValues<'gc> {
-    /// Convert `self`, returning `Err` when the conversion represents a throw.
     fn try_into_values(
         self,
         ctx: MutationContext<'gc>,
@@ -786,9 +736,7 @@ impl<'gc> TryIntoValues<'gc> for &[Value<'gc>] {
 
 /// A typed view over the remaining native-call arguments.
 pub struct RestOf<'a, 'gc, T: FromValue<'gc>> {
-    /// The unconverted remaining values.
     pub rest: &'a [Value<'gc>],
-    /// Marker for the type produced when elements are requested.
     pub _marker: std::marker::PhantomData<T>,
 }
 
@@ -809,7 +757,6 @@ impl<'a, 'gc, T: FromValue<'gc>> FromValues<'gc, 'a> for RestOf<'a, 'gc, T> {
 }
 
 impl<'a, 'gc, T: FromValue<'gc>> RestOf<'a, 'gc, T> {
-    /// Convert the remaining value at `index`.
     pub fn at(&self, ctx: MutationContext<'gc>, index: usize) -> Result<T, ConversionError<'gc>> {
         if let Some(value) = self.rest.get(index) {
             T::try_from_value(ctx, *value).map_err(|e| e.with_appended_pos(index))
@@ -822,7 +769,6 @@ impl<'a, 'gc, T: FromValue<'gc>> RestOf<'a, 'gc, T> {
         }
     }
 
-    /// Iterate over the remaining values, converting each item on demand.
     pub fn iter(
         &self,
         ctx: MutationContext<'gc>,
@@ -833,17 +779,14 @@ impl<'a, 'gc, T: FromValue<'gc>> RestOf<'a, 'gc, T> {
             .map(move |(i, v)| T::try_from_value(ctx, *v).map_err(|e| e.with_appended_pos(i)))
     }
 
-    /// Return the number of remaining values.
     pub fn len(&self) -> usize {
         self.rest.len()
     }
 
-    /// Return the unconverted remaining values.
     pub fn as_slice(&self) -> &'a [Value<'gc>] {
         self.rest
     }
 
-    /// Return whether there are no remaining values.
     pub fn is_empty(&self) -> bool {
         self.rest.is_empty()
     }
@@ -855,11 +798,8 @@ impl<'a, 'gc, T: FromValue<'gc> + ExpectedValueType> ExpectedValueType for RestO
     }
 }
 
-/// A value that can be converted as one of two Rust types.
 pub enum Either<L, R> {
-    /// The value converted as the left-hand type.
     Left(L),
-    /// The value converted as the right-hand type.
     Right(R),
 }
 

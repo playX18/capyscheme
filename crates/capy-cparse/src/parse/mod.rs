@@ -421,7 +421,6 @@ impl Parser {
     fn attr_list(&mut self, toks: &[Token], a: &mut Attrs) {
         let mut i = 0;
         while i < toks.len() {
-            // Split at top-level commas.
             let mut j = i;
             let mut depth = 0;
             while j < toks.len() {
@@ -849,7 +848,7 @@ impl Parser {
             return Ok(Type::Record(id));
         }
 
-        self.bump(); // {
+        self.bump();
         self.push_scope();
         let mut fields = Vec::new();
         loop {
@@ -960,7 +959,7 @@ impl Parser {
     }
 
     fn enum_spec(&mut self) -> PR<Type> {
-        self.bump(); // enum
+        self.bump();
         let mut attrs = Attrs::default();
         self.attributes(&mut attrs);
         let loc = self.tok().loc;
@@ -1014,7 +1013,7 @@ impl Parser {
         if !defining {
             return Ok(Type::Enum(id));
         }
-        self.bump(); // {
+        self.bump();
         let mut next: i128 = 0;
         loop {
             if self.eat(Punct::RBrace) {
@@ -1593,7 +1592,6 @@ impl Parser {
 }
 
 fn first_attr_like(p: &Parser) -> bool {
-    // `[[` begins a C23 attribute only if it is followed by something other than a constant
-    // expression start that makes `a[[0]]`-style nonsense; treat `[[` as an attribute.
+    // `[[` is always taken as the start of a C23 attribute.
     p.at(Punct::LBracket) && p.at_n(1, Punct::LBracket)
 }

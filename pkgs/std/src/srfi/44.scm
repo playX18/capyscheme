@@ -1,37 +1,19 @@
-;;; SRFI 44: Collections (partial).
-;;;
-;;; Lists, vectors and strings are the collection types here. Constructors and predicates are
-;;; the R6RS builtins under their SRFI names. The generic fold protocol is implemented as the
-;;; SRFI describes it: a fold function receives an element and the seeds and returns a proceed
-;;; flag followed by the new seeds. Operations that the SRFI makes optional for mutable
-;;; collections, and the bag, set, map and sequence families, are not provided.
-;;;
-;;; Deviations from the specification:
-;;; - Only the collection types list, vector and string are provided. Bags, sets, maps,
-;;;   alist-maps, flexible sequences, insert-at and delete-at are not provided.
-;;; - Only the operations listed in the exports are provided; `*-delete`, `*-union` and the
-;;;   other set operations of the SRFI are absent.
-;;; - The equivalence functions are eqv?; the SRFI's element-equivalence arguments to
-;;;   list=, vector= and string= are honoured, but the *-count and *-contains? procedures
-;;;   use eqv?.
-;;; - The functional update procedures (list-set, vector-set, string-set) copy the collection.
-;;;   The bang forms mutate it in place.
+;;; SRFI 44: Collections (partial). Only list, vector and string collections and the exported
+;;; operations are provided: no bags, sets, maps, flexible sequences, insert-at or delete-at.
+;;; A fold function takes an element and the seeds and returns a proceed flag and new seeds.
+;;; Deviations: list=, vector= and string= honour element equivalences, but *-count and
+;;; *-contains? use eqv?. list-set, vector-set and string-set copy; the bang forms mutate.
 (library (srfi 44)
   (export
-    ;; generic
     collection? collection-name collection-fold-left collection-fold-right
-    ;; builtins re-exported under their SRFI names
     list vector string list? vector? string? make-vector make-string
-    ;; lists
     list-size list-empty? list-contains? list-count list-ref list-get-any list-get-left
     list-get-right list-add list-insert-left list-insert-right list-delete-left
     list-delete-right list-set list-set! list-copy list-clear list-fold-left list-fold-right
     list-equivalence-function list=
-    ;; vectors
     vector-size vector-empty? vector-contains? vector-count vector-ref vector-get-any
     vector-get-left vector-get-right vector-set vector-set! vector-copy vector-fold-left
     vector-fold-right vector-equivalence-function vector=
-    ;; strings
     string-size string-empty? string-contains? string-count string-ref string-get-any
     string-get-left string-get-right string-set string-set! string-copy string-fold-left
     string-fold-right string-equivalence-function string=)
@@ -39,8 +21,6 @@
     (except (rnrs) vector-ref vector-set! string-ref string-copy list-ref)
     (prefix (only (rnrs) vector-ref vector-set! string-ref) r6:)
     (prefix (only (rnrs mutable-strings) string-set!) r6:))
-
-  ;; Shared helpers.
 
   (define (%absent thunk) (if thunk (thunk) #f))
 
@@ -96,8 +76,6 @@
   (define (%string-fold-right s f seeds)
     (%vector-fold-right (string->vector s) f seeds))
 
-  ;; Generic collections.
-
   (define (collection? obj) (or (list? obj) (vector? obj) (string? obj)))
 
   (define (collection-name obj)
@@ -117,8 +95,6 @@
           ((vector? c) (%vector-fold-right c f seeds))
           ((string? c) (%string-fold-right c f seeds))
           (else (assertion-violation 'collection-fold-right "not a collection" c))))
-
-  ;; Lists.
 
   (define (list-size l) (length l))
   (define (list-empty? l) (null? l))
@@ -182,7 +158,6 @@
 
   (define (list-copy-plain l) (append l '()))
 
-  ;; The first n elements of l, as a fresh list.
   (define (list-head l n)
     (if (fx=? n 0) '() (cons (car l) (list-head (cdr l) (fx- n 1)))))
 
@@ -205,8 +180,6 @@
           ((null? b) #f)
           ((elt= (car a) (car b)) (lists-equal2? elt= (cdr a) (cdr b)))
           (else #f)))
-
-  ;; Vectors.
 
   (define (vector-size v) (vector-length v))
   (define (vector-empty? v) (fx=? (vector-length v) 0))
@@ -275,8 +248,6 @@
              (or (fx=? i n)
                  (and (elt= (r6:vector-ref a i) (r6:vector-ref b i))
                       (loop (fx+ i 1))))))))
-
-  ;; Strings.
 
   (define (string-size s) (string-length s))
   (define (string-empty? s) (fx=? (string-length s) 0))

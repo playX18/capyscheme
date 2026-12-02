@@ -1,26 +1,8 @@
-;; kw.scm - zero-cost keyword and optional arguments.
-;;
-;;
-;;   (import (core))
-;;   (define (greet name #:greeting [g "hello"] #:punct [p "!"])
-;;     (string-append g " " name p))
-;;   (greet "ada")                             ; => "hello ada!"
-;;   (greet "ada" #:punct "?")                 ; => "hello ada?"
-;;   (greet "ada" #:punct "?" #:greeting "hi") ; => "hi ada?"
-;;
-;; Design:
-;;
-;; - A `lambda` with optional or keyword arguments expands to a core
-;;   procedure taking every argument (missing ones filled with `kw-undefined`
-;;   or an immediate default at the call site), plus `case-lambda` entries
-;;   dispatching on positional arity. With keywords there is also an `unpack`
-;;   procedure parsing sorted keyword/value lists.
-;; - `define` with keywords binds the name to a macro, so calls with
-;;   literal keywords expand to direct core calls: keywords are sorted and
-;;   defaults filled at expansion time.
-;; - Calls through unknown operators, `keyword-apply`, and first-class uses
-;;   take the slow path: a runtime check against metadata attached to the
-;;   procedure via `procedure-properties`, then the `unpack` entry.
+;; Zero-cost keyword and optional arguments. A `lambda` with them expands to a core procedure
+;; taking every argument (missing ones filled at the call site) plus `case-lambda` arity
+;; dispatch and, with keywords, an `unpack` procedure over sorted keyword/value lists.
+;; `define` with keywords binds a macro, so calls with literal keywords become direct core
+;; calls. Other calls and `keyword-apply` check `procedure-properties` metadata at run time.
 
 (library (core kw)
   (export new-lambda
@@ -191,10 +173,8 @@
               (format #f "no case matching ~a non-keyword argument~a\n  procedure: ~a~a"
                       (- n 2) (if (= 1 (- n 2)) "" "s") label shown-args))])))
 
-  ;; Extracts the keyword-entry procedure for a slow-path call. A procedure
-  ;; with keyword metadata is checked against it. One without (a plain
-  ;; `lambda`, a native, a generic) receives the keywords as ordinary
-  ;; trailing arguments, `kw value ...`.
+  ;; The keyword-entry procedure for a slow-path call, checked against the keyword metadata
+  ;; of PROC. A procedure without metadata gets the keywords as trailing `kw value ...`.
   (define (kw-extract kws n proc)
     (let ([info (kwinfo-of proc)])
       (cond
@@ -288,9 +268,8 @@
       [(proc arity req-kws allowed-kws name)
        (do-reduce-keyword-arity proc arity req-kws allowed-kws name)]))
 
-  ;; Builds a procedure like `proc` but accepting only `arity` positional
-  ;; arguments (an exact nonnegative integer or a nonempty list of them) and
-  ;; the given keyword sets. 
+  ;; Like `proc` but accepting only `arity` positional arguments (an exact nonnegative integer
+  ;; or a nonempty list of them) and the given keyword sets.
   (define (do-reduce-keyword-arity proc arity req-kws allowed-kws name)
     (define (sorted-kws? kws)
       (let loop ([kws kws])
@@ -776,11 +755,6 @@
           (opt-cases-call (if with-kws? unpack-id core-id)
                           (if with-kws? (list #'() #'()) '())
                           opt-ids opt-temps opt-ns plain-ids rest-temp))
-        (define (mk-with-kws)
-          (opt-cases-call unpack-id '()
-                          opt-ids opt-temps opt-ns
-                          (cons given-kws-id (cons given-args-id plain-ids))
-                          rest-temp))
         (define (mk-checker has-required?)
           (with-syntax ([ar arity-datum]
                         [(need ...) (car req-sorted+d)]
@@ -845,12 +819,9 @@
                        [(and (pair? req) (keyword<? (car req) (caar all))) #f]
                        [else (loop (cdr kw-pairs) req (cdr all))])))])))
 
-  ;; Builds the direct `core` call for a matching application: keyword values
-  ;; in `all-data` order (filling not-supplied slots), then required
-  ;; positionals, optional positionals (filling), then the rest list when the
-  ;; procedure takes one. Unless `lifted?` (temporaries already bound by
-  ;; `parse-application`), binds the positional arguments first so each
-  ;; evaluates once, in order.
+  ;; The direct `core` call for a matching application: keyword values in `all-data` order,
+  ;; then required and optional positionals, then the rest list. Unless `lifted?`, positionals
+  ;; are bound first so each evaluates once, in order.
   (define (direct-call stx core-id pos-args kw-pairs all-data opt-ns-data n-req rest? lifted?)
     ;; Rebuilds one not-supplied form: the undefined marker, `eof-object`,
     ;; or the immediate default as caller-context syntax.
@@ -942,13 +913,11 @@
         (with-syntax ([arg arg-id] [e expr])
           #'(if (eq? arg kw-undefined) e arg))))
 
-  ) ; end eval-when for expansion helpers
+  )
 
-
-  ;; Steps through the keyword/value lists bound to `kws`/`kw-args`,
-  ;; extracting each declared keyword's value. Entries are
-  ;; `([kw arg seen? required? not-supplied] ...)` in sorted order; required
-  ;; entries skip the checks the checker already guaranteed.
+  ;; Binds the declared keywords from the `kws`/`kw-args` lists. Entries are sorted
+  ;; `([kw arg seen? required? not-supplied] ...)`; the checker already guaranteed the
+  ;; required ones.
   (define-syntax let-kws
     (lambda (stx)
       (syntax-case stx ()
@@ -982,11 +951,9 @@
                    (next-vals (cdr kw-args)))
                (let-kws next-kws next-vals rest . body)))])))
 
-  ;; Binds user argument names from the `core` parameters in source order,
-  ;; evaluating defaults for missing optionals. Specs are
-  ;; `([id default kind] ...)` (`kind` a keyword: `#:plain`, `#:opt`,
-  ;; `#:kw-req`, or `#:kw-opt`) plus an optional bare rest identifier.
-  ;; Keywords (not symbols) because macro output must not contain raw symbols.
+  ;; Binds user names from the `core` parameters in source order, evaluating missing defaults.
+  ;; Specs are `([id default kind] ...)` (`#:plain`, `#:opt`, `#:kw-req`, `#:kw-opt`) plus an
+  ;; optional rest id. Kinds are keywords because macro output must not contain raw symbols.
   (define-syntax let-maybe
     (lambda (stx)
       (syntax-case stx ()

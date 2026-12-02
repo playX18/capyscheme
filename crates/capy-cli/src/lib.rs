@@ -17,13 +17,11 @@ const COMPILER_ENTRY_NAME: &str = "enter-compiler";
 /// `capy-rt --compile ...` is `capyc ...`.
 const COMPILER_ENTRY_ARG: &str = "--compile";
 
-/// Magic at the start of a FASL image
 const FASL_MAGIC: &[u8; 8] = b"CAPYFSL\x03";
 /// The flags byte follows the magic and the compression byte; this bit marks a static bundle.
 const FASL_FLAGS_OFFSET: usize = FASL_MAGIC.len() + 1;
 const FASL_FLAG_STATIC_BUNDLE: u8 = 1;
 
-/// How much of a file is inspected to tell a static bundle from anything else.
 const BUNDLE_HEAD_BYTES: u64 = 4096;
 
 /// Where an executable made by `capyc --static --exe` keeps its bundle: a Mach-O section
@@ -38,8 +36,7 @@ fn flag_table() -> Vec<(&'static str, &'static str, CliKind)> {
     for line in Scm::flags_cli_aliases().lines() {
         let mut parts = line.split_whitespace();
         if let (Some(flag), Some(env)) = (parts.next(), parts.next()) {
-            // A missing kind means an older registry: value-requiring is
-            // the previous behavior for every flag.
+            // A missing kind means an older registry: treat the flag as value-requiring.
             let kind = if parts.next() == Some("bool") {
                 CliKind::Bool
             } else {
@@ -142,7 +139,6 @@ fn script_bundle(args: &[OsString]) -> Option<(usize, Vec<u8>)> {
     None
 }
 
-/// The contents of `path` if it is a static bundle
 fn read_static_bundle(path: &OsStr) -> Option<Vec<u8>> {
     let mut head = Vec::new();
     std::fs::File::open(path)
@@ -170,7 +166,6 @@ fn names_static_bundle(payload: &[u8]) -> bool {
         .is_some_and(|flags| flags & FASL_FLAG_STATIC_BUNDLE != 0)
 }
 
-/// The bundle embedded in the running executable, if there is one
 #[cfg(target_os = "macos")]
 fn embedded_bundle() -> Option<Vec<u8>> {
     libsui::find_section(EXE_SECTION)
@@ -262,8 +257,7 @@ fn translate(
 
         let arg_str = arg.to_string_lossy();
         if let Some(rest) = arg_str.strip_prefix("--no-") {
-            // `--no-flag` clears a boolean flag, anything else (including
-            // `--no-` before a value flag) passes through untouched.
+            // `--no-flag` clears a boolean flag; anything else passes through untouched.
             let flag = format!("--{rest}");
             if let Some((_, env, CliKind::Bool)) = table.iter().find(|(known, _, _)| *known == flag)
             {

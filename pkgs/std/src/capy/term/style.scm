@@ -32,7 +32,7 @@
     color-output-forced?)
   (import (except (rnrs) define)
     (rename (only (core kw) new-define) (new-define define))
-    (only (capy) getenv)
+    (only (capy) getenv string-contains)
     (capy term private ansi)
     (capy term command))
 
@@ -74,14 +74,6 @@
   (define (make-content-style #:foreground [foreground #f] #:background [background #f]
             #:underline-color [underline-color #f] #:attributes [attributes '()])
     (%make-content-style foreground background underline-color attributes))
-
-  (define (command name body)
-    (make-command name (lambda () body)))
-
-  (define (uint8-string who n)
-    (unless (and (integer? n) (<= 0 n 255))
-      (assertion-violation who "expected integer in u8 range" n))
-    (number->string n))
 
   (define (base-color-code color foreground? bright-base normal-base reset-code)
     (case color
@@ -170,32 +162,32 @@
       (map attribute-param (content-style-attributes style))))
 
   (define (set-foreground-color color)
-    (command 'set-foreground-color (sgr (foreground-params color))))
+    (make-command 'set-foreground-color (sgr (foreground-params color))))
 
   (define (set-background-color color)
-    (command 'set-background-color (sgr (background-params color))))
+    (make-command 'set-background-color (sgr (background-params color))))
 
   (define (set-underline-color color)
-    (command 'set-underline-color (sgr (underline-params color))))
+    (make-command 'set-underline-color (sgr (underline-params color))))
 
   (define (set-colors foreground background)
-    (command 'set-colors (sgr (append (foreground-params foreground)
+    (make-command 'set-colors (sgr (append (foreground-params foreground)
                                (background-params background)))))
 
   (define (reset-color)
-    (command 'reset-color (sgr '(0))))
+    (make-command 'reset-color (sgr '(0))))
 
   (define (set-attribute attr)
-    (command 'set-attribute (sgr (list (attribute-param attr)))))
+    (make-command 'set-attribute (sgr (list (attribute-param attr)))))
 
   (define (set-attributes attrs)
-    (command 'set-attributes (sgr (map attribute-param attrs))))
+    (make-command 'set-attributes (sgr (map attribute-param attrs))))
 
   (define (set-style style)
-    (command 'set-style (sgr (style->params style))))
+    (make-command 'set-style (sgr (style->params style))))
 
   (define (print text)
-    (command 'print
+    (make-command 'print
       (if (string? text)
         text
         (assertion-violation 'print "expected string" text))))
@@ -257,37 +249,28 @@
            [body (if (null? params)
                   (styled-content-text content)
                   (string-append (sgr params) (styled-content-text content) (sgr '(0))))])
-      (command 'print-styled-content body)))
+      (make-command 'print-styled-content (lambda () body))))
 
   (define (start-hyperlink uri)
     (unless (string? uri)
       (assertion-violation 'start-hyperlink "expected string uri" uri))
-    (command 'start-hyperlink
+    (make-command 'start-hyperlink
       (string-append esc "]8;;" (osc-escape uri) esc "\\")))
 
   (define (end-hyperlink)
-    (command 'end-hyperlink (string-append esc "]8;;" esc "\\")))
-
-  (define (string-contains? haystack needle)
-    (let ([hlen (string-length haystack)]
-          [nlen (string-length needle)])
-      (let loop ([i 0])
-        (cond
-          [(> (+ i nlen) hlen) #f]
-          [(string=? (substring haystack i (+ i nlen)) needle) #t]
-          [else (loop (+ i 1))]))))
+    (make-command 'end-hyperlink (string-append esc "]8;;" esc "\\")))
 
   (define (available-color-count)
     (let ([colorterm (or (getenv "COLORTERM") "")]
           [term (or (getenv "TERM") "")])
       (cond
-        [(or (string-contains? colorterm "24bit")
-            (string-contains? colorterm "truecolor")
-            (string-contains? term "24bit")
-            (string-contains? term "truecolor"))
+        [(or (string-contains colorterm "24bit")
+            (string-contains colorterm "truecolor")
+            (string-contains term "24bit")
+            (string-contains term "truecolor"))
           65535]
-        [(or (string-contains? colorterm "256")
-            (string-contains? term "256"))
+        [(or (string-contains colorterm "256")
+            (string-contains term "256"))
           256]
         [else 8])))
 

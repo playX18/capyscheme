@@ -7,7 +7,6 @@
 
   (define (run-bytevectors-tests)
     
-    ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
     ;; Tests originally from R6RS, plus added
 
     (test (endianness little) 'little)
@@ -217,7 +216,6 @@
              "app\x3BB;e"
              "\x0;\x1;\x80;\xFF;\xD7FF;\xE000;\x10FFFF;")))
 
-    ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
     ;; Tests originally from Ikarus
 
     (test (bytevector? (make-bytevector 1)) #t)
@@ -417,6 +415,4 @@
             (bytevector-u16-set! v 0 12345 'big)
             (bytevector-u16-ref v 0 'big))
           12345)
-
-    ;;
     ))

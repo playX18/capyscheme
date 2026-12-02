@@ -1,10 +1,7 @@
-//! HotSpot-style OopStorage for off-heap precise Value roots.
+//! HotSpot-style OopStorage (OpenJDK `oopStorage.cpp`) for off-heap precise Value roots.
 //!
-//! Clients allocate slots, store [`Value`]s, and hold `*mut Value` handles.
-//! Unused / released slots are always empty (`Value::empty()`). GC iterates
-//! allocated slots as relocatable [`ObjectSlot`] roots (via [`Value::trace`]).
-//!
-//! Ported from OpenJDK `gc/shared/oopStorage.cpp` (+ inline / ParState / Set).
+//! Clients allocate slots, store [`Value`]s, and hold `*mut Value` handles. Unused slots
+//! are `Value::empty()`. The GC traces allocated slots as relocatable [`ObjectSlot`] roots.
 
 mod block;
 mod handle;

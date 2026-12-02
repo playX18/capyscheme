@@ -1,17 +1,7 @@
-;;; SRFI 171: Transducers.
-;;;
-;;; A transducer is a procedure from a reducing function to a reducing function. Each reducer
-;;; is a case-lambda of arities 0 (init), 1 (completion) and 2 (step). Early termination uses a
-;;; `reduced` record, which the drivers unwrap. The drivers walk lists, vectors, strings,
-;;; bytevectors, ports and generators with fixnum-indexed loops, and the per-element transducer
-;;; steps take no rest arguments.
-;;;
-;;; Deviations from the specification:
-;;; - port-transduce takes the reader and port (4 or 5 arguments, as the SRFI's forms); the
-;;;   reference's 3-argument shorthand is not provided.
-;;; - tdelete-duplicates uses an R6RS equal hashtable for the default equality and a list
-;;;   search for a custom equality predicate, since a hash cannot be derived from an arbitrary
-;;;   predicate.
+;;; SRFI 171: Transducers. Reducers take 0 (init), 1 (completion) or 2 (step) arguments.
+;;; Deviations: port-transduce takes the reader and port (4 or 5 arguments; no 3-argument
+;;; shorthand); tdelete-duplicates searches a list for a custom equality predicate, since no hash
+;;; can be derived from it.
 (library (srfi 171)
   (export rcons reverse-rcons rcount rany revery
           list-transduce vector-transduce string-transduce bytevector-u8-transduce
@@ -26,16 +16,12 @@
           (only (rnrs hashtables) make-hashtable hashtable-contains? hashtable-set! equal-hash)
           (only (srfi 69) hash-table? hash-table-ref/default))
 
-  ;;; Reduced values
-
   (define-record-type <reduced>
     (reduced value)
     reduced?
     (value unreduce))
 
   (define (ensure-reduced x) (if (reduced? x) x (reduced x)))
-
-  ;;; Reducing functions
 
   (define rcons
     (case-lambda
@@ -70,8 +56,6 @@
       ((result input)
        (let ((test (pred input)))
          (if (and result test) test (reduced #f))))))
-
-  ;;; Drivers
 
   ;; Each reduce loop stops at a reduced value and returns its contents.
   (define (list-reduce f init lst)
@@ -161,8 +145,6 @@
       ((xform f gen) (drive generator-reduce xform f (f) gen))
       ((xform f init gen) (drive generator-reduce xform f init gen))))
 
-  ;;; Transducers
-
   (define (tmap f)
     (lambda (reducer)
       (case-lambda
@@ -248,7 +230,6 @@
                    (set! taking? #f)
                    (ensure-reduced (retf result input))))))))))
 
-  ;; Passes each element of a list input to the reducer, stopping at a reduced value.
   (define (tconcatenate reducer)
     (case-lambda
       (() (reducer))

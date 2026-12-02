@@ -16,8 +16,6 @@ pub(crate) struct RuntimeStatsSnapshot {
     pub(crate) psyntax: Duration,
     pub(crate) lowering: Duration,
     pub(crate) cranelift: Duration,
-    pub(crate) object_emit: Duration,
-    pub(crate) link: Duration,
 }
 
 impl RuntimeStatsSnapshot {
@@ -27,7 +25,7 @@ impl RuntimeStatsSnapshot {
 
     pub(crate) fn frontend_total(self) -> Duration {
         self.compilation
-            .saturating_sub(self.lowering + self.cranelift + self.object_emit + self.link)
+            .saturating_sub(self.lowering + self.cranelift)
     }
 
     pub(crate) fn frontend_other(self) -> Duration {
@@ -64,8 +62,6 @@ impl std::fmt::Display for RuntimeStatsSnapshot {
                 "      Frontend Other: {:.3}s\n",
                 "    Lowering: {:.3}s\n",
                 "    Codegen: {:.3}s\n",
-                "    Object Emit: {:.3}s\n",
-                "    Link: {:.3}s\n",
             ),
             self.execution.as_secs_f64(),
             self.percentage(self.execution),
@@ -84,8 +80,6 @@ impl std::fmt::Display for RuntimeStatsSnapshot {
             self.frontend_other().as_secs_f64(),
             self.lowering.as_secs_f64(),
             self.cranelift.as_secs_f64(),
-            self.object_emit.as_secs_f64(),
-            self.link.as_secs_f64(),
         )
     }
 }
@@ -104,10 +98,6 @@ pub(crate) enum CompilationBreakdownPhase {
     Psyntax,
     Lowering,
     Codegen,
-    #[allow(dead_code)]
-    ObjectEmit,
-    #[allow(dead_code)]
-    Link,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -485,8 +475,6 @@ impl GlobalStats {
                 psyntax: Duration::ZERO,
                 lowering: Duration::ZERO,
                 cranelift: Duration::ZERO,
-                object_emit: Duration::ZERO,
-                link: Duration::ZERO,
             },
             gc_start: None,
             next_breakdown_token: 1,
@@ -598,8 +586,6 @@ impl GlobalStats {
             CompilationBreakdownPhase::Psyntax => self.snapshot.psyntax += elapsed,
             CompilationBreakdownPhase::Lowering => self.snapshot.lowering += elapsed,
             CompilationBreakdownPhase::Codegen => self.snapshot.cranelift += elapsed,
-            CompilationBreakdownPhase::ObjectEmit => self.snapshot.object_emit += elapsed,
-            CompilationBreakdownPhase::Link => self.snapshot.link += elapsed,
         }
     }
 
@@ -621,8 +607,6 @@ impl GlobalStats {
                         CompilationBreakdownPhase::Psyntax => snapshot.psyntax += elapsed,
                         CompilationBreakdownPhase::Lowering => snapshot.lowering += elapsed,
                         CompilationBreakdownPhase::Codegen => snapshot.cranelift += elapsed,
-                        CompilationBreakdownPhase::ObjectEmit => snapshot.object_emit += elapsed,
-                        CompilationBreakdownPhase::Link => snapshot.link += elapsed,
                     }
                 }
             }

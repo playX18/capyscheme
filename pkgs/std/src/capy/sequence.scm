@@ -1,19 +1,16 @@
 #!r6rs
 ;; Racket-compatible sequences and comprehensions for CapyScheme.
-;;
 ;; New sequence types implement the single sequence->iterator generic.
 ;; Iterators add deterministic close! to Racket's generation model. A
 ;; continuation cannot re-enter an iterator scope after it has been closed.
 
 (library (capy sequence)
   (export
-    ;; sequence protocol
     sequence? sequence->iterator
     make-iterator iterator? iterator-more? iterator-next! iterator-close!
     make-iterator-sequence
     sequence-generate sequence-generate*
 
-    ;; sequence constructors
     empty-sequence
     make-range-sequence range-sequence?
     make-naturals-sequence naturals-sequence?
@@ -25,13 +22,11 @@
     in-values-sequence in-values*-sequence stop-before stop-after
     in-slice
 
-    ;; sequence operations
     sequence->list sequence-length sequence-ref sequence-tail
     sequence-append sequence-map sequence-filter sequence-add-between
     sequence-andmap sequence-ormap sequence-for-each sequence-fold
     sequence-count
 
-    ;; comprehensions
     for for*
     for/fold for*/fold
     for/list for*/list
@@ -731,16 +726,9 @@
           sequence)
         #f)))
 
-  ;;
-  ;; EXPAND-CLAUSES emits code which calls EMIT for each accepted tuple.
-  ;;
-  ;; In ordinary `for`, consecutive binding clauses form one parallel
-  ;; (zip/shortest) iteration group. A guard/do/break/final boundary ends
-  ;; that group. `for*` inserts an internal nesting boundary after every
-  ;; binding, making every sequence loop nested.
-  ;;
-  ;; Each sequence expression is evaluated once per enclosing iteration.
-  ;; Iterators are closed with dynamic-wind, including non-local exits.
+  ;; Emits code calling EMIT per accepted tuple. In `for`, consecutive bindings zip until a
+  ;; guard/do/break/final; `for*` nests each. Sequences evaluate once per enclosing iteration;
+  ;; dynamic-wind closes iterators, also on non-local exit.
 
   (define-syntax %for/run
     (lambda (stx)
@@ -781,11 +769,9 @@
               (values (reverse rev) rest))))
 
       (define (make-temp ctx prefix)
-        ;; PREFIX is documentation only; R6RS hygienic temporaries do not
-        ;; require printable names.
+        ;; PREFIX is documentation only; R6RS hygienic temporaries need no printable names.
         (car (generate-temporaries (list ctx))))
 
-      ;; Bind VALUES returned by NEXT! to one or several ids.
       (define (bind-next ids iter body)
         (with-syntax (((id ...) ids)
                       (it iter)
@@ -808,8 +794,7 @@
                (close-forms
                  (map (lambda (it) #`(iterator-close! #,it)) iters))
                (inner (expand-clauses rest emit abort final?)))
-          ;; Wrap NEXT calls from right to left so all produced ids are in
-          ;; scope in INNER. More? checks happen before any NEXT! call.
+          ;; Wrap NEXT calls right to left so all ids are in scope; More? checks precede any NEXT!.
           (let ((step
                   (let loop ((gs (reverse group))
                              (is (reverse iters))
@@ -901,7 +886,7 @@
                    (let ((final? #f))
                      run)))))))))
 
-  ;; Transform each binding into a singleton group by inserting `(when #t)`.
+  ;; Each binding becomes a singleton group by inserting `(when #t)`.
   (define-syntax %for*/run
     (lambda (stx)
       (define (stx->list x)

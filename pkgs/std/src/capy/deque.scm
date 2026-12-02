@@ -53,7 +53,6 @@
            (old-cap (vector-length old-buf))
            (new-cap (* 2 old-cap))
            (new-buf (make-vector new-cap)))
-      ;; Copy elements linearly to the new buffer
       (do ((i 0 (+ i 1)))
         ((= i (%deque-len dq)))
         (vector-set! new-buf i

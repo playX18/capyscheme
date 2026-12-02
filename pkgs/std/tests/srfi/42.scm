@@ -1,12 +1,9 @@
-;;; Adapted from the SRFI 42 smoke test (old Capy port), with the old `(srfi 6)` import
-;;; dropped because string ports come from (scheme base).
 (import (scheme base) (scheme write)
   (srfi 64)
   (srfi 42))
 
 (test-begin "srfi 42")
 
-;; (check name got want), with the SRFI 64 argument order.
 (define-syntax check
   (syntax-rules ()
     ((_ name got want) (test-equal name want got))))
@@ -14,7 +11,6 @@
 (define (check-raises name thunk)
   (test-equal name 'raised (guard (e (#t 'raised)) (thunk))))
 
-;; do-ec: nesting, filters, begin, custom :do.
 (check "do"
        (let ((r '()))
          (do-ec (: i 3) (set! r (cons i r)))
@@ -65,7 +61,6 @@
          (reverse r))
        '(0 1 2 3 4))
 
-;; list-ec and friends.
 (check "list" (list-ec (: i 5) i) '(0 1 2 3 4))
 (check "list-nested"
        (list-ec (: n 1 4) (: i n) (list n i))
@@ -81,7 +76,6 @@
 (check-raises "vector-too-long"
               (lambda () (vector-of-length-ec 4 (: i 3) i)))
 
-;; Numeric reductions.
 (check "sum" (sum-ec (: i 5) i) 10)
 (check "sum-empty" (sum-ec (: i 0) i) 0)
 (check "product" (product-ec (: i 1 5) i) 24)
@@ -103,7 +97,6 @@
 (check "every-false" (every?-ec (: i 5) (< i 4)) #f)
 (check "every-bare" (every?-ec #f) #f)
 
-;; Typed generators.
 (check "gen-list" (list-ec (: x '(a b c)) x) '(a b c))
 (check "gen-list-multi" (list-ec (: x '(1) '(2 3)) x) '(1 2 3))
 (check "gen-list-index"
@@ -129,7 +122,6 @@
 (check-raises "gen-range-noninteger"
               (lambda () (list-ec (:range i 1.5) i)))
 
-;; Parallel, while, until, let, dispatch.
 (check "parallel"
        (list-ec (:parallel (: i 3) (: j 10 13)) (list i j))
        '((0 10) (1 11) (2 12)))

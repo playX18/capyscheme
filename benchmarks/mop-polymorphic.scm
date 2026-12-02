@@ -1,4 +1,3 @@
-;; Polymorphic benchmark.
 (import (rnrs) (scheme time) (capy))
 
 (define-class <poly-a> () ())

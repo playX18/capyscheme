@@ -1,14 +1,6 @@
-;;; SRFI 47: Array.
-;;;
-;;; The SRFI 47 names are the (srfi 63) procedures under their old names: the prototypes ac64,
-;;; ar32, as8, au16, at1 and so on are the A: prototypes of the same precision. The array
-;;; procedures themselves are re-exported unchanged. SRFI 47 is superseded by SRFI 63, and
-;;; this library is provided for code that still uses its names.
-;;;
-;;; Deviations from the specification:
-;;; - Every array is heterogeneous, as in (srfi 63). The prototypes do not coerce values to
-;;;   the named precision.
-;;; - The equal? extension for arrays is not provided.
+;;; SRFI 47: Array. The (srfi 63) procedures, with prototypes under their old names (ac64, as8, ...).
+;;; Deviations: arrays are heterogeneous (prototypes do not coerce values to the named
+;;; precision), and the equal? extension for arrays is not provided.
 (library (srfi 47)
   (export array? array-rank array-dimensions
           make-array make-shared-array

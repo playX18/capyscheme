@@ -81,8 +81,6 @@
              (lp (cdr keys) (cons (module-name-of (car keys)) out))
              (lp (cdr keys) out)))])))
 
-  ;;; Views
-  ;;;
   ;;; The names a program can import are the ones its package's view shows (see "Library keys
   ;;; of packages, and views" in boot/linker.scm), so a suggestion is a name the view maps to a
   ;;; library, never a key. Without a view the names are the keys.
@@ -237,8 +235,6 @@
         (format #f "~a is exported by ~a; did you mean (import ~a)?"
           sym (name-list->string found) (name->string (car found))))))
 
-  ;;; Unbound variables
-  ;;;
   ;;; The help of the diagnostic of a name that nothing binds (see `unbound-suggester` in
   ;;; boot/units.scm): the names in scope that are close to it, and the libraries that export it.
 

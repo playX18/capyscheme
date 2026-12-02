@@ -4,22 +4,16 @@
 ;;; made here are closures over a few mutable variables, so a call is a direct closure call
 ;;; with no allocation. `make-coroutine-generator` (and `make-for-each-generator`, built on it)
 ;;; uses the continuation-based generators of (capy generator).
-;;;
-;;; Deviations from the specification: none known.
 (library (srfi 158)
   (export
-    ;; generator constructors
     generator circular-generator make-iota-generator make-range-generator
     make-coroutine-generator list->generator vector->generator reverse-vector->generator
     string->generator bytevector->generator make-for-each-generator make-unfold-generator
-    ;; generator operations
     gcons* gappend gflatten ggroup gmerge gmap gcombine gfilter gremove gstate-filter
     gtake gdrop gtake-while gdrop-while gdelete gdelete-neighbor-dups gindex gselect
-    ;; consuming generated values
     generator->list generator->reverse-list generator->vector generator->vector!
     generator->string generator-fold generator-for-each generator-map->list generator-find
     generator-count generator-any generator-every generator-unfold
-    ;; accumulator constructors
     make-accumulator count-accumulator list-accumulator reverse-list-accumulator
     vector-accumulator reverse-vector-accumulator vector-accumulator! string-accumulator
     bytevector-accumulator bytevector-accumulator! sum-accumulator product-accumulator)
@@ -28,8 +22,6 @@
     (prefix (only (capy generator) make-generator) capy:))
 
   (define eof (eof-object))
-
-  ;;; Constructors
 
   (define (generator . args)
     (lambda ()
@@ -139,8 +131,6 @@
              (set! seed (successor seed))
              x)]))))
 
-  ;;; Operations
-
   ;; ITEMS then the values of the generator, which is the last argument.
   (define (gcons* . args)
     (when (null? args) (assertion-violation 'gcons* "no generator"))
@@ -186,7 +176,6 @@
                  (append group (make-list (- k n) padding))
                  group)))))]))
 
-  ;; Up to K values of GEN, as a list.
   (define (%take gen k)
     (let loop ([i 0] [acc '()])
       (if (fx<? i k)
@@ -364,8 +353,6 @@
             [t x]
             [else (loop)])))))
 
-  ;;; Consumers
-
   (define generator->reverse-list
     (case-lambda
       [(gen)
@@ -468,8 +455,6 @@
   ;; (unfold eof-object? (lambda (x) x) (lambda (x) (gen)) (gen) arg ...)
   (define (generator-unfold gen unfold . args)
     (apply unfold eof-object? (lambda (x) x) (lambda (x) (gen)) (gen) args))
-
-  ;;; Accumulators
 
   (define (make-accumulator kons knil finalizer)
     (let ([state knil])

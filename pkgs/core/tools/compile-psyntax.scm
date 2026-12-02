@@ -1,12 +1,9 @@
-;; A script to compile psyntax into R5RS code.
-;;
-;; pkgs/core/src/boot/psyntax.scm is the source of pkgs/core/src/boot/psyntax-exp.scm, which is its expansion and
-;; is what the boot loads (the expander cannot expand itself while it runs). Never edit
-;; psyntax-exp.scm by hand: change psyntax.scm and regenerate it with
+;; Expands pkgs/core/src/boot/psyntax.scm into psyntax-exp.scm, which the boot loads (the
+;; expander cannot expand itself while it runs). Never edit psyntax-exp.scm by hand.
 ;;
 ;;   stage-1/capy -s pkgs/core/tools/compile-psyntax.scm pkgs/core/src/boot/psyntax.scm pkgs/core/src/boot/psyntax-exp.scm
 ;;
-;; (with a stage: `stage-1/capy-rt -s pkgs/core/tools/compile-psyntax.scm pkgs/core/src/boot/psyntax.scm pkgs/core/src/boot/psyntax-exp.scm`).
+;; With a stage, use `stage-1/capy-rt` instead of `stage-1/capy`.
 
 (import (core compiler tree-il)
   (core compiler tree-il terms)

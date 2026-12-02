@@ -12,8 +12,7 @@ use crate::heap::{GarbageCollector, Mutation, Mutator, mmtk};
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 pub enum Command {
-    /// Vacuum weak sets. This task walks all live weak sets and removes broken
-    /// entries. It runs in mutator context, so it waits until GC completes.
+    /// Walks all live weak sets and removes broken entries, in mutator context.
     VacuumWeakSets,
     VacuumWeakTables,
     ClosePorts,
@@ -24,7 +23,6 @@ pub enum Command {
 
 pub static VM_THREAD: LazyLock<Arc<TaskThread>> = LazyLock::new(TaskThread::start);
 
-/// Background thread for VM maintenance and finalization tasks.
 pub struct TaskThread {
     queue: Mutex<VecDeque<Command>>,
     ready: Condvar,
@@ -40,7 +38,6 @@ impl TaskThread {
         this
     }
 
-    /// Queue a task for the VM thread.
     pub fn schedule_task(&self, task: Command) {
         self.queue
             .lock()

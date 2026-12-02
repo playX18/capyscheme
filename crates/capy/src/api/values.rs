@@ -245,11 +245,9 @@ pub unsafe extern "C" fn sni_make_vector(
     e.make_local(Value::from(vec))
 }
 
-/// Returns the length of Scheme vector.
-///
+/// Length of `vector`.
 /// # Safety
-///
-/// env and vector must be valid pointers, or NULL pointers (returns 0 in that case)
+/// `env` and `vector` must be valid pointers or null (returns 0).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sni_vector_length(env: *mut SniEnv<'static>, vector: ScmRef) -> usize {
     if env.is_null() || vector.is_null() {
@@ -266,11 +264,9 @@ pub unsafe extern "C" fn sni_vector_length(env: *mut SniEnv<'static>, vector: Sc
     }
 }
 
-/// Returns value at index in vector.
-///
+/// Element `index` of `vector`; out of bounds sets a pending exception.
 /// # Safety
-///
-/// env and vector must be valid pointers, and `index` must be in bounds.
+/// `env` and `vector` must be valid pointers or null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sni_vector_ref(
     env: *mut SniEnv<'static>,
@@ -293,11 +289,9 @@ pub unsafe extern "C" fn sni_vector_ref(
     e.make_local(vec[index].get())
 }
 
-/// Sets value at `index` in vector.
-///
+/// Sets the element at `index` of `vector`.
 /// # Safety
-///
-/// env, vector, and value must be valid pointers.
+/// `env`, `vector` and `value` must be valid pointers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sni_vector_set(
     env: *mut SniEnv<'static>,

@@ -1,5 +1,3 @@
-;; mop/dfun and mop/custom-dfun: compute-discriminating-function, generic
-;; function classes, set-funcallable-instance-function!, invocable instances.
 (import (srfi 64)
         (capy)
         (capy mop))

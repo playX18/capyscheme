@@ -53,21 +53,6 @@
     (capy term terminal)
     (capy term tty))
 
-  (define (focus-gained-event)
-    '(focus-gained))
-
-  (define (focus-lost-event)
-    '(focus-lost))
-
-  (define (key-event code modifiers kind state)
-    (list 'key code modifiers kind state))
-
-  (define (mouse-event kind column row modifiers)
-    (list 'mouse kind column row modifiers))
-
-  (define (paste-event text)
-    (list 'paste text))
-
   (define (resize-event columns rows)
     (list 'resize columns rows))
 
@@ -158,28 +143,25 @@
   (define (modifier-key? code)
     (and (pair? code) (eq? (car code) 'modifier)))
 
-  (define (command name body)
-    (make-command name (lambda () body)))
-
   (define (enable-mouse-capture)
-    (command 'enable-mouse-capture
+    (make-command 'enable-mouse-capture
       (string-append (csi "?1000h") (csi "?1002h") (csi "?1015h") (csi "?1006h"))))
 
   (define (disable-mouse-capture)
-    (command 'disable-mouse-capture
+    (make-command 'disable-mouse-capture
       (string-append (csi "?1006l") (csi "?1015l") (csi "?1002l") (csi "?1000l"))))
 
   (define (enable-focus-change)
-    (command 'enable-focus-change (csi "?1004h")))
+    (make-command 'enable-focus-change (csi "?1004h")))
 
   (define (disable-focus-change)
-    (command 'disable-focus-change (csi "?1004l")))
+    (make-command 'disable-focus-change (csi "?1004l")))
 
   (define (enable-bracketed-paste)
-    (command 'enable-bracketed-paste (csi "?2004h")))
+    (make-command 'enable-bracketed-paste (csi "?2004h")))
 
   (define (disable-bracketed-paste)
-    (command 'disable-bracketed-paste (csi "?2004l")))
+    (make-command 'disable-bracketed-paste (csi "?2004l")))
 
   (define (enhancement-flag-bit flag)
     (case flag
@@ -193,26 +175,17 @@
              flag)]))
 
   (define (push-keyboard-enhancement-flags flags)
-    (command 'push-keyboard-enhancement-flags
+    (make-command 'push-keyboard-enhancement-flags
       (csi (string-append ">"
             (number->string (apply + (map enhancement-flag-bit flags)))
             "u"))))
 
   (define (pop-keyboard-enhancement-flags)
-    (command 'pop-keyboard-enhancement-flags (csi "<u")))
+    (make-command 'pop-keyboard-enhancement-flags (csi "<u")))
 
-;; A terminal turns raw input and window resizes into one stream of events
-  ;; on a channel. Two threads feed it:
-  ;;
-  ;;   reader   blocks on the input port and forwards each chunk of bytes;
-  ;;   decoder  buffers chunks, decodes them with `parse-event`, and sends
-  ;;            events (a lone Escape is told from the start of a sequence
-  ;;            by waiting `escape-timeout` seconds for more bytes);
-  ;;   resizer  waits for SIGWINCH on a channel from (capy signal) and sends a
-  ;;            `resize` event carrying the new size.
-  ;;
-  ;; Reading from the port parks only the thread that does it. Closing a
-  ;; terminal stops delivery at once; the reader notices at its next read.
+  ;; Input and resizes become events on a channel: a reader thread forwards bytes, a decoder
+  ;; parses them (waiting `escape-timeout` to tell a lone Escape), a resizer sends SIGWINCH sizes.
+  ;; Closing stops delivery at once; the reader notices at its next read.
   (define-record-type (terminal make-terminal* terminal?)
     (fields events winch (mutable peeked) (mutable closed?)))
 
@@ -236,7 +209,7 @@
       (bytevector-copy! bytes count out 0 rest)
       out))
 
-  ;; Sends EVENT unless the terminal is closed. Returns #f once it is.
+  ;; Returns #f once the terminal is closed.
   (define (emit! t event)
     (and (not (terminal-closed? t))
       (guard (c [(closed-channel-violation? c) #f])
@@ -282,8 +255,8 @@
                         (if (eq? status 'complete)
                           (and (emit! t event)
                             (loop (bytevector-drop buffer consumed)))
-                          ;; Nothing decodable after the timeout: discard the
-                          ;; buffer so the loop makes progress.
+                          ;; Nothing decodable after the timeout: discard the buffer so the loop
+                          ;; makes progress.
                           (loop (make-bytevector 0))))])
                   (more))]))])))
 
@@ -298,8 +271,7 @@
             (when (or (not size) (emit! t size))
               (loop)))))))
 
-  ;; (make-terminal [port]) starts delivering events from PORT, a binary input
-  ;; port that defaults to the controlling terminal.
+  ;; (make-terminal [port]): events from a binary input PORT, default the controlling terminal.
   (define (make-terminal . args)
     (let* ([port (if (null? args) (open-tty-input-port) (car args))]
            [chunks (make-channel 16)]
@@ -335,8 +307,7 @@
   (define (optional args index default)
     (if (> (length args) index) (list-ref args index) default))
 
-  ;; (read-event [terminal]) waits for the next event; #f once the terminal
-  ;; is closed.
+  ;; (read-event [terminal]) waits for the next event; #f once closed.
   (define (read-event . args)
     (let ([t (terminal-for (optional args 0 #f))])
       (cond
@@ -354,8 +325,8 @@
           (let-values ([(status event) (channel-try-recv (terminal-events t))])
             (and (eq? status 'value) event))])))
 
-  ;; (poll-event [timeout-ms [terminal]]) is #t when an event can be read
-  ;; within TIMEOUT-MS, without consuming it.
+  ;; (poll-event [timeout-ms [terminal]]) is #t when an event is readable in time, without
+  ;; consuming it.
   (define (poll-event . args)
     (let ([t (terminal-for (optional args 1 #f))]
           [timeout-ms (optional args 0 0)])

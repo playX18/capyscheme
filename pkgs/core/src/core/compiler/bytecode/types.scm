@@ -1,36 +1,21 @@
 ;; Records shared by the Scheme bytecode lowering and the encoder.
 ;;
-;; compiled-program     procedures entry
-;;     procedures: list of compiled-procedure, in the order lower.rs produces
-;;     them (non-clause procedures in program order, then one per case group);
-;;     entry: index of the entry procedure in that list.
-;;
-;; compiled-procedure   code-id insns constants pool arity frame-size name meta
-;;                      source spans
-;;                      [mutable] srcmap code atom-offsets metadata-counts
-;;     code-id          (gf . n) / (cg . n) as in the CFG IR
-;;     insns            symbolic instruction list (see (core compiler bytecode
-;;                      lower) header); input of `encode-procedure!'
-;;     constants        list of constants of the code block, pool index order:
-;;                        (value . v)   a Scheme value (Rust Constant::Value)
-;;                        (code . id)   the code block of another procedure
-;;                        (cell . key)  the shared cache cell with this key
-;;     pool             vector of u32 words (aux pool: liveness masks and switch
-;;                      / case tables; displacement words are patched after
-;;                      encoding)
-;;     arity            raw CodeArity: n, -(required+1) for variadic,
-;;                      most-negative-i32 (-2147483648) for case-lambda
-;;     frame-size       u32
-;;     name meta source Scheme values copied from the CFG procedure
-;;     spans            list of deduplicated span values referenced by srcmap
-;;     srcmap           list of `src-run' in increasing offset order
-;;     code             bytevector            [set by encode-procedure!]
-;;     atom-offsets     vector of u32         [set by encode-procedure!]
-;;     metadata-counts  vector of u32         [set by encode-procedure!]
-;;
-;; src-run              start len flags span
-;;     byte range [start, start+len) of the code; flags: 1 = synthetic; span:
-;;     1-based index into `spans' (0 = none).
+;; compiled-program    procedures (non-clause ones in program order, then one per case
+;;                     group), entry (index into procedures)
+;; compiled-procedure  insns: symbolic instructions, input of `encode-procedure!`
+;;   code-id           (gf . n) / (cg . n) as in the CFG IR
+;;   constants         in pool index order: (value . v) a Scheme value, (code . id) another
+;;                     procedure's code block, (cell . key) the shared cache cell of key
+;;   pool              u32 words: liveness masks and switch / case tables, displacement
+;;                     words patched after encoding
+;;   arity             raw CodeArity: n, -(required+1) variadic, i32 minimum for case-lambda
+;;   spans             deduplicated span values referenced by srcmap
+;;   srcmap            `src-run`s in increasing offset order
+;;   code atom-offsets metadata-counts  set by `encode-procedure!`; atom-offsets has one
+;;                     byte offset per insn (a label: that of the next insn), then code length
+;;   metadata-counts   u32 per metadata kind: link count of its opcode
+;; src-run             byte range [start, start+len) of the code; flags: 1 = synthetic;
+;;                     span: 1-based index into `spans` (0 = none)
 
 (library (core compiler bytecode types)
   (export

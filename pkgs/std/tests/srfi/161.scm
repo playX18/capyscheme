@@ -1,4 +1,3 @@
-;;; SRFI 161 tests: unifiable boxes.
 (import (rnrs) (srfi 64) (srfi 161))
 
 (test-begin "srfi 161")

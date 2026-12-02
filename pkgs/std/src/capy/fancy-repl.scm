@@ -94,13 +94,6 @@
       [(#\}) #\{]
       [else #f]))
 
-  (define (matching-close ch)
-    (case ch
-      [(#\() #\)]
-      [(#\[) #\]]
-      [(#\{) #\}]
-      [else #f]))
-
   (define (token-class token)
     (cond
       [(or (string=? token "#t") (string=? token "#f")) 'boolean]
@@ -345,16 +338,6 @@
             (loop (cdr vals) (+ index 1))))])
     (flush-output-port (current-output-port)))
 
-  (define (print-completions matches)
-    (unless (null? matches)
-      (newline)
-      (for-each
-        (lambda (match)
-          (display (styled-string match 'cyan))
-          (display " "))
-        matches)
-      (newline)))
-
   (define (print-startup-banner)
     (display (styled-string "   ____                  " 'bold 'cyan))
     (newline)
@@ -376,10 +359,8 @@
     (newline)
     (flush-output-port (current-output-port)))
 
-  ;; Persistent input history. The line editor already keeps the session's
-  ;; lines for Up/Down recall; these helpers additionally carry them across
-  ;; sessions through one line-per-entry file under the cache directory.
-  ;; Everything is best-effort: history must never break the REPL.
+  ;; Input history persisted across sessions, one entry per line in the cache directory.
+  ;; Best-effort: history must never break the REPL.
   (define repl-history-limit 500)
 
   (define (repl-history-disabled?)
@@ -404,8 +385,7 @@
   (define (fancy-repl-history-path dir)
     (string-append dir "/capy/history"))
 
-  ;; Lines of the history file, oldest first; '() when there is nothing
-  ;; readable (no file yet, a directory moved away, bad permissions).
+  ;; Oldest first; '() when nothing is readable.
   (define (fancy-repl-history-load path)
     (if (or (not (string? path)) (not (file-exists? path)))
       '()
@@ -434,8 +414,7 @@
           [(char=? (string-ref line i) #\newline) #t]
           [else (loop (+ i 1))]))))
 
-  ;; Merge session lines after the stored ones, dropping blanks,
-  ;; multi-line entries and repeats of the previous line.
+  ;; Drops blanks, multi-line entries and repeats of the previous line.
   (define (merge-history-lines old-lines new-lines)
     (let ([last (let loop ([lines old-lines] [prev #f])
                   (if (null? lines) prev (loop (cdr lines) (car lines))))])
@@ -464,9 +443,8 @@
       (guard (e [else #f])
         (create-directory dir))))
 
-  ;; Append this session's lines to the stored history, keeping the newest
-  ;; `repl-history-limit` entries. The file is re-read through OLD-LINES by
-  ;; the caller so concurrently running REPLs merge instead of clobbering.
+  ;; Keeps the newest `repl-history-limit` entries. The caller re-reads the file into OLD-LINES, so
+  ;; concurrent REPLs merge instead of clobbering.
   (define (fancy-repl-history-save! path old-lines new-lines)
     (when (string? path)
       (guard (e [else #f])

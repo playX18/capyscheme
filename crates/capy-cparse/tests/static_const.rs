@@ -202,7 +202,7 @@ fn values_agree_with_the_compiler() {
     );
 }
 
-/// The header that motivated this: wgpu-native declares every flag as `static const`.
+/// wgpu-native declares every flag as `static const`.
 #[test]
 fn webgpu_flag_constants() {
     use capy_cparse::driver::{Options, process_header};

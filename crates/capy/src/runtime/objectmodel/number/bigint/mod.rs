@@ -1,6 +1,7 @@
 //! Arbitrary-precision integer representation and formatting.
 
 use crate::heap::Space;
+use crate::runtime::objectmodel::class::builtin::builtin_header_word;
 use std::{
     borrow::Cow,
     fmt,
@@ -19,7 +20,7 @@ use crate::heap::{
     collection::Visitor,
     global::Global,
     mmtk::util::conversions::raw_align_up,
-    object::{AllocationHooks, ClassId, GcObject, builtin_class_ids, class_header_word},
+    object::{AllocationHooks, GcObject, builtin_class_ids},
 };
 use rand::Rng;
 
@@ -37,7 +38,6 @@ pub type WideDigit = u128;
 pub type Digit = u64;
 
 extern "C" fn compute_bigint_size(object: GcObject) -> usize {
-    // SAFETY: Preconditions verified by the surrounding code
     let bigint = unsafe { object.to_address().as_ref::<BigInt<'static>>() };
     let raw = bigint.num_words() * size_of::<Digit>() + size_of::<BigInt>();
     raw_align_up(raw, align_of::<BigInt>())
@@ -64,7 +64,6 @@ type RootedBigInt = crate::Rootable!(Gc<'_, BigInt<'_>>);
 pub struct ParseBigIntError;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-/// Sign of an exact integer.
 pub enum Sign {
     Negative,
     Zero,
@@ -92,20 +91,17 @@ impl Sign {
     }
 }
 #[repr(C, align(8))]
-/// Heap-allocated arbitrary-precision integer.
 pub struct BigInt<'gc> {
     count: u32,
     negative: bool,
     pad: [u8; 3],
-    words: [Digit; 0],              // Flexible array member: data follows here
-    _phantom: PhantomData<&'gc ()>, // To ensure 'gc is used
+    words: [Digit; 0],
+    _phantom: PhantomData<&'gc ()>,
 }
 
 impl<'gc> BigInt<'gc> {
-    /// Allocates a bigint from little-endian machine words.
-    ///
+    /// `words` are little-endian.
     /// # Panics
-    ///
     /// Panics if `num_words` exceeds `u32::MAX`.
     pub fn new<const NORMALIZE: bool>(
         mc: MutationContext<'gc>,
@@ -114,11 +110,10 @@ impl<'gc> BigInt<'gc> {
     ) -> Gc<'gc, Self> {
         if NORMALIZE {
             while words.len() > 1 && words[words.len() - 1] == 0 {
-                words = &words[..words.len() - 1]; // Remove trailing zeros
+                words = &words[..words.len() - 1];
             }
         }
 
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             let layout = std::alloc::Layout::from_size_align_unchecked(
                 std::mem::size_of::<Self>() + std::mem::size_of_val(words),
@@ -156,7 +151,6 @@ impl<'gc> BigInt<'gc> {
     where
         F: FnOnce(&mut Self) -> Result<(), E>,
     {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             let layout = std::alloc::Layout::from_size_align_unchecked(
                 std::mem::size_of::<Self>() + count * std::mem::size_of::<Digit>(),
@@ -177,9 +171,7 @@ impl<'gc> BigInt<'gc> {
             bigint_data_ptr.write_bytes(0, count);
 
             fill(&mut *bigint.as_mut_ptr())?;
-            // Normalize by removing high zero limbs. The check is ordered so
-            // that a zero count (which a caller should avoid) cannot underflow
-            // `count - 1`.
+            // Drop high zero limbs; checking `count > 1` first avoids underflow.
             while count > 1 && bigint_data_ptr.add(count - 1).read() == 0 {
                 count -= 1;
             }
@@ -189,21 +181,15 @@ impl<'gc> BigInt<'gc> {
         }
     }
 
-    /// Returns the number of words in this BigInt.
     pub fn num_words(&self) -> usize {
         self.count()
     }
 
-    /// Returns a slice to the words of this BigInt.
     pub fn words_slice(&self) -> &[Digit] {
-        // SAFETY: Pointer is valid for the given element count
         unsafe { std::slice::from_raw_parts(self.words.as_ptr(), self.num_words()) }
     }
 
-    /// Returns a mutable slice to the words of this BigInt.
-    /// Note: This requires mutable access to the Gc'd BigInt, e.g., via `Gc::write`.
     pub fn words_slice_mut(&mut self) -> &mut [Digit] {
-        // SAFETY: Pointer is valid for the given element count
         unsafe { std::slice::from_raw_parts_mut(self.words.as_mut_ptr(), self.num_words()) }
     }
 
@@ -243,12 +229,9 @@ impl<'gc> BigInt<'gc> {
         for &word in self.words_slice().iter().rev() {
             bytes.extend_from_slice(&word.to_be_bytes());
         }
-        // num_bigint::BigInt::from_bytes_be expects most significant byte first,
-        // and our words are stored least significant first. We also need to handle potential leading zeros in the byte vector if the most significant word is small.
-        // A simple reversal of words_slice and then to_be_bytes for each word handles this naturally.
+        // `from_bytes_be` wants the most significant byte first; words are little-endian.
 
-        // Remove leading zero bytes from the vector, as num-bigint expects this for positive numbers.
-        // For negative numbers, it's more complex due to two's complement, but from_bytes_be handles it.
+        // Strip leading zero bytes.
         let first_non_zero = bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len());
         NumBigInt::from_bytes_be(sign, &bytes[first_non_zero..])
     }
@@ -272,7 +255,6 @@ impl<'gc> BigInt<'gc> {
 
             let mut current_word_val = 0u64;
             for &byte in temp_chunk.iter() {
-                // Iterate over the 8-byte (or padded) chunk
                 current_word_val = (current_word_val << 8) | (byte as u64);
             }
             words.push(current_word_val);
@@ -293,18 +275,14 @@ impl<'gc> BigInt<'gc> {
 }
 
 fn bigint_header_word() -> u64 {
-    class_header_word(ClassId::new(builtin_class_ids::BIGINT).expect("builtin class id is nonzero"))
+    builtin_header_word(builtin_class_ids::BIGINT)
 }
 
-// SAFETY: `gc` for `BigInt` upholds all trait invariants
 unsafe impl<'gc> Trace for BigInt<'gc> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, _visitor: &mut Visitor<'_>) {}
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, _weak_processor: &mut crate::heap::WeakProcessor) {}
 }
 
-// SAFETY: `gc` for `BigInt` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for BigInt<'gc> {
     const CLASS_IDS: &'static [u32] = &[crate::heap::object::builtin_class_ids::BIGINT];
     const TYPE_NAME: &'static str = "bigint";
@@ -315,7 +293,6 @@ impl<'gc> Index<usize> for BigInt<'gc> {
 
     fn index(&self, index: usize) -> &Self::Output {
         debug_assert!(index < self.count());
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe { &*(self.words.as_ptr().add(index) as *const Digit) }
     }
 }
@@ -323,7 +300,6 @@ impl<'gc> Index<usize> for BigInt<'gc> {
 impl<'gc> IndexMut<usize> for BigInt<'gc> {
     fn index_mut(&mut self, index: usize) -> &mut Self::Output {
         debug_assert!(index < self.count());
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe { &mut *(self.words.as_mut_ptr().add(index) as *mut Digit) }
     }
 }
@@ -334,7 +310,6 @@ impl<'gc> Index<Range<usize>> for BigInt<'gc> {
     fn index(&self, range: Range<usize>) -> &Self::Output {
         assert!(range.start < self.count());
         assert!(range.end <= self.count());
-        // SAFETY: Pointer is valid for the given element count
         unsafe { std::slice::from_raw_parts(self.words.as_ptr().add(range.start), range.len()) }
     }
 }
@@ -344,7 +319,6 @@ impl<'gc> Index<RangeTo<usize>> for BigInt<'gc> {
 
     fn index(&self, range: RangeTo<usize>) -> &Self::Output {
         assert!(range.end <= self.count());
-        // SAFETY: Pointer is valid for the given element count
         unsafe { std::slice::from_raw_parts(self.words.as_ptr(), range.end) }
     }
 }
@@ -352,7 +326,6 @@ impl<'gc> Index<RangeTo<usize>> for BigInt<'gc> {
 impl<'gc> IndexMut<RangeTo<usize>> for BigInt<'gc> {
     fn index_mut(&mut self, range: RangeTo<usize>) -> &mut Self::Output {
         assert!(range.end <= self.count());
-        // SAFETY: Pointer is valid for the given element count
         unsafe { std::slice::from_raw_parts_mut(self.words.as_mut_ptr(), range.end) }
     }
 }
@@ -362,7 +335,6 @@ impl<'gc> Index<RangeFrom<usize>> for BigInt<'gc> {
 
     fn index(&self, range: RangeFrom<usize>) -> &Self::Output {
         assert!(range.start <= self.count());
-        // SAFETY: Pointer is valid for the given element count
         unsafe {
             std::slice::from_raw_parts(
                 self.words.as_ptr().add(range.start),
@@ -375,7 +347,6 @@ impl<'gc> Index<RangeFrom<usize>> for BigInt<'gc> {
 impl<'gc> IndexMut<RangeFrom<usize>> for BigInt<'gc> {
     fn index_mut(&mut self, range: RangeFrom<usize>) -> &mut Self::Output {
         assert!(range.start <= self.count());
-        // SAFETY: Pointer is valid for the given element count
         unsafe {
             std::slice::from_raw_parts_mut(
                 self.words.as_mut_ptr().add(range.start),
@@ -389,7 +360,6 @@ impl<'gc> IndexMut<Range<usize>> for BigInt<'gc> {
     fn index_mut(&mut self, range: Range<usize>) -> &mut Self::Output {
         assert!(range.start < self.count());
         assert!(range.end <= self.count());
-        // SAFETY: Pointer is valid for the given element count
         unsafe {
             std::slice::from_raw_parts_mut(self.words.as_mut_ptr().add(range.start), range.len())
         }
@@ -400,14 +370,12 @@ impl<'gc> Deref for BigInt<'gc> {
     type Target = [Digit];
 
     fn deref(&self) -> &Self::Target {
-        // SAFETY: Pointer is valid for the given element count
         unsafe { std::slice::from_raw_parts(self.words.as_ptr(), self.count()) }
     }
 }
 
 impl<'gc> DerefMut for BigInt<'gc> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        // SAFETY: Pointer is valid for the given element count
         unsafe { std::slice::from_raw_parts_mut(self.words.as_mut_ptr(), self.count()) }
     }
 }

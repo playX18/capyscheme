@@ -1,15 +1,6 @@
-//! Call statistics for Tier 2 (`CAPY_JIT_STATS=1`).
-//!
-//! The counters are per compile: each call site the builder lowers, and each
-//! inlining decision, is counted once per unit built, so a site that is
-//! built again counts again. They say what the builder did, not how often
-//! the machine code ran.
-//!
-//! The other half is the tail call lowering. A tail call whose profile names
-//! the procedure being built is a self tail call when the callee is the
-//! running closure, so the builder guards that identity and jumps to the
-//! entry, as `OpTailCallSelf` does. Any other callee keeps the generic tail
-//! call.
+//! Call statistics for Tier 2 (`CAPY_JIT_STATS=1`), counted per compile (what the
+//! builder did, not how often code ran), and the tail call lowering: a profiled
+//! self tail call guards the closure and jumps to the entry.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -90,10 +81,8 @@ pub(crate) fn site(self_call: bool) {
     }
 }
 
-/// A call site that was inlined with `targets` callees. `site_hits` is the
-/// site's total call count. `poly_site` says the profile was polymorphic;
-/// `partial` says at least one profiled target was left to the generic
-/// fallback.
+/// A call site inlined with `targets` callees, called `site_hits` times. `partial`
+/// means a profiled target was left to the generic fallback.
 pub(crate) fn inlined(targets: usize, site_hits: u32, poly_site: bool, partial: bool) {
     if poly_site {
         INLINED_POLY.fetch_add(1, Relaxed);

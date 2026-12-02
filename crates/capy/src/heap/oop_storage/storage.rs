@@ -1,5 +1,4 @@
 #![allow(clippy::mut_from_ref)]
-//! OopStorage, full port of HotSpot `oopStorage.cpp`.
 
 use std::cell::UnsafeCell;
 use std::ptr::{self, NonNull};
@@ -53,12 +52,30 @@ pub struct OopStorage {
     weak: bool,
 }
 
-// SAFETY: HotSpot synchronization protocols.
+// SAFETY: `allocation_list` is only accessed under `allocation_mutex`; other shared state
+// uses atomics, mutexes or the synchronizer.
 unsafe impl Send for OopStorage {}
 unsafe impl Sync for OopStorage {}
 
+/// Visits a live entry and empties a dead one.
+/// # Safety
+/// `p` must be a valid storage slot.
+pub(super) unsafe fn visit_or_clear(
+    p: *mut Value<'static>,
+    is_alive: &mut impl FnMut(Value<'static>) -> bool,
+    f: &mut impl FnMut(*mut Value<'static>),
+) {
+    let v = unsafe { *p };
+    if !v.is_empty() {
+        if is_alive(v) {
+            f(p);
+        } else {
+            unsafe { *p = Value::empty() };
+        }
+    }
+}
+
 impl OopStorage {
-    /// Alias for [`Self::create`].
     pub fn new(name: &'static str) -> Box<Self> {
         Self::create(name)
     }
@@ -145,7 +162,7 @@ impl OopStorage {
         NEEDS_CLEANUP_REQUESTED.store(true, Ordering::SeqCst);
     }
 
-    /// HotSpot `has_cleanup_work_and_reset` (caller serializes like Service_lock).
+    /// The caller serializes calls.
     pub fn has_cleanup_work_and_reset() -> bool {
         if !NEEDS_CLEANUP_REQUESTED.load(Ordering::Acquire) {
             return false;
@@ -163,7 +180,7 @@ impl OopStorage {
     }
 
     pub fn trigger_cleanup_if_needed() {
-        // HotSpot notifies Service_lock. Capy clients poll `has_cleanup_work_and_reset`.
+        // No notification: clients poll `has_cleanup_work_and_reset`.
     }
 
     /// Allocate a slot. Returns pointer to an empty Value, or None on OOM.
@@ -205,7 +222,6 @@ impl OopStorage {
             let taken = block_ref.allocate_all();
             debug_assert!(!is_empty_bitmask(taken));
             (block, taken)
-            // Drop lock: entries claimed.
         };
 
         let block_ref = unsafe { &*block };
@@ -240,8 +256,7 @@ impl OopStorage {
         limit
     }
 
-    /// Release a previously allocated slot. `*ptr` must already be empty.
-    ///
+    /// Releases an allocated slot; `*ptr` must already be empty.
     /// # Safety
     /// `ptr` must be a live allocated entry of this storage.
     pub unsafe fn release(&self, ptr: *mut Value<'static>) {
@@ -261,8 +276,7 @@ impl OopStorage {
         self.allocation_count.fetch_sub(1, Ordering::Relaxed);
     }
 
-    /// Bulk release. Best if `ptrs` is sorted by address.
-    ///
+    /// Bulk release, best with `ptrs` sorted by address.
     /// # Safety
     /// Every pointer must be a live allocated empty entry of this storage.
     pub unsafe fn release_bulk(&self, ptrs: &[*mut Value<'static>]) {
@@ -426,7 +440,6 @@ impl OopStorage {
             } else if self.try_add_block(guard) {
                 assert!(!unsafe { self.allocation_list().chead() }.is_null());
             } else if !unsafe { self.allocation_list().chead() }.is_null() {
-                // Another path added while unlocked over new_block.
             } else if !self.reduce_deferred_updates() {
                 log::info!(
                     target: "oopstorage",
@@ -477,8 +490,7 @@ impl OopStorage {
         }
     }
 
-    /// Process one deferred update. Returns true if one was processed.
-    ///
+    /// Returns true if a deferred update was processed.
     /// # Precondition
     /// `allocation_mutex` is held.
     fn reduce_deferred_updates(&self) -> bool {
@@ -546,7 +558,7 @@ impl OopStorage {
         for _ in 0..limit {
             if self.reduce_deferred_updates() {
                 MutexGuard::unlocked(&mut guard, || {
-                    // Safepoint politeness (HotSpot ThreadBlockInVM).
+                    // Let a pending safepoint proceed.
                 });
                 continue;
             }
@@ -615,7 +627,6 @@ impl OopStorage {
         });
     }
 
-    /// Weak iteration: skip empty slots, apply `f` to others.
     pub fn weak_oops_do<F>(&self, mut f: F)
     where
         F: FnMut(*mut Value<'static>),
@@ -628,26 +639,17 @@ impl OopStorage {
         });
     }
 
-    /// Weak iteration with is-alive: clear dead referents to empty.
     pub fn weak_oops_do_if_alive<A, F>(&self, mut is_alive: A, mut f: F)
     where
         A: FnMut(Value<'static>) -> bool,
         F: FnMut(*mut Value<'static>),
     {
         let _ = self.iterate_safepoint(|p| {
-            let v = unsafe { *p };
-            if !v.is_empty() {
-                if is_alive(v) {
-                    f(p);
-                } else {
-                    unsafe { *p = Value::empty() };
-                }
-            }
+            unsafe { visit_or_clear(p, &mut is_alive, &mut f) };
             true
         });
     }
 
-    /// Scan as precise MMTk roots (strong).
     pub fn scan_roots(&self, factory: &mut impl RootsWorkFactory<ObjectSlot>) {
         let mut tracer = RootSlotVisitor::new();
         let mut visitor = unsafe { Visitor::new(VisitorKind::Slot(&mut tracer), None) };
@@ -659,7 +661,6 @@ impl OopStorage {
         }
     }
 
-    /// Weak scan: clear dead cells, report num_dead.
     pub fn scan_weak_roots<A>(
         &self,
         mut is_alive: A,
@@ -731,7 +732,6 @@ impl Drop for OopStorage {
     }
 }
 
-/// RAII obtain/relinquish of the active array.
 pub(crate) struct WithActiveArray<'a> {
     storage: &'a OopStorage,
     active_array: *mut ActiveArray,
@@ -824,7 +824,6 @@ mod tests {
                         for p in &held {
                             assert_eq!(storage.allocation_status(*p), EntryStatus::Allocated);
                         }
-                        // Release half one by one, half in bulk.
                         let bulk = held.split_off(25);
                         for p in held {
                             unsafe { storage.release(p) };

@@ -5,7 +5,6 @@ use crate::runtime::objectmodel::Value;
 use crate::runtime::sni::exception;
 use crate::runtime::vm::exceptions::make_assertion_violation;
 
-/// Install a pending assertion violation for a type-confused argument.
 pub(crate) fn set_type_error<'gc>(
     env: &mut SniEnv<'gc>,
     who: &str,
@@ -17,7 +16,6 @@ pub(crate) fn set_type_error<'gc>(
     exception::throw(condition);
 }
 
-/// Install a pending assertion violation for an out-of-bounds index.
 pub(crate) fn set_bounds_error<'gc>(env: &mut SniEnv<'gc>, who: &str, index: usize, len: usize) {
     let message = format!("index {index} out of bounds (length {len})");
     let condition =
@@ -36,7 +34,6 @@ pub unsafe extern "C" fn sni_throw(env: *mut SniEnv<'static>, obj: ScmRef) -> li
     0
 }
 
-/// True if an exception is pending.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sni_exception_check(_env: *mut SniEnv<'static>) -> bool {
     exception::check()
@@ -68,7 +65,6 @@ pub unsafe extern "C" fn sni_exception_clear(env: *mut SniEnv<'static>) -> ScmRe
     e.make_local(v)
 }
 
-/// Print the pending exception to stderr.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sni_exception_describe(_env: *mut SniEnv<'static>) {
     exception::describe();

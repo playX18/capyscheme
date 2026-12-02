@@ -1,30 +1,9 @@
-;;; Images: an RGBA8 image type, pixel operations, and PNG, BMP and Netpbm files.
-;;;
-;;;   (define img (make-image 320 200 #:color #x000000FF))       ; opaque black
-;;;   (image-fill! img #xFF0000FF #:x 10 #:y 10 #:width 100 #:height 50)
-;;;   (image-set! img 0 0 (rgba 255 255 0))
-;;;   (image-ref img 0 0)                                        ; => #xFFFF00FF
-;;;   (write-image img "out.png")                                ; the format from the name
-;;;
-;;;   (define photo (read-image "photo.png"))                    ; PNG, BMP, PPM, PGM, PBM
-;;;   (define thumb (image-scale photo 64 64))                   ; bilinear; #:filter 'nearest
-;;;   (image-blit! img thumb #:x 8 #:y 8 #:blend? #t)            ; alpha-composited
-;;;   (image-crop photo 0 0 32 32)
-;;;
-;;; An image is width x height pixels of 8-bit RGBA, row by row from the top left, in one
-;;; bytevector, `image-data`: pixel (x, y) is the 4 bytes at 4 (y width + x), red first,
-;;; straight (not premultiplied) alpha. `bytevector->image` wraps packed pixels (gray, gray and
-;;; alpha, RGB or RGBA), and `image->bytevector` packs them again, for handing to other code
-;;; such as a texture upload.
-;;;
-;;; A color is an exact integer #xRRGGBBAA; `rgba` builds one and `color-red` ...
-;;; `color-alpha` take it apart. `image-rgba` and `image-set-rgba!` work on the four parts.
-;;;
-;;; Files: `decode-image` takes the bytes of any supported file and `encode-image` makes one;
-;;; `read-image` and `write-image` do the same with a path. Format-specific procedures:
-;;; `png->image`, `image->png` (#:level, #:color-type, #:filter), `bmp->image`, `image->bmp`,
-;;; `pnm->image`, `image->ppm` and `image->pgm` (#:plain?). A malformed file raises a
-;;; condition that satisfies `image-format-error?`.
+;;; Images: RGBA8 with straight alpha, rows from the top in `image-data`, pixel (x, y) at
+;;; 4 (y width + x), red first; colors are #xRRGGBBAA. PNG, BMP and Netpbm files:
+;;;   (define img (make-image 320 200 #:color #x000000FF))
+;;;   (write-image (image-scale (read-image "photo.png") 64 64) "out.png")
+;;; `decode-image`/`encode-image` work on bytes; format procedures: png->image, image->png,
+;;; bmp->image, image->bmp, pnm->image, image->ppm, image->pgm. Bad files: `image-format-error?`.
 
 (library (capy image)
   (export make-image image? image-width image-height image-data
@@ -42,7 +21,7 @@
     (capy image pnm)
     (capy image bmp))
 
-  ;; The image of the file bytes BV, of any supported format, recognized by its first bytes.
+  ;; The format is recognized by the first bytes.
   (define (decode-image bv)
     (unless (bytevector? bv) (assertion-violation 'decode-image "expected a bytevector" bv))
     (cond
@@ -51,7 +30,7 @@
       [(pnm-bytes? bv) (pnm->image bv)]
       [else (image-format-error 'decode-image "not a PNG, BMP or Netpbm image")]))
 
-  ;; IMG as the bytes of a FORMAT file: png, bmp, ppm or pgm. #:level is the PNG level.
+  ;; FORMAT: png, bmp, ppm or pgm. #:level is the PNG level.
   (define (encode-image img format #:level [level 6])
     (case format
       [(png) (image->png img #:level level)]
@@ -78,10 +57,7 @@
         [(char=? (string-ref path i) #\/) ""]
         [else (loop (- i 1))])))
 
-  ;; Writes IMG to the file at PATH, replacing it. #:format is png, bmp, ppm or pgm; by default
-  ;; it comes from the extension (.png, .bmp, .ppm, .pgm, .pnm).
-  ;;
-  ;;   (write-image img "frame.bmp")
+  ;; Replaces the file. #:format is png, bmp, ppm or pgm, by default from the extension.
   ;;   (write-image img "out" #:format 'png #:level 9)
   (define (write-image img path #:format [format #f] #:level [level 6])
     (let ([format (or format

@@ -1,5 +1,3 @@
-;;; SRFI 136 tests: inheritance, constructor forms, abstract types, unnamed fields, the type
-;;; name keyword and the procedural layer.
 (import (except (rnrs) define-record-type record? record-type-descriptor?
           record-type-descriptor record-type-name record-type-parent
           make-record-type-descriptor)

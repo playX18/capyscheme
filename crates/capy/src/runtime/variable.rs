@@ -1,11 +1,10 @@
-//! Variable cells.
-//!
-//! A [`Variable`] is the cell behind every linklet slot and every top-level
-//! name of a namespace. An unbound cell holds `Value::undefined()`.
+//! A [`Variable`] is the cell behind every linklet slot and top-level name.
+//! Unbound cells hold `Value::undefined()`.
 
+use crate::runtime::objectmodel::class::builtin::builtin_header_word;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-use crate::heap::object::{ClassId, builtin_class_ids, class_header_word};
+use crate::heap::object::builtin_class_ids;
 use crate::heap::{Gc, Trace, barrier, cell::Lock};
 
 use crate::runtime::{
@@ -20,14 +19,13 @@ pub const HOT_WRITE_THRESHOLD: u32 = 1024;
 /// Writes each fire of a variable's set counts as.
 pub const FIRE_WRITE_WEIGHT: u32 = HOT_WRITE_THRESHOLD / 4;
 
-/// A single mutable binding cell
 #[derive(Trace)]
 #[collect(no_drop)]
 #[repr(C)]
 pub struct Variable<'gc> {
     pub value: Lock<Value<'gc>>,
-    /// The Tier 2 JIT folds global variables and installs a watchpoint on any folded variable.
-    /// If the variable is modified, the watchpoint fires and invalidates the code.
+    /// Tier 2 folds globals and installs a watchpoint here; a write fires it and
+    /// invalidates the code.
     pub watch: Lock<Option<Gc<'gc, WatchpointSet<'gc>>>>,
     #[collect(require_static)]
     writes: AtomicU32,
@@ -35,14 +33,7 @@ pub struct Variable<'gc> {
 
 pub const WATCH_OFFSET: i32 = 8;
 
-fn variable_header_word() -> u64 {
-    class_header_word(
-        ClassId::new(builtin_class_ids::VARIABLE).expect("builtin class id is nonzero"),
-    )
-}
-
 impl<'gc> Variable<'gc> {
-    /// Allocates a variable cell holding `value`.
     pub fn new(ctx: MutationContext<'gc>, value: Value<'gc>) -> Gc<'gc, Self> {
         ctx.allocate_with(
             Self {
@@ -50,18 +41,16 @@ impl<'gc> Variable<'gc> {
                 watch: Lock::new(None),
                 writes: AtomicU32::new(0),
             },
-            variable_header_word(),
+            builtin_header_word(builtin_class_ids::VARIABLE),
         )
     }
 
-    /// True once the cell has been written often enough that folding its
-    /// value no longer pays off, so Tier 2 must keep live loads instead.
+    /// Written too often for folding to pay off, so Tier 2 keeps live loads.
     pub fn is_hot(&self) -> bool {
         self.writes.load(Relaxed) >= HOT_WRITE_THRESHOLD
     }
 
-    /// Marks the cell hot, for a variable observed changing under
-    /// an optimizing build: folding it can only refuse the install.
+    /// For a variable seen changing under an optimizing build: folding it can only refuse the install.
     pub fn mark_hot(&self) {
         self.writes.store(HOT_WRITE_THRESHOLD, Relaxed);
     }
@@ -72,13 +61,11 @@ impl<'gc> Variable<'gc> {
         self.writes.store(0, Relaxed);
     }
 
-    /// Is the variable bound?
     pub fn is_bound(&self) -> bool {
         self.value.get() != Value::undefined()
     }
 
-    /// Stores `value` in the cell. A watched variable then fires its set, so
-    /// the optimized code that folded the old value is invalidated.
+    /// A watched variable fires its set, invalidating code that folded the old value.
     pub fn set(self: Gc<'gc, Self>, ctx: MutationContext<'gc>, value: Value<'gc>) {
         let old = self.value.get();
         barrier::field!(Gc::write(ctx, self), Variable, value)
@@ -93,7 +80,6 @@ impl<'gc> Variable<'gc> {
         }
     }
 
-    /// Fires the watchpoint set of a watched variable.
     pub fn fire_watch(self: Gc<'gc, Self>, ctx: MutationContext<'gc>) {
         if let Some(set) = self.watch.get() {
             let fresh = WatchpointSet::new(ctx);
@@ -112,7 +98,6 @@ impl<'gc> Variable<'gc> {
         }
     }
 
-    /// The watchpoint set of this variable, created on first use.
     pub fn watch_set(
         self: Gc<'gc, Self>,
         ctx: MutationContext<'gc>,
@@ -134,7 +119,6 @@ impl<'gc> Variable<'gc> {
         }
     }
 
-    /// Reads the cell's current value.
     pub fn get(&self) -> Value<'gc> {
         self.value.get()
     }
@@ -185,14 +169,12 @@ pub mod variable_ops {
         var.is_bound()
     }
 
-    /// Lets the compiler fold a variable that a reload wrote.
     #[scheme(name = "%variable-reset-heat!")]
     pub fn variable_reset_heat(var: Gc<'gc, Variable<'gc>>) -> Value<'gc> {
         var.reset_heat();
         Value::undefined()
     }
 
-    /// Tells the compiler that a reload replaced `value` by `replacement`.
     #[scheme(name = "%retire-code!")]
     pub fn retire_code(value: Value<'gc>, replacement: Value<'gc>) -> Value<'gc> {
         crate::runtime::codegen::reload::retire_code(value, replacement);

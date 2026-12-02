@@ -1,17 +1,8 @@
-;;; SRFI 4: Homogeneous numeric vector datatypes.
-;;;
-;;; Each vector is a bytevector holding the elements in native byte order, so the element
-;;; accessors are a bounds check and one `bytevector-*-native-ref`. `u8vector` is the R6RS/R7RS
-;;; bytevector itself, as in most R7RS implementations, so `#u8(...)` literals, `bytevector?`
-;;; and every bytevector procedure work on it. The other nine types are sealed records around a
-;;; bytevector, disjoint from each other and from bytevectors; `hvector-bytevector` (exported
-;;; by `(srfi 4 internal)`) gives the storage to code that wants to pass it to C or to SRFI 160.
-;;;
-;;; Deviations from the specification:
-;;; - The reader does not accept the `#s8(...)`, `#f64(...)` etc. literals. The printer writes
-;;;   that syntax, so values print as the SRFI shows them but cannot be read back.
-;;; - `equal?` compares the non-u8 vectors by identity, as for any record.
-;;; - Storing an exact rational or integer in an f32/f64 vector converts it with `inexact`.
+;;; SRFI 4: Homogeneous numeric vectors, native byte order. u8vectors are bytevectors; the other
+;;; types are sealed records around one, whose storage `hvector-bytevector` of (srfi 4 internal)
+;;; gives. Deviations: `#s8(...)`-style literals are printed but cannot be read back; `equal?`
+;;; compares non-u8 vectors by identity; exact numbers stored in f32/f64 vectors are converted
+;;; with `inexact`.
 (library (srfi 4)
   (export
     u8vector? make-u8vector u8vector u8vector-length u8vector-ref u8vector-set!

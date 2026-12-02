@@ -17,10 +17,8 @@ use super::env::{SCM_REF_NULL, Scm, ScmPtr, ScmRef, SniEnv, env_mut};
 /// scheduler are process-wide, so only one runtime can be built; `scm_free` does not undo that.
 static RUNTIME_CREATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Create the Scheme runtime of this process (boots the VM).
-///
-/// A process has one runtime: the call returns null, after logging why, when `scm_new` or
-/// `scm_run_static` has run before, even if that runtime was freed.
+/// Create the Scheme runtime of this process (boots the VM). A process has one: returns null,
+/// after logging why, if `scm_new` or `scm_run_static` has run, even if that runtime was freed.
 #[unsafe(no_mangle)]
 pub extern "C" fn scm_new() -> *mut Scm {
     if RUNTIME_CREATED.swap(true, std::sync::atomic::Ordering::AcqRel) {
@@ -33,13 +31,9 @@ pub extern "C" fn scm_new() -> *mut Scm {
     Box::into_raw(Box::new(Scm { scheme: scm }))
 }
 
-/// Run a static bundle (`capyc --static`) in a fresh runtime, without booting it.
-///
-/// `argv` holds `argc` NUL-terminated strings, `argv[0]` being the program name. The
-/// bundle ends the process by calling `exit`, so this returns only if it does not.
-///
+/// Run a static bundle (`capyc --static`) unbooted in a fresh runtime; returns only without `exit`.
 /// # Safety
-/// `bundle` must be valid for `bundle_size` bytes and `argv` for `argc` C strings.
+/// `bundle` is valid for `bundle_size` bytes, `argv` for `argc` C strings (`argv[0]`: program).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scm_run_static(
     bundle: *const u8,
@@ -81,7 +75,6 @@ pub unsafe extern "C" fn scm_run_static(
 }
 
 /// Free a Scheme instance from [`scm_new`].
-///
 /// # Safety
 /// `scm` must be a non-null handle from `scm_new` that has not been freed.
 #[unsafe(no_mangle)]
@@ -99,7 +92,6 @@ pub type ScmEnterFn =
     unsafe extern "C" fn(env: *mut SniEnv<'static>, arg: *mut c_void) -> libc::c_int;
 
 /// Enter the mutator and invoke `enter` with a fresh [`SniEnv`] (initial local frame).
-///
 /// # Safety
 /// `scm` must be live, `enter` must not retain `env` after return.
 #[unsafe(no_mangle)]
@@ -129,14 +121,7 @@ struct SendRoot(Option<crate::runtime::sni::GlobalRef>);
 // SAFETY: see the type's documentation.
 unsafe impl Send for SendRoot {}
 
-/// Fork a new Scheme thread from the parent env's dynamic state.
-///
-/// The thread is an OS thread attached to the collector as its own mutator,
-/// not a virtual thread: it blocks its OS thread when it waits. Scheme code
-/// that should not block an OS thread belongs in a `go` thread instead.
-///
-/// Returns a local ref to the thread object, or null on failure.
-///
+/// Fork an OS thread (its own mutator, not a `go` thread) with `env`'s dynamic state, or null.
 /// # Safety
 /// `env` must be live, `init` must be a valid function pointer.
 #[unsafe(no_mangle)]
@@ -202,16 +187,9 @@ pub unsafe extern "C" fn scm_fork(
     local
 }
 
-/// Run `body(data)` as the main thread of `scm`.
-///
-/// The calling thread becomes worker 0 and is blocked until the main thread
-/// returns. The main thread's stack matches the calling thread's stack limit.
-/// Call it on the thread that created `scm`, outside any `scm` call.
-/// Returns 0 once the thread has finished, or -1 for a null handle.
-///
+/// Run `body(data)` as the main thread of `scm`, on its creating thread (-1 for null `scm`).
 /// # Safety
-/// `scm` must be a live handle, `body` a valid function pointer, and `data`
-/// whatever `body` expects.
+/// `scm` live, outside any `scm` call; `body` valid and `data` what it expects.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scm_run_main(
     scm: ScmPtr,
@@ -231,7 +209,6 @@ pub unsafe extern "C" fn scm_run_main(
     0
 }
 
-/// Stack size for the main thread
 fn main_stack_bytes() -> usize {
     const FLOOR: usize = 2 << 20;
     let mut limit = libc::rlimit {

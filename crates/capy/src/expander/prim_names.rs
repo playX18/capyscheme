@@ -40,7 +40,6 @@ prim_names!(
     equalp = "equal?"
     memq = "memq"
     memv = "memv"
-    // math
     number_eq = "="
     number_lt = "<"
     number_le = "<="
@@ -62,10 +61,6 @@ prim_names!(
     exact = "exact"
     expt = "expt"
     ash = "ash"
-    //logand = "logand"
-    //logior = "logior"
-    //logxor = "logxor"
-    //lognot = "lognot"
     logtest = "logtest"
     logibtp = "logbit?"
     sqrt = "sqrt"
@@ -79,7 +74,6 @@ prim_names!(
     acos = "acos"
     atan = "atan"
 
-    // Fixnum / flonum Tier-1 (checked, ovf)
     fx_add = "fx+"
     fx_sub = "fx-"
     fx_mul = "fx*"
@@ -138,10 +132,8 @@ prim_names!(
     flacos = "flacos"
     flsqrt = "flsqrt"
     flatan = "flatan"
-    // booleans
     not = "not"
 
-    // predicates
     fixnump = "fixnum?"
     flonump = "flonum?"
     pairp = "pair?"

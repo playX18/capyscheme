@@ -54,7 +54,6 @@ unsafe impl<'gc, K, V: Trace> Trace for Ephemeron<'gc, K, V> {
     }
 
     unsafe fn process_weak_refs(&mut self, weak_processor: &mut WeakProcessor) {
-        // SAFETY: `key` is a valid weak-reference and it might be broken by weak-processor.
         unsafe { self.key.process_weak_refs(weak_processor) };
 
         if self.key.is_broken() {
@@ -109,9 +108,7 @@ impl<'gc, T> Weak<'gc, T> {
     pub fn upgrade(self, mc: impl Into<Mutation<'gc>>) -> Option<Gc<'gc, T>> {
         let mc = mc.into();
         self.ptr.map(|ptr| unsafe {
-            // SAFETY: a worker touches its mutator for one thread at a
-            // time, and a thread runs on one worker at a time, so this borrow is the
-            // only live one.
+            // SAFETY: a worker runs one thread at a time, so this mutator borrow is exclusive.
             mc.thread().mutator_unchecked().barrier.load_weak_reference(
                 ObjectReference::from_raw_address_unchecked(Address::from_ptr(ptr.as_ptr())),
             );
@@ -119,11 +116,9 @@ impl<'gc, T> Weak<'gc, T> {
         })
     }
 
-    /// Upgrade without applying any barriers.
-    ///
+    /// Upgrades without barriers.
     /// # Safety
-    ///
-    /// May cause UB if concurrent GC is in progress.
+    /// May be undefined behavior during a concurrent GC.
     pub unsafe fn upgrade_unchecked(self) -> Option<Gc<'gc, T>> {
         self.ptr.map(|ptr| unsafe { Gc::from_ptr(ptr.as_ptr()) })
     }
@@ -146,13 +141,8 @@ pub struct WeakProcessor<'a> {
     pub(crate) has_any: bool,
 }
 
-/// Whether `object` is live for weak processing.
-///
-/// A nursery collection of a generational plan only traces the nursery (and
-/// large objects allocated since the last collection): every other object is
-/// left unvisited and unmarked, so `is_reachable` calls a live mature or
-/// non-moving object dead. Such an object is live by definition of a nursery
-/// collection, and it is not moved by it.
+/// A nursery collection leaves mature and non-moving objects unmarked, so `is_reachable`
+/// calls them dead although they are live and unmoved.
 pub(crate) fn is_reachable_in_this_gc(object: ObjectReference) -> bool {
     if object.is_reachable() {
         return true;
@@ -165,9 +155,7 @@ pub(crate) fn is_reachable_in_this_gc(object: ObjectReference) -> bool {
 }
 
 impl<'a> WeakProcessor<'a> {
-    /// Break the weak pointer, or keep its target alive.
-    ///
-    /// A kept pointer is updated to the target's new address if the GC moved it.
+    /// Breaks the weak pointer, or keeps it and updates it if the target moved.
     pub fn process_weak<T: Sized>(&mut self, weak: &mut Weak<'_, T>) {
         let Some(object_reference) = weak
             .ptr
@@ -199,12 +187,9 @@ impl<'a> WeakProcessor<'a> {
         }
     }
 
-    /// Checks whether `object` is live. Returns its new reference if it moved, the old
-    /// reference if it is live and did not move, or `GcObject::NULL` if it is dead.
-    ///
+    /// Returns the new reference if moved, the old one if live, `GcObject::NULL` if dead.
     /// # Safety
-    ///
-    /// Caller must ensure that `object` is a valid GC object and also check the return value appropriately.
+    /// `object` must be a valid GC object.
     #[must_use]
     pub unsafe fn is_live_object(&self, object: GcObject) -> GcObject {
         let Some(object_reference) = object.to_object_reference() else {
@@ -241,8 +226,7 @@ impl<'a> SlotVisitor<ObjectSlot> for WeakProcessor<'a> {
             return;
         };
 
-        // Only newly marked objects count as work: re-visiting an already
-        // reachable one must not keep weak processing from converging.
+        // Only newly marked objects count as work, or weak processing may not converge.
         if !obj.is_reachable() {
             self.has_any = true;
         }
@@ -265,7 +249,6 @@ pub struct WeakCallbackToken(u32);
 type WeakCallbackMap = HashMap<WeakCallbackToken, Box<dyn Fn(&mut WeakProcessor) + Send + Sync>>;
 
 pub(crate) struct WeakProcessingState {
-    #[allow(dead_code)]
     weak_callbacks: Mutex<WeakCallbackMap>,
     objects_with_weak_refs: Mutex<HashSet<ObjectReference>>,
     roots_with_weak_refs: Mutex<Vec<*mut dyn Trace>>,

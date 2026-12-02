@@ -24,8 +24,7 @@ impl<'gc> Number<'gc> {
 
         match self {
             Self::Fixnum(n) => {
-                // `checked_shl` only rejects shift amounts >= 32, not results
-                // that leave the i32 range, so shift in i64 below 32 bits.
+                // `checked_shl` rejects only counts >= 32, not results outside i32, so shift in i64.
                 if count < i32::BITS as usize {
                     return Some(Number::from_i64(ctx, (n as i64) << count));
                 }

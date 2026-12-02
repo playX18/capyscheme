@@ -71,9 +71,7 @@ fn get_random_mmap_addr() -> Address {
 
     raw_addr
 }
-/// True when `[addr, addr + size)` is not mapped. `msync` fails with `ENOMEM` for a range that
-/// has an unmapped page, which is the usual probe for a free range; on non-Unix targets the
-/// answer is always false, so the caller keeps looking.
+/// `msync` fails with `ENOMEM` on a range with an unmapped page. Always false off Unix.
 #[cfg(feature = "aslr")]
 fn is_range_unmapped(addr: Address, size: usize) -> bool {
     #[cfg(unix)]
@@ -90,13 +88,8 @@ fn is_range_unmapped(addr: Address, size: usize) -> bool {
     false
 }
 
-/// Set the Virtual Memory Layout for MMTK.
-///
-/// If `aslr` feature is enabled, this will try to randomize the heap address.
-///
-/// ## Note on ASLR
-///
-/// ASLR has a performance penalty, notably it disables contiguous spaces which can lead to worser
+/// Sets MMTk's virtual memory layout, randomizing the heap address with the `aslr` feature.
+/// ASLR costs performance, notably by disabling contiguous spaces.
 /// performance.
 pub fn vm_layout(builder: &mut MMTKBuilder) {
     let mut vm_layout = VMLayout::default();

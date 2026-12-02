@@ -1,13 +1,6 @@
-;;; SRFI 232: Flexible curried procedures.
-;;;
-;;; `curried` builds a procedure that accepts its arguments in any number of applications.
-;;; The formals are counted once, when the procedure is built. Each application appends its
-;;; arguments to those collected so far, and the body runs when enough have arrived. Extra
-;;; arguments go to the procedure the body returns, as the SRFI requires. With a rest
-;;; argument, the body takes every argument from the point where the required ones are
-;;; complete.
-;;;
-;;; Deviations from the specification: none known.
+;;; SRFI 232: Flexible curried procedures. Each application adds to the arguments collected so far
+;;; until the body can run; extra arguments go to the procedure the body returns. With a rest
+;;; argument, the body instead takes every argument received once the required ones are complete.
 (library (srfi 232)
   (export curried define-curried)
   (import (rnrs))

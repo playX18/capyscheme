@@ -1,8 +1,5 @@
-//! Native helpers for the Scheme port layer (`pkgs/core/src/boot/*ports*.scm`).
-//!
-//! These operate on plain bytevectors/strings and know nothing about port
-//! records, so the Scheme side keeps full control of buffering and state.
-//! They exist to move per-character loops out of interpreted/compiled Scheme.
+//! Native helpers for the Scheme port layer (`pkgs/core/src/boot/*ports*.scm`), working on
+//! plain bytevectors and strings so Scheme keeps control of buffering and state.
 
 use crate::heap::Gc;
 use crate::prelude::*;
@@ -55,29 +52,6 @@ fn decode_utf8(b: &[u8]) -> Decoded {
     Decoded::Char(cp, len)
 }
 
-#[inline]
-fn encode_utf8(cp: u32, out: &mut [u8]) -> usize {
-    if cp < 0x80 {
-        out[0] = cp as u8;
-        1
-    } else if cp < 0x800 {
-        out[0] = 0xC0 | (cp >> 6) as u8;
-        out[1] = 0x80 | (cp & 0x3F) as u8;
-        2
-    } else if cp < 0x10000 {
-        out[0] = 0xE0 | (cp >> 12) as u8;
-        out[1] = 0x80 | ((cp >> 6) & 0x3F) as u8;
-        out[2] = 0x80 | (cp & 0x3F) as u8;
-        3
-    } else {
-        out[0] = 0xF0 | (cp >> 18) as u8;
-        out[1] = 0x80 | ((cp >> 12) & 0x3F) as u8;
-        out[2] = 0x80 | ((cp >> 6) & 0x3F) as u8;
-        out[3] = 0x80 | (cp & 0x3F) as u8;
-        4
-    }
-}
-
 #[scheme(path=capy)]
 pub mod port_ops {
     /// `(%utf8-decode-char bv pos lim)` => code point | -1 (incomplete) |
@@ -99,27 +73,19 @@ pub mod port_ops {
     /// encoding does not fit.
     #[scheme(name = "%utf8-encode-char!")]
     pub fn utf8_encode_char(bv: Gc<'gc, ByteVector>, pos: usize, ch: char) -> Value<'gc> {
-        let mut tmp = [0u8; 4];
-        let n = encode_utf8(ch as u32, &mut tmp);
+        let n = ch.len_utf8();
         if pos.checked_add(n).is_none_or(|e| e > bv.len()) {
             return Value::new(false);
         }
-        // SAFETY: bounds checked above.
         unsafe {
-            bv.as_slice_mut_unchecked()[pos..pos + n].copy_from_slice(&tmp[..n]);
+            ch.encode_utf8(&mut bv.as_slice_mut_unchecked()[pos..pos + n]);
         }
         (pos + n).into_value(ctx)
     }
 
-    /// `(%encode-string! codec bv pos str start end)` =>
-    /// (new-pos new-start newlines tail).
-    ///
-    /// `newlines` counts U+000A among the encoded characters, `tail` is the
-    /// number of encoded characters after the last one (-1 if none).
-    ///
-    /// Encodes characters of `str[start..end)` into `bv` from `pos` as long as
-    /// each whole character fits. For latin-1 it also stops at the first
-    /// character above U+00FF (the caller applies the error mode).
+    /// `(%encode-string! codec bv pos str start end)` => (new-pos new-start newlines tail).
+    /// Encodes whole characters while they fit (latin-1 stops above U+00FF). `tail` counts
+    /// chars after the last U+000A, -1 if none.
     #[scheme(name = "%encode-string!")]
     pub fn encode_string(
         codec: i32,
@@ -140,8 +106,9 @@ pub mod port_ops {
         let mut i = start;
         let mut newlines = 0usize;
         let mut tail: i64 = -1;
-        let mut put = |cp: u32, p: &mut usize| -> bool {
+        let mut put = |ch: char, p: &mut usize| -> bool {
             if codec == CODEC_LATIN1 {
+                let cp = u32::from(ch);
                 if cp > 0xFF || *p >= buf_len {
                     return false;
                 }
@@ -149,24 +116,15 @@ pub mod port_ops {
                 *p += 1;
                 true
             } else {
-                let need = if cp < 0x80 {
-                    1
-                } else if cp < 0x800 {
-                    2
-                } else if cp < 0x10000 {
-                    3
-                } else {
-                    4
-                };
-                if *p + need > buf_len {
+                if *p + ch.len_utf8() > buf_len {
                     return false;
                 }
-                *p += encode_utf8(cp, &mut out[*p..]);
+                *p += ch.encode_utf8(&mut out[*p..]).len();
                 true
             }
         };
-        let mut note = |cp: u32| {
-            if cp == 0x0A {
+        let mut note = |ch: char| {
+            if ch == '\n' {
                 newlines += 1;
                 tail = 0;
             } else if tail >= 0 {
@@ -175,36 +133,29 @@ pub mod port_ops {
         };
         if let Some(chars) = s.chars() {
             while i < end {
-                let cp = chars[i] as u32;
-                if !put(cp, &mut p) {
+                let ch = char::from(chars[i]);
+                if !put(ch, &mut p) {
                     break;
                 }
-                note(cp);
+                note(ch);
                 i += 1;
             }
         } else if let Some(chars) = s.wide_chars() {
             while i < end {
-                let cp = chars[i] as u32;
-                if !put(cp, &mut p) {
+                let ch = chars[i];
+                if !put(ch, &mut p) {
                     break;
                 }
-                note(cp);
+                note(ch);
                 i += 1;
             }
         }
         (p, i, newlines, tail)
     }
 
-    /// `(%decode-string codec bv start end max-chars nl-mode stop-eol?)`
-    /// => (string bytes-consumed newlines tail)
-    ///
-    /// Decodes valid characters from `bv[start..end)`. Stops at: `max-chars`;
-    /// a linefeed when `nl-mode` is 1 (linefeed included in the result) or 2
-    /// (linefeed consumed but left out of the result); just before CR / NEL /
-    /// LS when `stop-eol?` (those need end-of-line translation by the
-    /// caller); an invalid or truncated sequence. `newlines` counts U+000A
-    /// consumed; `tail` is the number of characters in the result after the
-    /// last linefeed, or -1 when there is none.
+    /// `(%decode-string codec bv start end max-chars nl-mode stop-eol?)` => (string bytes newlines tail).
+    /// Stops at max-chars, LF (nl-mode 1 keeps it, 2 drops it), before CR/NEL/LS if `stop-eol?`,
+    /// or invalid input. `tail` counts chars after the last LF, -1 if none.
     #[scheme(name = "%decode-string")]
     pub fn decode_string(
         codec: i32,
@@ -252,7 +203,6 @@ pub mod port_ops {
                 }
                 continue;
             }
-            // decoder only yields scalar values
             out.push(char::from_u32(cp).unwrap_or('\u{FFFD}'));
             chars += 1;
             if tail >= 0 {
@@ -311,22 +261,9 @@ pub mod port_ops {
         }
     }
 
-    /// `(%read-char-fast port lookahead?)` => character or #f.
-    ///
-    /// Fast path for `%ports/read-char-checked` (`pkgs/core/src/boot/textual-ports.scm`):
-    /// one ASCII byte of a UTF-8 input-only port, consumed (or peeked) with
-    /// position bookkeeping, without going through the dozen generic Scheme
-    /// calls the inlined check still needs. Returns #f whenever the slow path
-    /// must run instead (empty buffer, multibyte input, newline/CR handling,
-    /// anchors due, other codecs, non-input or closed ports, ...).
-    ///
-    /// Field indices mirror the port tuple layout documented in
-    /// `pkgs/core/src/boot/ports-core.scm`. Unlike the rest of this module this helper
-    /// reaches into port records; the checks replicate
-    /// `%ports/read-char-checked` exactly, and anything unrecognized falls
-    /// back to it, so behavior is unchanged. Symbols compare by name rather
-    /// than identity, so a hand-built tuple with uninterned symbols takes
-    /// the fast path too; the bytes read are identical either way.
+    /// `(%read-char-fast port lookahead?)` => char or #f: fast path of `%ports/read-char-checked`
+    /// for ASCII on UTF-8 input ports; #f means take the slow path. Checks must replicate it
+    /// (field indices: `boot/ports-core.scm`); symbols compare by name.
     #[scheme(name = "%read-char-fast")]
     pub fn read_char_fast(port: Value<'gc>, lookahead: bool) -> Value<'gc> {
         // Port tuple fields (see pkgs/core/src/boot/ports-core.scm).

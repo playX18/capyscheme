@@ -1,10 +1,6 @@
-//! Install-state word per code block.
-//!
-//! The word records which tier owns the block's current code, the install
-//! generation that produced it, and the recompile count. A generation makes
-//! a late transition from an old unit a no-op instead of a state overwrite:
-//! a watchpoint fire that retires generation `n` must never clobber the
-//! `Opt` state of generation `n + 1`.
+//! Install-state word per code block: owning tier, install generation and recompile count.
+//! The generation makes a late transition from an old unit a no-op, so retiring `n` never
+//! clobbers the `Opt` state of `n + 1`.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -24,19 +20,13 @@ const GEN_MASK: u64 = (1 << GEN_BITS) - 1;
 const RECOMPILE_MASK: u64 = (1 << RECOMPILE_BITS) - 1;
 const PREV_GEN_MASK: u64 = (1 << GEN_BITS) - 1;
 
-/// A block's install phase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum Phase {
-    /// No compiled code and no compile pending.
     NoCode = 0,
-    /// A baseline compile is queued or running.
     BaselineQueued = 1,
-    /// A baseline unit is installed.
     Baseline = 2,
-    /// A Tier 2 compile is queued or running.
     OptQueued = 3,
-    /// A Tier 2 unit is installed and current.
     Opt = 4,
     /// The current Tier 2 unit was invalidated; activations may remain.
     NotEntrant = 5,
@@ -107,7 +97,6 @@ fn decode(word: u64) -> Decoded {
     }
 }
 
-/// The block's install state
 pub(crate) struct InstallState(AtomicU64);
 
 impl Default for InstallState {
@@ -133,9 +122,8 @@ impl InstallState {
         decode(self.0.load(Ordering::Acquire)).recompiles
     }
 
-    /// Claim the one baseline compile of a block. Only a block with no code
-    /// can take it; the returned generation is what [`commit`](Self::commit)
-    /// must publish.
+    /// Only a block with no code can take the baseline claim; the returned generation is
+    /// what [`commit`](Self::commit) must publish.
     pub(crate) fn claim_baseline(&self) -> Option<Generation> {
         let mut word = self.0.load(Ordering::Acquire);
         loop {
@@ -188,8 +176,7 @@ impl InstallState {
         }
     }
 
-    /// Publish a completed install. Fails when the generation is stale, which
-    /// is how a retire that raced the install wins.
+    /// Fails on a stale generation, which is how a retire that raced the install wins.
     pub(crate) fn commit(&self, generation: Generation) -> bool {
         let mut word = self.0.load(Ordering::Acquire);
         loop {
@@ -213,8 +200,7 @@ impl InstallState {
         }
     }
 
-    /// Release a claim that will not run, restoring the phase the claim
-    /// replaced.
+    /// Releases an unused claim, restoring the replaced phase.
     pub(crate) fn abort(&self, generation: Generation) -> bool {
         let mut word = self.0.load(Ordering::Acquire);
         loop {
@@ -240,8 +226,7 @@ impl InstallState {
         }
     }
 
-    /// Retire the installed Tier 2 unit of `generation`. A transition from a
-    /// newer generation is a no-op, so a late fire cannot touch a recompile.
+    /// A transition naming a newer generation than `generation` is a no-op.
     pub(crate) fn retire(&self, generation: Generation) -> bool {
         let mut word = self.0.load(Ordering::Acquire);
         loop {
@@ -266,8 +251,7 @@ impl InstallState {
         }
     }
 
-    /// Count a failed build, or a deopt-budget invalidation, against the
-    /// recompile budget. Returns the resulting phase.
+    /// Counts a failed build or deopt-budget invalidation against the recompile budget.
     pub(crate) fn fail(&self, generation: Generation) -> Phase {
         let mut word = self.0.load(Ordering::Acquire);
         loop {
@@ -299,8 +283,7 @@ impl InstallState {
         }
     }
 
-    /// Restores the whole recompile budget. A block that had spent it may
-    /// compile again.
+    /// A block that had spent its budget may compile again.
     pub(crate) fn forgive(&self) {
         let mut word = self.0.load(Ordering::Acquire);
         loop {
@@ -326,15 +309,8 @@ impl InstallState {
         }
     }
 
-    /// Count one recompile after a retire without incrementing twice for an
-    /// already-failed block.
+    /// Does not count twice for an already-failed block.
     pub(crate) fn note_recompile(&self, generation: Generation) -> Phase {
         self.fail(generation)
-    }
-
-    /// Whether an optimized unit of `generation` is the current one.
-    pub(crate) fn is_installed(&self, generation: Generation) -> bool {
-        let current = decode(self.0.load(Ordering::Acquire));
-        current.phase == Phase::Opt && current.generation == generation
     }
 }

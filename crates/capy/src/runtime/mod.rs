@@ -10,7 +10,6 @@ pub(crate) mod codegen;
 pub(crate) mod compile_service;
 pub(crate) mod conditions;
 pub mod debugger;
-pub mod native_debug;
 pub(crate) mod fasl;
 pub(crate) mod fluids;
 #[cfg(all(not(windows), any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -21,6 +20,7 @@ pub mod global;
 pub(crate) mod hooks;
 pub(crate) mod interp;
 pub(crate) mod linklet;
+pub mod native_debug;
 pub mod objectmodel;
 pub(crate) mod prims;
 pub(crate) mod profile;
@@ -103,7 +103,6 @@ pub(crate) fn init<'gc>(mc: MutationContext<'gc>) {
     builtins::persistent_map::init_persistent_map(mc);
     builtins::persistent_set::init_persistent_set(mc);
     vm::syntax::init_syntax(mc);
-    builtins::memoize::init_memoize(mc);
     vm::ffi::init_ffi(mc);
     vm::dl::init_dl(mc);
     vm::threading::init_threading(mc);

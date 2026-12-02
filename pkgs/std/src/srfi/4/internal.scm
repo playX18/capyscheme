@@ -24,7 +24,6 @@
     f32vector->list list->f32vector
     f64vector? make-f64vector f64vector f64vector-length f64vector-ref f64vector-set!
     f64vector->list list->f64vector
-    ;; Storage access for other libraries.
     hvector-bytevector bytevector->s8vector bytevector->u16vector bytevector->s16vector
     bytevector->u32vector bytevector->s32vector bytevector->u64vector bytevector->s64vector
     bytevector->f32vector bytevector->f64vector)
@@ -72,13 +71,9 @@
           (loop (cdr xs) #f)))
       (put-char port #\))))
 
-  ;; One element type of SIZE = 2^SHIFT bytes. `kind`, `lo` and `hi` are the element check
-  ;; (see `element-fits?`), `convert` turns a value that fits into what the bytevector setter
-  ;; takes.
-  ;;
-  ;; The exported predicate is a wrapper around the record's own, `is?`: exported definitions
-  ;; are mutable variables to the compiler, so the procedures here test with `is?`, which it
-  ;; inlines to the tuple and type compare.
+  ;; One element type of 2^SHIFT bytes; `kind`, `lo`, `hi` drive `element-fits?`, `convert` prepares
+  ;; the stored value. The predicate wraps `is?`: exported definitions are mutable variables to
+  ;; the compiler, so code here tests with `is?`, which it inlines.
   (define-syntax define-hvector
     (syntax-rules ()
       [(_ type-name tag size shift (kind lo hi) convert getter setter
@@ -154,10 +149,8 @@
 
   (define (ident x) x)
 
-  (define (s8-ref bv i) (bytevector-s8-ref bv i))
-  (define (s8-set! bv i x) (bytevector-s8-set! bv i x))
-
-  (define-hvector "s8" "#s8" 1 0 (fixnum -128 127) ident s8-ref s8-set!
+  (define-hvector "s8" "#s8" 1 0 (fixnum -128 127) ident
+    bytevector-s8-ref bytevector-s8-set!
     <s8vector> wrap-s8 s8-data
     s8vector? make-s8vector s8vector s8vector-length s8vector-ref s8vector-set!
     s8vector->list list->s8vector bytevector->s8vector)
@@ -217,7 +210,6 @@
       [(f64vector? v) (f64-data v)]
       [else (assertion-violation 'hvector-bytevector "not a homogeneous vector" v)]))
 
-  ;; u8vectors are bytevectors.
   (define (u8vector? x) (bytevector? x))
 
   (define (make-u8vector n . fill)

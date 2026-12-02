@@ -56,7 +56,6 @@
     (srfi 27)
     (srfi 98))
 
-  ;; INCLUDE 126.body.scm
   (define make-eq-hashtable
     (case-lambda
       (() (make-eq-hashtable #f #f))
@@ -169,8 +168,6 @@
               (proc value)))
           default))))
 
-  ;;; XXX This could be implemented at the platform level to eliminate the second
-  ;;; lookup for the key.
   (define (hashtable-intern! hashtable key default-proc)
     (let ((value (rnrs-hashtable-ref hashtable key nil)))
       (if (nil? value)
@@ -228,11 +225,6 @@
           (set! vals (cons val vals))))
       (values keys vals)))
 
-  ;;; XXX The procedures hashtable-walk, hashtable-update-all!, hashtable-prune!,
-  ;;; and hashtable-sum should be implemented more efficiently at the platform
-  ;;; level.  In particular, they should not allocate intermediate vectors or
-  ;;; lists to hold the keys or values that are being operated on.
-
   (define (hashtable-walk hashtable proc)
     (let-values (((keys values) (rnrs-hashtable-entries hashtable)))
       (vector-for-each proc keys values)))
@@ -267,8 +259,6 @@
       (lambda (key value accumulator)
         (cons (proc key value) accumulator))))
 
-  ;;; XXX If available, let-escape-continuation might be more efficient than
-  ;;; call/cc here.
   (define (hashtable-find hashtable proc)
     (call/cc
       (lambda (return)
@@ -281,8 +271,6 @@
   (define (hashtable-empty? hashtable)
     (zero? (hashtable-size hashtable)))
 
-  ;;; XXX A platform-level implementation could avoid allocating the constant true
-  ;;; function and the lookup for the key in the delete operation.
   (define (hashtable-pop! hashtable)
     (if (hashtable-empty? hashtable)
       (error "Cannot pop from empty hashtable." hashtable)
@@ -331,14 +319,5 @@
   (define string-ci-hash rnrs-string-ci-hash)
 
   (define symbol-hash rnrs-symbol-hash)
-
-  ;; Local Variables:
-  ;; eval: (put 'hashtable-walk 'scheme-indent-function 1)
-  ;; eval: (put 'hashtable-update-all! 'scheme-indent-function 1)
-  ;; eval: (put 'hashtable-prune! 'scheme-indent-function 1)
-  ;; eval: (put 'hashtable-sum 'scheme-indent-function 2)
-  ;; eval: (put 'hashtable-map->lset 'scheme-indent-function 1)
-  ;; eval: (put 'hashtable-find 'scheme-indent-function 1)
-  ;; End:
 
   )

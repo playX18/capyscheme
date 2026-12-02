@@ -1,23 +1,8 @@
-;;; JSON-RPC 2.0 messages with the language server protocol's base framing.
-;;;
-;;; A frame is `Content-Length: N` CRLF (other headers are accepted and ignored) CRLF and then N
-;;; bytes of UTF-8 JSON. `read-frame` and `write-frame` work on binary ports, where N counts the
-;;; bytes read, and on textual ports, where it counts the UTF-8 bytes of the characters read.
-;;;
+;;; JSON-RPC 2.0 with LSP framing (`Content-Length` headers; N counts UTF-8 bytes on binary and
+;;; textual ports). JSON values are as in (capy json); ids are integers or strings, params an
+;;; object, array or #f. Malformed input raises `&json-rpc-error` with the error code; answer
+;;; with `json-rpc-error->response`. Cancel with `$/cancelRequest` (`make-cancel-notification`).
 ;;;   (write-json-rpc-message out (make-request 1 "initialize" '((processId . null))))
-;;;   (read-json-rpc-message in)   => a request, notification, response or error-response, or eof
-;;;
-;;; JSON values are those of (capy json): an object is an alist with symbol keys (`()` is the
-;;; empty object), an array is a vector, `null` is the symbol 'null; `json-ref` is the one of
-;;; (capy json). An id is an integer or a
-;;; string; params are an object or an array, or #f when absent. Malformed frames, JSON and
-;;; messages raise a `&json-rpc-error` carrying the JSON-RPC error code, so a server can answer
-;;; with `json-rpc-error->response`.
-;;;
-;;; Cancellation: a client cancels the request with id I by sending the notification
-;;; `$/cancelRequest` with params {id: I} (`make-cancel-notification`); `cancel-notification-id`
-;;; reads the id back, and `make-request-cancelled-response` is the answer for a request that
-;;; was cancelled.
 
 (library (capy json-rpc)
   (export read-frame
@@ -27,7 +12,6 @@
     json->bytes
     bytes->json
     json-ref
-    ;; messages
     make-request request? request-id request-method request-params
     make-notification notification? notification-method notification-params
     make-response response? response-id response-result
@@ -35,7 +19,6 @@
     json-rpc-message?
     message->json
     json->message
-    ;; errors
     &json-rpc-error make-json-rpc-error json-rpc-error?
     json-rpc-error-code json-rpc-error-message json-rpc-error-data
     json-rpc-error->response
@@ -50,7 +33,6 @@
     json-rpc-server-cancelled
     json-rpc-content-modified
     json-rpc-request-cancelled
-    ;; cancellation and ids
     make-cancel-notification
     cancel-notification-id
     make-request-cancelled-response
@@ -58,7 +40,7 @@
   (import (rnrs)
     (capy json))
 
-  ;; Error codes: JSON-RPC 2.0 and the language server protocol.
+  ;; JSON-RPC 2.0 and LSP error codes.
   (define json-rpc-parse-error -32700)
   (define json-rpc-invalid-request -32600)
   (define json-rpc-method-not-found -32601)
@@ -80,11 +62,9 @@
   (define (fail code message . data)
     (raise (make-json-rpc-error code message (if (null? data) #f (car data)))))
 
-  ;; ---- Framing ----
-
   (define max-header-line 8192)
 
-  ;; The next header line of PORT without its terminator, or eof.
+  ;; Without its terminator, or eof.
   (define (read-header-line port)
     (if (binary-port? port)
       (let loop ([bytes '()] [n 0])
@@ -117,8 +97,7 @@
         [(and (< i j) (memv (string-ref s (- j 1)) '(#\space #\tab))) (loop i (- j 1))]
         [else (substring s i j)])))
 
-  ;; The Content-Length of a header block, read from PORT up to the empty line; eof when the port
-  ;; is at its end.
+  ;; Reads up to the empty line; eof when the port is at its end.
   (define (read-headers port)
     (let loop ([length #f] [first? #t])
       (let ([line (read-header-line port)])
@@ -170,7 +149,7 @@
               (fail json-rpc-parse-error "end of input inside a message body"))
             (loop (+ bytes (utf8-length c)) (cons c chars)))])))
 
-  ;; The body of the next frame of PORT as a bytevector, or eof at the end of the input.
+  ;; A bytevector, or eof.
   (define (read-frame port)
     (let ([n (read-headers port)])
       (if (eof-object? n)
@@ -179,7 +158,7 @@
           (read-body-bytes port n)
           (read-body-chars port n)))))
 
-  ;; Writes BODY (a bytevector, or a string that is written as its UTF-8 bytes) as a frame.
+  ;; BODY is a bytevector, or a string written as UTF-8.
   (define (write-frame port body)
     (let* ([body (if (string? body) (string->utf8 body) body)]
            [header (string-append "Content-Length: " (number->string (bytevector-length body))
@@ -193,23 +172,18 @@
           (put-string port (utf8->string body))))
       (flush-output-port port)))
 
-  ;; ---- JSON ----
-  ;;
-  ;; The data model is spelled out at each call, so that a program that sets the parameters of
-  ;; (capy json) for its own use does not change what the messages are made of.
+  ;; The data model is spelled out at each call, so a program's (capy json) parameters do not
+  ;; change what messages are made of.
 
-  ;; The UTF-8 text of the JSON value JSON.
   (define (json->bytes json)
     (json->bytevector json #:null 'null))
 
-  ;; The JSON value of the UTF-8 text BV; raises a parse error when it is not JSON.
+  ;; Raises a parse error when BV is not JSON.
   (define (bytes->json bv)
     (guard (e [(json-error? e)
                (fail json-rpc-parse-error
                  (if (message-condition? e) (condition-message e) "invalid JSON"))])
       (bytevector->json bv #:object 'alist #:array 'vector #:key 'symbol #:null 'null)))
-
-  ;; ---- Messages ----
 
   (define-record-type (<request> make-request request?)
     (fields (immutable id request-id)
@@ -261,7 +235,7 @@
   (define (valid-params? p)
     (or (not p) (vector? p) (null? p) (and (pair? p) (pair? (car p)))))
 
-  ;; The message that the JSON value J encodes; raises an invalid-request error if it is none.
+  ;; Raises an invalid-request error if J is not a message.
   (define (json->message j)
     (unless (or (null? j) (and (pair? j) (pair? (car j))))
       (fail json-rpc-invalid-request "a message must be a JSON object"))
@@ -293,7 +267,7 @@
 
   (define (exact-int? x) (and (integer? x) (exact? x)))
 
-  ;; The next message of PORT, or eof at the end of the input.
+  ;; eof at the end of the input.
   (define (read-json-rpc-message port)
     (let ([body (read-frame port)])
       (if (eof-object? body)
@@ -303,17 +277,15 @@
   (define (write-json-rpc-message port message)
     (write-frame port (json->bytes (message->json message))))
 
-  ;; The error response for a raised &json-rpc-error (ID is the request's id, 'null if unknown).
+  ;; ID is the request's, 'null if unknown.
   (define (json-rpc-error->response id e)
     (make-error-response id (json-rpc-error-code e) (json-rpc-error-message e)
       (json-rpc-error-data e)))
 
-  ;; ---- Cancellation and ids ----
-
   (define (make-cancel-notification id)
     (make-notification "$/cancelRequest" `((id . ,id))))
 
-  ;; The id that the notification M cancels, or #f if M is not a `$/cancelRequest`.
+  ;; #f if M is not a `$/cancelRequest`.
   (define (cancel-notification-id m)
     (and (notification? m)
       (string=? (notification-method m) "$/cancelRequest")
@@ -323,7 +295,7 @@
   (define (make-request-cancelled-response id)
     (make-error-response id json-rpc-request-cancelled "request cancelled"))
 
-  ;; A thunk that returns 1, 2, 3, ... for the ids of requests sent.
+  ;; The thunk returns 1, 2, 3, ...
   (define (make-id-generator)
     (let ([n 0])
       (lambda () (set! n (+ n 1)) n)))

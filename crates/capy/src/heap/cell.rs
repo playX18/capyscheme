@@ -64,12 +64,9 @@ macro_rules! make_lock_wrapper {
             #[doc = concat!("Access the wrapped [`", stringify!($unlocked_type), "`].")]
             ///
             /// # Safety
-            /// In order to maintain the invariants of the garbage collector, no new [`Gc`]
-            /// pointers may be adopted by this type as a result of the interior mutability
-            /// afforded by directly accessing the inner [`
+            /// No new [`Gc`] pointers may be adopted through direct access to the inner [`
             #[doc = stringify!($unlocked_type)]
-            /// `], unless the write barrier for the containing [`Gc`] pointer is invoked manually
-            /// before collection is triggered.
+            /// `], unless the containing [`Gc`]'s write barrier is invoked before collection.
             #[inline]
             pub unsafe fn $unsafe_unlock_method(&self) -> &$unlocked_type<T> {
                 &self.cell
@@ -129,10 +126,9 @@ make_lock_wrapper!(
             }
         }
 
-        /// Atomically replace the value with `new` if it is bit-for-bit
-        /// `current`. Returns the previous value in both cases (`Ok` on a
-        /// swap), like [`AtomicUsize::compare_exchange`]. Same restrictions as
-        /// [`Self::load`]. The caller owns the write barrier.
+        /// Atomically replace the value if it is bit-for-bit `current`, returning the previous
+        /// value (`Ok` on a swap). Same restrictions as [`Self::load`]; the caller owns the
+        /// write barrier.
         #[inline]
         pub fn compare_exchange(
             &self,
@@ -168,16 +164,8 @@ make_lock_wrapper!(
 
         #[inline]
         pub fn take(&self) -> T where T: Default {
-            // Despite mutating the contained value, this doesn't need a write barrier, as
-            // the return value of `Default::default` can never contain (non-leaked) `Gc` pointers.
-            //
-            // The reason for this is somewhat subtle, and boils down to lifetime parametricity.
-            // Because Rust doesn't allow naming concrete lifetimes, and because `Default` doesn't
-            // have any lifetime parameters, any potential `'gc` lifetime in `T` must be
-            // existentially quantified. As such, a `Default` implementation that tries to smuggle
-            // a branded `Gc` pointer or `Mutation` through external state (e.g. thread
-            // locals) must use unsafe code and cannot be sound in the first place, as it has no
-            // way to ensure that the smuggled data has the correct `'gc` brand.
+            // No write barrier needed: `Default::default` has no `'gc` parameter, so by parametricity it
+            // cannot return a (non-leaked) `Gc` pointer without unsound code of its own.
             self.cell.take()
         }
     }
@@ -347,12 +335,9 @@ impl<T: NoUninit> AtomicLock<T> {
         &self.0 as *const Atomic<T> as *const T
     }
 
-    /// Get a reference to the underlying atomic type.
-    ///
+    /// The underlying atomic.
     /// # Safety
-    ///
-    /// Memory is not write-barrier protected, so you must
-    /// ensure that no new `Gc` pointers are adopted.
+    /// No write barrier applies: no new `Gc` pointers may be adopted.
     pub unsafe fn as_atomic(&self) -> &Atomic<T> {
         &self.0
     }
@@ -381,11 +366,8 @@ impl<T: NoUninit> From<T> for AtomicLock<T> {
 
 unsafe impl<T: NoUninit + Trace> Trace for AtomicLock<T> {
     unsafe fn trace(&mut self, visitor: &mut Visitor) {
-        // SAFETY:
-        //
-        // One of the safety requirements for implementing `Trace` is that interior mutability
-        // is not performed during `trace` or `process_weak_refs` so we can safely cast pointer
-        // to mutable pointer
+        // SAFETY: `Trace` forbids interior mutation during `trace` and `process_weak_refs`, so casting
+        // to a mutable pointer is sound.
         unsafe {
             let value = &mut *(self.as_ptr() as *mut T);
             value.trace(visitor);
@@ -393,11 +375,8 @@ unsafe impl<T: NoUninit + Trace> Trace for AtomicLock<T> {
     }
 
     unsafe fn process_weak_refs(&mut self, weak_processor: &mut crate::heap::WeakProcessor) {
-        // SAFETY:
-        //
-        // One of the safety requirements for implementing `Trace` is that interior mutability
-        // is not performed during `trace` or `process_weak_refs` so we can safely cast pointer
-        // to mutable pointer
+        // SAFETY: `Trace` forbids interior mutation during `trace` and `process_weak_refs`, so casting
+        // to a mutable pointer is sound.
         unsafe {
             let value = &mut *(self.as_ptr() as *mut T);
             value.process_weak_refs(weak_processor);

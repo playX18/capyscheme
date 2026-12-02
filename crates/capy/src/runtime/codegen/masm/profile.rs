@@ -144,11 +144,9 @@ impl Masm {
         self.check_frame_limit_at(total, addr, limit, slow, sabi::TC_ESP);
     }
 
-    /// [`check_frame_limit`](Self::check_frame_limit) against the limit field
-    /// at `limit_offset` from `TC`. An OSR prologue uses `TC_REAL_ESP`: the
-    /// transfer's room was checked on the owning thread, but `TC_ESP` is
-    /// nulled by *other* threads to request a yieldpoint, and the OSR entry
-    /// has no fallback (its failure branch traps).
+    /// [`check_frame_limit`](Self::check_frame_limit) against the limit at
+    /// `limit_offset`. OSR uses `TC_REAL_ESP`: other threads null `TC_ESP` to request
+    /// a yieldpoint, and the OSR entry has no fallback.
     pub(crate) fn check_frame_limit_at(
         &mut self,
         total: VReg,
@@ -171,13 +169,8 @@ impl Masm {
         );
     }
 
-    /// `dst = base + disp`.
-    ///
-    /// AArch64 lowers `leap` of a base plus displacement through the scratch
-    /// register and then moves the result into `dst`, so a frame push such as
-    /// `leap SFP, [SFP + n]` costs an `add` and a `mov`. An add or subtract
-    /// immediate is one instruction, in place when `dst == base`. x86-64
-    /// keeps the `lea`, which is one instruction and leaves the flags alone.
+    /// AArch64 lowers `leap` with a displacement via the scratch register (`add` plus
+    /// `mov`), so use an immediate add; x86-64 keeps the flag-preserving `lea`.
     pub fn lea_disp(&mut self, dst: VReg, base: VReg, disp: i32) {
         #[cfg(target_arch = "aarch64")]
         {
@@ -219,7 +212,6 @@ impl Masm {
         );
     }
 
-    /// The yieldpoint poll
     pub fn yieldpoint_check(&mut self, tmp: VReg, slow: Label, is_loop: bool) {
         let tc = regs::TC;
         let slot = self.asm.mem(tc, sabi::TC_YIELDPOINT as i32);

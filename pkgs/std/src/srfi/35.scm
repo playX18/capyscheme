@@ -1,14 +1,7 @@
-;;; SRFI 35: Conditions.
-;;;
-;;; Condition types form a tree rooted at &condition, and each type records the full list of its
-;;; fields, inherited ones included. A condition is a list of (type . field-alist) components, so
-;;; a compound condition is just the concatenation of its parts. The `condition` macro fills a
-;;; field that a block leaves out from a sibling block that supplies it.
-;;;
-;;; Deviations from the specification:
-;;; - The library is an R7RS define-library over (scheme base), not R6RS. Its names overlap the
-;;;   R6RS condition library, so code that imports both needs an `except`.
-;;; - Errors from bad arguments are `error` calls with a message beginning "srfi-35:".
+;;; SRFI 35: Conditions. A condition is a list of (type . field-alist) components, so compounding
+;;; concatenates them. `condition` fills a field a block leaves out from a sibling that has it.
+;;; Deviations: an R7RS library whose names overlap R6RS conditions (import both with `except`);
+;;; bad arguments are `error` calls with messages beginning "srfi-35:".
 (define-library (srfi 35)
   (import (scheme base) (scheme cxr))
   (export make-condition-type condition-type?
@@ -211,7 +204,6 @@
         ((_ ct super pred field-spec ...)
          (%dct-scan ct super pred () () (field-spec ...)))))
 
-    ;; Standard conditions.
     (define-condition-type &condition #f
       condition?)
     (define-condition-type &message &condition

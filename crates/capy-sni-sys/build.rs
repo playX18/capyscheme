@@ -2,7 +2,7 @@
 #![allow(clippy::disallowed_methods)]
 
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn main() {
     println!("cargo:rerun-if-env-changed=CAPY_LIB_DIR");
@@ -11,25 +11,21 @@ fn main() {
     let lib_dir = env::var_os("CAPY_LIB_DIR")
         .map(PathBuf::from)
         .or_else(|| {
-            // Workspace target/<triple>/<profile>
             let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").ok()?);
             let profile = env::var("PROFILE").unwrap_or_else(|_| "debug".into());
             let target = env::var("TARGET").ok()?;
-            // crates/capy-sni-sys -> workspace root
             let root = manifest_dir.parent()?.parent()?;
             let candidate = root.join("target").join(&target).join(&profile);
-            if candidate.join("libcapy.so").exists()
-                || candidate.join("libcapy.dylib").exists()
-                || candidate.join("capy.dll").exists()
-            {
+            let has_libcapy = |dir: &Path| {
+                ["libcapy.so", "libcapy.dylib", "capy.dll"]
+                    .iter()
+                    .any(|name| dir.join(name).exists())
+            };
+            if has_libcapy(&candidate) {
                 return Some(candidate);
             }
-            // Fallback: target/<profile> (host)
             let host = root.join("target").join(&profile);
-            if host.join("libcapy.so").exists()
-                || host.join("libcapy.dylib").exists()
-                || host.join("capy.dll").exists()
-            {
+            if has_libcapy(&host) {
                 Some(host)
             } else {
                 Some(candidate)

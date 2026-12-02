@@ -13,7 +13,6 @@
     (let ([v (list->vector (list-sort < xs))])
       (vector-ref v (div (vector-length v) 2))))
 
-  ;; Prints: name, median ms, bytes allocated per call, result (to keep the work live).
   (define (bench name thunk)
     (do ([i 0 (+ i 1)]) ((= i 5)) (thunk))
     (let loop ([i 0] [times '()] [bytes 0] [result #f])

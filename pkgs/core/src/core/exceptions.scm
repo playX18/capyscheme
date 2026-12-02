@@ -9,7 +9,6 @@
 
   (import (core primitives))
 
-  ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
   ;
   ; The definitions of guard and guard-aux come from the
   ; reference implementation for SRFI 34, whose copyright
@@ -87,4 +86,4 @@
         [(guard-aux reraise (test result1 result2 ...) clause1 clause2 ...)
           #'(if test
              (begin result1 result2 ...)
-             (guard-aux reraise clause1 clause2 ...))])))) ;[end]
+             (guard-aux reraise clause1 clause2 ...))]))))

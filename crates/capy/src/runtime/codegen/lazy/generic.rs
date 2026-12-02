@@ -1,25 +1,7 @@
-//! Generic dispatch lazy sites.
-//!
-//! A call site whose first callee is a generic procedure and whose
-//! `CallLinkInfo` carries a filled generic dispatch cache (`read_generic`)
-//! materializes a class- and epoch-guarded entry into the cached method body,
-//! skipping the generic closure's native dispatch:
-//!
-//! - the callee code block is the site's recorded monomorphic callee, and the
-//!   closure's second free slot is the cached `GenericDescriptor`;
-//! - the live descriptor epoch equals the cached epoch (and is even: an odd
-//!   epoch marks a method change in progress), re-read after the descriptor
-//!   fields through the cache's version seqlock;
-//! - the argument count is at least the cached fill's, and the first one or
-//!   two arguments are heap cells of the cached class ids;
-//! - the first cached method is `NO_NEXT`, so the body takes `#f` for its
-//!   next-method argument and the stub allocates no descriptor.
-//!
-//! The body is then entered exactly as the machine `generic_call` entry does:
-//! the callee slot becomes the body, the next-method slot `#f`, the
-//! arguments shift right by one, and `AC` grows by one. Any failed guard goes
-//! back through the call cell, which fills the cache again and enters the
-//! generic procedure normally.
+//! Generic dispatch lazy sites: a class- and epoch-guarded stub entering the cached
+//! method body as the machine `generic_call` entry does. An odd epoch marks a
+//! method change in progress, and the fields are re-checked against the cache's
+//! version seqlock. The body must be `NO_NEXT`. A failed guard re-enters the cell.
 
 use onlineasm::{Label, onlineasm};
 
@@ -62,7 +44,6 @@ impl GenericPlan {
         }
     }
 
-    /// Emit and install the stub.
     pub(crate) fn materialize<'gc>(&self, cx: &mut MaterializeCx<'gc>) -> Materialize {
         let mut masm = cx.masm();
         let start = masm.label();

@@ -52,10 +52,8 @@ pub(crate) use ops::init_class_ops;
 pub(crate) use parse::{parse_class_list, parse_specializer_list};
 pub(crate) use storage::registered_header_word as slot_storage_header_word;
 
-/// Whether `value` is the built-in `make-instance` procedure that the boot
-/// binding names. Optimized code may replace a call to it with an inline
-/// allocation only when this holds: a user procedure with the same name, or
-/// a redefined binding, must keep its own semantics.
+/// Whether `value` is the boot `make-instance`. Optimized code may inline allocation only
+/// then: a same-named user procedure or redefined binding keeps its own semantics.
 pub(crate) fn is_make_instance_procedure<'gc>(
     ctx: MutationContext<'gc>,
     value: crate::runtime::objectmodel::Value<'gc>,

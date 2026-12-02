@@ -1,10 +1,6 @@
-//! The bootstrap compiler: what stage-0 uses before the Scheme compiler
-//! (`pkgs/core/src/core/compiler`) exists. Stage-1 and stage-2, and the installed runtime,
-//! compile through Scheme only; this module is built with `feature = "bootstrap"` alone.
-//!
-//! - [`tree`]: the Tree IL node types of the Rust expander.
-//! - [`direct`]: the seed emitter, Tree IL straight to a FASL program image.
-//! - `bootstrap`: `compile_file`, a boot file through the Rust reader and expander.
+//! The bootstrap compiler used by stage-0 (feature `bootstrap`): [`tree`] holds the Rust
+//! expander's Tree IL, [`direct`] emits a FASL program from it, and `bootstrap::compile_file`
+//! compiles a boot file. Later stages compile through `pkgs/core/src/core/compiler`.
 
 mod bootstrap;
 pub(crate) mod direct;

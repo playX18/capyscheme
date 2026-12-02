@@ -1,5 +1,3 @@
-//! Garbage Collected pointers
-
 use crate::heap::{
     Weak,
     barrier::{Unlock, Write},
@@ -109,14 +107,8 @@ impl<'gc, T: fmt::UpperHex> fmt::UpperHex for Gc<'gc, T> {
 }
 
 impl<'gc, T> Gc<'gc, T> {
-    /// Create `Gc` pointer from raw pointer.
-    ///
     /// # Safety
-    ///
-    /// `ptr` must be valid, and coming from the GC heap.
-    ///
-    /// # Panics
-    ///
+    /// `ptr` must be valid and from the GC heap.
     /// Panics if `ptr` is null.
     pub unsafe fn from_ptr(ptr: *const T) -> Self {
         Self {
@@ -125,15 +117,9 @@ impl<'gc, T> Gc<'gc, T> {
         }
     }
 
-    /// Create `Gc` pointer from `GcObject`.
-    ///
+    /// Creates a `Gc` from a `GcObject`.
     /// # Safety
-    ///
-    /// `obj` must point to a valid `T` in the GC heap.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `obj` is null.
+    /// `obj` must be non-null and point to a valid `T` in the GC heap.
     pub unsafe fn from_gc_object(obj: GcObject) -> Self {
         Self {
             ptr: unsafe { NonNull::new(obj.to_address().to_mut_ptr()).unwrap_unchecked() },
@@ -149,23 +135,11 @@ impl<'gc, T> Gc<'gc, T> {
         self.ptr.as_ptr()
     }
 
-    /// Check that `this` and `other` are the same object. This compares the raw
-    /// pointers.
     pub fn ptr_eq(this: Self, other: Self) -> bool {
         this.as_ptr() == other.as_ptr()
     }
 
-    /// Compute address based hashcode for GC object. This function is guaranteed
-    /// to return the same hash even if object was moved by the GC.
-    ///
-    /// ## Note
-    ///
-    /// This function is implemented by shifting address of object right by [`LOG_BYTES_IN_ADDRESS`] bytes
-    /// and then setting object hash status to `HASHED`. If object is moved by GC another word is allocated
-    /// at the beginning of the object to store original hashcode.
-    ///
-    /// - [`LOG_BYTES_IN_ADDRESS`](mmtk::util::constants::LOG_BYTES_IN_ADDRESS).
-    ///
+    /// Address-based hashcode that stays the same when the GC moves the object.
     pub fn ptr_hash(this: Self) -> u64 {
         this.as_gc_object().hashcode()
     }
@@ -174,10 +148,7 @@ impl<'gc, T> Gc<'gc, T> {
         unsafe { ObjectReference::from_raw_address_unchecked(Address::from_ptr(self.ptr.as_ptr())) }
     }
 
-    /// Create `Gc` pointer from `ObjectReference`.
-    ///
     /// # Safety
-    ///
     /// `object_reference` must point to a valid `T` in the GC heap.
     pub unsafe fn from_object_reference(object_reference: ObjectReference) -> Self {
         unsafe {
@@ -197,14 +168,9 @@ impl<'gc, T> Gc<'gc, T> {
         }
     }
 
-    /// Triggers a write barrier on this `Gc` and returns a [`Write`] that permits mutation.
-    ///
-    ///
-    /// Call it before the write, which the returned [`Write`] enforces. The
-    /// object-remembering barrier of the generational plans works either way,
-    /// but the SATB barrier of ConcurrentImmix snapshots the object's current
-    /// fields, so a barrier after the write loses the overwritten value and
-    /// the collector can free an object that is still reachable.
+    /// Triggers a write barrier and returns a [`Write`] permitting mutation. The barrier must
+    /// precede the write: ConcurrentImmix's SATB barrier snapshots the current fields, so a
+    /// late one loses the overwritten value and a reachable object can be freed.
     pub fn write(mc: impl Into<Mutation<'gc>>, this: Self) -> &'gc Write<T> {
         let mc = mc.into();
         unsafe {
@@ -247,11 +213,8 @@ where
 }
 
 impl<'gc, T: Trace> Gc<'gc, MaybeUninit<T>> {
-    /// Assume that `self` is initialized and return `Gc` pointer to the initialized object.
-    ///
     /// # Safety
-    ///
-    /// Same safety requirements as for [`MaybeUninit::assume_init`].
+    /// Same requirements as [`MaybeUninit::assume_init`].
     pub unsafe fn assume_init(self) -> Gc<'gc, T> {
         Gc {
             ptr: self.ptr.cast(),
@@ -274,12 +237,9 @@ impl<'gc, T> NarrowGc<'gc, T> {
         self.ptr.get()
     }
 
-    /// Construct a compressed GC pointer from its raw representation.
-    ///
     /// # Safety
-    ///
-    /// `ptr` must be a non-zero compressed pointer produced for the active heap
-    /// configuration and must decompress to a valid object of type `T`.
+    /// `ptr` must be a non-zero compressed pointer for the active heap configuration that
+    /// decompresses to a valid `T`.
     pub unsafe fn from_compressed_ptr(ptr: u32) -> Self {
         Self {
             inv: PhantomData,
@@ -376,8 +336,7 @@ impl Slot for ObjectSlot {
         if crate::heap::migrate::rewriting()
             && let Some(new) = object.and_then(crate::heap::migrate::replacement)
         {
-            // Stored here because the collector writes a slot back only when
-            // the object it names moves.
+            // The collector writes a slot back only when its object moves.
             self.store(new);
             return Some(new);
         }
@@ -385,8 +344,7 @@ impl Slot for ObjectSlot {
             && crate::heap::collection::CHECK_EDGES
             && !mmtk::memory_manager::is_in_mmtk_spaces(obj)
         {
-            // A GC edge that is not a heap object. It is a stale or raw word in a
-            // slot the collector was told holds a reference.
+            // A stale or raw word in a slot the collector was told holds a reference.
             crate::heap::logging::ensure_max_level(log::LevelFilter::Error);
             log::error!(
                 target: "capy::gc",

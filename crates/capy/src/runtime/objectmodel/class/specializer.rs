@@ -1,8 +1,5 @@
-//! Specializers that a method may name in place of a class.
-//!
-//! An `eql` specializer selects the one object it was interned for. Interning
-//! gives one specializer per object, so `eq?` on specializers follows `eqv?`
-//! on their objects.
+//! Specializers other than classes. An `eql` specializer is interned per object, so `eq?` on
+//! specializers follows `eqv?` on their objects.
 
 use super::builtin::builtin_id;
 use super::flags::LayoutFamily;
@@ -15,7 +12,6 @@ use crate::runtime::MutationContext;
 use crate::runtime::objectmodel::conversions::ClassTagged;
 use crate::runtime::objectmodel::{Value, WeakTable};
 
-/// The specializer `(eql object)`.
 #[derive(Trace)]
 #[collect(no_drop)]
 #[repr(C)]
@@ -29,7 +25,6 @@ pub struct EqlSpecializer<'gc> {
     direct_methods: Lock<ArrayRef<'gc, Value<'gc>>>,
 }
 
-// SAFETY: `gc` for `EqlSpecializer` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for EqlSpecializer<'gc> {
     const TYPE_NAME: &'static str = "eql-specializer";
     const CLASS_IDS: &'static [u32] = &[builtin_class_ids::EQL_SPECIALIZER];

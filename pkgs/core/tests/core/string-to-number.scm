@@ -1,5 +1,5 @@
-;; R6RS/R7RS numeric syntax edge cases for `string->number` (docs/REMEDIATION-PLAN.md, R6). The
-;; parser is pkgs/core/src/boot/str2num.scm.
+;; R6RS/R7RS numeric syntax edge cases for `string->number`. The parser is
+;; pkgs/core/src/boot/str2num.scm.
 (import (rnrs)
         (srfi 64))
 

@@ -1,6 +1,5 @@
-//! Weak set storage used for intern tables and weak collections.
-
 use crate::runtime::MutationContext;
+use crate::runtime::objectmodel::class::builtin::builtin_header_word;
 use std::{
     cell::Cell,
     sync::{Arc, Once, OnceLock},
@@ -16,7 +15,7 @@ use crate::heap::{
     global::Global,
     mmtk::util::Address,
     object::GcObject,
-    object::{ClassId, builtin_class_ids, class_header_word},
+    object::builtin_class_ids,
     sync::monitor::Monitor,
     weak::Weak,
 };
@@ -32,16 +31,13 @@ pub(crate) struct WeakEntry<'gc> {
 }
 
 impl<'gc> WeakEntry<'gc> {
-    /// Raw value bits for internal probing, without the weak load barrier.
-    /// Probing with [`get`](Self::get) would retain every dead entry it
-    /// touches while a concurrent collection is marking (SATB treats each
-    /// weak load as a new root), so dead entries could never break.
+    /// Reads without the weak load barrier: under concurrent marking, SATB would retain
+    /// every dead entry probed through [`get`](Self::get).
     fn raw(&self) -> Value<'gc> {
         self.value
     }
 
-    /// Whether the entry is already known broken (cleared by the GC),
-    /// without the weak load barrier. Same retention hazard as [`raw`](Self::raw).
+    /// Barrier-free for the same reason as [`raw`](Self::raw).
     fn is_broken_raw(&self) -> bool {
         self.value.is_bwp()
     }
@@ -58,7 +54,6 @@ impl<'gc> WeakEntry<'gc> {
             return self.value;
         }
 
-        // SAFETY: The usize was derived from a valid address by the caller
         unsafe {
             mc.raw_weak_reference_load(GcObject::from_address(Address::from_usize(
                 self.value.bits() as _,
@@ -68,13 +63,10 @@ impl<'gc> WeakEntry<'gc> {
     }
 }
 
-// SAFETY: `gc` for `WeakEntry` upholds all trait invariants
 unsafe impl<'gc> Trace for WeakEntry<'gc> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, _visitor: &mut Visitor) {
         _visitor.register_for_weak_processing();
     }
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, weak_processor: &mut crate::heap::WeakProcessor) {
         if self.value.is_bwp() {
             assert!(!self.value.is::<Symbol>());
@@ -85,7 +77,6 @@ unsafe impl<'gc> Trace for WeakEntry<'gc> {
             return;
         }
 
-        // SAFETY: The pointer is a valid GC object descriptor from the current heap
         let new = unsafe { weak_processor.is_live_object(self.value.desc.ptr()) };
         if new.is_null() {
             self.value = Value::bwp();
@@ -105,15 +96,8 @@ impl<'gc> Clone for WeakEntry<'gc> {
 type Entries<'gc> = Gc<'gc, Array<Lock<WeakEntry<'gc>>>>;
 
 #[repr(C, align(8))]
-/// A hash set whose entries do not keep values alive.
 pub struct WeakSet<'gc> {
     pub(crate) inner: Monitor<WeakSetInner<'gc>>,
-}
-
-fn weak_set_header_word() -> u64 {
-    class_header_word(
-        ClassId::new(builtin_class_ids::WEAK_SET).expect("builtin class id is nonzero"),
-    )
 }
 
 pub(crate) struct WeakSetInner<'gc> {
@@ -139,15 +123,12 @@ const fn entry_distance(hash: u64, k: usize, size: usize) -> usize {
     }
 }
 
-// SAFETY: `gc` for `WeakSet` upholds all trait invariants
 unsafe impl<'gc> Trace for WeakSet<'gc> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, visitor: &mut Visitor<'_>) {
         let inner = self.inner.get_mut();
         visitor.trace(&mut inner.entries);
     }
 
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, weak_processor: &mut crate::heap::WeakProcessor) {
         let inner = self.inner.get_mut();
         let entries = inner.entries.get();
@@ -211,13 +192,11 @@ impl<'gc> WeakSetInner<'gc> {
                 continue;
             }
 
-            // Move next_entry to k
             Gc::write(mc, entries)[k].unlock().set(entries[next].get());
 
             k = next;
         }
 
-        // Free the end
         Gc::write(mc, entries)[k].unlock().set(WeakEntry {
             value: Value::bwp(),
             hash: 0,
@@ -255,11 +234,7 @@ impl<'gc> WeakSetInner<'gc> {
             let new_lower = HASHSET_SIZES[size_index] / 5;
 
             self.size.get() > new_lower
-        }
-        /*else if size_index == computed - 1 {
-            false
-        }*/
-        else {
+        } else {
             false
         }
     }
@@ -370,7 +345,6 @@ impl<'gc> WeakSetInner<'gc> {
 
             'retry: loop {
                 if other_hash == 0 {
-                    // Not found.
                     return None;
                 }
 
@@ -385,13 +359,12 @@ impl<'gc> WeakSetInner<'gc> {
                     }
                     let value = entry.raw();
                     if pred(mc, value) {
-                        // Escapes to the caller: load with the barrier so a
-                        // concurrent collection retains the value.
+                        // Escapes to the caller: the barrier makes a concurrent collection retain it.
                         return Some(entry.get(mc));
                     }
                 }
 
-                // If the entry's distance is less, our key is not in the set.
+                // A shorter probe distance means the key is absent.
                 if entry_distance(other_hash, k, size) < distance {
                     return None;
                 }
@@ -401,7 +374,6 @@ impl<'gc> WeakSetInner<'gc> {
             k = (k + 1) % size;
         }
 
-        // If we got here, then we were unfortunate enough to loop through the whole set.
         None
     }
 
@@ -422,7 +394,6 @@ impl<'gc> WeakSetInner<'gc> {
             'retry: loop {
                 let other_hash = entries[k].get().hash;
                 if other_hash == 0 {
-                    // Found an empty entry.
                     break 'found;
                 }
 
@@ -437,8 +408,7 @@ impl<'gc> WeakSetInner<'gc> {
 
                     let value = entry.raw();
                     if pred(mc, value) {
-                        // Found an entry with this key; it escapes to the
-                        // caller, so load it with the barrier.
+                        // Escapes to the caller, so load with the barrier.
                         return entry.get(mc);
                     }
                 }
@@ -449,7 +419,6 @@ impl<'gc> WeakSetInner<'gc> {
                     return Self::add(this, mc, hash >> 1, pred, value);
                 }
 
-                // Displace the entry if our distance is less, otherwise keep looking.
                 let entry_distance = entry_distance(other_hash, k, size);
 
                 if entry_distance < distance {
@@ -462,7 +431,6 @@ impl<'gc> WeakSetInner<'gc> {
             k = (k + 1) % size;
         }
 
-        // Insert new entry.
         this.n_items.set(this.n_items.get() + 1);
         Gc::write(mc, entries)[k]
             .unlock()
@@ -488,7 +456,6 @@ impl<'gc> WeakSetInner<'gc> {
 
             'retry: loop {
                 if other_hash == 0 {
-                    // Not found.
                     return;
                 }
 
@@ -501,10 +468,8 @@ impl<'gc> WeakSetInner<'gc> {
                         continue 'retry;
                     }
 
-                    // No escape: the entry is unlinked below, so compare
-                    // without the weak load barrier.
+                    // The entry is unlinked below and never escapes, so no weak load barrier.
                     if pred(mc, entry.raw()) {
-                        // Found an entry with this key.
                         Gc::write(mc, entries)[k].unlock().set(WeakEntry {
                             value: Value::bwp(),
                             hash: 0,
@@ -520,7 +485,6 @@ impl<'gc> WeakSetInner<'gc> {
                     }
                 }
 
-                // If the entry's distance is less, our key is not in the set.
                 if entry_distance(other_hash, k, size) < distance {
                     return;
                 }
@@ -557,7 +521,7 @@ impl<'gc> WeakSet<'gc> {
                     min_size_index: Cell::new(i),
                 }),
             },
-            weak_set_header_word(),
+            builtin_header_word(builtin_class_ids::WEAK_SET),
         );
 
         ALL_WEAK_SETS
@@ -582,7 +546,7 @@ impl<'gc> WeakSet<'gc> {
     ) -> Value<'gc> {
         let inner = this.inner.lock();
         Gc::write(mc, this);
-        // SAFETY: The guard provides exclusive write access, no aliasing references
+        // SAFETY: the guard is held, giving exclusive write access.
         unsafe { WeakSetInner::add(Write::assume(&*inner), mc, hash, pred, value) }
     }
 
@@ -594,7 +558,7 @@ impl<'gc> WeakSet<'gc> {
     ) -> Option<Value<'gc>> {
         let inner = this.inner.lock();
         Gc::write(mc, this);
-        // SAFETY: The guard provides exclusive write access, no aliasing references
+        // SAFETY: the guard is held, giving exclusive write access.
         unsafe { WeakSetInner::lookup(Write::assume(&*inner), mc, hash, pred) }
     }
 
@@ -606,14 +570,13 @@ impl<'gc> WeakSet<'gc> {
     ) {
         let inner = this.inner.lock();
         Gc::write(mc, this);
-        // SAFETY: The guard provides exclusive write access, no aliasing references
+        // SAFETY: the guard is held, giving exclusive write access.
         unsafe { WeakSetInner::remove(Write::assume(&*inner), mc, hash, pred) }
     }
 
     pub fn clear(this: Gc<'gc, Self>, mc: MutationContext<'gc>) {
         let inner = this.inner.lock();
         Gc::write(mc, this);
-        // SAFETY: It is safe to clear references without write barrier
         unsafe {
             let entries = inner.entries.get();
             let entries = Write::assume(&*entries);
@@ -650,19 +613,14 @@ impl<'gc> WeakSet<'gc> {
 
 struct AllWeakSets<'gc>(Monitor<Vec<Weak<'gc, WeakSet<'gc>>>>);
 
-// SAFETY: `gc` for `AllWeakSets` upholds all trait invariants
 unsafe impl<'gc> Send for AllWeakSets<'gc> {}
-// SAFETY: `gc` for `AllWeakSets` upholds all trait invariants
 unsafe impl<'gc> Sync for AllWeakSets<'gc> {}
 
-// SAFETY: `gc` for `AllWeakSets` upholds all trait invariants
 unsafe impl<'gc> Trace for AllWeakSets<'gc> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, visitor: &mut Visitor<'_>) {
         visitor.register_for_weak_processing();
     }
 
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, weak_processor: &mut crate::heap::WeakProcessor) {
         let all_weak_sets = self.0.get_mut();
         all_weak_sets.retain_mut(|weak_set| {
@@ -671,7 +629,6 @@ unsafe impl<'gc> Trace for AllWeakSets<'gc> {
                 return false;
             }
 
-            // SAFETY: The weak reference is known to be live at this point in the trace
             if let Some(weak_set) = unsafe { weak_set.upgrade_unchecked() } {
                 weak_set.as_gc_object().process_weak_refs(weak_processor);
             }
@@ -701,7 +658,7 @@ pub(crate) fn vacuum_weak_sets<'gc>(mc: MutationContext<'gc>) {
             if let Some(weak_set) = weak_set.upgrade(mc) {
                 let wset = weak_set.inner.lock();
                 Gc::write(mc, weak_set);
-                // SAFETY: The guard provides exclusive write access, no aliasing references
+                // SAFETY: the guard is held, giving exclusive write access.
                 unsafe {
                     WeakSetInner::vacuum(Write::assume(&*wset), mc);
                 }
@@ -724,7 +681,6 @@ pub fn init_weak_sets<'gc>(mc: MutationContext<'gc>) {
     });
 }
 
-// SAFETY: `gc` for `WeakSet` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for WeakSet<'gc> {
     const CLASS_IDS: &'static [u32] = &[crate::heap::object::builtin_class_ids::WEAK_SET];
     const TYPE_NAME: &'static str = "#<weak-set>";

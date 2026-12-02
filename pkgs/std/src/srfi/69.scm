@@ -1,18 +1,8 @@
-;;; SRFI 69: Basic hash tables.
-;;;
-;;; The tables are R6RS hashtables, so a SRFI 69 table can be passed to (rnrs hashtables),
-;;; SRFI 125 and SRFI 126 procedures and back.
-;;;
-;;; Deviations from the specification:
-;;;
-;;; - `hash-by-identity` is `equal-hash` reduced to the bound. It agrees with `eq?` as long as
-;;;   the object is not mutated between calls. `(make-hash-table eq? ...)` and
-;;;   `(make-hash-table eqv? ...)` ignore the hash function and make an `eq?`/`eqv?` table,
-;;;   which hashes by identity correctly.
-;;; - `hash-table-copy` takes an optional MUTABLE? argument (default #t, so the copy is mutable
-;;;   as SRFI 69 expects); with #f it makes an immutable R6RS copy.
-;;; - `hash-table-hash-function` of a table made with a custom hash function returns the
-;;;   one-argument wrapper the R6RS table holds, not the procedure that was passed.
+;;; SRFI 69: Basic hash tables, as R6RS hashtables (usable with SRFI 125/126 too). Deviations:
+;;; `hash-by-identity` is a bounded `equal-hash`, so it follows `eq?` only while objects are not
+;;; mutated (`eq?`/`eqv?` tables ignore the hash function). `hash-table-copy` takes an optional
+;;; MUTABLE? (default #t). `hash-table-hash-function` of a custom-hash table returns the
+;;; one-argument wrapper, not the procedure passed in.
 (library (srfi 69)
   (export
     make-hash-table
@@ -43,7 +33,6 @@
     (except (rnrs) string-hash string-ci-hash)
     (prefix (only (rnrs hashtables) string-hash string-ci-hash) r6rs:))
 
-  ;; The bound of a hash value when the caller gives none.
   (define default-bound (greatest-fixnum))
 
   (define (reduce h bound)
@@ -69,7 +58,6 @@
       [(obj) (hash obj)]
       [(obj bound) (hash obj bound)]))
 
-  ;; The hash function SRFI 69 associates with a well-known equivalence predicate.
   (define (default-hash-for equiv)
     (cond
       [(eq? equiv string=?) string-hash]
@@ -117,7 +105,6 @@
         (let ([equiv (hashtable-equivalence-function table)])
           (if (eq? equiv eq?) hash-by-identity hash))))
 
-  ;; A unique object that no table holds as a value.
   (define missing (list 'missing))
 
   (define (missing-key who table key)

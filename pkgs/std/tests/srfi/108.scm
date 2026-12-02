@@ -1,4 +1,3 @@
-;;; Tests for SRFI 108. Ported from the old smoke test; each case is one test-equal.
 (import (rnrs) (srfi 64) (srfi 108) (rnrs eval) (scheme repl))
 
 (define (check name got want)
@@ -6,8 +5,6 @@
 
 (test-begin "srfi 108")
 
-;; Smoke test for SRFI 108 (named quasi-literal constructors).
-;; Run: capy -L . -s test-108.scm
 (define (read-form s)
   (named-literal-read (open-string-input-port s)))
 
@@ -31,7 +28,6 @@
        '($construct$:t "a" $entity$:lt "b"))
 
 (define env (environment '(rnrs) '(srfi 108)))
-;; The constructor and the host variable are bound with letrec* around each form.
 (define construct-bindings
   '(($-> (lambda (s)
            (cond ((or (eq? s $<<$) (eq? s $>>$)) "")

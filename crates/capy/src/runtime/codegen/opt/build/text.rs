@@ -1,7 +1,5 @@
 //! Inline lowerings of the string, character and list natives that the
-//! optimizer recognizes by name (`list-ref`, `list-head`, `string=?`,
-//! `string-append`, `substring`, `list->vector`, `vector->list`,
-//! `char-whitespace?`).
+//! optimizer recognizes by name.
 
 use crate::runtime::codegen::opt::ir::frame_state::FrameState;
 use crate::runtime::codegen::opt::ir::func::Value;
@@ -14,35 +12,26 @@ use super::Builder;
 /// A `list-ref` with a constant index up to this unrolls into pair loads.
 const MAX_UNROLLED_LIST_REF: i32 = 6;
 
-/// The most arguments of an inline `string-append`: a call with more arguments
-/// stays a call.
+/// A `string-append` with more arguments than this stays a call.
 const MAX_APPEND_ARGS: usize = 4;
 
-/// The inline shape of a recognized text native.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Text {
-    /// `(list-ref list n)` for a constant `n`.
     ListRefConst(u8),
     ListRef,
     ListHead,
     StringEq,
-    /// `(string-append a ...)` with this many arguments (1 to
-    /// [`MAX_APPEND_ARGS`]).
     StringAppend(u8),
-    Substring {
-        has_end: bool,
-    },
+    Substring { has_end: bool },
     ListToVector,
     VectorToList,
     CharWhitespace,
 }
 
 impl<'s, 'gc> Builder<'s, 'gc> {
-    /// The shape of a call to the native `name` on `args`, if there is an
-    /// inline lowering.
     pub(super) fn text_shape(&self, name: &str, args: &[Value]) -> Option<Text> {
         Some(match (name, args.len()) {
-            ("list-ref", 2) => match self.fixnum_constant(args[1]) {
+            ("list-ref", 2) => match self.func.fixnum_constant(args[1]) {
                 Some(n) if (0..=MAX_UNROLLED_LIST_REF).contains(&n) => Text::ListRefConst(n as u8),
                 _ => Text::ListRef,
             },
@@ -69,7 +58,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         )
     }
 
-    /// The value of the text native `shape` on `args`.
     pub(super) fn text_lower(&mut self, shape: Text, args: &[Value], frame: FrameState) -> Value {
         match shape {
             Text::ListRefConst(n) => {
@@ -86,8 +74,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             Text::StringEq => self.helper_call(Helper::StringEq, args, frame),
             Text::StringAppend(1) => self.check_class(args[0], ClassRef::STRING, frame),
             Text::StringAppend(_) => {
-                // Left to right, so a bad operand deopts before any
-                // allocation is observable (there is none).
+                // Left to right, so a bad operand deopts in argument order.
                 let mut acc = self.helper_call(Helper::StringAppend, &args[..2], frame);
                 for &next in &args[2..] {
                     acc = self.helper_call(Helper::StringAppend, &[acc, next], frame);
@@ -131,8 +118,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         )
     }
 
-    /// `(char-whitespace? c)`: ASCII in line, anything above 127 through the
-    /// helper.
+    /// ASCII is tested inline, anything above 127 goes through the helper.
     fn char_whitespace(&mut self, ch: Value, frame: FrameState) -> Value {
         let code = self.value_op(Op::CheckChar, &[ch], Type::Int32, Some(frame));
         let (join, result) = self.join_block(Type::Any);
@@ -146,11 +132,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
 
         let above = self.test_i32(Cmp::Gt, code, 32);
         self.branch_to(above, high, low);
-        // 33..=127 is never whitespace, 128 and up asks the helper.
         self.cur = high;
         let ascii = self.test_i32(Cmp::Lt, code, 128);
         self.branch_to(ascii, no, slow);
-        // 0..=32 is whitespace for 32 and for 9..=13.
         self.cur = low;
         let space = self.test_i32(Cmp::Eq, code, 32);
         self.branch_to(space, yes, low_ge9);

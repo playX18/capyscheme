@@ -62,4 +62,4 @@
               (else
                 (simple-sort! first last)))))
 
-        (sort! 0 (- n 1)))))) ;[end]
+        (sort! 0 (- n 1))))))

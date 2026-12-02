@@ -1,15 +1,12 @@
-//! Runtime hook slots.
-//!
-//! Scheme code installs procedures and record types here with
-//! `install-runtime-hook!` at boot, and Rust code reads them back by [`Hook`]
-//! instead of looking them up by name. The slots are GC roots held by
-//! [`VmState`](crate::runtime::global::VmState).
+//! Runtime hook slots: Scheme installs procedures and record types at boot with
+//! `install-runtime-hook!`, and Rust reads them by [`Hook`] instead of by name. The slots
+//! are GC roots held by [`VmState`](crate::runtime::global::VmState).
 
 use std::cell::Cell;
 
 use crate::heap::{Gc, Trace, cell::Lock};
 use crate::prelude::*;
-use crate::runtime::{MutationContext, record::Rtd};
+use crate::runtime::{MutationContext, record::Rtd, record_ops::violation};
 
 /// Every runtime hook. The Scheme name of each is given by [`Hook::name`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,9 +57,7 @@ pub enum Hook {
     TermGlobalRef,
     TermGlobalSet,
     TermLinklet,
-    /// Combined dispatch.
     GenericEmf,
-    /// Spread list as values.
     ValuesSpread,
     /// Called as `(no-applicable-method gf . args)` when a generic has no method for a call and
     /// no fallback.
@@ -74,7 +69,6 @@ pub enum Hook {
 const HOOK_COUNT: usize = 50;
 
 impl Hook {
-    /// Every hook, in slot order.
     pub const ALL: [Hook; HOOK_COUNT] = [
         Hook::Raise,
         Hook::RaiseContinuable,
@@ -128,7 +122,6 @@ impl Hook {
         Hook::Apply,
     ];
 
-    /// The name Scheme code installs this hook under.
     pub const fn name(self) -> &'static str {
         match self {
             Hook::Raise => "raise",
@@ -184,7 +177,6 @@ impl Hook {
         }
     }
 
-    /// The hook installed under the Scheme name `name`, if any.
     pub fn from_name(name: &str) -> Option<Hook> {
         Hook::ALL.into_iter().find(|hook| hook.name() == name)
     }
@@ -223,19 +215,16 @@ pub struct Hooks<'gc> {
 }
 
 impl<'gc> Hooks<'gc> {
-    /// A table with every slot set to `#f`.
     pub fn new() -> Self {
         Self {
             slots: std::array::from_fn(|_| Lock::new(Value::new(false))),
         }
     }
 
-    /// The current value of `hook`, `#f` when not installed.
     pub fn get(&self, hook: Hook) -> Value<'gc> {
         self.slots[hook as usize].get()
     }
 
-    /// Stores `value` in the slot for `hook`.
     pub(crate) fn install(&self, hook: Hook, value: Value<'gc>) {
         // SAFETY: `Hooks` lives inside `VmState`, which is a GC root traced in
         // full on every collection, so the write needs no barrier.
@@ -245,9 +234,7 @@ impl<'gc> Hooks<'gc> {
     /// Calls `f` on every slot, for code that walks the globals' value cells.
     pub fn for_each_slot(&self, mut f: impl FnMut(&Cell<Value<'gc>>)) {
         for slot in &self.slots {
-            // SAFETY: the reference is only passed to `f` and never stored.
-            // Writes go through `install`, which upholds the same root
-            // invariant.
+            // SAFETY: the reference is only passed to `f`, never stored; `Hooks` is a GC root.
             f(unsafe { slot.as_cell() });
         }
     }
@@ -276,7 +263,6 @@ impl<'gc> MutationContext<'gc> {
         })
     }
 
-    /// The hook for record type descriptor
     pub fn hook_rtd(self, hook: Hook) -> Gc<'gc, Rtd<'gc>> {
         let value = self.hook(hook);
         assert!(
@@ -288,23 +274,10 @@ impl<'gc> MutationContext<'gc> {
     }
 }
 
-/// Raises an assertion violation attributed to `who`
-fn violation<'gc>(
-    call: &NativeCall<'_, 'gc>,
-    who: &str,
-    message: &str,
-    irritant: Value<'gc>,
-) -> Value<'gc> {
-    let ctx = call.ctx;
-    let message = Str::new(ctx, message, true).into();
-    call.raise_assertion_violation(ctx.intern(who), message, irritant)
-}
-
 const INSTALL_HOOK: &str = "install-runtime-hook!";
 const INSTALL_EXPANDER_HOOK: &str = "install-expander-hook!";
 const REF_HOOK: &str = "runtime-hook-ref";
 
-/// Stores `value` in the hook `name`.
 fn install_hook<'gc>(
     call: &NativeCall<'_, 'gc>,
     ctx: MutationContext<'gc>,
@@ -350,7 +323,7 @@ pub mod hooks_ops {
         install_hook(call, ctx, INSTALL_HOOK, name, value, false)
     }
 
-    /// Installs the record type descriptor `value` as hook for Rust to call in expander
+    /// Installs the record type descriptor `value` as an expander hook for Rust to call.
     #[scheme(name = "install-expander-hook!")]
     pub fn install_expander_hook(name: Value<'gc>, value: Value<'gc>) -> Value<'gc> {
         install_hook(call, ctx, INSTALL_EXPANDER_HOOK, name, value, true)

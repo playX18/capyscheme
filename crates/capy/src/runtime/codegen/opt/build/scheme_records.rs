@@ -1,36 +1,8 @@
-//! Records defined in Scheme.
-//!
-//! `define-record-type` (`core/records.scm`, and SRFI 136 through it) expands
-//! an accessor into inline code:
-//!
-//! ```scheme
-//! (if (and (tuple? obj) (fx>? (tuple-size obj) off) (eq? (tuple-ref obj 0) rtd))
-//!     (tuple-ref obj off)
-//!     (%record-ref-slow obj rtd off))
-//! ```
-//!
-//! and a predicate into the same `and`. Built as is, that is a class test, a
-//! length compare, an indexed load of slot 0 and a compare, each a branch,
-//! then an indexed heap load of the field. The procedural records of
-//! `records.rs` get a fixed load of the type slot behind one deopting guard
-//! instead, which `gvn` and `licm` merge and hoist. [`Builder::speculate_records`]
-//! gives the Scheme form the same shape once the function is built:
-//!
-//! - A compare of slot 0 of a tuple with a descriptor known at build time
-//!   reads the slot in [`MemoryRegion::Fixed`].
-//! - When the test failing leads only to cold code (an error or slow-path
-//!   call, see [`Builder::note_cold_call`]), the compare becomes a guard that
-//!   deopts, and so do the `tuple?` and `tuple-size` tests before it. The
-//!   length test becomes `len == size`. The descriptor fixes the size of its
-//!   records, so `range` proves every later length test and index check of
-//!   the same object. A deopt resumes at the test that failed, and baseline
-//!   takes the slow path, which also serves the instances of a subtype.
-//! - Below a passed compare, `tuple-ref` of a field the descriptor declares
-//!   immutable is a fixed load, and `tuple-set!` of a mutable field is a heap
-//!   store, which writes no fixed word.
-//!
-//! A test whose failure is ordinary control flow (a predicate in a `cond`, or
-//! the subtype check of a predicate) keeps its branches.
+//! `define-record-type` expands accessors and predicates into inline type, size
+//! and slot-0 tests. [`Builder::speculate_records`] reads slot 0 as a fixed word,
+//! and where a test miss leads only to cold code turns the tests into deopting
+//! guards (subtypes take the baseline slow path), enabling fixed loads of
+//! immutable fields. Tests whose failure is ordinary control flow keep branches.
 
 use std::collections::{HashMap, HashSet};
 
@@ -66,10 +38,9 @@ const NORETURN_CALLEES: &[&str] = &["assertion-violation", "error", "raise", "sy
 /// Blocks [`Builder::follow_to_cold`] visits before it gives up.
 const FOLLOW_STEPS: usize = 12;
 
-/// A region where an object is known to be a record of exactly the
-/// descriptor `shape` holds (a key of [`RecordCx::shapes`]). The region is the
-/// blocks `region` dominates. `sized` is set when a guard on the object's
-/// exact length dominates it too.
+/// A region (the blocks `region` dominates) where an object is a record of
+/// exactly the descriptor in `shapes[shape]`. `sized`: a guard on its exact
+/// length dominates it too.
 #[derive(Clone, Copy)]
 struct Proven {
     obj: Value,
@@ -78,13 +49,12 @@ struct Proven {
     sized: bool,
 }
 
-/// One branch of a record test before the type compare.
 #[derive(Clone, Copy)]
 enum Link {
-    /// `(tuple? obj)`: the branch's block.
-    Tuple { block: Block },
-    /// `(fx>? (tuple-size obj) off)`: the block, the raw length and `off`
-    /// (the smallest length the test lets through is `off + 1`).
+    Tuple {
+        block: Block,
+    },
+    /// `(fx>? (tuple-size obj) off)`: the least length passing is `off + 1`.
     Size {
         block: Block,
         len: Value,
@@ -93,9 +63,8 @@ enum Link {
 }
 
 impl<'s, 'gc> Builder<'s, 'gc> {
-    /// Records the frame a guard in place of the branch on `cond` at `pc`
-    /// would deopt with, when `cond` may be one of the tests of an inline
-    /// record test.
+    /// Records the frame a guard replacing the branch on `cond` would deopt with,
+    /// when `cond` may be an inline record test.
     pub(super) fn note_record_cond(&mut self, cond: Value, pc: usize) -> Result<(), String> {
         if self.cond_frames.contains_key(&cond) || !self.is_record_cond(cond) {
             return Ok(());
@@ -131,14 +100,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    /// Marks the current block cold when the call at `pc` through
-    /// `callee_reg` is an error or slow path. That is the case when the site
-    /// never called a procedure in a function hot enough to reach this tier,
-    /// or when it calls one of [`COLD_CALLEES`].
-    ///
-    /// A call to one of [`NORETURN_CALLEES`] through a constant callee also
-    /// ends its path: the return point after it deopts, so the code that
-    /// follows is not joined by the error path (see `Builder::lower`).
+    /// Marks the current block cold when the call at `pc` is an error or slow path:
+    /// never called in a hot function, or in [`COLD_CALLEES`]. After a constant
+    /// [`NORETURN_CALLEES`] call the return point deopts, so it joins nothing.
     pub(super) fn note_cold_call(&mut self, pc: usize, callee_reg: u32) {
         let shape = profile::call_shape(self.buffer, pc);
         let constant = self
@@ -165,8 +129,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    /// Rewrites the inline record tests of the built function (see the
-    /// module documentation).
+    /// Rewrites the inline record tests of the built function.
     pub(super) fn speculate_records(&mut self) {
         let mut shapes = HashMap::new();
         let mut operands = Vec::new();
@@ -219,7 +182,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     }
 }
 
-/// What the rewrite of a function's record tests knows from its build.
 pub(super) struct RecordCx<'a> {
     /// The frame a guard in place of a branch on the condition deopts with.
     pub(super) cond_frames: &'a HashMap<Value, FrameState>,
@@ -227,20 +189,16 @@ pub(super) struct RecordCx<'a> {
     pub(super) cold_blocks: &'a HashSet<Block>,
     /// Whether speculation is blocked at a pc.
     pub(super) blocked: &'a dyn Fn(usize) -> bool,
-    /// The record descriptors known at build time, by the value that holds
-    /// one.
     pub(super) shapes: &'a HashMap<Value, RecordShape>,
 }
 
-/// A record descriptor as the rewrite sees it.
 #[derive(Clone, Debug)]
 pub(super) struct RecordShape {
-    /// The descriptor as a constant.
     pub(super) constant: Constant,
     /// Fields of its records, inherited ones included.
     pub(super) field_count: u32,
-    /// By flat `tuple-ref` index: whether the descriptor declares that
-    /// field mutable, `None` for slot 0 and inherited fields.
+    /// By flat `tuple-ref` index: whether the field is declared mutable; `None` for
+    /// slot 0 and inherited fields.
     pub(super) mutable: Vec<Option<bool>>,
 }
 
@@ -252,8 +210,6 @@ impl RecordShape {
     }
 }
 
-/// Rewrites the inline record tests of `func` (see the module
-/// documentation).
 pub(super) fn speculate_records(func: &mut Func<'_>, cx: &RecordCx<'_>) {
     Rewrite { func, cx }.run();
 }
@@ -285,8 +241,7 @@ impl Rewrite<'_, '_, '_> {
         }
     }
 
-    /// Lowers the type compare `inst` if it is one, and returns the regions
-    /// it proves.
+    /// Lowers the type compare `inst` if it is one, returning the regions it proves.
     fn record_compare(&mut self, inst: Inst) -> Option<Vec<Proven>> {
         let args = self.func.args(inst).to_vec();
         let (slot, other) = match (self.slot_load(args[0]), self.slot_load(args[1])) {
@@ -298,12 +253,10 @@ impl Rewrite<'_, '_, '_> {
         let shape = self.cx.shapes.get(&other)?;
         let obj = strip_checks(self.func, tuple);
         let flag = self.func.insts[inst].result?;
-        let block = block_of(self.func, inst)?;
+        let block = self.func.block_of(inst)?;
 
-        // The type slot is a fixed word. The load itself becomes one, so
-        // every reader of the slot (a frame, an ancestry test) reads the
-        // hoistable word. The descriptor is a fresh constant next to the
-        // compare (it may have been a join of constants).
+        // Make the type slot load fixed so every reader can hoist it. The descriptor
+        // is a fresh constant, as it may have been a join of constants.
         let index = self.func.args(load)[1];
         let fixed = self.func.insts[load].result?;
         let region = fixed_region(self.func, tuple);
@@ -312,14 +265,9 @@ impl Rewrite<'_, '_, '_> {
             data.op = Op::Load { field: 1, region };
             data.args = EntityList::from_slice(&[tuple], &mut self.func.pool);
         }
-        let constant = insert_before(
-            self.func,
-            block,
-            inst,
-            Op::Const(shape.constant),
-            &[],
-            Type::Any,
-        );
+        let constant =
+            self.func
+                .insert_before(block, inst, Op::Const(shape.constant), &[], Type::Any);
         self.func.insts[inst].args =
             EntityList::from_slice(&[fixed, constant], &mut self.func.pool);
 
@@ -363,8 +311,6 @@ impl Rewrite<'_, '_, '_> {
         Some(proven)
     }
 
-    /// `(tuple, load)` when `value` is `tuple-ref` of slot 0 of a checked
-    /// tuple.
     fn slot_load(&self, value: Value) -> Option<(Value, Inst)> {
         let ValueDef::Inst(load) = self.func.value_def(value) else {
             return None;
@@ -386,15 +332,17 @@ impl Rewrite<'_, '_, '_> {
             return None;
         };
         match self.func.insts[inst].op {
-            Op::CheckIndex => fixnum_constant(self.func, self.func.args(inst)[1]).map(i64::from),
+            Op::CheckIndex => self
+                .func
+                .fixnum_constant(self.func.args(inst)[1])
+                .map(i64::from),
             Op::Const(Constant::Int32(n)) => Some(i64::from(n)),
             _ => None,
         }
     }
 
-    /// Whether every way the compare `flag` can come out false leads to
-    /// cold code: a branch on it, or its boolean passed to a join that
-    /// tests it.
+    /// Whether every false outcome of compare `flag` leads to cold code, via a
+    /// branch or a join that tests its boolean.
     fn compare_misses_are_cold(&self, uses: &[Use]) -> bool {
         let mut any = false;
         for &use_ in uses {
@@ -431,18 +379,15 @@ impl Rewrite<'_, '_, '_> {
                         any = true;
                     }
                 }
-                // The compare itself is the only other user left alone.
                 _ => {}
             }
         }
         any
     }
 
-    /// Whether control entering `block` with `args` reaches only cold code:
-    /// a block of [`Builder::cold_blocks`], a deopt, or nothing. A branch
-    /// whose condition compares two words known on the path takes its arm;
-    /// any other branch is cold when both arms are. At most
-    /// [`FOLLOW_STEPS`] blocks are visited.
+    /// Whether control entering `block` with `args` reaches only cold code, a deopt
+    /// or nothing, within [`FOLLOW_STEPS`] blocks. Branches decidable from `known`
+    /// take their arm; others are cold when both arms are.
     fn follow_to_cold(&self, block: Block, args: &[Value], known: &HashMap<Value, u64>) -> bool {
         let mut env: HashMap<Value, u64> = HashMap::new();
         for (&param, &arg) in self.func.params(block).iter().zip(args) {
@@ -527,10 +472,9 @@ impl Rewrite<'_, '_, '_> {
         }
     }
 
-    /// Turns the compare `inst` (in `block`) and the tests before it into
-    /// guards. Returns the block below the compare's guard and whether a
-    /// guard on the exact length dominates it, or `None` when the compare has
-    /// no frame to deopt with or its pc is blocked.
+    /// Turns the compare `inst` and the tests before it into guards. Returns the
+    /// block below the guard and whether it proves the exact length; `None` without
+    /// a deopt frame or at a blocked pc.
     #[allow(clippy::too_many_arguments)]
     fn guard_compare(
         &mut self,
@@ -547,8 +491,7 @@ impl Rewrite<'_, '_, '_> {
             return None;
         }
         let size = i64::from(field_count) + 1;
-        // The tests that guard the slot load, nearest first.
-        let links = self.links_above(block_of(self.func, load)?, obj);
+        let links = self.links_above(self.func.block_of(load)?, obj);
         let deopt_frame_of = |this: &Self, cond: Value| {
             this.cx
                 .cond_frames
@@ -616,7 +559,6 @@ impl Rewrite<'_, '_, '_> {
             }
         }
 
-        // The compare: split its block after it and branch to a deopt.
         let position = self.func.blocks[block]
             .insts
             .iter()
@@ -637,7 +579,6 @@ impl Rewrite<'_, '_, '_> {
                 otherwise,
             },
         );
-        // Past the guard the compare is true.
         for &use_ in uses {
             match use_ {
                 Use::Branch(at) => {
@@ -708,9 +649,8 @@ impl Rewrite<'_, '_, '_> {
         (self.cx.blocked)(self.func.frames[frame].pc as usize)
     }
 
-    /// The `tuple?` and length tests of `obj` that lead to `block`, nearest
-    /// first: each is the branch of the single predecessor, whose then arm
-    /// is the way on.
+    /// The `tuple?` and length tests of `obj` leading to `block`, nearest first: each
+    /// is the branch of the single predecessor, continuing on its then arm.
     fn links_above(&self, block: Block, obj: Value) -> Vec<Link> {
         let preds = self.func.predecessors();
         let mut links = Vec::new();
@@ -778,10 +718,8 @@ impl Rewrite<'_, '_, '_> {
         links
     }
 
-    /// The integer `value` is, for an int32 constant or a fixnum constant
-    /// under its checks.
     fn int_constant(&self, value: Value) -> Option<i64> {
-        fixnum_constant(self.func, value).map(i64::from)
+        self.func.fixnum_constant(value).map(i64::from)
     }
 
     /// Lowers the field accesses below the regions where an object is known
@@ -844,9 +782,8 @@ impl Rewrite<'_, '_, '_> {
     }
 }
 
-/// Whether the field at flat `tuple-ref` index `offset` of a record of `rtd`
-/// is one `rtd` declares, and then whether it is mutable. An inherited field
-/// gives `None`.
+/// Whether the field at flat index `offset` is mutable, `None` if `rtd` does
+/// not declare it itself (inherited).
 fn own_field_mutable(rtd: &Rtd<'_>, offset: i32) -> Option<bool> {
     let mut own = 0u32;
     let mut fields = rtd.fields;
@@ -954,40 +891,8 @@ fn strip_checks(func: &Func<'_>, mut value: Value) -> Value {
     value
 }
 
-fn block_of(func: &Func<'_>, inst: Inst) -> Option<Block> {
-    func.blocks
-        .keys()
-        .find(|&block| func.blocks[block].insts.contains(&inst))
-}
-
-/// Inserts an instruction before `before` in `block`.
-fn insert_before(
-    func: &mut Func<'_>,
-    block: Block,
-    before: Inst,
-    op: Op,
-    args: &[Value],
-    ty: Type,
-) -> Value {
-    let value = func
-        .push_inst(block, op, args, Some(ty), None)
-        .expect("the operation has a result");
-    let created = func.blocks[block]
-        .insts
-        .pop()
-        .expect("push_inst appended the instruction");
-    let insts = &mut func.blocks[block].insts;
-    let position = insts
-        .iter()
-        .position(|&inst| inst == before)
-        .unwrap_or(insts.len());
-    insts.insert(position, created);
-    value
-}
-
-/// The memory region of a fixed word of `obj`: [`MemoryRegion::Fixed`],
-/// except for a tuple allocated in the function, whose words its
-/// initializing stores write.
+/// The memory region of a fixed word of `obj`: `Fixed`, except for a tuple
+/// allocated in the function, whose words its initializing stores write.
 fn fixed_region(func: &Func<'_>, obj: Value) -> MemoryRegion {
     let mut value = obj;
     loop {
@@ -1002,20 +907,7 @@ fn fixed_region(func: &Func<'_>, obj: Value) -> MemoryRegion {
     }
 }
 
-/// The integer of an int32 constant or a fixnum constant.
-fn fixnum_constant(func: &Func<'_>, value: Value) -> Option<i32> {
-    match func.value_def(value) {
-        ValueDef::Inst(inst) => match func.insts[inst].op {
-            Op::Const(Constant::Bits(bits)) => SchemeValue::from_raw(bits).int32(),
-            Op::Const(Constant::Int32(n)) => Some(n),
-            _ => None,
-        },
-        ValueDef::Param { .. } => None,
-    }
-}
-
-/// The blocks that a set of cold blocks covers, which is every reachable block
-/// that a cold block dominates.
+/// Every reachable block that a cold block dominates.
 pub(super) fn cold_region(func: &Func<'_>, cold: &HashSet<Block>) -> HashSet<Block> {
     let dom = func.dom_tree();
     let mut region = HashSet::new();
@@ -1053,15 +945,8 @@ mod tests {
         }
     }
 
-    /// The blocks and values of an inline accessor of field `field`:
-    ///
-    /// ```text
-    /// entry: branch tuple?(obj) -> sized, miss
-    /// sized: branch len > field -> typed, miss
-    /// typed: branch slot0 == rtd -> body, miss
-    /// body:  <field access>
-    /// miss:  slow path
-    /// ```
+    /// An inline accessor: `tuple?`, size and slot-0 tests, then the field access
+    /// or the slow path.
     struct Accessor {
         entry: Block,
         sized: Block,
@@ -1125,7 +1010,6 @@ mod tests {
         }
     }
 
-    /// Pushes an instruction that needs a frame state.
     fn checked(func: &mut Func<'_>, block: Block, op: Op, args: &[Value], ty: Type) -> Value {
         let closure = func.params(func.entry)[0];
         let state = frame(func, closure);
@@ -1184,9 +1068,8 @@ mod tests {
         )
     }
 
-    /// With a cold miss, every test deopts, the length test is exact, the
-    /// slot and the immutable field are fixed loads and no index check is
-    /// left.
+    /// With a cold miss every test deopts, the loads are fixed and no index check
+    /// is left.
     #[test]
     fn cold_accessor_becomes_guards_and_fixed_loads() {
         let mut func: Func<'static> = Func::new();
@@ -1202,7 +1085,6 @@ mod tests {
         ret(&mut func, at.body, value);
         rewrite(&mut func, &at, true, &|_| false);
 
-        // tuple?, then len == 3, then the type compare: each misses to a deopt.
         assert!(misses_deopt(&func, at.entry));
         assert!(misses_deopt(&func, at.sized));
         assert!(misses_deopt(&func, at.typed));
@@ -1211,7 +1093,7 @@ mod tests {
         };
         let exact = inst_of(&func, *cond);
         assert_eq!(func.insts[exact].op, Op::CmpI32(Cmp::Eq));
-        assert_eq!(fixnum_constant(&func, func.args(exact)[1]), Some(3));
+        assert_eq!(func.fixnum_constant(func.args(exact)[1]), Some(3));
         // Nothing reaches the slow path.
         assert!(func.predecessors()[at.miss].is_empty());
 
@@ -1240,8 +1122,7 @@ mod tests {
         );
     }
 
-    /// A mutable field is read with an ordinary load and written with a heap
-    /// store, because a store writes no fixed word.
+    /// A mutable field keeps an ordinary load and a heap store.
     #[test]
     fn mutable_field_store_is_a_heap_store() {
         let mut func: Func<'static> = Func::new();
@@ -1280,8 +1161,8 @@ mod tests {
         assert_eq!(store.args.as_slice(&func.pool), &[at.tuple, read]);
     }
 
-    /// A test whose miss is ordinary code keeps its branches, but the slot
-    /// is still a fixed load and the then arm still knows the record.
+    /// A test with an ordinary miss keeps its branches but still uses a fixed slot
+    /// load.
     #[test]
     fn predicate_keeps_its_branches() {
         let mut func: Func<'static> = Func::new();
@@ -1344,10 +1225,8 @@ mod tests {
         }
     }
 
-    /// The predicate inlined as a boolean, then tested by
-    /// `(unless (is? v) (error ...))`. The boolean is `#f` on every miss and the
-    /// join's test sends `#f` to the error, so the compare becomes a guard
-    /// and the boolean `#t`.
+    /// An inlined boolean predicate tested by `(unless (is? v) (error ...))`: every
+    /// miss reaches the error, so the compare becomes a guard.
     #[test]
     fn materialized_predicate_feeding_an_error_is_guarded() {
         let mut func: Func<'static> = Func::new();

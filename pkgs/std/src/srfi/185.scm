@@ -4,8 +4,6 @@
 ;;; storage model describes. The procedures here return a freshly allocated string, which the
 ;;; specification allows in place of mutating `dst`. The macros `string-append!` and
 ;;; `string-replace!` store the result back into their place.
-;;;
-;;; Deviations from the specification: none known.
 (library (srfi 185)
   (export string-append-linear! string-replace-linear!
           string-append! string-replace!)

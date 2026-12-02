@@ -1,9 +1,5 @@
 ;;; Paths as strings, with `/` as the separator.
-;;;
-;;;   (path-join "a" "b/c")        => "a/b/c"
-;;;   (path-join "a" "/b")         => "/b"       an absolute part starts over
-;;;   (path-directory "a/b/c.scm") => "a/b"
-;;;   (path-file-name "a/b/c.scm") => "c.scm"
+;;;   (path-join "a" "/b")          => "/b"       an absolute part starts over
 ;;;   (path-relative "/x/y/z" "/x/w") => "../y/z"
 
 (library (capy path)
@@ -18,7 +14,6 @@
   (define (path-absolute? path)
     (and (> (string-length path) 0) (char=? (string-ref path 0) #\/)))
 
-  ;; The parts joined with `/`; a part that is absolute makes the ones before it irrelevant.
   (define (path-join first . rest)
     (let loop ([out first] [rest rest])
       (cond
@@ -28,7 +23,7 @@
           (loop (string-append out (car rest)) (cdr rest))]
         [else (loop (string-append out "/" (car rest)) (cdr rest))])))
 
-  ;; The directory part of PATH: "." when it has none, "/" for a file in the root.
+  ;; "." when PATH has none, "/" for a file in the root.
   (define (path-directory path)
     (let loop ([i (- (string-length path) 1)])
       (cond
@@ -36,7 +31,6 @@
         [(char=? (string-ref path i) #\/) (if (= i 0) "/" (substring path 0 i))]
         [else (loop (- i 1))])))
 
-  ;; The last component of PATH.
   (define (path-file-name path)
     (let loop ([i (- (string-length path) 1)])
       (cond
@@ -53,8 +47,7 @@
         [(char=? (car chars) #\/) (loop (cdr chars) '() (flush))]
         [else (loop (cdr chars) (cons (car chars) current) out)])))
 
-  ;; PATH relative to DIRECTORY, with `..` where it has to leave the directory. Both are
-  ;; absolute paths, compared as written.
+  ;; Uses `..` to leave DIRECTORY. Both are absolute paths, compared as written.
   (define (path-relative path directory)
     (let loop ([path (path-components path)]
                [base (path-components directory)])

@@ -1,16 +1,8 @@
-//! `goal` GC trigger.
-//!
-//! Port of the trigger math in Go's pacer.  After each
-//! collection the heap goal is `live * (1 + growth)`.  Marking has to finish
-//! exactly when the heap reaches the goal, so the trigger is the goal minus the
-//! allocation expected while marking (`cons/mark * live`), kept between 70% and
-//! 95% of the way from live to goal.
-//!
-//! `cons/mark` is the bytes allocated during a concurrent mark per byte of live
-//! data scanned.  It is measured from InitialMark to FinalMark and the maximum
-//! of the last four cycles is used, which biases early like Go does.  Stop the
-//! world plans never run a concurrent phase, so their samples are zero and the
-//! trigger sits at the 70% point.
+//! `goal` GC trigger, after Go's pacer: the heap goal is `live * (1 + growth)` and the
+//! trigger is the goal minus the allocation expected while marking (`cons/mark * live`),
+//! kept between 70% and 95% of the way from live to goal. `cons/mark` (bytes allocated
+//! per live byte scanned, InitialMark to FinalMark) is the maximum of the last four
+//! cycles. Stop-the-world plans sample zero and trigger at the 70% point.
 
 use std::collections::VecDeque;
 
@@ -38,7 +30,6 @@ impl GoalState {
         self.live_at_initial_mark = live_bytes;
     }
 
-    /// Records a finished concurrent mark; returns the measured cons/mark.
     pub(super) fn record_final_mark(&mut self, used_bytes: usize) -> Option<f64> {
         let at_initial = self.used_at_initial_mark.take()?;
         let allocated = used_bytes.saturating_sub(at_initial) as f64;
@@ -65,8 +56,6 @@ impl GoalState {
     }
 }
 
-/// Heap occupancy at which marking should start.
-///
 /// `penalties_percent` inflates the runway after late cycles, `min_free_percent`
 /// keeps the goal off the hard backstop.
 pub(super) fn trigger_point(

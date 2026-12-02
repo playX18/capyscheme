@@ -1,28 +1,11 @@
-;;; DEFLATE decompression (RFC 1951) as a resumable state machine.
-;;;
-;;; An inflater reads compressed bytes from in[ip, iend) and writes the decompressed bytes to
-;;; out[op, ...). `inflater-run!` runs until one of three things happens:
-;;;
-;;;   done          the final block ended
-;;;   need-output   out is (nearly) full: the caller empties or grows it, then runs again
-;;;   need-input    in is nearly used up: the caller moves in[ip, iend) to the front, reads
-;;;                 more after it, then runs again
-;;;
-;;; When the inflater is told that no more input will come (EOF), it reads zeros past iend and
-;;; reports data that ends early as an error, so a one-shot decompression never stops for
-;;; input. Matches refer back into out, so a caller that empties out must keep its last 32 KiB.
-;;;
-;;; Huffman codes are decoded with one flat table per code, indexed by the next MAXLEN bits of
-;;; input (MAXLEN is the longest code length, at most 15). An entry packs
-;;;
-;;;   bits 0-3    the code length (0: no code, the input is invalid)
-;;;   bits 4-7    the number of extra bits (length and distance codes)
-;;;   bits 8-9    the kind: 0 literal, 1 length, 2 end of block (literal/length code only)
-;;;   bits 10..   the literal byte, or the base length or distance
-;;;
-;;; The bit buffer is a fixnum holding BC bits, least significant first. It is refilled two
-;;; bytes at a time when it holds fewer than 16 bits, so it never holds more than 31: every
-;;; value in the decoder is a fixnum.
+;;; DEFLATE decompression (RFC 1951): `inflater-run!` reads in[ip, iend), writes out[op, ...) and
+;;; stops with `done`, `need-output` (empty or grow out, keeping its last 32 KiB for matches) or
+;;; `need-input` (compact in and read more). At EOF it reads zeros past iend and reports
+;;; truncation. Codes use flat tables indexed by the next MAXLEN bits (MAXLEN <= 15).
+;;; The bit buffer holds BC bits, LSB first, refilled by 2 bytes below 16: always a fixnum.
+
+;; Table entry: bits 0-3 code length (0: invalid), 4-7 extra bits, 8-9 kind (0 literal,
+;; 1 length, 2 end of block), 10.. literal byte or base length/distance.
 
 (library (capy compress inflate)
   (export make-inflater inflater-run! inflater-align!
@@ -31,7 +14,6 @@
     inflate-range)
   (import (rnrs)
     (capy compress tables))
-
 
   (define-syntax define-fields
     (syntax-rules ()
@@ -43,7 +25,6 @@
     (f:final 9) (f:ltab 10) (f:lmask 11) (f:dtab 12) (f:dmask 13) (f:remaining 14)
     (f:lscratch 15) (f:dscratch 16) (f:lens 17) (f:cltab 18))
 
-  ;; Modes.
   (define-syntax m:header (identifier-syntax 0))
   (define-syntax m:codes (identifier-syntax 1))
   (define-syntax m:stored (identifier-syntax 2))
@@ -86,8 +67,8 @@
 
   (define (inflater-set-op! st op) (vector-set! st f:op op))
 
-  ;; After `done`: drop the bits of the last byte and give back the whole bytes still in the
-  ;; bit buffer, so that ip is the position just after the compressed data.
+  ;; After `done`: drops the bits of the last byte and gives back buffered whole bytes, leaving ip
+  ;; just after the compressed data.
   (define (inflater-align! st)
     (let* ([bc (vector-ref st f:bc)]
            [ip (fx- (vector-ref st f:ip) (fxarithmetic-shift-right bc 3))])
@@ -104,7 +85,7 @@
              (if (fx<? (fx+ ip 1) iend) (bytevector-u8-ref in (fx+ ip 1)) 0)
              8)))
 
-  ;; The next two bytes, little endian, with zeros past iend.
+  ;; Little endian, with zeros past iend.
   (define-syntax peek16
     (syntax-rules ()
       [(_ in ip iend)
@@ -112,8 +93,8 @@
          (bytevector-u16-ref in ip (endianness little))
          (peek16-slow in ip iend))]))
 
-  ;; Makes sure the bit buffer holds at least 16 bits, then evaluates BODY with BB, BC and IP
-  ;; rebound. K is a join point: the compiler contifies it, so this is one branch.
+  ;; Ensures at least 16 buffered bits, then evaluates BODY with BB, BC and IP rebound. K is a
+  ;; join point the compiler contifies, so this is one branch.
   (define-syntax refill
     (syntax-rules ()
       [(_ (bb bc ip) in iend body ...)
@@ -125,8 +106,6 @@
   (define-syntax low-bits
     (syntax-rules ()
       [(_ bb n) (fxand bb (fx- (fxarithmetic-shift-left 1 n) 1))]))
-
-  ;; ---- Decoding tables -------------------------------------------------------------------
 
   (define (lit-entry sym len)
     (cond
@@ -150,9 +129,8 @@
   (define (clen-entry sym len)
     (fxior (fxarithmetic-shift-left sym 10) len))
 
-  ;; Fills TABLE for the canonical code with lengths lens[start, start + count) and returns
-  ;; the index mask. ENTRY makes the entry of a symbol. An over-subscribed code is an error; an
-  ;; incomplete one leaves zero entries, which are an error only if the input reaches them.
+  ;; Returns the index mask; ENTRY makes a symbol's entry. Over-subscribed codes are errors;
+  ;; incomplete ones leave zero entries, errors only if the input reaches them.
   (define (build-table! who table lens start count entry)
     (let ([bl-count (make-vector 16 0)]
           [next (make-vector 16 0)])
@@ -203,9 +181,8 @@
         (let ([dmask (build-table! 'inflate dtab lens 0 30 dist-entry)])
           (values ltab lmask dtab dmask)))))
 
-  ;; The bit reader of the cold dynamic-header code: a vector #(bb bc ip) and the input.
-  ;; (Captured variables updated with set! here made Tier 2 compiles on the background worker
-  ;; read stale bit counts now and then; a vector does not.)
+  ;; The cold dynamic-header reader keeps #(bb bc ip) in a vector: set! on captured variables made
+  ;; background Tier 2 compiles read stale bit counts now and then.
   (define (header-refill! r in iend)
     (let ([bc (vector-ref r 1)])
       (when (fx<? bc 16)
@@ -232,8 +209,8 @@
       (vector-set! r 1 (fx- (vector-ref r 1) n))
       (fxarithmetic-shift-right e 10)))
 
-  ;; Reads the code lengths of a dynamic block (RFC 1951, 3.2.7) and builds its tables into
-  ;; the state. Returns the new bit position. Cold: the header is at most ~600 bytes.
+  ;; Reads a dynamic block's code lengths (RFC 1951, 3.2.7) and builds its tables into the state.
+  ;; Returns the new bit position.
   (define (read-dynamic-header! st in bb bc ip iend)
     (define r (vector bb bc ip))
     (define (bits! n) (header-bits! r in iend n))
@@ -275,8 +252,8 @@
                         (let ([t (make-vector 32768 0)]) (vector-set! st f:lscratch t) t))]
               [dtab (or (vector-ref st f:dscratch)
                         (let ([t (make-vector 32768 0)]) (vector-set! st f:dscratch t) t))])
-          ;; The distance lengths follow the literal/length lengths in `lens`; build-table!
-          ;; numbers the symbols from START.
+          ;; Distance lengths follow literal/length ones in `lens`; build-table! numbers symbols
+          ;; from START.
           (vector-set! st f:lmask (build-table! 'inflate ltab lens 0 hlit lit-entry))
           (vector-set! st f:dmask (build-table! 'inflate dtab lens hlit hdist dist-entry))
           (vector-set! st f:ltab ltab)
@@ -331,8 +308,8 @@
                                 [bc (fx- bc 16)])
                             (unless (fx=? len (fxxor nlen #xFFFF))
                               (compress-error 'inflate "invalid stored block: LEN and NLEN do not match" len nlen))
-                            ;; Give back the whole bytes still buffered: the data is copied
-                            ;; straight from `in`.
+                            ;; Give back the buffered whole bytes: the data is copied straight from
+                            ;; `in`.
                             (stored 0 0 (fx- ip (fxarithmetic-shift-right bc 3)) op len))))))]
                  [(1)
                   (vector-set! st f:ltab fixed-ltab)
@@ -404,9 +381,9 @@
                                   (when (fx<? from 0)
                                     (compress-error 'inflate "invalid distance: too far back" dist))
                                   (if (fx>=? dist 8)
-                                    ;; Eight bytes at a time (Tier 2 inlines the u64 accessors,
-                                    ;; not the u32 store); may write up to 7 bytes past END,
-                                    ;; which the 266 bytes of slack above olimit allow.
+                                    ;; Eight bytes per step (Tier 2 inlines u64 accessors, not the u32
+                                    ;; store): may write 7 bytes past END, covered by the 266 bytes of
+                                    ;; slack above olimit.
                                     (let copy ([s from] [o op])
                                       (if (fx<? o end)
                                         (begin
@@ -433,10 +410,7 @@
           [(fx=? mode m:stored) (stored bb bc ip op (vector-ref st f:remaining))]
           [else 'done]))))
 
-  ;; ---- One shot --------------------------------------------------------------------------
-
-  ;; Decompresses the DEFLATE data at in[start, end). Returns the bytes and the position just
-  ;; after the compressed data.
+  ;; Returns the bytes and the position just after the compressed data.
   (define (inflate-range in start end)
     (let ([st (make-inflater in start end #t
                              (make-bytevector (fxmax 1024 (fxmin (fx* 4 (fx- end start)) 67108864)) 0))])

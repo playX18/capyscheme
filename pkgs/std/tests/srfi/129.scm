@@ -1,4 +1,3 @@
-;;; Tests for SRFI 129 (titlecase), with the cases from the SRFI document.
 (import (rnrs) (srfi 64) (srfi 129))
 
 (test-begin "srfi 129")

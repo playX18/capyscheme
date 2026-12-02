@@ -11,10 +11,9 @@ pub struct Continuation {
     ptr: *mut sys::SniContinuation,
 }
 
-// Field accesses below go through `sys::SniContinuation`, which mirrors
-// `struct SniContinuation` in c/capy.h exactly (pinned by const asserts in
-// capy-sni-sys), conts are allocated by sni_cont_alloc and stay live while
-// this `Continuation` (or the C trampoline, after into_raw) owns them.
+// Field accesses go through `sys::SniContinuation`, the exact mirror of the struct in c/capy.h.
+// Conts come from sni_cont_alloc and live while this `Continuation` (or the C trampoline,
+// after into_raw) owns them.
 
 impl Continuation {
     pub fn as_ptr(&self) -> *mut sys::SniContinuation {
@@ -89,31 +88,27 @@ impl Drop for Continuation {
 }
 
 impl<'env> Env<'env> {
-    /// Allocate a continuation. `data` is passed back to `start` / resumed
-    /// legs and to `drop_data` on free.
-    ///
+    /// Allocate a continuation; `data` is passed to `start`, resumed legs and `drop_data`.
     /// # Safety
-    /// `data` must stay valid until the continuation is freed (and
-    /// `drop_data`, if any, has run).
+    /// `data` must stay valid until the continuation is freed and `drop_data` has run.
     pub unsafe fn cont_alloc(
         &mut self,
         start: sys::SniContFn,
         data: *mut libc::c_void,
         drop_data: sys::SniDropDataFn,
     ) -> Continuation {
-        // SAFETY: standing invariants (see `Env`), data validity is on the caller.
+        // SAFETY: data validity is on the caller.
         let ptr = unsafe { sys::sni_cont_alloc(self.as_ptr(), start, data, drop_data) };
         Continuation { ptr }
     }
 
     pub fn trampoline(&mut self, c: &mut Continuation) -> Ref<'env> {
-        // SAFETY: standing invariants, result is a fresh local ref.
+        // SAFETY: result is a fresh local ref.
         unsafe { Ref::from_raw(sys::sni_trampoline(self.as_ptr(), c.as_ptr())) }
     }
 
     pub fn call_k(&mut self, proc: Ref<'_>, args: &[Ref<'_>], c: &mut Continuation) {
-        // SAFETY: standing invariants, args is a &[Ref] and Ref is
-        // repr(transparent) over ScmRef.
+        // SAFETY: args is a &[Ref] and Ref is repr(transparent) over ScmRef.
         unsafe {
             sys::sni_call_k(
                 self.as_ptr(),
@@ -126,12 +121,10 @@ impl<'env> Env<'env> {
     }
 
     pub fn raise_k(&mut self, obj: Ref<'_>, c: &mut Continuation) {
-        // SAFETY: standing invariants.
         unsafe { sys::sni_raise_k(self.as_ptr(), obj.as_raw(), c.as_ptr()) };
     }
 
     pub fn guard_k(&mut self, handler: &mut Continuation, body: &mut Continuation) -> Ref<'env> {
-        // SAFETY: standing invariants.
         let finished = unsafe { sys::sni_guard_k(self.as_ptr(), handler.as_ptr(), body.as_ptr()) };
         if finished.is_null() {
             return Ref::null();
@@ -224,7 +217,6 @@ pub mod __cps {
     }
 
     /// Reload a previously rooted `Ref` after suspend / GC.
-    ///
     /// # Safety
     /// `id` must come from [`root_ref`] on this continuation, env must be live.
     pub unsafe fn reload_ref<'env, R: 'static>(

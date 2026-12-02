@@ -12,8 +12,6 @@
   (define-record-type (reify-info make-reify-info reify-info?)
     (fields entrypoint functions continuations free-vars))
 
-  ;; Rust GraphFreeVars.  The maps are eqv hashtables used for lookup only
-  ;; (never iterated).
   (define-record-type (reify-free-vars make-reify-free-vars reify-free-vars?)
     (fields function-vars continuation-vars functions-by-binder
       continuations-by-binder continuation-values))

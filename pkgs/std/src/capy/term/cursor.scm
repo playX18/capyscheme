@@ -15,17 +15,11 @@
     cursor-position)
   (import (rnrs) (capy term private ansi) (capy term command) (capy term event))
 
-  (define (command name body)
-    (make-command name (lambda () body)))
-
-  (define (count-string who n)
-    (uint16-string who n))
-
   (define (position-string who n)
     (uint16-string who (+ n 1)))
 
   (define (move-to column row)
-    (command 'move-to
+    (make-command 'move-to
       (csi (string-append (position-string 'move-to row)
             ";"
             (position-string 'move-to column)
@@ -34,46 +28,46 @@
   (define cursor-move-to move-to)
 
   (define (move-to-next-line n)
-    (command 'move-to-next-line (csi (string-append (count-string 'move-to-next-line n) "E"))))
+    (make-command 'move-to-next-line (csi (string-append (uint16-string 'move-to-next-line n) "E"))))
 
   (define (move-to-previous-line n)
-    (command 'move-to-previous-line (csi (string-append (count-string 'move-to-previous-line n) "F"))))
+    (make-command 'move-to-previous-line (csi (string-append (uint16-string 'move-to-previous-line n) "F"))))
 
   (define (move-to-column n)
-    (command 'move-to-column (csi (string-append (position-string 'move-to-column n) "G"))))
+    (make-command 'move-to-column (csi (string-append (position-string 'move-to-column n) "G"))))
 
   (define (move-to-row n)
-    (command 'move-to-row (csi (string-append (position-string 'move-to-row n) "d"))))
+    (make-command 'move-to-row (csi (string-append (position-string 'move-to-row n) "d"))))
 
   (define (move-up n)
-    (command 'move-up (csi (string-append (count-string 'move-up n) "A"))))
+    (make-command 'move-up (csi (string-append (uint16-string 'move-up n) "A"))))
 
   (define (move-right n)
-    (command 'move-right (csi (string-append (count-string 'move-right n) "C"))))
+    (make-command 'move-right (csi (string-append (uint16-string 'move-right n) "C"))))
 
   (define (move-down n)
-    (command 'move-down (csi (string-append (count-string 'move-down n) "B"))))
+    (make-command 'move-down (csi (string-append (uint16-string 'move-down n) "B"))))
 
   (define (move-left n)
-    (command 'move-left (csi (string-append (count-string 'move-left n) "D"))))
+    (make-command 'move-left (csi (string-append (uint16-string 'move-left n) "D"))))
 
   (define (save-position)
-    (command 'save-position (string-append esc "7")))
+    (make-command 'save-position (string-append esc "7")))
 
   (define (restore-position)
-    (command 'restore-position (string-append esc "8")))
+    (make-command 'restore-position (string-append esc "8")))
 
   (define (hide-cursor)
-    (command 'hide-cursor (csi "?25l")))
+    (make-command 'hide-cursor (csi "?25l")))
 
   (define (show-cursor)
-    (command 'show-cursor (csi "?25h")))
+    (make-command 'show-cursor (csi "?25h")))
 
   (define (enable-blinking)
-    (command 'enable-blinking (csi "?12h")))
+    (make-command 'enable-blinking (csi "?12h")))
 
   (define (disable-blinking)
-    (command 'disable-blinking (csi "?12l")))
+    (make-command 'disable-blinking (csi "?12l")))
 
   (define (cursor-style-code style)
     (case style
@@ -87,7 +81,7 @@
       [else (assertion-violation 'set-cursor-style "unknown cursor style" style)]))
 
   (define (set-cursor-style style)
-    (command 'set-cursor-style
+    (make-command 'set-cursor-style
       (csi (string-append (number->string (cursor-style-code style)) " q"))))
 
   (define (poll-source timeout source)

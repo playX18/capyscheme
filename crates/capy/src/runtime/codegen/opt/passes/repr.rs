@@ -4,7 +4,6 @@ use std::collections::{HashMap, HashSet};
 
 use cranelift_entity::{EntityList, SecondaryMap};
 
-use super::simplify::{edges_mut, insert_before};
 use super::{PassOutcome, Subst, range, reachable, replace_uses};
 use crate::runtime::codegen::opt::ir::frame_state::{FrameState, FrameStateData};
 use crate::runtime::codegen::opt::ir::func::{Block, DomTree, Func, Value, ValueData, ValueDef};
@@ -43,8 +42,8 @@ impl Ty {
 
     fn guard_op(self) -> Op {
         match self {
-            // The general guard: accepts a fixnum and a one-limb bignum, so
-            // an edge from an OSR entry can carry either representation.
+            // The general guard: accepts a fixnum or a one-limb bignum, so an OSR entry
+            // edge can carry either.
             Ty::I64 => Op::CheckBigIntFits64,
             _ => Op::CheckDouble,
         }
@@ -60,13 +59,11 @@ impl Ty {
     }
 }
 
-/// How an edge argument reaches a typed parameter.
 #[derive(Clone, Copy, Debug)]
 enum Cls {
     /// A raw value of this type is at hand, either the operand of the `box`
     /// or an immediate to materialize.
     Raw(Ty, Source),
-    /// A candidate parameter that has no type yet.
     Undef,
     /// A tagged value, which needs a guard.
     Unknown,
@@ -104,7 +101,6 @@ struct Ctx {
     dom: std::rc::Rc<DomTree>,
     live: SecondaryMap<Block, bool>,
     inst_block: SecondaryMap<Inst, Option<Block>>,
-    /// The type of each candidate parameter.
     ty: HashMap<Value, Ty>,
     /// The guard type each candidate parameter has.
     guard: HashMap<Value, Ty>,
@@ -126,8 +122,8 @@ impl Ctx {
     /// The frame a guard on the edge from `pred` to `block` can deopt with, if any.
     fn edge_frame(&self, func: &Func, block: Block, pred: Block) -> Option<FrameState> {
         if self.osr_blocks.contains(&pred) {
-            // The OSR block holds a `CheckNotInvalid` carrying the baseline
-            // loop-header state, whose values are the block's parameters.
+            // The OSR block holds a `CheckNotInvalid` carrying the baseline loop-header
+            // state, whose values are the block's parameters.
             find_entry_frame(func, &self.dom, &self.inst_block, pred)
         } else {
             self.entry_frame.get(&block).copied().flatten()
@@ -156,12 +152,9 @@ impl Ctx {
         }
     }
 
-    /// The guard an unknown edge into `param` of type `ty` needs.
-    ///
-    /// `CheckInt64` is used when `param` requires a fixnum on entry to its
-    /// block anyway, which also tells range analysis the entry value is one.
-    /// A requirement made later, in a loop body, is not hoisted, because a loop that
-    /// runs no iteration would then deopt for a check baseline never reaches.
+    /// The guard an unknown edge into `param` needs: `CheckInt64` only if its own
+    /// block requires a fixnum on entry. A later requirement is not hoisted, as a
+    /// zero-iteration loop would deopt for a check baseline never reaches.
     fn edge_guard(&self, param: Value, ty: Ty) -> Op {
         if ty == Ty::I64 && self.fixnum_entry.contains(&param) {
             Op::CheckInt64
@@ -170,7 +163,6 @@ impl Ctx {
         }
     }
 
-    /// The type `param` gets from its guards and incoming edges.
     fn compute(&self, func: &Func, block: Block, index: usize, param: Value) -> Ty {
         if self.forced.contains_key(&param) {
             return Ty::Bot;
@@ -288,7 +280,6 @@ fn select_params(func: &mut Func, work: &mut usize) -> bool {
         }
     }
 
-    // Candidates and their guards.
     let mut ty: HashMap<Value, Ty> = HashMap::new();
     let mut guard: HashMap<Value, Ty> = HashMap::new();
     let mut order: Vec<(Block, usize, Value)> = Vec::new();
@@ -347,10 +338,9 @@ fn select_params(func: &mut Func, work: &mut usize) -> bool {
         }
     }
     fixnum_entry.retain(|param| !wide_entry.contains(param));
-    // A guard on a block parameter demands the same type of a parameter that
-    // feeds it along an unconditional edge (a loop preheader). The demand
-    // reaches the loop's entries, where an OSR block can carry the guard
-    // frame, so a loop entered through a preheader keeps its parameter raw.
+    // A guard on a parameter demands the same type of one feeding it along a jump
+    // (a preheader), so the demand reaches loop entries where an OSR block can
+    // carry the guard frame.
     loop {
         let mut changed = false;
         for &(block, index, param) in &order {
@@ -377,9 +367,8 @@ fn select_params(func: &mut Func, work: &mut usize) -> bool {
                     changed = true;
                 }
                 match guard.get(&arg).copied() {
-                    // `Bot` is the top of the lattice. Re-inserting it would
-                    // report a change on every pass and never reach a fixed
-                    // point.
+                    // `Bot` is the lattice top; re-inserting it would report a change on every
+                    // pass and never reach a fixed point.
                     Some(existing) if existing == gty || existing == Ty::Bot => {}
                     Some(_) => {
                         guard.insert(arg, Ty::Bot);
@@ -415,7 +404,6 @@ fn select_params(func: &mut Func, work: &mut usize) -> bool {
         osr_blocks: func.osr.iter().map(|entry| entry.block).collect(),
     };
 
-    // The fixed point, with the profitability rule for unguarded parameters.
     loop {
         loop {
             let mut changed = false;
@@ -579,7 +567,6 @@ fn subst_frame(func: &mut Func, frame: FrameState, map: &HashMap<Value, Value>) 
     func.push_frame(new)
 }
 
-/// Materializes a source of type `ty` in `block`.
 fn materialize(func: &mut Func, block: Block, ty: Ty, source: Source) -> Value {
     match source {
         Source::Value(v) => v,
@@ -595,7 +582,7 @@ fn materialize(func: &mut Func, block: Block, ty: Ty, source: Source) -> Value {
 fn apply(func: &mut Func, cx: &mut Ctx, selected: &[(Block, usize, Value, Ty)], work: &mut usize) {
     // Unreachable blocks that exist now (the blocks made below are live).
     let dead: Vec<Block> = func.blocks.keys().filter(|&b| !cx.live[b]).collect();
-    // 1. The edges. Edge arguments become raw; a tagged one gets a guard.
+    // Edge arguments become raw; a tagged one gets a guard.
     let mut by_block: Vec<(Block, Vec<(usize, Value, Ty)>)> = Vec::new();
     for &(b, i, p, t) in selected {
         match by_block.last_mut() {
@@ -623,13 +610,11 @@ fn apply(func: &mut Func, cx: &mut Ctx, selected: &[(Block, usize, Value, Ty)], 
                 let n = func.new_block();
                 let to_b = func.edge(block, &[]);
                 func.set_terminator(n, Terminator::Jump(to_b));
-                {
-                    let mut term = func.blocks[pred].term.take().expect("terminator");
-                    let mut edges = edges_mut(&mut term);
+                func.edit_term(pred, |_, term| {
+                    let mut edges = term.edges_mut();
                     edges[k].block = n;
                     edges[k].args = EntityList::new();
-                    func.blocks[pred].term = Some(term);
-                }
+                });
                 site = n;
                 split = Some(n);
             }
@@ -669,7 +654,7 @@ fn apply(func: &mut Func, cx: &mut Ctx, selected: &[(Block, usize, Value, Ty)], 
                         e.args = args;
                     }
                 }
-                None => edges_mut(&mut term)[k].args = args,
+                None => term.edges_mut()[k].args = args,
             }
             func.blocks[site].term = Some(term);
         }
@@ -701,20 +686,19 @@ fn apply(func: &mut Func, cx: &mut Ctx, selected: &[(Block, usize, Value, Ty)], 
                     .push_inst(x, Op::Const(constant), &[], Some(t.ir_type()), None)
                     .expect("a constant has a result");
             }
-            edges_mut(&mut term)[k].args = EntityList::from_slice(&args, &mut func.pool);
+            term.edges_mut()[k].args = EntityList::from_slice(&args, &mut func.pool);
         }
         func.blocks[x].term = Some(term);
     }
 
-    // 2. Retype the parameters.
     let mut sel_ty: HashMap<Value, Ty> = HashMap::new();
     for &(_, _, p, t) in selected {
         func.values[p].ty = t.ir_type();
         sel_ty.insert(p, t);
     }
 
-    // 3. The uses. A guard on a typed parameter is satisfied; every other use
-    // that needs a tagged value reads a box made at the start of its block.
+    // A guard on a typed parameter is satisfied; every other use needing a
+    // tagged value reads a box made at the start of its block.
     let mut subst = Subst::default();
     let mut dead_guards: HashSet<Inst> = HashSet::new();
     let blocks: Vec<Block> = func.blocks.keys().collect();
@@ -735,7 +719,7 @@ fn apply(func: &mut Func, cx: &mut Ctx, selected: &[(Block, usize, Value, Ty)], 
             // The int32 guard also narrows the value it passes.
             if op == Op::CheckInt32 && args.len() == 1 && sel_ty.get(&args[0]) == Some(&Ty::I64) {
                 let checked =
-                    insert_before(func, block, inst, Op::CheckFitsI32, &[args[0]], Type::Int64);
+                    func.insert_before(block, inst, Op::CheckFitsI32, &[args[0]], Type::Int64);
                 let ValueDef::Inst(check) = func.value_def(checked) else {
                     unreachable!("an inserted instruction defines its result");
                 };
@@ -753,11 +737,9 @@ fn apply(func: &mut Func, cx: &mut Ctx, selected: &[(Block, usize, Value, Ty)], 
                 dead_guards.insert(inst);
                 continue;
             }
-            // Test and check a raw i64 parameter directly instead of boxing
-            // it on every iteration (the box allocates a bignum once the
-            // value leaves i32, which is exactly the accumulator case). The
-            // fixnum probe becomes a range test, and the bignum-fit check
-            // always passes.
+            // Test and check a raw i64 parameter directly: boxing every iteration
+            // allocates a bignum once the value leaves i32. The fixnum probe becomes a
+            // range test and the bignum-fit check always passes.
             if matches!(op, Op::TestInt32 | Op::TestInt64)
                 && args.len() == 1
                 && sel_ty.get(&args[0]) == Some(&Ty::I64)
@@ -867,7 +849,7 @@ fn apply(func: &mut Func, cx: &mut Ctx, selected: &[(Block, usize, Value, Ty)], 
                         .collect();
                     let to = func.edge(edge.block, &new);
                     func.set_terminator(n, Terminator::Jump(to));
-                    let mut edges = edges_mut(&mut term);
+                    let mut edges = term.edges_mut();
                     edges[k].block = n;
                     edges[k].args = EntityList::new();
                     continue;
@@ -887,7 +869,7 @@ fn apply(func: &mut Func, cx: &mut Ctx, selected: &[(Block, usize, Value, Ty)], 
                     })
                     .collect();
                 if changed {
-                    edges_mut(&mut term)[k].args = EntityList::from_slice(&new, &mut func.pool);
+                    term.edges_mut()[k].args = EntityList::from_slice(&new, &mut func.pool);
                 }
             }
             func.blocks[block].term = Some(term);
@@ -975,11 +957,9 @@ fn raw_frames(func: &mut Func, work: &mut usize) -> bool {
     changed
 }
 
-/// Turns every `box.u64` that only frame states and remat markers name into a
-/// `Remat(RematKind::U64)` marker, so the word is boxed only when a deopt
-/// rebuilds the frame. A signed raw value needs no marker (`raw_frames` puts
-/// the raw word in the frame); an unsigned one does, because the deopt runtime
-/// must read the word as unsigned.
+/// Turns each `box.u64` named only by frame states and remat markers into
+/// `Remat(RematKind::U64)`, so deopt reads the word as unsigned and boxes it
+/// only then.
 fn sink_u64_boxes(func: &mut Func, work: &mut usize) -> bool {
     let live = reachable(func);
     let mut boxes = HashSet::new();

@@ -5,14 +5,10 @@
   (import (rnrs)
           (tests r6rs test))
 
-  ;; ----------------------------------------
-
   (define-enumeration color
     (black white purple maroon)
     color-set)
   
-  ;; ----------------------------------------
-
   (define (run-enums-tests)
     
     (test (let* ((e (make-enumeration '(red green blue)))
@@ -94,12 +90,9 @@
           '(red black))
 
     (test (color black)                      'black)
-    ; (test/exn (color purpel) &syntax) ; not a runtime exception
     (test (enum-set->list (color-set))       '())
     (test (enum-set->list
            (color-set maroon white)) 
           '(white maroon))
-
-    ;;
     ))
 

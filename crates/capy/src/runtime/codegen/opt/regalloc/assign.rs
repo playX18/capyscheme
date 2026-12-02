@@ -1,9 +1,6 @@
-//! The allocator output.
-//!
-//! Every allocator is a function from [`Built`] to [`Assignment`]: it decides
-//! the location of each piece, splitting pieces where a single location is not
-//! enough. [`finish`] colors the spill slots and produces the result that
-//! `resolve`, `stackmap` and the emitter consume.
+//! The allocator output. Each allocator maps [`Built`] to an [`Assignment`],
+//! splitting pieces as needed; [`finish`] colors the spill slots for
+//! `resolve`, `stackmap` and the emitter.
 
 use cranelift_entity::SecondaryMap;
 
@@ -21,9 +18,8 @@ pub(crate) struct Assignment {
     pub spill_slots: u32,
     pub slot_of: SecondaryMap<VReg, Option<u32>>,
     pub coherence: Coherence,
-    /// The representative of each coalesced affinity group (see greedy's
-    /// `coalesce_tmps`): members of one group hold the same value wherever
-    /// they are live together, so they may share a register.
+    /// The representative of each coalesced affinity group: members hold the same
+    /// value wherever live together, so they may share a register.
     pub groups: SecondaryMap<VReg, Option<VReg>>,
     /// The entry parameters whose spill slot is their incoming frame word
     /// (see [`select_homes`]), with that word.
@@ -31,7 +27,6 @@ pub(crate) struct Assignment {
 }
 
 impl Assignment {
-    /// The location of a placed piece.
     pub(crate) fn loc_of_child(&self, child: &Child) -> Option<Loc> {
         match child.assign? {
             Assign::Reg(r) => Some(Loc::Reg(r)),
@@ -39,7 +34,6 @@ impl Assignment {
         }
     }
 
-    /// The location of `vreg` at `pos`, if it is live there.
     pub(crate) fn loc_at(&self, vreg: VReg, pos: u32) -> Option<Loc> {
         for &id in &self.vreg_children[vreg] {
             let child = &self.children[id];
@@ -67,10 +61,9 @@ impl Pieces {
         }
     }
 
-    /// The pieces of `built` with the unplaced pieces of each vreg merged
-    /// into one, which is JSC's tmp: the whole vreg minus the holes that the
-    /// pre-placed pieces (fixed registers, frame slots) make. The pre-placed
-    /// pieces come first; the count is returned.
+    /// The pieces of `built` with each vreg's unplaced pieces merged into one
+    /// (JSC's tmp). Pre-placed pieces (fixed registers, frame slots) come first;
+    /// their count is returned.
     pub(crate) fn merged(built: &Built) -> (Self, usize) {
         let mut children: Vec<Child> = Vec::new();
         let mut vreg_children: SecondaryMap<VReg, Vec<usize>> = SecondaryMap::new();
@@ -108,9 +101,9 @@ impl Pieces {
         )
     }
 
-    /// Repacks a colouring for greedy's second round: every placed piece
-    /// first (the count is returned, with the new ids of the pieces in
-    /// `colored`), then the unplaced pieces of each vreg merged into one.
+    /// Repacks a colouring for greedy's second round: the `colored` pieces first
+    /// (returning their count and new ids), then each vreg's unplaced pieces
+    /// merged into one.
     pub(crate) fn repack(self, colored: &[usize]) -> (Self, usize, Vec<usize>) {
         let mut children: Vec<Child> = Vec::new();
         let mut vreg_children: SecondaryMap<VReg, Vec<usize>> = SecondaryMap::new();
@@ -165,15 +158,9 @@ impl Pieces {
         id
     }
 
-    /// Splits child `id` at `p`, which must lie strictly inside one of its
-    /// ranges. The child keeps the left part and a new piece takes the right
-    /// part, so the two stay contiguous and `resolve` emits the move.
-    ///
-    /// Returns `None` when there is nothing to split off: `p` at or past the
-    /// end of the piece, before its start, or inside a lifetime hole. A split
-    /// in a hole would leave the two halves non-adjacent, and `resolve` only
-    /// inserts a move between adjacent pieces, so the reload would be missing —
-    /// the caller must spill the whole piece instead.
+    /// Splits child `id` at `p`, which must lie strictly inside one of its ranges.
+    /// Returns `None` otherwise, including in a lifetime hole: `resolve` moves
+    /// only between adjacent pieces, so the caller must spill the whole piece.
     pub(crate) fn split(&mut self, id: usize, p: u32) -> Option<usize> {
         let child = &mut self.children[id];
         let (left, right) = split_ranges(&child.ranges, p);
@@ -188,16 +175,9 @@ impl Pieces {
 }
 
 impl Pieces {
-    /// Removes `holes` (sorted, disjoint) from the ranges of child `id` and
-    /// gives each non-empty intersection to a new unplaced piece of the same
-    /// vreg. Returns whether the child keeps any range, and the new pieces.
-    ///
-    /// When the holes cover the whole child, the first hole's part stays in
-    /// `id` and the child keeps nothing else, so a piece never has no range.
-    /// Boundaries between the parts are the caller's to place on gaps. Two
-    /// parts separated by a lifetime hole need no move: the later one starts
-    /// at a definition or at a block start, where the edge moves read the
-    /// location of the vreg directly.
+    /// Moves each part of child `id` inside `holes` (sorted, disjoint) to a new
+    /// unplaced piece; returns whether `id` keeps any range. If the holes cover
+    /// it all, the first stays in `id`: a piece always has a range.
     pub(crate) fn punch(&mut self, id: usize, holes: &[(u32, u32)]) -> (bool, Vec<usize>) {
         let vreg = self.children[id].vreg;
         let ranges = std::mem::take(&mut self.children[id].ranges);
@@ -233,10 +213,8 @@ impl Pieces {
 }
 
 impl Pieces {
-    /// Moves the part of child `id` inside `holes` (sorted, disjoint) into one
-    /// new unplaced piece of the same vreg, which may have several ranges.
-    /// Returns the new piece, or `None` when the child would keep nothing or
-    /// has nothing inside the holes.
+    /// Like [`Self::punch`], but into one new piece. `None` when the child would
+    /// keep nothing or has nothing inside the holes.
     pub(crate) fn punch_one(&mut self, id: usize, holes: &[(u32, u32)]) -> Option<usize> {
         let vreg = self.children[id].vreg;
         let ranges = &self.children[id].ranges;
@@ -279,15 +257,9 @@ pub(crate) fn subtract_ranges(a: &[(u32, u32)], b: &[(u32, u32)]) -> Vec<(u32, u
     out
 }
 
-/// Where a vreg's spill slot already holds its value, so that leaving a
-/// register for the slot needs no store.
-///
-/// A vreg is defined once, so after the first store (or a definition straight
-/// into the slot) the slot holds the value for the rest of the vreg's life.
-/// LLVM's `InlineSpiller` relies on the same fact: it stores a single-def
-/// value once and every later reload reads the slot. Whether the slot is
-/// written on every path to a point is a forward must-analysis over the
-/// blocks; whether a later piece still reads it is a backward one.
+/// Where a vreg's slot already holds its value, so leaving a register for the
+/// slot needs no store. A vreg is defined once, so one store lasts its life
+/// (LLVM `InlineSpiller`).
 #[derive(Default)]
 pub(crate) struct Coherence {
     /// Register-to-slot boundaries `(vreg, position)` inside a block that
@@ -334,11 +306,9 @@ pub(crate) fn coherence(
         }
     }
 
-    // Positions of the instructions that may move objects. A GC root that
-    // lives in a register across one is updated by the collector but the
-    // vreg's own slot is not, so the slot is stale from there until it is
-    // stored again. The collector rewrites roots only: the slot of a raw value
-    // stays current.
+    // Instructions that may move objects. The collector updates a root held in a
+    // register but not the vreg's slot, which stays stale until stored again.
+    // Slots of raw values stay current.
     let mut kills: Vec<u32> = Vec::new();
     for &b in &num.order {
         for (k, inst) in func.blocks[b].insts.iter().enumerate() {
@@ -360,9 +330,8 @@ pub(crate) fn coherence(
         need_out: bool,
     }
 
-    /// Walks a block: whether the slot is valid at its end, the intervals
-    /// where it is valid, and the register-to-slot boundaries that need no
-    /// store.
+    /// Walks a block: whether the slot is valid at its end, where it is valid, and
+    /// which register-to-slot boundaries need no store.
     fn scan(info: &Info, kills: &[u32]) -> (bool, Vec<(u32, u32)>, Vec<u32>) {
         let mut valid = info.entry_valid;
         let mut from = info.start;
@@ -370,9 +339,8 @@ pub(crate) fn coherence(
         let mut skips: Vec<u32> = Vec::new();
         let mut prev: Option<(u32, u32, bool)> = None;
         for &(lo, hi, stack) in &info.segs {
-            // A segment that does not continue the previous one is a new
-            // definition (a coalesced vreg is defined more than once): the
-            // slot holds the old value until it is stored again.
+            // A segment not continuing the previous one is a new definition (coalesced
+            // vregs have several): the slot holds the old value until stored again.
             if let Some(p) = prev
                 && p.1 != lo
                 && valid
@@ -417,7 +385,6 @@ pub(crate) fn coherence(
         let kills: &[u32] = if func.is_gc_root(v) { &kills } else { &[] };
         let mut list = std::mem::take(&mut segs[v]);
         list.sort_unstable();
-        // The segments of the vreg, split at block boundaries.
         let mut blocks: HashMap<LBlock, Info> = HashMap::new();
         for &(lo, hi, stack) in &list {
             let mut at = lo;
@@ -599,21 +566,17 @@ pub(crate) fn finish(
     }
 }
 
-/// Whether any of `ranges` covers `pos`.
 pub(crate) fn covers(ranges: &[(u32, u32)], pos: u32) -> bool {
     ranges.iter().any(|&(lo, hi)| lo <= pos && pos < hi)
 }
 
-/// One past the last position of `ranges`.
 pub(crate) fn end_of(ranges: &[(u32, u32)]) -> u32 {
     ranges.last().map_or(0, |r| r.1)
 }
 
-/// Whether any range of `a` intersects any range of `b`.
-///
-/// Unlike [`next_intersection`], neither list has to be sorted: register
-/// occupancy is built by appending each placed piece, so it is in allocation
-/// order rather than position order.
+/// Whether any range of `a` intersects any of `b`. Unlike
+/// [`next_intersection`], neither list need be sorted: register occupancy is in
+/// allocation order.
 pub(crate) fn intersects(a: &[(u32, u32)], b: &[(u32, u32)]) -> bool {
     a.iter()
         .any(|&(alo, ahi)| b.iter().any(|&(blo, bhi)| alo < bhi && blo < ahi))
@@ -682,11 +645,9 @@ pub(crate) fn placed_reg(pieces: &Pieces, vreg: VReg, pos: u32) -> Option<PhysRe
     None
 }
 
-/// The register of the piece of `vreg` that ends exactly at `pos`, if any.
-///
-/// A piece split at a call or constraint boundary prefers to resume in the
-/// register it had before the boundary, which keeps a loop-carried value in one
-/// register instead of rotating it on every split.
+/// The register of `vreg`'s piece ending exactly at `pos`. Resuming in it
+/// after a call or constraint boundary keeps a loop-carried value from
+/// rotating registers.
 pub(crate) fn placed_reg_before(pieces: &Pieces, vreg: VReg, pos: u32) -> Option<PhysReg> {
     for &id in &pieces.vreg_children[vreg] {
         let child = &pieces.children[id];

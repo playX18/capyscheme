@@ -82,7 +82,6 @@
       (syntax-rules ()
         ((_ (x . y) ke ku kv kf) kf)
         ((_ #(x ...) ke ku kv kf) kf)
-        ;((_ #&x ke ku kv kf) kf)
         ((_ atom ke ku kv kf) ; ellipsis test after Taylor Campbell
           (let-syntax ((e? (syntax-rules () ((_ (x atom) t f) t) ((_ x t f) f))))
             (e? (1 2 3) ke (classify-nonellipsis-atom atom ku kv kf))))))
@@ -136,14 +135,12 @@
                 (syntax-rules ()
                   ((_ ev uv () k . a*) (k () . a*))
                   ((_ ev uv (x . y) k . a*) (subx ev uv x subcdr ev uv y k . a*))
-                  ;((_ ev uv #&x k . a*) (subx ev uv x rebox k . a*))
                   ((_ ev uv #(x (... ...)) k . a*) (subx ev uv (x (... ...)) revec k . a*))
                   ((_ ev uv x k . a*) (classify x (k ev . a*) (k uv . a*) (k x . a*) (k x . a*)))))
               (subcdr
                 (syntax-rules ()
                   ((_ sx ev uv y k . a*) (subx ev uv y repair sx k . a*))))
               (repair (syntax-rules () ((_ sy sx k . a*) (k (sx . sy) . a*))))
-              ;(rebox  (syntax-rules () ((_ sx k . a*) (k #&sx . a*))))
               (revec (syntax-rules () ((_ (sx (... ...)) k . a*) (k #(sx (... ...)) . a*)))))
             (subx ell und sexp . cont)))))
 
@@ -278,8 +275,6 @@
           (submatch xv (~cons `ap `dp) c kt kf))
         ((_ xv #(p ...) c kt kf)
           (submatch xv (~list->vector `(p ...)) c kt kf))
-        ;((_ xv #&p c kt kf)
-        ; (submatch xv (~box `p) c kt kf))
         ((_ xv lit c kt kf)
           (submatch xv (quote lit) c kt kf))))
 
@@ -368,15 +363,6 @@
             (match:append-greedy-start xv try)))
         ((_ xv (p . p*) c kt kf)
           (submatch xv (~append p (~append . p*)) c kt kf))))
-
-    ;(define-syntax ~box
-    ;  (syntax-rules ()
-    ;    ((_ () (p) (n) kt ()) ; scan for vars
-    ;     (submatch () p (n) kt ()))
-    ;    ((_ xv (p) c kt kf)
-    ;     (if (box? xv)
-    ;        (let ((yv (unbox xv))) (submatch yv p c kt kf))
-    ;        kf))))
 
     ;
     ; 4) additional useful matchers, going beyond common core specified by SRFI-200
@@ -876,7 +862,6 @@
                   ((_ (n) k . a*) (k () . a*))
                   ((_ (n t) k . a*) (ext t k . a*))
                   ((_ (n t . t*) k . a*) (ext t extcdr (n . t*) k . a*))
-                  ;((_ #&x            k . a*) (err #&x))
                   ((_ #(x (... ...)) k . a*) (err #(x (... ...))))
                   ((_ x k . a*)
                     (classify x (err x) (err x) (k (x) . a*) (k () . a*)))))

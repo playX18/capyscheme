@@ -14,10 +14,9 @@ use crate::runtime::codegen::opt::lir::{
     DeoptExit, LirFunc, LirInst, LirTerm, LiveMask, RegClass, RegMask, Role, SafePoint, VReg, VRepr,
 };
 
-/// A general-purpose register that a yieldpoint keeps its value in across the
-/// yield. The slow path stores the register to `slot` before the call and
-/// reloads it after, so the mask of the yieldpoint names `slot` when the value
-/// is a root (tagged), and the slot is not scanned for a raw value.
+/// A register that keeps a value across a yieldpoint, saved to `slot` around
+/// the slow path's call. The yieldpoint's mask names `slot` only for a tagged
+/// value.
 #[derive(Clone, Copy, Debug)]
 pub struct PollSave {
     pub vreg: VReg,

@@ -8,8 +8,8 @@ use std::sync::Once;
 
 use mmtk::util::Address;
 
-/// One thread stack. The lowest page is `PROT_NONE`, so overflowing the
-/// stack faults on it instead of corrupting a neighbour.
+/// One thread stack. The lowest page is `PROT_NONE`, so overflow faults
+/// instead of corrupting a neighbour.
 pub(crate) struct Stack {
     base: Address,
     len: usize,
@@ -18,7 +18,6 @@ pub(crate) struct Stack {
 }
 
 fn page_size() -> usize {
-    // SAFETY: sysconf has no preconditions.
     unsafe { libc::sysconf(libc::_SC_PAGESIZE) as usize }
 }
 
@@ -43,10 +42,8 @@ impl Stack {
         if base == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: the guard page is the first page of the mapping just made.
         if unsafe { libc::mprotect(base, guard, libc::PROT_NONE) } != 0 {
             let err = io::Error::last_os_error();
-            // SAFETY: unmapping the mapping created above.
             unsafe { libc::munmap(base, len) };
             return Err(err);
         }
@@ -58,7 +55,6 @@ impl Stack {
         })
     }
 
-    /// The high end of the usable range, 16-byte aligned.
     pub(crate) fn top(&self) -> *mut u8 {
         (self.base + self.len).to_mut_ptr()
     }
@@ -67,7 +63,6 @@ impl Stack {
         self.usable
     }
 
-    /// The guard page as `[low, high)`.
     pub(crate) fn guard_range(&self) -> (Address, Address) {
         (self.base, self.base + self.guard)
     }
@@ -80,21 +75,17 @@ impl Drop for Stack {
     }
 }
 
-/// Stacks a worker keeps before spilling half of them to [`GLOBAL_STACKS`].
 const LOCAL_LIMIT: usize = 128;
 
-/// Stacks moved from [`GLOBAL_STACKS`] when a worker's own cache is empty.
 const REFILL: usize = 32;
 
 /// Stacks the shared pool holds. Beyond this they are unmapped.
 const GLOBAL_LIMIT: usize = 4096;
 
-/// Overflow of the per-worker caches. VirtualThreads often finish on a different
-/// worker than the one that started them, so without it one worker's cache
-/// fills and unmaps stacks while another maps new ones.
+/// Overflow of the per-worker caches: threads often finish on another worker, so one
+/// cache would fill and unmap while another maps new stacks.
 static GLOBAL_STACKS: parking_lot::Mutex<Vec<Stack>> = parking_lot::Mutex::new(Vec::new());
 
-/// Per-worker pool of finished stacks.
 #[derive(Default)]
 pub(crate) struct StackCache {
     free: Vec<Stack>,
@@ -109,7 +100,6 @@ impl StackCache {
         let mut global = GLOBAL_STACKS.lock();
         if let Some(i) = global.iter().rposition(|s| s.usable == rounded) {
             let stack = global.swap_remove(i);
-            // Take a batch of the same size so the next spawns skip the lock.
             let mut moved = 0;
             while moved < REFILL {
                 match global.iter().rposition(|s| s.usable == rounded) {
@@ -131,7 +121,6 @@ impl StackCache {
             let mut global = GLOBAL_STACKS.lock();
             let room = GLOBAL_LIMIT.saturating_sub(global.len());
             let spill = self.free.split_off(keep);
-            // Stacks past the global limit drop here and are unmapped.
             global.extend(spill.into_iter().take(room));
         }
     }
@@ -148,10 +137,8 @@ unsafe impl Sync for Previous {}
 static PREVIOUS: Previous = Previous(UnsafeCell::new([const { MaybeUninit::uninit() }; 2]));
 static INSTALL: Once = Once::new();
 
-/// Install the guard-page handler for SIGSEGV and SIGBUS. Rust std has
-/// already installed its own handler and a per-thread alternate signal stack
-/// for every thread it spawned, so the handler runs on that stack and chains
-/// to std's handler for faults that are not ours.
+/// Install the SIGSEGV/SIGBUS guard-page handler. It runs on Rust std's per-thread
+/// alternate stack and chains to std's handler for faults that are not ours.
 pub(crate) fn install_guard_handler() {
     INSTALL.call_once(|| {
         for (i, sig) in [libc::SIGSEGV, libc::SIGBUS].into_iter().enumerate() {
@@ -179,8 +166,7 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, uctx: *mut 
     }
     report_fault(sig, addr, uctx);
     let idx = if sig == libc::SIGBUS { 1 } else { 0 };
-    // SAFETY: initialised by `install_guard_handler` before this handler was
-    // registered.
+    // SAFETY: written by `install_guard_handler` before this handler was registered.
     let prev = unsafe { (*PREVIOUS.0.get())[idx].assume_init_read() };
     let handler = prev.sa_sigaction;
     if handler == libc::SIG_DFL || handler == libc::SIG_IGN {
@@ -199,13 +185,8 @@ extern "C" fn on_fault(sig: libc::c_int, info: *mut libc::siginfo_t, uctx: *mut 
     }
 }
 
-/// Describe a fault that is not a guard-page hit on stderr before the previous
-/// handler (or the default action) ends the process, so a crash in CI leaves
-/// more than "Segmentation fault". Only the first fault is described: the
-/// report allocates and takes locks, so a fault inside it must not recurse.
-///
-/// The report is not async-signal-safe. The process is dying anyway, and a
-/// deadlock here is no worse than the silent crash it replaces.
+/// Describe a non-guard fault on stderr before the process dies. Only the first one:
+/// the report allocates, locks and is not async-signal-safe, so a fault inside must not recurse.
 fn report_fault(sig: libc::c_int, addr: usize, uctx: *mut libc::c_void) {
     use std::io::Write;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -229,8 +210,7 @@ fn report_fault(sig: libc::c_int, addr: usize, uctx: *mut libc::c_void) {
     let _ = err.flush();
 }
 
-/// Write a fixed message with raw `write(2)` and abort. Nothing here
-/// allocates or takes a lock.
+/// Raw `write(2)` and abort: nothing here allocates or takes a lock.
 fn overflow_abort(addr: usize) -> ! {
     const MSG: &[u8] = b"capy: thread stack overflow (guard page hit at 0x";
     const TAIL: &[u8] = b"); increase CAPY_THREAD_STACK_KB\n";
@@ -239,7 +219,6 @@ fn overflow_abort(addr: usize) -> ! {
         let nibble = (addr >> (60 - 4 * i)) & 0xf;
         *digit = b"0123456789abcdef"[nibble];
     }
-    // SAFETY: writing constant buffers to stderr; the result is ignored.
     unsafe {
         libc::write(2, MSG.as_ptr().cast(), MSG.len());
         libc::write(2, hex.as_ptr().cast(), hex.len());

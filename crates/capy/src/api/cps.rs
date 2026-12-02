@@ -1,10 +1,6 @@
-//! Continuation trampoline for SNI.
-//!
-//! `SniContinuation.result` is a **continuation-owned** strong root in
-//! `sni_globals` OopStorage (allocated in [`sni_cont_alloc`], released in
-//! [`sni_cont_free`]). Callers must not replace the `result` pointer, store
-//! values with [`sni_cont_set_result`] / [`sni_call_k`] / [`sni_raise_k`].
-//! [`sni_trampoline`] returns a **new local ref** of the final value.
+//! Continuation trampoline for SNI. `SniContinuation.result` is a strong root in `sni_globals`
+//! owned by the continuation: never replace the pointer, store with [`sni_cont_set_result`] /
+//! [`sni_call_k`] / [`sni_raise_k`]. [`sni_trampoline`] returns a new local ref of the result.
 
 use std::ptr;
 
@@ -56,7 +52,6 @@ unsafe fn release_result_slot(slot: ScmRef) {
 }
 
 /// Write `value` into the continuation's owned result root.
-///
 /// # Safety
 /// `c` must be a live continuation from [`sni_cont_alloc`].
 pub(crate) unsafe fn cont_store_value<'gc>(c: *mut SniContinuation, value: Value<'gc>) {
@@ -73,8 +68,7 @@ pub(crate) unsafe fn cont_store_value<'gc>(c: *mut SniContinuation, value: Value
     }
 }
 
-/// Copy the Scheme object from `src` into the continuation's owned result root.
-///
+/// Copy the object of `src` into the continuation's owned result root.
 /// # Safety
 /// `c` live, `src` null or a live ScmRef.
 pub(crate) unsafe fn cont_store_ref(c: *mut SniContinuation, src: ScmRef) {

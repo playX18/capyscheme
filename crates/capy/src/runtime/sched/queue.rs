@@ -1,15 +1,8 @@
-//! Run queues: one local queue per worker, one global
-//! injector, stealing between workers.
-//!
-//! Each queue is split into [`NLEVELS`] levels, and the most urgent non-empty
-//! level is served first. A thread's level is kept on its task and moves
-//! as it runs (see `next_level`), and sysmon resets every queued thread to
-//! its base level on a fixed period so none can starve.
-//!
-//! Within a level, a worker pops the front of its own queue (LIFO for hot
-//! wakeups and spawns, which are pushed to the front). Yields and
-//! preemptions go to the back. Thieves take from the back, the coldest end.
-//! With one worker every push goes to the back, which is plain FIFO.
+//! Run queues: a local queue per worker, a global injector, and stealing. Queues have
+//! [`NLEVELS`] levels, served most urgent first; levels move as threads run (see
+//! `next_level`) and sysmon periodically resets queued ones to base to prevent starvation.
+//! A worker pops its front (hot wakeups and spawns are pushed there); yields and
+//! preemptions go to the back, where thieves also take. One worker means plain FIFO.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
@@ -23,56 +16,50 @@ use crate::heap::sync::thread::{Thread, VirtualThread};
 use crate::runtime::fluids::DynamicState;
 use crate::runtime::interp::stack::StackPool;
 
-/// How long an idle worker sleeps before rechecking, so a lost notify costs
-/// at most this much latency.
+/// Bounds the latency of a lost notify.
 const IDLE_RECHECK: Duration = Duration::from_millis(10);
 
-/// Dispatch decisions between two global-queue checks (taken from Go).
+/// Dispatches between global-queue checks (from Go).
 const GLOBAL_CHECK_INTERVAL: u64 = 61;
 
-/// Dispatch decisions between two picks of the least urgent local level. Keeps
-/// a demoted thread from waiting for every more urgent one to finish.
+/// Dispatches between picks of the least urgent local level, so demoted threads run.
 const STARVATION_INTERVAL: u64 = 16;
 
-/// Idle spins before a worker sleeps on the condvar
+/// Spins before sleeping on the condvar.
 const IDLE_SPINS: usize = 1024;
 
-/// Most dead thread headers a worker keeps before spilling to the global list.
+/// Dead thread headers kept per worker before spilling to the global list.
 const GFREE_LOCAL_MAX: usize = 64;
 
-/// Headers a worker takes from the global list when its own list is empty.
+/// Headers taken from the global list when the local one is empty.
 const GFREE_REFILL: usize = 32;
 
-/// Dynamic states a worker keeps for the next spawns.
+/// Pooled per worker for the next spawns.
 pub(crate) const DYNAMIC_POOL_MAX: usize = 64;
 
-/// A pooled [`DynamicState`], valid until the next collection.
+/// Valid until the next collection.
 pub(crate) struct PooledDynamic(pub(crate) DynamicState<'static>);
 
-// SAFETY: the pooled state is reached only through `Worker::dynamic_pool`'s mutex, and it holds
-// no thread-affine data (it is valid until the next collection, which clears the pools).
+// SAFETY: reached only through the `dynamic_pool` mutex, no thread-affine data, and a
+// collection clears the pools.
 unsafe impl Send for PooledDynamic {}
 
-/// A dead thread's header, parked on a free list until the next spawn.
 pub(crate) struct FreeG(pub(crate) Box<VirtualThread>);
 
-// SAFETY: a parked header belongs to a dead thread. It sits on a free list behind a lock until
-// the next spawn takes it, so no other thread holds a reference to it.
+// SAFETY: a parked header belongs to a dead thread on a locked free list, so nothing
+// else references it.
 unsafe impl Send for FreeG {}
 
-/// How many headers to move to the global list when a local list holds `len`.
 fn gfree_spill_count(len: usize) -> usize {
-    // Taken from Go: above the high watermark, move half to global list
+    // From Go: above the high watermark, move half to the global list.
     if len > GFREE_LOCAL_MAX { len / 2 } else { 0 }
 }
 
-/// A run queue with one FIFO per level. Level `0` is served first. The item
-/// count and the non-empty levels are kept up to date on every change, so the
-/// most urgent level is found without scanning.
+/// A FIFO per level, level `0` served first.
 pub(crate) struct LevelQueue<T> {
     levels: [VecDeque<T>; NLEVELS as usize],
     len: usize,
-    /// Bit `i` is set when level `i` holds an item.
+    /// Bit `i`: level `i` is non-empty.
     mask: u8,
 }
 
@@ -93,7 +80,7 @@ impl<T> LevelQueue<T> {
         self.mask
     }
 
-    /// Queue `item` at `level`. `front` puts it at the hot end of that level.
+    /// `front` is the hot end.
     pub(crate) fn push(&mut self, item: T, level: u8, front: bool) {
         let level = usize::from(level).min(NLEVELS as usize - 1);
         let items = &mut self.levels[level];
@@ -106,7 +93,7 @@ impl<T> LevelQueue<T> {
         self.mask |= 1u8 << level;
     }
 
-    /// Take an item from the front (or back) of `level`, which must be non-empty.
+    /// `level` must be non-empty.
     fn pop_at(&mut self, level: usize, back: bool) -> Option<T> {
         let items = &mut self.levels[level];
         let item = if back {
@@ -121,7 +108,6 @@ impl<T> LevelQueue<T> {
         Some(item)
     }
 
-    /// Take the head of the most urgent non-empty level.
     pub(crate) fn pop_best(&mut self) -> Option<T> {
         if self.mask == 0 {
             return None;
@@ -129,7 +115,6 @@ impl<T> LevelQueue<T> {
         self.pop_at(self.mask.trailing_zeros() as usize, false)
     }
 
-    /// Take the head of the least urgent non-empty level.
     pub(crate) fn pop_worst(&mut self) -> Option<T> {
         if self.mask == 0 {
             return None;
@@ -137,8 +122,7 @@ impl<T> LevelQueue<T> {
         self.pop_at((u8::BITS - 1 - self.mask.leading_zeros()) as usize, false)
     }
 
-    /// Take up to half of the most urgent non-empty level, from its back.
-    /// Items that `takeable` refuses stay where they were, in their order.
+    /// Takes up to half of the most urgent level from its back; refused items keep their order.
     pub(crate) fn steal_half(&mut self, takeable: impl Fn(&T) -> bool) -> Vec<T> {
         if self.mask == 0 {
             return Vec::new();
@@ -165,8 +149,7 @@ impl<T> LevelQueue<T> {
         taken
     }
 
-    /// Re-file every item at the level `level_of` gives it. Items keep their
-    /// relative order, level by level.
+    /// Keeps relative order, level by level.
     pub(crate) fn rebucket(&mut self, mut level_of: impl FnMut(&T) -> u8) {
         let mut all = Vec::with_capacity(self.len);
         for items in &mut self.levels {
@@ -180,7 +163,7 @@ impl<T> LevelQueue<T> {
         }
     }
 
-    /// Visit every item, most urgent level first.
+    /// Most urgent first.
     pub(crate) fn for_each(&self, mut f: impl FnMut(&T)) {
         for items in &self.levels {
             for item in items {
@@ -190,7 +173,7 @@ impl<T> LevelQueue<T> {
     }
 }
 
-/// Lock-free view of a [`LevelQueue`]
+/// Lock-free view of a [`LevelQueue`].
 pub(crate) struct Summary {
     len: AtomicUsize,
     mask: AtomicU8,
@@ -219,53 +202,46 @@ impl Summary {
     }
 }
 
-/// The level a task is filed under.
 fn level_of(task: &Task) -> u8 {
     task.level.load(Ordering::Relaxed).min(NLEVELS - 1)
 }
 
-/// Reset a queued task to its base level, and return that level.
+/// Returns the base level.
 fn reset_to_base(task: &Task) -> u8 {
     let base = task.base.load(Ordering::Relaxed);
     task.level.store(base, Ordering::Relaxed);
     base
 }
 
-/// One worker's queue
 pub(crate) struct WorkerSlot {
-    /// Free-list of dead thread headers.
+    /// Dead thread headers.
     gfree: Mutex<Vec<FreeG>>,
     local: Mutex<LevelQueue<Arc<Task>>>,
-    /// Summary of `local`. Thieves read it to skip an empty queue, and to pick
-    /// the most urgent level to steal from.
+    /// Lets thieves skip empty queues and pick a level without locking.
     local_sum: Summary,
-    /// Level of the thread running on this worker, or `NLEVELS` while the
-    /// worker runs none.
+    /// `NLEVELS` while no thread runs.
     pub(crate) running_level: AtomicU8,
-    /// The worker's bound thread, set once the worker has bound itself.
+    /// Set once the worker has bound itself.
     pub(crate) thread: OnceLock<&'static Thread>,
-    /// True while the worker runs its loop.
     pub(crate) running_loop: AtomicBool,
-    /// Epoch of the thread slice running now, `0` when idle.
+    /// `0` when idle.
     pub(crate) slice_id: AtomicU64,
-    /// Scheme stacks of threads that finished on this worker.
+    /// Of threads that finished here.
     pub(crate) stack_pool: StackPool,
-    /// Dynamic states of threads that finished on this worker.
+    /// Of threads that finished here.
     pub(crate) dynamic_pool: Mutex<Vec<PooledDynamic>>,
 }
 
-/// State shared by a runtime's workers, sysmon and handles.
 pub(crate) struct Shared {
-    /// Overflow of the per-worker free-list of dead headers .
+    /// Overflow of the per-worker lists.
     gfree_global: Mutex<Vec<FreeG>>,
     global: Mutex<LevelQueue<Arc<Task>>>,
-    /// Summary of `global`
     global_sum: Summary,
     pub(crate) slots: Vec<WorkerSlot>,
-    /// Tasks in any queue. Sysmon preempts only when this is nonzero.
+    /// Sysmon preempts only when nonzero.
     queued: AtomicUsize,
     idle: AtomicUsize,
-    /// Workers that are spinning in `acquire` for work.
+    /// Spinning in `acquire`.
     searching: AtomicUsize,
     sleep: Mutex<()>,
     sleep_cv: Condvar,
@@ -274,12 +250,11 @@ pub(crate) struct Shared {
     /// One worker: every push goes to the back and nothing is stolen.
     pub(crate) fifo: bool,
     pub(crate) stop: AtomicBool,
-    /// Workers currently inside their loop, including worker 0 when it is the
-    /// calling thread.
+    /// Workers inside their loop, including a calling-thread worker 0.
     running: AtomicUsize,
 }
 
-/// Per-worker scheduling state: the dispatch counter and the steal RNG.
+/// Dispatch counter and steal RNG.
 pub(crate) struct WorkerRng {
     tick: u64,
     state: u64,
@@ -334,7 +309,6 @@ impl Shared {
         }
     }
 
-    /// Take a cached header for a spawn on worker `w`
     pub(crate) fn gfree_get(&self, w: Option<usize>) -> Option<Box<VirtualThread>> {
         let Some(w) = w else {
             return self.gfree_global.lock().pop().map(|g| g.0);
@@ -349,7 +323,6 @@ impl Shared {
         local.pop().map(|g| g.0)
     }
 
-    /// Cache the header of a thread that finished on worker `w`.
     pub(crate) fn gfree_put(&self, w: usize, g: Box<VirtualThread>) {
         let mut local = self.slots[w].gfree.lock();
         local.push(FreeG(g));
@@ -376,22 +349,18 @@ impl Shared {
         self.queued.load(Ordering::SeqCst)
     }
 
-    /// Whether some worker is asleep or looking for work, so a queued task
-    /// will be picked up without preempting anyone.
+    /// A queued task will then be picked up without preempting anyone.
     pub(crate) fn worker_free(&self) -> bool {
         self.idle.load(Ordering::SeqCst) > 0 || self.searching.load(Ordering::SeqCst) > 0
     }
 
-    /// Whether a task queued on the global queue or on worker `w` is more
-    /// urgent than `running`, the level of the thread on worker `w`.
+    /// Whether a global or worker-`w` task is more urgent than `running`.
     pub(crate) fn outranked(&self, w: usize, running: u8) -> bool {
         let more_urgent = |mask: u8| mask != 0 && mask.trailing_zeros() < u32::from(running);
         more_urgent(self.global_sum.mask()) || more_urgent(self.slots[w].local_sum.mask())
     }
 
-    /// Reset every queued thread to its base level. Sysmon calls this on a
-    /// fixed period, so a thread demoted under load eventually competes
-    /// again with the threads around it.
+    /// Called periodically by sysmon so demoted threads compete again.
     pub(crate) fn boost(&self) {
         {
             let mut global = self.global.lock();
@@ -405,7 +374,7 @@ impl Shared {
         }
     }
 
-    /// Put `task` on worker `w`'s queue at its level. `front` is the LIFO hot end.
+    /// `front` is the LIFO hot end.
     pub(crate) fn push_local(&self, w: usize, task: Arc<Task>, front: bool) {
         self.queued.fetch_add(1, Ordering::SeqCst);
         {
@@ -429,8 +398,7 @@ impl Shared {
         self.wake_one();
     }
 
-    /// Queue a task that only worker `w` may run, and make sure that worker wakes:
-    /// `wake_one` could pick another idle worker, which cannot take it.
+    /// Wakes `w` itself: `wake_one` could pick a worker that cannot take the task.
     pub(crate) fn push_pinned(&self, w: usize, task: Arc<Task>) {
         self.queued.fetch_add(1, Ordering::SeqCst);
         {
@@ -444,7 +412,6 @@ impl Shared {
         self.sleep_cv.notify_all();
     }
 
-    /// Requeue a thread that yielded or was preempted on worker `w`.
     pub(crate) fn requeue_yielded(&self, w: usize, task: Arc<Task>) {
         match task.affinity.load(Ordering::SeqCst) {
             NO_AFFINITY => self.push_local(w, task, false),
@@ -452,8 +419,7 @@ impl Shared {
         }
     }
 
-    /// Queue a thread that became runnable. A pinned thread goes back
-    /// to the worker it parked on.
+    /// A pinned thread returns to the worker it parked on.
     pub(crate) fn enqueue_woken(&self, task: Arc<Task>, origin: Option<usize>) {
         let affinity = task.affinity.load(Ordering::SeqCst);
         if affinity != NO_AFFINITY {
@@ -471,7 +437,7 @@ impl Shared {
         }
     }
 
-    /// Wake one idle worker, if any and if no worker is already searching.
+    /// Only if no worker is already searching.
     fn wake_one(&self) {
         if self.idle.load(Ordering::SeqCst) > 0 && self.searching.load(Ordering::SeqCst) == 0 {
             let _guard = self.sleep.lock();
@@ -495,8 +461,7 @@ impl Shared {
         Some(self.taken(task))
     }
 
-    /// Take the most urgent task from worker `w`'s queue, or the least urgent
-    /// one when `worst` is set.
+    /// `worst` takes the least urgent.
     fn pop_local(&self, w: usize, worst: bool) -> Option<Arc<Task>> {
         let slot = &self.slots[w];
         let task = {
@@ -512,17 +477,15 @@ impl Shared {
         Some(self.taken(task))
     }
 
-    /// One pass of the selection order:
-    /// the global queue every 61st decision, then the most urgent local task
-    /// (the least urgent every 16th decision), then the global queue, then stealing.
+    /// Order: global every `GLOBAL_CHECK_INTERVAL`th dispatch, local (least urgent every
+    /// `STARVATION_INTERVAL`th), global, then stealing.
     fn find(&self, w: usize, rng: &mut WorkerRng) -> Option<Arc<Task>> {
         if self.queued.load(Ordering::SeqCst) == 0 {
             return None;
         }
         rng.tick += 1;
         if self.fifo {
-            // One worker: the global queue is served first, so an outside
-            // wake cannot wait behind a thread that keeps yielding.
+            // One worker: global first, so an outside wake cannot wait behind a yielding thread.
             return self.pop_global().or_else(|| self.pop_local(w, false));
         }
         if rng.tick.is_multiple_of(GLOBAL_CHECK_INTERVAL)
@@ -540,10 +503,8 @@ impl Shared {
         self.steal(w, rng)
     }
 
-    /// Up to one attempt per worker against a random victim: take half of the
-    /// victim's most urgent level from the back, skipping pinned threads.
-    /// The first stolen task runs now, the rest join this worker's queue at
-    /// their levels.
+    /// Tries random victims for half their most urgent level, skipping pinned threads; the
+    /// first stolen task runs now, the rest are queued here.
     fn steal(&self, w: usize, rng: &mut WorkerRng) -> Option<Arc<Task>> {
         let n = self.slots.len();
         for _ in 0..n {
@@ -579,7 +540,6 @@ impl Shared {
         None
     }
 
-    /// The next task for worker `w`.
     pub(crate) fn acquire(&self, w: usize, rng: &mut WorkerRng) -> Option<Arc<Task>> {
         loop {
             if self.stop.load(Ordering::SeqCst) {
@@ -602,8 +562,7 @@ impl Shared {
             }
             let last = self.searching.fetch_sub(1, Ordering::SeqCst) == 1;
             if let Some(task) = found {
-                // The last searcher is about to run a task. Pushes that came
-                // while it searched did not wake anyone, so hand the search on.
+                // The last searcher hands the search on: pushes during it woke nobody.
                 if last && self.queued.load(Ordering::SeqCst) > 0 {
                     self.wake_one();
                 }
@@ -618,7 +577,6 @@ impl Shared {
         }
     }
 
-    /// Visit every queued task
     pub(crate) fn for_each_queued(&self, mut f: impl FnMut(&Arc<Task>)) {
         self.global.lock().for_each(&mut f);
         for slot in &self.slots {

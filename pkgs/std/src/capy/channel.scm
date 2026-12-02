@@ -273,12 +273,9 @@
           (queue-push! q w)
           (loop (+ i 1) (cons w acc))))))
 
-  ;; Run the select over `cases` (a vector of #(kind channel value), kind being
-  ;; 'send or 'recv). Returns (values index value ok?): the index of the case
-  ;; that completed, the received value (for receives) and whether it
-  ;; succeeded (a closed channel makes a receive return #f #f, and a send
-  ;; on a channel that was closed while it waited raises). With `default?`
-  ;; and no ready case, returns index -1.
+  ;; CASES is a vector of #(send|recv channel value). Returns (values index value ok?); on a
+  ;; closed channel a receive gives #f #f and a waiting send raises. With DEFAULT? and no
+  ;; ready case the index is -1.
   (define (channel-select cases default?)
     (let* ([chans (case-channels cases)]
            ;; Poll and enqueue under one lock session, so a counterpart that
@@ -361,7 +358,6 @@
           (park! chan s (caddr r))
           (values (sel-value s) (sel-ok? s))))))
 
-  ;; Wait on `s` for a waiter `w` queued on `chan`
   (define (park! chan s w)
     (let ([done? #f])
       (dynamic-wind

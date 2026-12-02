@@ -24,7 +24,6 @@ fn class_slot_argument<'gc>(
     ClassDescriptor::slot_definition_for(ctx, class, name, fallback).unwrap_or(fallback)
 }
 
-/// Slot protocol call.
 fn call_protocol<'gc>(
     ctx: MutationContext<'gc>,
     call: &crate::runtime::vm::NativeCall<'_, 'gc>,
@@ -39,7 +38,17 @@ fn call_protocol<'gc>(
     call.tail(binding, args)
 }
 
-/// Current descriptor.
+fn not_a_generic<'gc>(
+    ctx: MutationContext<'gc>,
+    call: &crate::runtime::vm::NativeCall<'_, 'gc>,
+    who: &str,
+    value: Value<'gc>,
+) -> Value<'gc> {
+    let who = ctx.intern(who);
+    let message = ctx.str("not a generic procedure");
+    call.raise_assertion_violation(who, message, value)
+}
+
 fn current_descriptor<'gc>(
     ctx: MutationContext<'gc>,
     class: Gc<'gc, ClassDescriptor<'gc>>,
@@ -57,7 +66,6 @@ pub(crate) fn instantiate<'gc>(
 ) -> Value<'gc> {
     use crate::runtime::objectmodel::Keyword;
     use crate::runtime::objectmodel::class::{ClassCategory, SlotInitError};
-    // Resolve forward reference.
     let class = if class.unfinalized() {
         let current = current_descriptor(ctx, class);
         if current.unfinalized() {
@@ -283,7 +291,7 @@ pub mod class_ops {
     use crate::heap::alloc::Array;
     use crate::prelude::*;
 
-    use super::{class_extension_slot_ref, requested_metaclass};
+    use super::{class_extension_slot_ref, not_a_generic, requested_metaclass};
     use crate::heap::object::ClassId;
     use crate::runtime::objectmodel::class::{
         ClassCategory, ClassDescriptor, ClassListError, ClassTableError, EqlSpecializer,
@@ -549,9 +557,7 @@ pub mod class_ops {
     pub fn generic_seal(value: Value<'gc>) -> Value<'gc> {
         let _mop = crate::runtime::objectmodel::class::lock::mop_lock(ctx);
         let Some(generic) = generic_descriptor_from_value(ctx, value) else {
-            let who = ctx.intern("generic-seal!");
-            let message = ctx.str("not a generic procedure");
-            return call.raise_assertion_violation(who, message, value);
+            return not_a_generic(ctx, call, "generic-seal!", value);
         };
         GenericDescriptor::set_sealed(ctx, generic, true);
         grace(ctx, Value::void())
@@ -562,9 +568,7 @@ pub mod class_ops {
     #[scheme(name = "generic-flush-cache!")]
     pub fn generic_flush_cache(value: Value<'gc>) -> Value<'gc> {
         let Some(generic) = generic_descriptor_from_value(ctx, value) else {
-            let who = ctx.intern("generic-flush-cache!");
-            let message = ctx.str("not a generic procedure");
-            return call.raise_assertion_violation(who, message, value);
+            return not_a_generic(ctx, call, "generic-flush-cache!", value);
         };
         GenericDescriptor::flush_cache(ctx, generic);
         grace(ctx, Value::undefined())
@@ -575,9 +579,7 @@ pub mod class_ops {
     #[scheme(name = "%generic-precompute-key!")]
     pub fn generic_precompute_key(value: Value<'gc>, classes: Value<'gc>) -> Value<'gc> {
         let Some(generic) = generic_descriptor_from_value(ctx, value) else {
-            let who = ctx.intern("generic-precompute!");
-            let message = ctx.str("not a generic procedure");
-            return call.raise_assertion_violation(who, message, value);
+            return not_a_generic(ctx, call, "generic-precompute!", value);
         };
         let ids: Vec<ClassId> = match parse_class_list(classes) {
             Ok(ids) => ids,
@@ -595,9 +597,7 @@ pub mod class_ops {
     pub fn generic_unseal(value: Value<'gc>) -> Value<'gc> {
         let _mop = crate::runtime::objectmodel::class::lock::mop_lock(ctx);
         let Some(generic) = generic_descriptor_from_value(ctx, value) else {
-            let who = ctx.intern("generic-unseal!");
-            let message = ctx.str("not a generic procedure");
-            return call.raise_assertion_violation(who, message, value);
+            return not_a_generic(ctx, call, "generic-unseal!", value);
         };
         GenericDescriptor::set_sealed(ctx, generic, false);
         grace(ctx, Value::void())
@@ -686,9 +686,8 @@ pub mod class_ops {
         combination.builder()
     }
 
-    /// The methods applicable to the arguments `args` (a list), every role,
-    /// most specific first with `eql` matches ranked above classes. `()`
-    /// when none applies.
+    /// The methods applicable to the list `args`, every role, most specific first with `eql`
+    /// matches ranked above classes; `()` when none applies.
     #[scheme(name = "generic-applicable-methods")]
     pub fn generic_applicable_methods(generic: Value<'gc>, args: Value<'gc>) -> Value<'gc> {
         let Some(generic) = generic_descriptor_from_value(ctx, generic) else {
@@ -704,9 +703,8 @@ pub mod class_ops {
         }
     }
 
-    /// `(%generic-cache-emf! gf epoch emf args)`: publish `emf`, the effective
-    /// method Scheme built for the applicable methods of the argument list
-    /// `args`, computed under `epoch` (refused if the generic has changed since).
+    /// `(%generic-cache-emf! gf epoch emf args)`: publish the effective method Scheme built for
+    /// `args` under `epoch`, refused if the generic changed since.
     #[scheme(name = "%generic-cache-emf!")]
     pub fn generic_cache_emf(
         generic: Value<'gc>,
@@ -724,9 +722,7 @@ pub mod class_ops {
     #[scheme(name = "generic-method-combination")]
     pub fn generic_method_combination(generic: Value<'gc>) -> Value<'gc> {
         let Some(generic) = generic_descriptor_from_value(ctx, generic) else {
-            let who = ctx.intern("generic-method-combination");
-            let message = ctx.str("not a generic procedure");
-            return call.raise_assertion_violation(who, message, generic);
+            return not_a_generic(ctx, call, "generic-method-combination", generic);
         };
         Value::from(generic.combination())
     }
@@ -741,9 +737,7 @@ pub mod class_ops {
     ) -> Value<'gc> {
         let _mop = crate::runtime::objectmodel::class::lock::mop_lock(ctx);
         let Some(generic_descriptor) = generic_descriptor_from_value(ctx, generic) else {
-            let who = ctx.intern("set-generic-method-combination!");
-            let message = ctx.str("not a generic procedure");
-            return call.raise_assertion_violation(who, message, generic);
+            return not_a_generic(ctx, call, "set-generic-method-combination!", generic);
         };
         if generic_descriptor.flags().sealed() {
             let who = ctx.intern("set-generic-method-combination!");
@@ -766,9 +760,7 @@ pub mod class_ops {
     #[scheme(name = "%set-generic-precedence!")]
     pub fn set_generic_precedence(generic: Value<'gc>, order: Value<'gc>) -> Value<'gc> {
         let Some(generic_descriptor) = generic_descriptor_from_value(ctx, generic) else {
-            let who = ctx.intern("%set-generic-precedence!");
-            let message = ctx.str("not a generic procedure");
-            return call.raise_assertion_violation(who, message, generic);
+            return not_a_generic(ctx, call, "%set-generic-precedence!", generic);
         };
         if generic_descriptor.flags().sealed() {
             let who = ctx.intern("%set-generic-precedence!");
@@ -800,9 +792,7 @@ pub mod class_ops {
     #[scheme(name = "generic-argument-precedence-order")]
     pub fn generic_argument_precedence_order(generic: Value<'gc>) -> Value<'gc> {
         let Some(generic_descriptor) = generic_descriptor_from_value(ctx, generic) else {
-            let who = ctx.intern("generic-argument-precedence-order");
-            let message = ctx.str("not a generic procedure");
-            return call.raise_assertion_violation(who, message, generic);
+            return not_a_generic(ctx, call, "generic-argument-precedence-order", generic);
         };
         let positions: Vec<Value<'gc>> = generic_descriptor
             .precedence()
@@ -836,9 +826,7 @@ pub mod class_ops {
     #[scheme(name = "%mark-boot-slot-protocol!")]
     pub fn mark_boot_slot_protocol(generic: Value<'gc>) -> Value<'gc> {
         let Some(generic) = generic_descriptor_from_value(ctx, generic) else {
-            let who = ctx.intern("%mark-boot-slot-protocol!");
-            let message = ctx.str("not a generic procedure");
-            return call.raise_assertion_violation(who, message, generic);
+            return not_a_generic(ctx, call, "%mark-boot-slot-protocol!", generic);
         };
         GenericDescriptor::mark_protocol_role(
             ctx,
@@ -856,9 +844,7 @@ pub mod class_ops {
     #[scheme(name = "%mark-stock-methods!")]
     pub fn mark_stock_methods(generic: Value<'gc>) -> Value<'gc> {
         let Some(generic) = generic_descriptor_from_value(ctx, generic) else {
-            let who = ctx.intern("%mark-stock-methods!");
-            let message = ctx.str("not a generic procedure");
-            return call.raise_assertion_violation(who, message, generic);
+            return not_a_generic(ctx, call, "%mark-stock-methods!", generic);
         };
         for method in generic.methods().iter().copied() {
             MethodDescriptor::set_flags(ctx, method, method.flags().with_stock());
@@ -866,9 +852,8 @@ pub mod class_ops {
         Value::undefined()
     }
 
-    /// Whether every method of `generic` that can apply to an argument whose class is the class of
-    /// `argument` is a stock one. Reads the methods as they are now, so a method added later is
-    /// seen by the next call.
+    /// Whether every method of `generic` currently applicable to the class of `argument` is a
+    /// stock one.
     #[scheme(name = "%stock-methods-only?")]
     pub fn stock_methods_only(generic: Value<'gc>, argument: Value<'gc>) -> bool {
         let Some(generic) = generic_descriptor_from_value(ctx, generic) else {
@@ -931,9 +916,7 @@ pub mod class_ops {
     #[scheme(name = "%mark-lifecycle-generic!")]
     pub fn mark_lifecycle_generic(generic: Value<'gc>) -> Value<'gc> {
         let Some(generic) = generic_descriptor_from_value(ctx, generic) else {
-            let who = ctx.intern("%mark-lifecycle-generic!");
-            let message = ctx.str("not a generic procedure");
-            return call.raise_assertion_violation(who, message, generic);
+            return not_a_generic(ctx, call, "%mark-lifecycle-generic!", generic);
         };
         GenericDescriptor::mark_protocol_role(
             ctx,
@@ -948,9 +931,7 @@ pub mod class_ops {
     #[scheme(name = "%mark-boot-initialize!")]
     pub fn mark_boot_initialize(generic: Value<'gc>) -> Value<'gc> {
         let Some(generic) = generic_descriptor_from_value(ctx, generic) else {
-            let who = ctx.intern("%mark-boot-initialize!");
-            let message = ctx.str("not a generic procedure");
-            return call.raise_assertion_violation(who, message, generic);
+            return not_a_generic(ctx, call, "%mark-boot-initialize!", generic);
         };
         GenericDescriptor::mark_protocol_role(
             ctx,
@@ -960,9 +941,8 @@ pub mod class_ops {
         Value::undefined()
     }
 
-    /// Start or stop counting calls that reach the Rust generic entry, and reset
-    /// the count to 0. The count shows whether the machine stub served a call
-    /// (a test aid).
+    /// Start or stop counting calls reaching the Rust generic entry, resetting the count, which
+    /// shows whether the machine stub served a call (a test aid).
     #[scheme(name = "%generic-stats!")]
     pub fn generic_stats(on: bool) -> Value<'gc> {
         crate::runtime::objectmodel::class::generic::DISPATCH_STATS
@@ -995,9 +975,7 @@ pub mod class_ops {
     pub fn generic_slot_cache_shape(generic: Value<'gc>) -> Value<'gc> {
         use crate::runtime::objectmodel::class::generic::SlotCacheShape;
         let Some(generic) = generic_descriptor_from_value(ctx, generic) else {
-            let who = ctx.intern("%generic-slot-cache-shape");
-            let message = ctx.str("not a generic procedure");
-            return call.raise_assertion_violation(who, message, generic);
+            return not_a_generic(ctx, call, "%generic-slot-cache-shape", generic);
         };
         let (shape, one_index) = generic.slot_cache_state();
         let kind = match shape {
@@ -1018,9 +996,7 @@ pub mod class_ops {
     #[scheme(name = "%generic-change-watch-count")]
     pub fn generic_change_watch_count(generic: Value<'gc>) -> Value<'gc> {
         let Some(generic) = generic_descriptor_from_value(ctx, generic) else {
-            let who = ctx.intern("%generic-change-watch-count");
-            let message = ctx.str("not a generic procedure");
-            return call.raise_assertion_violation(who, message, generic);
+            return not_a_generic(ctx, call, "%generic-change-watch-count", generic);
         };
         Value::new(generic.change_wp().dependent_count() as i32)
     }
@@ -1943,13 +1919,8 @@ pub mod class_ops {
         };
         let specializers: Vec<ClassId> = parsed.iter().map(|spec| spec.class).collect();
         let eql: Vec<Value<'gc>> = parsed.iter().map(|spec| spec.eql).collect();
-        let generic = match generic_descriptor_from_value(ctx, generic) {
-            Some(generic) => generic,
-            None => {
-                let who = ctx.intern("add-method!");
-                let message = ctx.str("not a generic procedure");
-                return call.raise_assertion_violation(who, message, generic);
-            }
+        let Some(generic) = generic_descriptor_from_value(ctx, generic) else {
+            return not_a_generic(ctx, call, "add-method!", generic);
         };
 
         if specializers.len() > required_arg_count as usize {
@@ -1988,8 +1959,7 @@ pub mod class_ops {
         if no_next.unwrap_or(false) {
             flags = flags.with_no_next();
         }
-        // A body whose zero-argument next-method uses its own captured
-        // parameters gets a chain cursor from dispatch (see `next_cursor`).
+        // A body whose zero-argument next-method uses its captured parameters gets a chain cursor.
         if next_cursor.unwrap_or(false) && !no_next.unwrap_or(false) {
             flags = flags.with_next_cursor();
         }
@@ -2031,9 +2001,7 @@ pub mod class_ops {
     ) -> Value<'gc> {
         let _mop = crate::runtime::objectmodel::class::lock::mop_lock(ctx);
         let Some(generic) = generic_descriptor_from_value(ctx, generic) else {
-            let who = ctx.intern("remove-method!");
-            let message = ctx.str("not a generic procedure");
-            return call.raise_assertion_violation(who, message, generic);
+            return not_a_generic(ctx, call, "remove-method!", generic);
         };
         if generic.flags().sealed() {
             let who = ctx.intern("remove-method!");
@@ -2061,13 +2029,8 @@ pub mod class_ops {
     #[scheme(name = "set-generic-fallback!")]
     pub fn set_generic_fallback(generic: Value<'gc>, fallback: Value<'gc>) -> Value<'gc> {
         let _mop = crate::runtime::objectmodel::class::lock::mop_lock(ctx);
-        let generic = match generic_descriptor_from_value(ctx, generic) {
-            Some(generic) => generic,
-            None => {
-                let who = ctx.intern("set-generic-fallback!");
-                let message = ctx.str("not a generic procedure");
-                return call.raise_assertion_violation(who, message, generic);
-            }
+        let Some(generic) = generic_descriptor_from_value(ctx, generic) else {
+            return not_a_generic(ctx, call, "set-generic-fallback!", generic);
         };
         if generic.flags().sealed() {
             let who = ctx.intern("set-generic-fallback!");
@@ -2080,13 +2043,8 @@ pub mod class_ops {
 
     #[scheme(name = "generic-dispatch")]
     pub fn generic_dispatch(generic: Value<'gc>, args: &'gc [Value<'gc>]) -> Value<'gc> {
-        let generic = match generic_descriptor_from_value(ctx, generic) {
-            Some(generic) => generic,
-            None => {
-                let who = ctx.intern("generic-dispatch");
-                let message = ctx.str("not a generic procedure");
-                return call.raise_assertion_violation(who, message, generic);
-            }
+        let Some(generic) = generic_descriptor_from_value(ctx, generic) else {
+            return not_a_generic(ctx, call, "generic-dispatch", generic);
         };
         if !generic.flags().simple() {
             let who = ctx.intern("generic-dispatch");
@@ -2111,13 +2069,8 @@ pub mod class_ops {
     #[scheme(name = "generic-invoke")]
     pub fn generic_invoke(generic: Value<'gc>, args: &'gc [Value<'gc>]) -> Value<'gc> {
         let generic_value = generic;
-        let generic = match generic_descriptor_from_value(ctx, generic) {
-            Some(generic) => generic,
-            None => {
-                let who = ctx.intern("generic-invoke");
-                let message = ctx.str("not a generic procedure");
-                return call.raise_assertion_violation(who, message, generic);
-            }
+        let Some(generic) = generic_descriptor_from_value(ctx, generic) else {
+            return not_a_generic(ctx, call, "generic-invoke", generic);
         };
         if !generic.flags().simple() {
             // Combined methods. Build the effective method the way a generic call does.
@@ -2189,13 +2142,8 @@ pub mod class_ops {
 
     #[scheme(name = "generic-next-methods")]
     pub fn generic_next_methods(generic: Value<'gc>, args: &'gc [Value<'gc>]) -> Value<'gc> {
-        let generic = match generic_descriptor_from_value(ctx, generic) {
-            Some(generic) => generic,
-            None => {
-                let who = ctx.intern("generic-next-methods");
-                let message = ctx.str("not a generic procedure");
-                return call.raise_assertion_violation(who, message, generic);
-            }
+        let Some(generic) = generic_descriptor_from_value(ctx, generic) else {
+            return not_a_generic(ctx, call, "generic-next-methods", generic);
         };
         if !generic.flags().simple() {
             let who = ctx.intern("generic-next-methods");
@@ -2227,13 +2175,8 @@ pub mod class_ops {
         args: Value<'gc>,
         tail: Option<Value<'gc>>,
     ) -> Value<'gc> {
-        let generic = match generic_descriptor_from_value(ctx, generic) {
-            Some(generic) => generic,
-            None => {
-                let who = ctx.intern("%make-next-method");
-                let message = ctx.str("not a generic procedure");
-                return call.raise_assertion_violation(who, message, generic);
-            }
+        let Some(generic) = generic_descriptor_from_value(ctx, generic) else {
+            return not_a_generic(ctx, call, "%make-next-method", generic);
         };
 
         let mut method_values = Vec::new();
@@ -2640,8 +2583,8 @@ pub mod class_ops {
         }
     }
 
-    /// `slot-unbind!`: make slot `name` of `instance` unbound, so its reader
-    /// reports it unbound until a write binds it again. Goes through the
+    /// `slot-unbind!`: unbind slot `name` of `instance`, through the slot-unbind protocol
+    /// generic when the class's protocol is not plain.
     /// slot-unbind protocol generic when the class's protocol is not plain.
     #[scheme(name = "slot-unbind!")]
     pub fn slot_unbind(instance: Value<'gc>, name: Gc<'gc, Symbol<'gc>>) -> Value<'gc> {
@@ -2718,10 +2661,8 @@ pub mod class_ops {
         }
     }
 
-    /// `standard-instance-access`: slot `index` of a Scheme instance, read
-    /// from its storage without the slot protocol or the slot caches. The
-    /// instance is migrated first, and an unbound slot raises rather than
-    /// letting the unbound marker escape.
+    /// `standard-instance-access`: slot `index` of a migrated Scheme instance, bypassing the
+    /// slot protocol and caches. An unbound slot raises.
     #[scheme(name = "standard-instance-access")]
     pub fn standard_instance_access(instance: Value<'gc>, index: i32) -> Value<'gc> {
         let Some(instance_obj) = try_scheme_instance(ctx, instance) else {
@@ -3247,8 +3188,7 @@ fn next_method_call<'gc>(
         let message = ctx.str("no next method");
         return call.raise_assertion_violation(who, message, next);
     };
-    // A cursor carries no arguments. The bodies it is passed to call only
-    // `next-method-invoke-with`, so a zero-argument call on one is an error.
+    // A cursor carries no arguments, so a zero-argument call on one is an error.
     if args.is_none() && next_method.is_cursor() {
         let who = ctx.intern("next-method-invoke");
         let message = ctx.str("next method has no arguments of its own");
@@ -3263,9 +3203,7 @@ fn next_method_call<'gc>(
     let index = next_method.index() + 1;
     if index < methods.len() {
         let body = methods[index].body();
-        // A body that never reads its next-method argument gets `#f`, so the
-        // chain step allocates nothing. A cursor body gets no argument
-        // array either.
+        // `#f` or a cursor allocates no argument array, and `#f` nothing at all.
         let lead = NextMethodDescriptor::lead(
             ctx,
             next_method.generic(),

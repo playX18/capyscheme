@@ -6,11 +6,8 @@ use super::native::SniNativeFn;
 use super::raise::{SniExceptionHandler, SniThunk};
 use super::{call, exceptions, load, native, oop, raise, refs, values};
 
-/// Flat vtable. Prefer the flat `sni_*` symbols from Rust/bindgen.
-/// C code may use `(*env)->Call(env, …)` style via this table.
-///
-/// The first two fields identify the layout: an extension built against another
-/// `SNI_ABI_VERSION` is refused when it is loaded (`SNI_ABIVersion`, see `runtime/vm/dl.rs`).
+/// Flat vtable for C code (`(*env)->Call(env, …)`). The first two fields identify the layout:
+/// an extension built against another `SNI_ABI_VERSION` is refused at load (`runtime/vm/dl.rs`).
 #[repr(C)]
 #[allow(non_snake_case)]
 pub struct SniNativeInterface {

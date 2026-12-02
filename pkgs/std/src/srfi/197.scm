@@ -1,11 +1,6 @@
-;;; SRFI 197: Pipeline operators.
-;;;
-;;; `chain`, `chain-and`, `chain-when`, `chain-lambda`, `nest` and `nest-reverse`. The
-;;; placeholder is `_` and the ellipsis `...` unless the form names others. A step whose
-;;; placeholders take one value binds it with `let`, so a pipeline of single-valued steps
-;;; expands to nested `let`s with no `call-with-values`.
-;;;
-;;; Placeholders are only recognized at the top level of a step, as the specification says.
+;;; SRFI 197: Pipeline operators. A step whose placeholders take one value binds it with `let`,
+;;; so single-valued pipelines use no `call-with-values`. As the SRFI says, placeholders are only
+;;; recognized at the top level of a step.
 (library (srfi 197)
   (export chain chain-and chain-when chain-lambda nest nest-reverse)
   (import (rnrs) (srfi 197 helpers))

@@ -1,8 +1,5 @@
-//! Reading compiled library images.
-//!
-//! Nothing here keeps what it reads alive. The entry thunk of an image is rooted by whoever
-//! calls it, and every procedure it defines holds its own `CodeBlock`, which owns the bytecode
-//! and the machine code of that procedure.
+//! Reading compiled library images. Nothing here keeps what it reads alive: the caller
+//! roots the entry thunk, and each procedure it defines holds its own `CodeBlock`.
 
 use std::{fs, io::Cursor};
 
@@ -16,7 +13,6 @@ use crate::runtime::{
     },
 };
 
-/// Reads the compiled `artifact` and returns its entry thunk.
 pub(crate) fn load_artifact<'gc>(
     ctx: MutationContext<'gc>,
     artifact: &LoadArtifact,
@@ -30,7 +26,6 @@ pub(crate) fn load_artifact<'gc>(
     }
 }
 
-/// Reads a FASL code image that is in memory and returns its entry thunk.
 pub(crate) fn load_image<'gc>(
     ctx: MutationContext<'gc>,
     bytes: &[u8],

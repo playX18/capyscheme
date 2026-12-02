@@ -42,7 +42,7 @@ fn alloc_bitmap<'gc>(
         for (i, child) in children.iter().enumerate() {
             header.children.as_mut_ptr().add(i).write(*child);
         }
-        // SAFETY: Allocation matches HamtNode layout prefix.
+        // SAFETY: the allocation starts with the `HamtNode` layout.
         Gc::from_gc_object(alloc)
     }
 }
@@ -97,7 +97,7 @@ fn alloc_collision<'gc>(
                     value: *value,
                 });
         }
-        // SAFETY: Allocation matches HamtNode layout prefix.
+        // SAFETY: the allocation starts with the `HamtNode` layout.
         Gc::from_gc_object(alloc)
     }
 }
@@ -192,7 +192,7 @@ fn hamt_get<'gc>(
     }
 }
 
-#[allow(clippy::too_many_arguments)] // Represents the two leaf entries being merged into a HAMT node.
+#[allow(clippy::too_many_arguments)]
 fn make_leaf_or_collision<'gc>(
     mc: MutationContext<'gc>,
     shift: u32,
@@ -559,7 +559,6 @@ pub(super) fn hamt_remove<'gc>(
     }
 }
 
-/// Shared HAMT trie storage for persistent maps and sets.
 pub struct HamtTrie<'gc> {
     pub(crate) root: Lock<Option<Gc<'gc, HamtNode>>>,
     pub(crate) count: usize,
@@ -567,7 +566,6 @@ pub struct HamtTrie<'gc> {
     pub(crate) kind: HamtKind,
 }
 
-// SAFETY: `gc` for `HamtTrie` upholds all trait invariants
 unsafe impl<'gc> Trace for HamtTrie<'gc> {
     unsafe fn trace(&mut self, visitor: &mut Visitor) {
         unsafe {

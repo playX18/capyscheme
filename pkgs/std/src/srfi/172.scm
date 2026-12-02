@@ -1,12 +1,6 @@
-;;; SRFI 172: Two safer subsets of R7RS, part 1 (safe).
-;;;
-;;; This library re-exports the R7RS-small bindings that form the safe subset: the sandboxing
-;;; system is the export list, so no procedure is written here. The bindings are the ones
-;;; in the SRFI's list of 284 identifiers, which includes syntax keywords.
-;;;
-;;; Deviations from the specification:
-;;; - The identifiers come from the R7RS libraries of this implementation; a binding missing
-;;;   from them would fail the import, so none are stubbed.
+;;; SRFI 172: Safe subset of R7RS: the export list is the sandbox (the SRFI's 284 identifiers).
+;;; Deviations: identifiers come from this implementation's R7RS libraries; a missing binding would
+;;; fail the import, so none are stubbed.
 (define-library (srfi 172)
   (export
     - * / + < <= = => > >= abs acos and angle append apply asin assoc assq

@@ -102,7 +102,6 @@ pub fn op_env_ref<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     );
 }
 
-/// `dst = r[object][index]`, the slots starting at byte `offset`.
 fn emit_indexed_load<C: TemplateContext>(
     masm: &mut Masm,
     context: &mut C,

@@ -4,7 +4,6 @@ use std::ops::Range;
 
 use crate::bytecode::def::{Instruction, switch_table_is_dense, switch_table_len};
 
-/// A basic block
 #[derive(Clone, Debug)]
 pub struct Block {
     /// The pc of the first instruction.
@@ -31,11 +30,9 @@ pub struct Liveness {
     live_before: Vec<u64>,
     live_in: Vec<u64>,
     live_out: Vec<u64>,
-    /// The registers each block's instructions write.
     block_defs: Vec<u64>,
 }
 
-/// A borrowed set of registers.
 #[derive(Clone, Copy, Debug)]
 pub struct RegSet<'a> {
     bits: &'a [u64],
@@ -54,7 +51,6 @@ impl RegSet<'_> {
 }
 
 impl<'a> RegSet<'a> {
-    /// The registers in the set, in increasing order.
     pub fn iter(self) -> impl Iterator<Item = usize> + 'a {
         self.bits.iter().enumerate().flat_map(|(index, &word)| {
             let mut word = word;
@@ -221,7 +217,6 @@ impl Liveness {
         })
     }
 
-    /// The number of registers in the frame.
     pub fn frame_size(&self) -> usize {
         self.frame_size
     }
@@ -231,33 +226,24 @@ impl Liveness {
         &self.blocks
     }
 
-    /// The pcs that start a block.
-    pub fn leaders(&self) -> impl Iterator<Item = usize> + '_ {
-        self.blocks.iter().map(|block| block.start)
-    }
-
-    /// The block containing `pc`.
     pub fn block_at(&self, pc: usize) -> Option<usize> {
         let after = self.blocks.partition_point(|block| block.start <= pc);
         let block = after.checked_sub(1)?;
         (pc < self.blocks[block].end).then_some(block)
     }
 
-    /// Registers an instruction of `block` writes.
     pub fn defs(&self, block: usize) -> RegSet<'_> {
         RegSet {
             bits: &self.block_defs[block * self.words..(block + 1) * self.words],
         }
     }
 
-    /// Registers live on entry to `block`.
     pub fn live_in(&self, block: usize) -> RegSet<'_> {
         RegSet {
             bits: &self.live_in[block * self.words..(block + 1) * self.words],
         }
     }
 
-    /// Registers live on exit from `block`.
     pub fn live_out(&self, block: usize) -> RegSet<'_> {
         RegSet {
             bits: &self.live_out[block * self.words..(block + 1) * self.words],
@@ -369,13 +355,9 @@ fn effects_of(ins: &Instruction, e: &mut Effects) {
             e.leader = true;
             let frame = u64::from(op.frame.0);
             e.write(frame);
-            // The callee returns at least `nvals` values and may return more,
-            // each landing at `frame + 2..` (the callee sizes the count; see
-            // `bytecode/verify.rs`). They are *definitions*: treating them as
-            // upward-exposed uses would make registers the procedure never
-            // initializes live at its entry, and the optimizer would load
-            // them from uninitialized frame slots and mark those spill slots
-            // as roots (a small heap then traces a stale pointer).
+            // The callee returns at least `nvals` values at `frame + 2..` (see
+            // `bytecode/verify.rs`). They are definitions: as upward-exposed uses they would
+            // make the optimizer load uninitialized slots and root them (a stale pointer).
             e.write_range(frame + 2, u64::MAX);
         }
         Instruction::OpMove(op) => {

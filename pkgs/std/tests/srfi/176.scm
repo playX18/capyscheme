@@ -1,4 +1,3 @@
-;;; Tests for SRFI 176 (version flag), the version-alist procedure.
 (import (rnrs)
   (srfi 64)
   (srfi 176))

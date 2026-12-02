@@ -151,7 +151,6 @@ fn options<'env>(env: &mut Env<'env>, request: Ref<'env>) -> Result<Options, Str
     })
 }
 
-/// Runs `build` with a [`Builder`] over `env` and returns its value, or the first failure.
 fn emit<'env>(
     env: &mut Env<'env>,
     build: impl FnOnce(&Builder<SchemeEmit<'_, 'env>>) -> Result<Ref<'env>, String>,

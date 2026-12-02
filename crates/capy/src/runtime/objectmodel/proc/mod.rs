@@ -1,14 +1,10 @@
-//! Procedure, closure, and executable-code value types.
-//!
-//! This module contains the runtime representation for callable values. Native
-//! procedures are C ABI entrypoints wrapped as heap values, closures pair code
-//! with captured values and metadata, and code blocks own or reference the
-//! executable bytes used by compiled Scheme code.
+//! Callable values: native procedures, closures and code blocks.
 
+use crate::runtime::objectmodel::class::builtin::{builtin_header_word, builtin_id};
 use std::{collections::HashMap, ops::Index, sync::LazyLock};
 
 use crate::heap::object::{
-    AllocationHooks, ClassId, builtin_class_ids, class_header_word,
+    AllocationHooks, builtin_class_ids, class_header_word,
     class_header_word_with_private_variant_flag,
 };
 use crate::runtime::MutationContext;

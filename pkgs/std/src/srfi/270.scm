@@ -1,17 +1,8 @@
-;;; SRFI 270: Hexadecimal floating-point constants.
-;;;
-;;; The reader and `string->number` live in the core number parser (boot/str2num.scm): in
-;;; radix 16 a real may have a hex fraction and must then end in a binary exponent,
-;;; `p` <sign> <decimal digit>+, worth mantissa * 2^exponent. `#x1.8p0` is 1.5,
-;;; `#x-1p-1074` the negative least subnormal, and `(string->number "1.8p0" 16)` is 1.5.
-;;; Such constants are inexact unless prefixed by `#e` (`#e#x1.8p0` is 3/2), and they form
-;;; the parts of complex numbers too (`#x1p0+1p1i`).
-;;;
-;;; `write-hexadecimal-float` writes an inexact real or complex number in that syntax without
-;;; the `#x` prefix: a hex mantissa with integer part 1 for normal numbers and 0 for subnormal
-;;; numbers and zero, then `p` and a decimal exponent. The digits are those of the exact
-;;; binary value, so the output reads back as the same number with `(string->number s 16)`.
-;;; Infinities and NaN are written as Scheme syntax.
+;;; SRFI 270: Hexadecimal floating-point constants. The core number parser (boot/str2num.scm)
+;;; reads radix-16 reals with a binary exponent, as in #x1.8p0; they are inexact unless `#e`.
+;;; `write-hexadecimal-float` writes that syntax without `#x`: mantissa integer part 1 for normal
+;;; numbers, 0 for subnormals and zero. The digits are exact, so the output reads back as the same
+;;; number with `(string->number s 16)`. Infinities and NaN are written as Scheme syntax.
 (library (srfi 270)
   (export write-hexadecimal-float)
   (import (rnrs) (rnrs arithmetic flonums))
@@ -19,7 +10,6 @@
   (define hexdigits "0123456789abcdef")
   (define least-normal-exponent -1022)
 
-  ;; Writes the magnitude of finite, nonzero or zero real X.
   (define (write-magnitude x port)
     (let ([q (inexact->exact (abs x))])
       (cond
@@ -47,7 +37,6 @@
            (put-string port "p")
            (put-string port (number->string e)))])))
 
-  ;; Writes real X, including its sign and special values.
   (define (write-real x port)
     (cond
       [(and (inexact? x) (nan? x)) (put-string port "+nan.0")]

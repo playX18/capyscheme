@@ -1,24 +1,8 @@
-//! Lazy edges: how generated code reaches a [`Lazy`](super::Lazy).
-//!
-//! An edge is a label that guard failures (and conditional branches) jump
-//! to. Behind it sits the lazy's cell, and what the edge does with the cell
-//! depends on its [`EdgeKind`].
-//!
-//! An [`Indirect`](EdgeKind::Indirect) edge loads the cell's address and
-//! jumps through the cell's [`target`](super::CellHeader::target) word, which
-//! starts at the edge's own hit block and is retargeted at generated code.
-//! Repatching rewrites the data word, never code, so any number of threads
-//! can be inside the edge while it changes.
-//!
-//! A [`Direct`](EdgeKind::Direct) edge is, at its label, one patch-aligned
-//! `jmp rel32` / `b imm26` to a local *thunk*, and the thunk is an indirect
-//! edge. It is resolved once: when the cell gets its code, the runtime writes
-//! `cell.target` first and then, if the code is reachable
-//! ([`direct_patch_policy`]), rewrites the jump in place with one atomic
-//! 4-byte store so later executions skip the thunk. A thread already inside
-//! the thunk (or one that read the old jump) lands at `cell.target`, which is
-//! right either way, and a target out of the jump's range just keeps going
-//! through the thunk.
+//! Lazy edges: how generated code reaches a [`Lazy`](super::Lazy). An indirect edge
+//! jumps through the cell's [`target`](super::CellHeader::target) data word, so
+//! repatching never rewrites code. A direct edge is a patch-aligned jump to such a
+//! thunk, rewritten once by an atomic 4-byte store; a thread that read the old
+//! jump still lands at `cell.target`.
 
 use mmtk::util::Address;
 use onlineasm::asmkit::Span;
@@ -54,7 +38,6 @@ pub(crate) fn emit_indirect_edge(masm: &mut Masm, cell: usize) {
     onlineasm!(*masm.assembler(); jmp {slot};);
 }
 
-/// An indirect edge to the unit's arena cell `cell`.
 pub(crate) fn emit_indirect_edge_to(masm: &mut Masm, cell: usize) {
     emit_indirect_edge(masm, cell);
 }
@@ -89,23 +72,9 @@ pub(crate) enum DirectPatch {
     Thunk(&'static str),
 }
 
-/// The one place that decides whether a resolved [`Direct`](EdgeKind::Direct)
-/// edge's jump is rewritten to go straight to its new code, or stays on its
-/// thunk. Self-contained on purpose: change the policy here and nothing else
-/// moves.
-///
-/// - `state`: the state the cell reaches. Only terminal code
-///   ([`Full`](CellState::Full)) is patched in: a specialization that can
-///   still grow (`Specialized`) is retargeted through `cell.target` later,
-///   which a jump already patched past the thunk would miss.
-/// - `field_addr`: the machine address of the word to rewrite (the `b` on
-///   AArch64, the rel32 field on x86-64). It must be 4-byte aligned, which
-///   [`Masm::align_patchable_jump`] provides: the store is one aligned word.
-/// - `target`: the machine address of the new code.
-///
-/// Reach: the displacement must fit the jump, `b imm26` (+-128 MB, 4-byte
-/// aligned targets) or `jmp rel32` (+-2 GB). Allocator blocks can land
-/// anywhere, so an out-of-range target is expected and not an error.
+/// Decides whether a resolved direct edge's jump is rewritten or stays on its
+/// thunk. Only `Full` code is patched: `Specialized` code is later retargeted via
+/// `cell.target`. The word must be 4-byte aligned; out of range is not an error.
 pub(crate) fn direct_patch_policy(
     state: CellState,
     field_addr: Address,
@@ -140,10 +109,8 @@ pub(crate) fn encode_jump(field_addr: Address, target: Address) -> Option<u32> {
     i32::try_from(delta).ok().map(|rel| rel as u32)
 }
 
-/// A [`Direct`](EdgeKind::Direct) cell got `entry` as `to`: `cell.target` is
-/// already written, so every path is correct. Rewrite the jump in place when
-/// [`direct_patch_policy`] allows it. Never fails the resolve: a jump that
-/// cannot be patched just keeps its thunk.
+/// A direct cell resolved to `entry`, with `cell.target` already written. Rewrite
+/// the jump when [`direct_patch_policy`] allows; otherwise it keeps its thunk.
 pub(crate) fn resolve_direct(header: &CellHeader, to: CellState, entry: Address) {
     if header.kind() != EdgeKind::Direct {
         return;

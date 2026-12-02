@@ -1,25 +1,8 @@
 //! The compiled template context: immediates, labels, and branch emitters.
 //!
-//! [`CompiledContext`] is the [`TemplateContext`](super::super::template::TemplateContext)
-//! for code emitted from one decoded instruction at a time: the driver
-//! builds it once, positions it at each instruction in turn, and emits that
-//! instruction's template through it. Operands are decoded once, at compile
-//! time: frame slots become `[SFP + 8r]` addresses, constants and metadata
-//! become absolute addresses, and control becomes jumps to targets.
-//!
-//! The contexts differ in only two respects, each a type parameter:
-//!
-//! - [`Targets`]: how a bytecode pc becomes a jump target and where slow
-//!   blocks go. [`ProcTargets`] maps pcs to the labels of one procedure
-//!   image and defers its slow blocks (the baseline JIT), [`OriginExits`]
-//!   resolves them through the origin image's resume table to absolute
-//!   addresses and emits inline (arithmetic stubs).
-//! - [`SpecSource`]: where an arithmetic site's [`ArithSpec`] comes from.
-//!   [`ProfileSpec`] reads the live profile, [`FixedSpec`] replays the
-//!   shape a stub is being generated for.
-//!
-//! Comparisons against two constants fold away ([`holds`]), the rest emit
-//! register-register or register-immediate branches.
+//! [`CompiledContext`] emits one decoded instruction's template at a time. It
+//! varies in [`Targets`] (how a pc becomes a jump target) and [`SpecSource`]
+//! (where an arithmetic site's [`ArithSpec`] comes from).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -119,18 +102,10 @@ impl DecodedInstruction {
         Operand::Immediate(self.raw(field, signed))
     }
 
-    /// Constant `field` -> `dst`.
     pub(crate) fn constant(&self, masm: &mut Masm, field: usize, dst: VReg) {
         // Constant `i` is `constant_pointer[-3 - i]`, the slot is read, because the
         // collector updates it.
         let index = self.raw(field, false) as usize;
-        let addr = self.constant_pointer - 8 * (3 + index);
-        // On x86-64 a slot in the low 2 GiB folds into the access (one
-        // absolute `[disp32]` load instead of a materialized address plus a
-        // dependent load). Otherwise the address comes from a shared
-        // PC-relative island: one instruction on AArch64 instead of
-        // `movz`+`movk*` (2-5), and smaller than `movabs` on x86-64.
-        let _ = addr;
         masm.load_import(
             dst,
             ImportKey::Block(0, Section::Bytecode, -8 * (3 + index as i32)),
@@ -141,7 +116,6 @@ impl DecodedInstruction {
         );
     }
 
-    /// Address of metadata `field` of kind `kind` -> `dst`.
     pub(crate) fn metadata(&self, masm: &mut Masm, kind: usize, field: usize, dst: VReg) {
         let addr = self.metadata_addr(kind, field);
         masm.load_md(dst, addr);
@@ -153,12 +127,9 @@ impl DecodedInstruction {
 /// code.
 pub(crate) struct ProcTargets {
     labels: HashMap<usize, Label>,
-    /// The next instruction's label is bound immediately after this
-    /// template, with no return-point header in between, and this
-    /// opcode's template emits nothing after `next`: `next` falls
-    /// through and emits nothing. Set by the compiler (see
-    /// `next_may_elide`): most templates bind slow blocks after `next`,
-    /// and for those the jump is the terminator that skips them.
+    /// The next label binds right after this template with nothing in between, so
+    /// `next` emits nothing. Set by `next_may_elide`: most templates bind slow
+    /// blocks after `next` and need the jump to skip them.
     fallthrough: bool,
 }
 
@@ -180,7 +151,6 @@ impl ProcTargets {
             .unwrap_or_else(|| panic!("no instruction at {pc}"))
     }
 
-    /// The per-pc labels, for the driver to link against.
     pub(crate) fn into_labels(self) -> HashMap<usize, Label> {
         self.labels
     }
@@ -219,7 +189,6 @@ impl Targets for OriginExits<'_> {
 
 /// Where an arithmetic site's [`ArithSpec`] comes from.
 pub(crate) trait SpecSource {
-    /// The spec of the site in metadata `field` of `kind` of `insn`.
     fn arith_site(&mut self, insn: &DecodedInstruction, kind: usize, field: usize) -> ArithSpec;
 }
 
@@ -242,10 +211,9 @@ impl SpecSource for ProfileSpec {
             return ArithSpec::full();
         }
         let addr = insn.metadata_addr(kind, field);
-        // SAFETY: `addr` is this site's live profile cell: code buffers
-        // never move, the procedure is alive (it is being compiled), and
-        // the cell is an `AtomicU32`, so a relaxed load races safely with
-        // executing threads (a stale shape only costs a slow path).
+        // SAFETY: `addr` is this site's live profile cell: code buffers never move, the
+        // procedure is alive (being compiled), and a relaxed load of the `AtomicU32`
+        // races safely (a stale shape only costs a slow path).
         let word = unsafe { &*(addr as *const AtomicU32) }.load(Relaxed);
         let shape = ArithShape::from_profile(word);
 
@@ -264,9 +232,8 @@ impl SpecSource for ProfileSpec {
     }
 }
 
-/// An arithmetic stub's source: the shape the driver decided from the
-/// fresh profile. A specialized stub's slow blocks still hit its `cell`
-/// (the address of the lazy cell being materialized), a full stub's are
+/// An arithmetic stub's source: the shape decided from the fresh profile. A
+/// specialized stub's slow blocks still hit its lazy `cell`; a full stub's are
 /// terminal (`cell` is `None`).
 pub(crate) struct FixedSpec {
     pub(crate) shape: ArithShape,
@@ -283,14 +250,9 @@ impl SpecSource for FixedSpec {
     }
 }
 
-/// The compiled template context: the current instruction, a [`Targets`]
-/// resolving pcs, a [`SpecSource`] for arithmetic sites, and the
-/// [`Emission`] it records deferred blocks and relocations into. The
-/// driver positions it at each instruction ([`set_instruction`]), emits
-/// the template, and takes the targets back with [`into_targets`].
-///
-/// [`set_instruction`]: CompiledContext::set_instruction
-/// [`into_targets`]: CompiledContext::into_targets
+/// The compiled template context. The driver positions it at each instruction
+/// with [`set_instruction`](CompiledContext::set_instruction) and takes the targets
+/// back with [`into_targets`](CompiledContext::into_targets).
 pub(crate) struct CompiledContext<'e, T: Targets, S: SpecSource> {
     insn: DecodedInstruction,
     targets: T,
@@ -299,14 +261,11 @@ pub(crate) struct CompiledContext<'e, T: Targets, S: SpecSource> {
     paths: SlowPaths,
 }
 
-/// The baseline JIT context.
 pub(crate) type JitTemplateContext<'e> = CompiledContext<'e, ProcTargets, ProfileSpec>;
 
-/// An arithmetic stub's context.
 pub(crate) type StubContext<'e, 't> = CompiledContext<'e, OriginExits<'t>, FixedSpec>;
 
 impl<'e, T: Targets, S: SpecSource> CompiledContext<'e, T, S> {
-    /// A context positioned at `insn`, recording into `em`.
     pub(crate) fn new(
         insn: DecodedInstruction,
         targets: T,
@@ -323,22 +282,18 @@ impl<'e, T: Targets, S: SpecSource> CompiledContext<'e, T, S> {
         }
     }
 
-    /// The targets, at the end of emission.
     pub(crate) fn into_targets(self) -> T {
         self.targets
     }
 
-    /// The target of the instruction at `pc`.
     fn target_of(&mut self, masm: &mut Masm, pc: usize) -> Target {
         self.targets.target(&mut *self.em, masm, pc)
     }
 
-    /// The pc of the jump target of `field`, decoded now.
     fn jump_pc(&self, field: usize) -> usize {
         (self.insn.pc() as i64 + self.insn.raw(field, true)) as usize
     }
 
-    /// Jump to the instruction at `pc`.
     fn jump_to_pc(&mut self, masm: &mut Masm, pc: usize) {
         let target = self.target_of(masm, pc);
         emit_jump_to(masm, target);
@@ -390,7 +345,6 @@ impl<'e, T: Targets, S: SpecSource> CompiledContext<'e, T, S> {
         self.em.edge_at(masm, edge, EdgeKind::Indirect, site);
     }
 
-    /// The aux pool of the procedure under compile.
     fn switch_pool(&self) -> *const u32 {
         // SAFETY: as in `compile`: `constant_pointer - 16` is the pool pointer of a live
         // code buffer.
@@ -573,7 +527,6 @@ impl<'e, T: Targets, S: SpecSource> CompiledContext<'e, T, S> {
         }
     }
 
-    /// Bind each collected hit and jump to its pc.
     fn bind_hits(&mut self, masm: &mut Masm, hits: Vec<(Label, usize)>) {
         for (hit, pc) in hits {
             masm.bind(hit);
@@ -589,8 +542,6 @@ impl<'e> CompiledContext<'e, ProcTargets, ProfileSpec> {
         self.targets.label_at(pc)
     }
 
-    /// Position the context at `insn`: replaces the current decode and
-    /// whether its `next` falls through.
     pub(crate) fn set_instruction(&mut self, insn: DecodedInstruction, fallthrough: bool) {
         self.insn = insn;
         self.targets.fallthrough = fallthrough;
@@ -632,13 +583,9 @@ impl<T: Targets, S: SpecSource> Operands for CompiledContext<'_, T, S> {
 
 impl<T: Targets, S: SpecSource> Flow for CompiledContext<'_, T, S> {
     fn next(&mut self, masm: &mut Masm) {
-        // The assembler always emits `jump`, even to the immediately
-        // following instruction (at emission time the target is an
-        // unbound forward label, so it cannot know): fall through
-        // instead when the compiler proves the next label binds here
-        // with nothing in between. The elided jump is never patchable
-        // (stub trampolines live in the deferred slows), and skipping
-        // it changes no label offsets, only code size.
+        // The assembler cannot tell that `jump` targets the very next instruction, so
+        // fall through when the compiler proves the next label binds here. The elided
+        // jump is never patchable (stub trampolines live in the deferred slows).
         let next = self.target_of(masm, self.insn.pc() + self.insn.len);
         if self.targets.falls_through() {
             let point = masm.label();
@@ -940,12 +887,9 @@ impl<T: Targets, S: SpecSource> Flow for CompiledContext<'_, T, S> {
 
 impl<T: Targets, S: SpecSource> Slow for CompiledContext<'_, T, S> {
     fn prim_direct(&mut self, masm: &mut Masm, id: i64, args: &[usize], dst: usize) {
-        // `AC` round-trips through its slot: the call clobbers
-        // caller-saved registers (`a2` is `AC` itself), and both other
-        // engines preserve `AC` across a prim. `CP`/`PC` double as the
-        // fourth/fifth argument registers, both are dead across a prim
-        // in JIT code. The wrapper is this prim's own: no id travels,
-        // no dispatch follows.
+        // `AC` round-trips through its slot: the call clobbers it (`a2` is `AC`) and the
+        // other engines preserve it across a prim. `CP`/`PC`, dead across a prim in JIT
+        // code, carry the fourth and fifth arguments.
         let (tc, ac) = (regs::TC, regs::AC);
         let ac_slot = masm.assembler().mem(tc, sabi::TC_AC as i32);
         let (a0, a1, a2, a3, a4) = stubs::arg_regs5();
@@ -1063,10 +1007,8 @@ impl<T: Targets, S: SpecSource> Slow for CompiledContext<'_, T, S> {
     }
 
     fn slow_site(&mut self, masm: &mut Masm, label: Label, spec: &ArithSpec, path: SlowPath) {
-        // Only the arithmetic half repatches: a fused site's other slow
-        // paths (the vector half of a fused multiply) leave through the
-        // shared slow path, which runs the whole pair through the
-        // thunks. They have no shape to grow into.
+        // Only the arithmetic half repatches: a fused site's other slow paths have no
+        // shape to grow into and run the whole pair through the shared slow path.
         let arith = matches!(path, SlowPath::NumberArith | SlowPath::CompareJump);
         match spec.link {
             // A narrow shape goes through a slow edge, so its first miss

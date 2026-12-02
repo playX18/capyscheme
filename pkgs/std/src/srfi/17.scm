@@ -1,13 +1,7 @@
-;;; SRFI 17: Generalized set!.
-;;;
-;;; `getter-with-setter` wraps the getter in a fresh procedure and records the setter in an
-;;; eq-hashtable keyed by that procedure, so `setter` is an O(1) lookup. The exported `set!`
-;;; is a macro: `(set! (proc arg ...) value)` becomes `((setter proc) arg ... value)`, and
-;;; every other form is passed to the core `set!`.
-;;;
-;;; Deviations from the specification:
-;;; - `getter-with-setter` returns a new procedure that forwards to GETTER rather than GETTER
-;;;   itself, so that the same getter can be registered with several setters.
+;;; SRFI 17: Generalized set!. The exported `set!` rewrites `(set! (proc arg ...) value)` to
+;;; `((setter proc) arg ... value)`; setters live in an eq-hashtable keyed by the getter.
+;;; Deviations: `getter-with-setter` returns a new procedure forwarding to GETTER, not GETTER
+;;; itself, so one getter can be registered with several setters.
 (library (srfi 17)
   (export setter getter-with-setter set!)
   (import

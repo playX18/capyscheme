@@ -1,11 +1,12 @@
 use crate::heap::Space;
+use crate::heap::object::builtin_class_ids;
 use crate::prelude::*;
 use crate::runtime::fasl::{
     Compression, Image, LoadOptions, Reader, Writer,
     program_datum::{datum_to_program, is_program_datum},
 };
+use crate::runtime::objectmodel::class::builtin::builtin_header_word;
 pub use crate::runtime::objectmodel::io::Poller;
-pub(crate) use crate::runtime::objectmodel::io::poller_header_word;
 use crate::runtime::sched::blocking;
 use crate::runtime::sched::preempt::retry_eintr;
 use crate::runtime::sched::reactor::{self, Dir};
@@ -25,9 +26,8 @@ static_symbols!(
     SYM_TEXTUAL = "textual"
 );
 
-/// Self-pipe every installed signal handler writes to: `[read end, write end]`,
-/// -1 until `signal/fd` first opens it. Each signal arrives as one byte holding
-/// its number.
+/// Self-pipe the signal handlers write to: `[read end, write end]`, -1 until `signal/fd`
+/// opens it. Each signal arrives as one byte holding its number.
 static SIGNAL_PIPE: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
 /// Signals with a live handler, mapped to the action they replaced.
 static SIGNAL_PREVIOUS: Mutex<Vec<(i32, libc::sigaction)>> = Mutex::new(Vec::new());
@@ -50,10 +50,8 @@ extern "C" fn signal_handler(signo: libc::c_int) {
     }
 }
 
-/// Path of the terminal device to open. The device behind stdin, stdout or
-/// stderr is preferred over the `/dev/tty` alias, which kqueue and poll(2)
-/// refuse on macOS, so threads could not wait on it. `/dev/tty` remains the
-/// fallback for a process whose stdio is all redirected.
+/// Prefers the device behind stdin/stdout/stderr over `/dev/tty`, which kqueue and poll(2)
+/// refuse on macOS; `/dev/tty` is the fallback when all stdio is redirected.
 fn controlling_tty_path() -> CString {
     let mut name = [0 as libc::c_char; 256];
     for fd in 0..=2 {
@@ -67,8 +65,7 @@ fn controlling_tty_path() -> CString {
     CString::new("/dev/tty").expect("static tty path")
 }
 
-/// Signals the scheduler, stack guards and profiler rely on, plus the ones the
-/// kernel will not let a process catch.
+/// Signals the runtime relies on, or that cannot be caught.
 fn signal_reserved(signo: i32) -> bool {
     matches!(
         signo,
@@ -131,7 +128,6 @@ fn term_io_error<'gc>(
     call.raise_io_error(err, operation, who, &msg, irritant)
 }
 
-// SAFETY: Caller must ensure preconditions are met (see fn docs)
 unsafe fn open_tty_raw_fd() -> Result<i32, std::io::Error> {
     let path = controlling_tty_path();
     // SAFETY: FFI: path is a valid NUL-terminated string with valid flags
@@ -418,8 +414,6 @@ pub mod io_ops {
         rustix::fs::access(path.to_string(), rustix::fs::Access::EXEC_OK).is_ok()
     }
 
-    /// `(write-executable launcher payload out)`: `out` is the launcher with the file
-    /// `payload` embedded, see `executable`.
     #[scheme(name = "write-executable")]
     pub fn write_executable(
         launcher: Gc<'gc, Str<'gc>>,
@@ -445,8 +439,6 @@ pub mod io_ops {
         }
     }
 
-    /// `(fasl-read-directory path)`: the directory header of the FASL image `path`, a list of
-    /// `(name imports exports meta)` entries, or `#f` when it has none. Reads only the header.
     #[scheme(name = "fasl-read-directory")]
     pub fn fasl_read_directory(path: Gc<'gc, Str<'gc>>) -> Value<'gc> {
         use crate::runtime::fasl::Reader;
@@ -466,14 +458,12 @@ pub mod io_ops {
         }
     }
 
-    /// `(fasl-stats path)`: where the bytes of the FASL program image `path` go, as the alist
+    /// `(fasl-stats path)`: where the bytes of a FASL program image go (see `fasl::stats`):
     ///
     /// ```text
     /// ((file . n) (uncompressed . n) (stored-payload . n) (compressed . bool) (blocks . n)
-    ///  (lites count raw gzip) (sections (name raw gzip) ...))
+    ///  (lites count raw gzip) (sections (name raw gzip) ...))   ; gzip: part compressed alone
     /// ```
-    ///
-    /// `gzip` is the size of a part compressed on its own, see `fasl::stats`.
     #[scheme(name = "fasl-stats")]
     pub fn fasl_stats(path: Gc<'gc, Str<'gc>>) -> Value<'gc> {
         use crate::runtime::fasl::stats::{Section, analyze};
@@ -652,7 +642,6 @@ pub mod io_ops {
         }
     }
 
-    /// The modification time of `path`, in nanoseconds since the Unix epoch, or -1.
     #[scheme(name = "file-stat-mtime")]
     pub fn file_stat_mtime(path: Gc<'gc, Str<'gc>>) -> Value<'gc> {
         match std::fs::metadata(path.to_string()) {
@@ -811,7 +800,7 @@ pub mod io_ops {
                     Value::new(false),
                 );
             }
-            (ret).into()
+            ret.into()
         }
     }
 
@@ -832,13 +821,12 @@ pub mod io_ops {
                     fd.into(),
                 );
             }
-            (ret).into()
+            ret.into()
         }
     }
 
     #[scheme(name = "term/pipe")]
     pub fn term_pipe() -> Value<'gc> {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             let mut fds = [0i32; 2];
             let ret = libc::pipe(fds.as_mut_ptr());
@@ -864,7 +852,6 @@ pub mod io_ops {
 
     #[scheme(name = "term/get-flags")]
     pub fn term_get_flags(fd: i32) -> Value<'gc> {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             let ret = libc::fcntl(fd, libc::F_GETFL);
             if ret < 0 {
@@ -878,13 +865,12 @@ pub mod io_ops {
                     fd.into(),
                 );
             }
-            (ret).into()
+            ret.into()
         }
     }
 
     #[scheme(name = "term/set-flags!")]
     pub fn term_set_flags(fd: i32, flags: i32) -> Value<'gc> {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             let ret = libc::fcntl(fd, libc::F_SETFL, flags);
             if ret < 0 {
@@ -898,13 +884,12 @@ pub mod io_ops {
                     fd.into(),
                 );
             }
-            (ret).into()
+            ret.into()
         }
     }
 
     #[scheme(name = "term/nonblocking!")]
     pub fn term_nonblocking(fd: i32, enabled: bool) -> Value<'gc> {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             let flags = libc::fcntl(fd, libc::F_GETFL);
             if flags < 0 {
@@ -935,7 +920,7 @@ pub mod io_ops {
                     fd.into(),
                 );
             }
-            (true).into()
+            true.into()
         }
     }
 
@@ -957,11 +942,10 @@ pub mod io_ops {
             );
         }
 
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             let ptr = buf.as_slice_mut_unchecked().as_mut_ptr().add(from) as *mut libc::c_void;
             let ret = retry_eintr(|| libc::read(fd, ptr, nbytes));
-            (ret).into_value(ctx)
+            ret.into_value(ctx)
         }
     }
 
@@ -988,7 +972,6 @@ pub mod io_ops {
             );
         }
 
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             let ptr = buf.as_slice_mut_unchecked().as_mut_ptr().add(start) as *mut libc::c_void;
             let ret = retry_eintr(|| libc::read(fd, ptr, count));
@@ -1007,7 +990,7 @@ pub mod io_ops {
                     fd.into(),
                 );
             }
-            (ret).into_value(ctx)
+            ret.into_value(ctx)
         }
     }
 
@@ -1029,11 +1012,10 @@ pub mod io_ops {
             );
         }
 
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             let ptr = buf.as_slice().as_ptr().add(from) as *mut libc::c_void;
             let ret = retry_eintr(|| libc::write(fd, ptr, nbytes));
-            (ret).into_value(ctx)
+            ret.into_value(ctx)
         }
     }
 
@@ -1060,7 +1042,6 @@ pub mod io_ops {
             );
         }
 
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             let ptr = buf.as_slice().as_ptr().add(start) as *const libc::c_void;
             let ret = retry_eintr(|| libc::write(fd, ptr, count));
@@ -1075,13 +1056,12 @@ pub mod io_ops {
                     fd.into(),
                 );
             }
-            (ret).into_value(ctx)
+            ret.into_value(ctx)
         }
     }
 
-    /// Return the read end of the signal self-pipe, creating it on first use.
-    /// The descriptor is non-blocking and receives one byte (the signal
-    /// number) per delivered signal.
+    /// Return the non-blocking read end of the signal self-pipe, creating it on first use; one
+    /// byte (the signal number) arrives per signal.
     #[scheme(name = "signal/fd")]
     pub fn signal_fd() -> Value<'gc> {
         match open_signal_pipe() {
@@ -1162,7 +1142,6 @@ pub mod io_ops {
             return Value::new(true);
         }
 
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             let fd = match open_tty_raw_fd() {
                 Ok(fd) => fd,
@@ -1203,7 +1182,6 @@ pub mod io_ops {
             return Value::new(true);
         };
 
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             if libc::tcsetattr(fd, libc::TCSANOW, &saved) < 0 {
                 return term_io_error(call, IoOperation::Stat, "term/disable-raw-mode!", fd.into());
@@ -1291,11 +1269,10 @@ pub mod io_ops {
             );
         }
 
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             let ptr = buf.as_slice_mut_unchecked().as_mut_ptr().add(from) as *mut libc::c_void;
             let ret = retry_eintr(|| libc::pread(fd, ptr, nbytes, offset));
-            (ret).into_value(ctx)
+            ret.into_value(ctx)
         }
     }
 
@@ -1324,11 +1301,10 @@ pub mod io_ops {
             );
         }
 
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             let ptr = buf.as_slice().as_ptr().add(from) as *const libc::c_void;
             let ret = libc::pwrite(fd, ptr, nbytes, offset);
-            (ret).into_value(ctx)
+            ret.into_value(ctx)
         }
     }
 
@@ -1354,7 +1330,6 @@ pub mod io_ops {
         let templ = format!("{template}_XXXXXX");
         arr[..templ.len()].copy_from_slice(templ.as_bytes());
 
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             let ret = libc::mkstemp(arr.as_mut_ptr() as *mut _);
             let newname = std::ffi::CStr::from_ptr(arr.as_ptr() as _).to_string_lossy();
@@ -1450,7 +1425,6 @@ pub mod io_ops {
 
         let mut buf = buf;
         loop {
-            // SAFETY: Mutable access is exclusive and goes through GC write barrier
             let ret = unsafe {
                 let ptr = buf.as_slice_mut_unchecked().as_mut_ptr().add(start) as *mut libc::c_void;
                 libc::read(fd, ptr, nbytes)
@@ -1503,7 +1477,6 @@ pub mod io_ops {
 
         let mut buf = buf;
         loop {
-            // SAFETY: Preconditions verified by the surrounding code
             let ret = unsafe {
                 let ptr = buf.as_slice().as_ptr().wrapping_add(offset) as *const libc::c_void;
                 libc::write(fd, ptr, nbytes)
@@ -1544,7 +1517,6 @@ pub mod io_ops {
 
     #[scheme(name = "syscall:pollinput")]
     pub fn syscall_pollinput(fd: i32) -> i32 {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             let mut fds = libc::pollfd {
                 fd,
@@ -1564,7 +1536,6 @@ pub mod io_ops {
     pub fn syscall_unlink(filename: Gc<'gc, Str<'gc>>) -> i32 {
         let cpath =
             CString::new(filename.to_string()).expect("filename should not contain null bytes");
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe { libc::unlink(cpath.as_ptr()) }
     }
 
@@ -1574,7 +1545,6 @@ pub mod io_ops {
             .expect("old filename should not contain null bytes");
         let cnew = CString::new(new_filename.to_string())
             .expect("new filename should not contain null bytes");
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe { libc::rename(cold.as_ptr(), cnew.as_ptr()) }
     }
 
@@ -1582,7 +1552,6 @@ pub mod io_ops {
     pub fn syscall_mtime(filename: Gc<'gc, Str<'gc>>, vbuf: Gc<'gc, Vector<'gc>>) -> i32 {
         let path = filename.to_string();
 
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             let mut buf = std::mem::zeroed::<libc::stat>();
             let cpath = CString::new(path).expect("path should not contain null bytes");
@@ -1625,7 +1594,6 @@ pub mod io_ops {
 
         let cpath =
             CString::new(filename.to_string()).expect("filename should not contain null bytes");
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe { retry_eintr(|| libc::access(cpath.as_ptr(), rmode)) }
     }
 
@@ -1663,7 +1631,6 @@ pub mod io_ops {
 
         let mut buf = buf;
         loop {
-            // SAFETY: Mutable access is exclusive and goes through GC write barrier
             let ret = unsafe {
                 let ptr = buf.as_slice_mut_unchecked().as_mut_ptr() as *mut libc::c_void;
                 libc::recv(fd, ptr, nbytes, flags)
@@ -1713,7 +1680,6 @@ pub mod io_ops {
 
         let mut buf = buf;
         loop {
-            // SAFETY: Preconditions verified by the surrounding code
             let ret = unsafe {
                 let ptr = buf.as_slice().as_ptr() as *const libc::c_void;
                 libc::send(fd, ptr, nbytes, flags)
@@ -1747,8 +1713,7 @@ pub mod io_ops {
     pub fn system(command: Gc<'gc, Str<'gc>>) -> Value<'gc> {
         let ccommand =
             CString::new(command.to_string()).expect("command should not contain null bytes");
-        // A thread waits for the child on the blocking pool, so its worker
-        // keeps running.
+        // Wait for the child on the blocking pool so the worker keeps running.
         let (ret, errno_code) = match current() {
             Some(cx) => blocking::run(ctx, &cx, move || run_system(&ccommand))
                 .1
@@ -1820,7 +1785,7 @@ pub mod io_ops {
             );
         }
 
-        (fd).into()
+        fd.into()
     }
 
     #[scheme(name = "release-lockfile")]
@@ -1851,7 +1816,7 @@ pub mod io_ops {
             );
         }
 
-        (true).into()
+        true.into()
     }
 
     #[scheme(name = "%process-spawn")]
@@ -1901,13 +1866,9 @@ pub mod io_ops {
         }
     }
 
-    /// `(%process-spawn* argv env cwd stdin stdout stderr)`: starts the program `(vector-ref argv 0)`
-    /// with the arguments after it, searched in the `PATH`, without a shell. `env` is a vector of
-    /// `"NAME=VALUE"` strings that are set, and `"NAME"` strings that are removed, in the
-    /// environment of the child; `cwd` is a directory or `#f`. The three stdio arguments are
-    /// strings: `"inherit"`, `"pipe"`, `"null"`, `"file:PATH"` (written or read), `"append:PATH"`
-    /// and, for `stderr` only, `"merge"`, which sends it where `stdout` goes. Returns
-    /// `(pid stdin-fd stdout-fd stderr-fd)`; a descriptor is the parent's end of a pipe, or `#f`.
+    /// `(%process-spawn* argv env cwd stdin stdout stderr)`: `env` holds `"NAME=VALUE"` sets and `"NAME"` removals;
+    /// stdio is `"inherit"`, `"pipe"`, `"null"`, `"file:PATH"`, `"append:PATH"` or (stderr) `"merge"`.
+    /// Returns `(pid stdin-fd stdout-fd stderr-fd)`, each fd a pipe end or `#f`.
     #[scheme(name = "%process-spawn*")]
     pub fn process_spawn_direct(
         argv: Gc<'gc, Vector<'gc>>,
@@ -1966,18 +1927,14 @@ pub mod io_ops {
         }
     }
 
-    /// `(%process-kill pid signal)`: sends the signal number to the process. Returns whether it
-    /// was sent.
+    /// `(%process-kill pid signal)`: returns whether the signal was sent.
     #[scheme(name = "%process-kill")]
     pub fn process_kill(pid: i32, signal: i32) -> Value<'gc> {
-        // SAFETY: FFI: kill takes plain integers.
         Value::new(unsafe { libc::kill(pid, signal) } == 0)
     }
 
-    /// `(%process-exec program argv)`: replaces this process with `program` (a path, not searched
-    /// for in the `PATH`), run with the strings of the vector `argv`, the first of which is the
-    /// name it is to know itself by. Returns only when the program cannot be run, and then it
-    /// raises the I/O error.
+    /// `(%process-exec program argv)`: replaces this process with the path `program` (no `PATH` search),
+    /// `argv[0]` being its name. Returns only by raising an I/O error.
     #[scheme(name = "%process-exec")]
     pub fn process_exec(program: Gc<'gc, Str<'gc>>, argv: Gc<'gc, Vector<'gc>>) -> Value<'gc> {
         use std::os::unix::process::CommandExt;
@@ -2002,13 +1959,11 @@ pub mod io_ops {
             command.arg0(name);
             command.args(args);
         }
-        // The profiling timer survives `exec` but its handler does not, so
-        // the next tick would kill the new program. It arms its own profiler
-        // from the environment.
+        // The profiling timer survives `exec` but its handler does not, so the next tick
+        // would kill the new program, which arms its own profiler from the environment.
         if crate::runtime::profile::armed() {
             crate::runtime::profile::disarm();
         }
-        // `exec` returns only when it failed.
         let err = command.exec();
         let error = err.to_string();
         call.raise_io_error(
@@ -2037,8 +1992,7 @@ pub mod io_ops {
         }
     }
 
-    /// Park the calling thread until `fd` is readable. Returns `#t` when
-    /// it is, and raises when the fd is closed while waiting.
+    /// Park until `fd` is readable; `#t` then, raises if the fd closes while waiting.
     #[scheme(name = "%await-readable")]
     pub fn await_readable(fd: i32) -> Value<'gc> {
         match await_native(ctx, fd, Dir::Read) {
@@ -2076,14 +2030,9 @@ pub mod io_ops {
         }
     }
 
-    /// Park the calling thread until `fd` is ready for `events` (1 readable,
-    /// 2 writable, 3 both), or until `timeout-ms` milliseconds have passed.
-    /// `timeout-ms` is a non-negative integer, or `#f` for no deadline.
-    ///
-    /// Returns 0 when the fd is ready, 1 on timeout, and 2 when the fd is
-    /// closed while waiting or was never open. An fd that cannot be polled,
-    /// such as a regular file, counts as ready. Outside a thread this blocks
-    /// the thread in `poll`.
+    /// Park until `fd` is ready for `events` (1 read, 2 write, 3 both) or `timeout-ms` (or `#f`) passes.
+    /// Returns 0 ready, 1 timeout, 2 closed or not open; unpollable fds count as ready.
+    /// Outside a thread this blocks in `poll`.
     #[scheme(name = "%await-fd-timeout")]
     pub fn await_fd_timeout(fd: i32, events: i32, timeout_ms: Value<'gc>) -> Value<'gc> {
         let (read, write) = match events {
@@ -2119,9 +2068,7 @@ pub mod io_ops {
         Value::from_i32(code)
     }
 
-    /// Park the calling thread for `microseconds`. Other threads keep
-    /// the worker. An interrupt runs its handler, then the sleep resumes for
-    /// the time that is left.
+    /// Park for `microseconds`; an interrupt runs its handler, then the sleep resumes.
     #[scheme(name = "%sleep")]
     pub fn sleep_micros(microseconds: u64) -> Value<'gc> {
         let duration = std::time::Duration::from_micros(microseconds);
@@ -2144,7 +2091,6 @@ pub mod io_ops {
 
     /* polling primitives */
     #[scheme(name = "make-poller")]
-    /// Create a poller for non-blocking I/O.
     pub fn make_poller() -> Value<'gc> {
         let inner = match polling::Poller::new() {
             Ok(poller) => poller,
@@ -2163,18 +2109,13 @@ pub mod io_ops {
             Poller {
                 inner: Arc::new(inner),
             },
-            poller_header_word(),
+            builtin_header_word(builtin_class_ids::POLLER),
         );
 
-        (poller).into()
+        poller.into()
     }
 
-    /// Add a file descriptor to the poller with the specified flags.
-    ///
-    /// Arguments:
-    /// - `key`: A unique identifier for the file descriptor.
-    /// - `fd`: The file descriptor to monitor.
-    /// - `flags`: The events to monitor (e.g., readable, writable).
+    /// Add `fd` under `key`, watching the events in `flags`.
     #[scheme(name = "poller-add!")]
     pub fn poller_add(poller: Gc<'gc, Poller>, key: usize, fd: i32, flags: i32) -> Value<'gc> {
         // SAFETY: The raw fd is a valid open file descriptor
@@ -2189,7 +2130,6 @@ pub mod io_ops {
             event.set_interrupt(true);
         }
 
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             match poller.inner.add(&fd, event) {
                 Ok(()) => Value::new(true),
@@ -2252,7 +2192,6 @@ pub mod io_ops {
             event.set_interrupt(true);
         }
 
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             match poller.inner.add_with_mode(&fd, event, mode) {
                 Ok(()) => Value::new(true),
@@ -2382,8 +2321,7 @@ pub mod io_ops {
     }
 
     #[scheme(name = "poller-wait")]
-    /// Waits for at least one I/O event and returns a list of events. A
-    /// thread waits on the blocking pool, so its worker keeps running.
+    /// Waits for at least one I/O event; a thread waits on the blocking pool.
     pub fn poller_wait(poller: Gc<'gc, Poller>, timeout: Option<u64>) -> Value<'gc> {
         let timeout = timeout.map(std::time::Duration::from_micros);
         // The wait owns an `Arc` to the poller, so it touches no heap object.
@@ -2418,7 +2356,6 @@ pub mod io_ops {
     }
 
     #[scheme(name = "poller-notify")]
-    /// Wakes a current or future `poller-wait` call.
     pub fn poller_notify(poller: Gc<'gc, Poller>) -> Value<'gc> {
         match poller.inner.notify() {
             Ok(()) => Value::new(true),
@@ -2435,15 +2372,9 @@ pub mod io_ops {
         }
     }
 
-    /// `(fasl-write datum path [directory [compression]])`: serialize DATUM with the runtime
-    /// FASL writer to the file at PATH.
-    ///
-    /// DIRECTORY, when given and not `#f`, is a plain datum that goes in the header of the
-    /// image, where `fasl-read-directory` reads it without reading DATUM (the `.wpo` files of
-    /// the static linker keep the library decls there). COMPRESSION is `'gzip`, or `'none`
-    /// or `#f` (the default) for none. A program datum (`#(#%program entry #(code ...))`,
-    /// layout in `runtime/fasl/program_datum.rs`) is written as a loadable code image; a
-    /// malformed one raises an error.
+    /// `(fasl-write datum path [directory [compression]])`: DIRECTORY is a header datum for
+    /// `fasl-read-directory`; COMPRESSION is `'gzip`, `'none` or `#f`. A program datum
+    /// (`runtime/fasl/program_datum.rs`) is written as a loadable code image.
     #[scheme(name = "fasl-write")]
     pub fn fasl_write(
         datum: Value<'gc>,
@@ -2493,9 +2424,8 @@ pub mod io_ops {
         }
     }
 
-    /// `(fasl-read path [mode])`: deserialize one value from the FASL file at PATH. MODE is
-    /// `'program-datum` to get a program image as a program datum (see `fasl-write`) instead
-    /// of its entry thunk, `'normal` or `#f` (the default) otherwise.
+    /// `(fasl-read path [mode])`: MODE `'program-datum` returns a program image as a program
+    /// datum instead of its entry thunk; `'normal` or `#f` is the default.
     #[scheme(name = "fasl-read")]
     pub fn fasl_read(path: Gc<'gc, Str<'gc>>, mode: Option<Value<'gc>>) -> Value<'gc> {
         let options = match fasl_read_options(mode) {
@@ -2532,8 +2462,7 @@ pub mod io_ops {
         }
     }
 
-    /// `(fasl-write->bytevector datum [directory [compression]])`: like `fasl-write`, to a
-    /// bytevector.
+    /// Like `fasl-write`, to a bytevector.
     #[scheme(name = "fasl-write->bytevector")]
     pub fn fasl_write_to_bytevector(
         datum: Value<'gc>,
@@ -2573,7 +2502,7 @@ pub mod io_ops {
         }
     }
 
-    /// `(fasl-read-bytevector bv [mode])`: like `fasl-read`, from the bytevector BV.
+    /// Like `fasl-read`, from the bytevector BV.
     #[scheme(name = "fasl-read-bytevector")]
     pub fn fasl_read_bytevector(bv: Gc<'gc, ByteVector>, mode: Option<Value<'gc>>) -> Value<'gc> {
         let options = match fasl_read_options(mode) {
@@ -2605,12 +2534,10 @@ pub mod io_ops {
 }
 
 enum FaslWriteError {
-    /// The datum is a malformed program datum.
     Malformed(String),
     Io(std::io::Error),
 }
 
-/// The compression named by the optional argument of `fasl-write`.
 fn fasl_compression(value: Option<Value<'_>>) -> Result<Compression, String> {
     let Some(value) = value.filter(|value| *value != Value::new(false)) else {
         return Ok(Compression::None);
@@ -2626,7 +2553,6 @@ fn fasl_compression(value: Option<Value<'_>>) -> Result<Compression, String> {
     }
 }
 
-/// The reader options named by the optional MODE argument of `fasl-read`.
 fn fasl_read_options(mode: Option<Value<'_>>) -> Result<LoadOptions, String> {
     let Some(mode) = mode.filter(|mode| *mode != Value::new(false)) else {
         return Ok(LoadOptions::from_flags());
@@ -2642,7 +2568,6 @@ fn fasl_read_options(mode: Option<Value<'_>>) -> Result<LoadOptions, String> {
     }
 }
 
-/// Writes `datum` as an FASL image: a program image for a program datum, else a plain datum.
 fn fasl_write_image<'gc, W: std::io::Write>(
     ctx: MutationContext<'gc>,
     out: W,
@@ -2796,7 +2721,6 @@ fn blocking_poll_write(fd: i32) {
     blocking_select(fd, Dir::Write);
 }
 
-/// Block in select(2) until `fd` is ready.
 fn blocking_select(fd: i32, dir: Dir) {
     use rustix::event::{FdSetElement, fd_set_insert, fd_set_num_elements, select};
     let nfds = fd + 1;
@@ -2810,7 +2734,6 @@ fn blocking_select(fd: i32, dir: Dir) {
     let _ = unsafe { select(nfds, read, write, None, None) };
 }
 
-/// Map a raw syscall return to `Ok(bytes)` or the errno of a `-1` return.
 fn syscall_result(ret: isize) -> Result<isize, i32> {
     if ret < 0 {
         Err(errno::errno().0)
@@ -2844,10 +2767,8 @@ extern "C" fn restore_stdio_flags() {
     }
 }
 
-//
 fn ensure_nonblocking(fd: i32) {
-    // SAFETY: FFI: fcntl on a descriptor number is always safe to call. A bad
-    // descriptor makes it fail, which leaves the descriptor unchanged.
+    // SAFETY: fcntl on a descriptor number is safe; a bad one just fails.
     unsafe {
         let flags = libc::fcntl(fd, libc::F_GETFL);
         if flags < 0 || flags & libc::O_NONBLOCK != 0 {
@@ -2886,8 +2807,6 @@ fn run_system(command: &std::ffi::CStr) -> (i32, i32) {
     (ret, errno)
 }
 
-/// Clear `O_NONBLOCK` on the stdio descriptors this process changed, and
-/// report which ones it cleared.
 fn stdio_blocking_for_child() -> [bool; STDIO_FDS] {
     let mut changed = [false; STDIO_FDS];
     for (fd, flag) in changed.iter_mut().enumerate() {
@@ -2936,8 +2855,8 @@ fn poll_ready(fd: i32, dir: Dir) -> bool {
     n > 0
 }
 
-/// Whether `fd` has been closed. A waiter woken `Ready` checks this before it
-/// registers again, so it does not re-arm an fd that is being torn down.
+/// A waiter woken `Ready` checks this before re-arming, so it does not re-arm
+/// an fd being torn down.
 fn fd_is_closed(fd: i32) -> bool {
     // SAFETY: FFI: F_GETFD only queries the descriptor.
     let ret = unsafe { libc::fcntl(fd, libc::F_GETFD) };
@@ -2968,9 +2887,8 @@ fn virtual_thread_io<'gc>(
         ctx = next;
         let woken = woken.unwrap_or_else(|killed| killed.unwind());
         match woken {
-            // The reactor cannot watch this fd (kqueue refuses a tty such as
-            // macOS's /dev/tty). Like Go, wait for it on a blocking thread
-            // and retry.
+            // The reactor cannot watch this fd (kqueue refuses a tty such as macOS's
+            // /dev/tty): wait on a blocking thread and retry.
             Err(errno) if errno != libc::EBADF => {
                 let (next, waited) = blocking::run(ctx, cx, move || match dir {
                     Dir::Read => blocking_poll_read(fd),
@@ -2991,10 +2909,8 @@ fn virtual_thread_io<'gc>(
     }
 }
 
-/// `%await-readable` and `%await-writable`. Outside a thread this blocks
-/// the calling thread, as the other blocking primitives do.
-/// Returns the refreshed context and `Err(errno)` when the fd is closed while
-/// waiting or cannot be polled.
+/// Outside a thread this blocks the calling thread. Returns `Err(errno)` when the fd
+/// is closed while waiting or cannot be polled.
 fn await_native<'gc>(
     ctx: MutationContext<'gc>,
     fd: i32,
@@ -3116,8 +3032,7 @@ fn await_fd_timed<'gc>(
     }
 }
 
-/// Starts a child process for `%process-spawn*`: the pid and the descriptors of the parent's
-/// ends of the pipes, `[stdin, stdout, stderr]`.
+/// Returns the pid and the parent's pipe ends, `[stdin, stdout, stderr]`.
 fn spawn_direct(
     argv: &[String],
     env: &[String],
@@ -3161,7 +3076,6 @@ fn spawn_direct(
         },
     });
 
-    // The end of an output stream the child writes to, and the end the parent reads.
     let output = |spec: &str, inherited: i32| -> std::io::Result<(OwnedFd, Option<OwnedFd>)> {
         let file = |path: &str, append: bool| {
             OpenOptions::new()
@@ -3204,7 +3118,6 @@ fn spawn_direct(
     command.stdout(Stdio::from(out_child));
     command.stderr(Stdio::from(err_child));
 
-    // The child's PATH: the last `#:env` entry for it wins, as in `Command`.
     let mut child_path = crate::utils::flags::var_os("PATH");
     for entry in env {
         match entry.split_once('=') {
@@ -3216,8 +3129,8 @@ fn spawn_direct(
     check_program(program, child_path.as_deref(), cwd)?;
 
     let mut child = command.spawn()?;
-    // The pipes the child writes to are closed in this process once `command` is dropped, so a
-    // reader sees the end of the stream when the child has exited.
+    // Dropping `command` closes the child's pipe ends here, so readers see end of
+    // stream once the child exits.
     drop(command);
     let pid = child.id() as i32;
     let stdin_fd = if stdin_pipe {
@@ -3289,7 +3202,6 @@ fn check_program(
     }))
 }
 
-/// Wait on a child process
 fn wait_child(pid: i32) -> std::io::Result<i32> {
     let mut status: i32 = 0;
     // SAFETY: FFI: waitpid writes one int through a valid pointer.

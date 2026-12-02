@@ -11,31 +11,9 @@
     for-each-use-of-live-binders)
   (import (core) (capy) (core compiler cps graph))
 
-  ;;; Facts from the uses of the binders
-  ;;
-  ;; Both contifiers need the calls of, and the other uses of, the functions LIVE of
-  ;; the Fix TERM. Walking the body of the Fix and the bodies of its functions finds
-  ;; them, but that costs the size of the whole scope, once for every visit of every
-  ;; Fix. A program merged into one `letrec*' (the static linker) is a chain of Fixes,
-  ;; each the body of the one before, so the walks cost the square of its size.
-  ;;
-  ;; The occurrence lists of the binders reach the same uses directly. For every
-  ;; occurrence, the walk up the parent links from the term that holds it to TERM says
-  ;; which procedure the use is in:
-  ;;
-  ;;   body          in the body of TERM, outside every function of a Fix
-  ;;   (live . F)    in the body of F, a function of TERM
-  ;;   (nested . F)  in the body of F, a function of a Fix inside the scope
-  ;;
-  ;; A Letk is transparent: its functions are continuations of the procedure they are
-  ;; in. Every step is checked (the link is active, the function is a live member of
-  ;; its group); when a check fails, or a use is not below TERM, the result is #f and
-  ;; the caller walks the scope as before. OWNER-OF maps a function to the term link
-  ;; of the Fix or Letk that binds it.
-  ;;
-  ;; ON-CALL is called with the context, the binder and the kind of the App for a use
-  ;; as the operator of an App, ON-ESCAPE with the binder for any other use. Returns
-  ;; #t when every use was classified.
+  ;; Reports each use of the LIVE functions of the Fix TERM to ON-CALL or ON-ESCAPE through
+  ;; occurrence lists (walking the scope is quadratic on a chain of Fixes). OWNER-OF maps a
+  ;; function to its Fix or Letk link. #f means a use was not classified: walk the scope.
   (define (for-each-use-of-live-binders g term live owner-of on-call on-escape)
     (let ([memo (make-eqv-hashtable)]       ; term -> context, for terms proven below TERM
           [live-set (make-entity-set)])
@@ -46,9 +24,8 @@
         (for-each (lambda (entry) (hashtable-set! memo (car entry) (cdr entry))) assigned))
       (define (assign terms context assigned)
         (fold-left (lambda (acc t) (cons (cons t context) acc)) assigned terms))
-      ;; PENDING: the terms passed since the last function boundary, which take the
-      ;; context of the term the walk is at. ASSIGNED: terms whose context is known,
-      ;; committed once the walk reaches TERM.
+      ;; PENDING: terms passed since the last function boundary, which take the context found
+      ;; next. ASSIGNED: terms with a known context, committed once the walk reaches TERM.
       (define (context start)
         (let loop ([cur start] [pending '()] [assigned '()])
           (cond
@@ -118,7 +95,6 @@
   (define (contify-insertion-with-site insertion site)
     (make-contify-insertion (contify-insertion-kind insertion) site))
 
-  ;; Stable merge sort.
   (define (stable-sort-by-lt lst less?)
     (define (merge a b)
       (cond
@@ -139,12 +115,10 @@
       (let-values ([(a b) (split lst)])
         (merge (stable-sort-by-lt a less?) (stable-sort-by-lt b less?)))))
 
-  ;; Iterative DFS 
   (define (kosaraju-scc n out-adj in-adj)
     (let ([discovered (make-vector n #f)]
           [finished (make-vector n #f)]
           [finish-order '()])
-      ;; first phase: DfsPostOrder over the reversed graph
       (let start-loop ([i 0])
         (when (< i n)
           (unless (vector-ref discovered i)
@@ -167,8 +141,7 @@
                           (set! finish-order (cons nx finish-order))))))
                   (step)))))
           (start-loop (+ i 1))))
-      ;; second phase: Dfs over the graph in decreasing finishing time
-      ;; (finish-order is already reversed: latest finished first)
+      ;; finish-order has the latest finished first
       (let ([seen (make-vector n #f)])
         (let phase2 ([order finish-order] [sccs '()])
           (cond
@@ -204,11 +177,9 @@
 
   (define (live-function live-entry) (cdr live-entry))
 
-  ;; With OWNER-OF (see `for-each-use-of-live-binders'), the facts of the uses decide
-  ;; first whether a group can pass the checks of `attempt' before its site is looked
-  ;; for. Those checks do not depend on the order of the calls, so when no group
-  ;; passes there is no candidate. Otherwise the search runs as without OWNER-OF:
-  ;; which group is tried first depends on the order the walk finds the calls in.
+  ;; With OWNER-OF, the use facts first rule out a Fix with no group passing `attempt`'s
+  ;; checks (they ignore call order). Otherwise search as without it: which group is tried
+  ;; first depends on the order the walk finds the calls.
   (define find-candidate
     (case-lambda
       [(choose-insertion g active-link term live body)
@@ -282,19 +253,6 @@
                             (list (car fs)))
                         (inner (cdr fs))))))
                 (loop (cdr groups))))))))
-
-  (define (all-uses-are-calls? g binder)
-    (let ([ok #t])
-      (for-each-occurrence g binder
-        (lambda (occ)
-          (when ok
-            (let ([term (read-term-link g (free-owner g occ))])
-              (if (not term)
-                (set! ok #f)
-                (let ([kind (term-kind (graph-term g term))])
-                  (unless (and (k-app? kind) (eqv? (k-app-func kind) occ))
-                    (set! ok #f))))))))
-      ok))
 
   (define (init-facts! g facts live)
     (for-each
@@ -405,7 +363,7 @@
                        (entity-set-contains? (facts-candidates facts) callee))
               (let ([from (hashtable-ref index caller #f)]
                     [to (hashtable-ref index callee #f)])
-                ;; petgraph lists the newest edge first
+                ;; Newest edge first.
                 (vector-set! out-adj from (cons to (vector-ref out-adj from)))
                 (vector-set! in-adj to (cons from (vector-ref in-adj to)))))))
         (facts-calls facts))

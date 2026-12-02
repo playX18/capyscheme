@@ -1,15 +1,6 @@
-//! Type propagation and redundant guard elimination.
-//!
-//! The pass walks the dominator tree and keeps a scope of facts. A guard is
-//! redundant when a dominating instruction already proved the same thing:
-//!
-//! - a dominating guard with the same operands (its result is reused);
-//! - the operand was boxed from a raw value of the same kind (the raw value
-//!   is the result);
-//! - the operand's type already satisfies the guard's class or code (the
-//!   operand is the result, which has the same type);
-//! - a dominating branch on `TestInt32` proved the operand is a fixnum. Then
-//!   `CheckInt32` becomes a pure `Unbox`, with no frame.
+//! Type propagation and redundant guard elimination along the dominator tree:
+//! a guard goes when a dominating guard or branch, a box of the same raw
+//! kind, or the operand's type already proves it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -24,7 +15,6 @@ use crate::runtime::codegen::opt::ir::types::{ClassRef, CodeRef, Type};
 /// A fact a dominating branch's taken arm proves about one operand.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fact {
-    /// The operand is a fixnum.
     Fixnum,
     /// The operand is an instance of exactly this class.
     Class(ClassRef),
@@ -32,17 +22,15 @@ enum Fact {
     Code(CodeRef),
 }
 
-/// A fact and the operand it is about.
 #[derive(Clone, Copy)]
 struct Taken {
     value: Value,
     fact: Fact,
 }
 
-/// How to take back a fact a block learned when the walk leaves the block's
-/// dominator subtree: the value's previous entry, which a dominating block may
-/// have set to a different class or code (an infeasible arm states the
-/// contrary of a dominating fact).
+/// Restores a value's previous fact when the walk leaves the dominator
+/// subtree: a dominating block may have set a different class or code (an
+/// infeasible arm states the contrary).
 #[derive(Clone, Copy)]
 enum Undo {
     Fixnum(Value),
@@ -54,7 +42,6 @@ enum Undo {
 /// checks.
 type Key = (Op, Value, Option<IndexKey>);
 
-/// A step of the dominator-tree walk.
 #[derive(Clone, Copy)]
 enum Visit {
     Enter(Block),
@@ -72,7 +59,6 @@ struct Scope {
     class_known: HashMap<Value, ClassRef>,
     /// Values known to be closures running one code block on the current path.
     code_known: HashMap<Value, CodeRef>,
-    /// Guards removed from their blocks.
     dead: HashSet<Inst>,
     /// Guards turned into `Unbox` or `Int64ToInt32`, and tests turned into
     /// constants.
@@ -183,10 +169,9 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
         }
     }
 
-    // A loop parameter's class is proved by every edge into its block
-    // except the OSR entries, whose arguments are frame loads. Guarding each
-    // OSR edge once makes the fact hold there too (a mismatch deopts to
-    // baseline), so the loop body drops its per-iteration class checks.
+    // A loop parameter's class is proved by every edge but the OSR ones, whose
+    // arguments are frame loads. Guarding each OSR edge once (mismatch deopts)
+    // lets the loop body drop its per-iteration class checks.
     let osr_blocks: HashSet<Block> = func.osr.iter().map(|entry| entry.block).collect();
     let inferred = param_facts(func, &rpo, &osr_blocks);
     let guarded = guard_osr_edges(func, &inferred);
@@ -400,9 +385,6 @@ fn process(
         Op::CheckClass(class) => {
             let source = args[0];
             let canonical = scope.object(func, source);
-            // A dominating `pair?`/`vector?`/`string?` (or any class test)
-            // proved the object's class on this path, so the class check is
-            // redundant.
             if (scope.class_known.get(&canonical) == Some(&class)
                 // A closure whose code block is known is a closure.
                 || (class == ClassRef::CLOSURE
@@ -512,13 +494,9 @@ fn static_fact(func: &Func, value: Value) -> Option<Fact> {
     }
 }
 
-/// Facts that hold for a block parameter on every incoming path.
 fn param_facts(func: &Func, rpo: &[Block], osr_blocks: &HashSet<Block>) -> HashMap<Value, Fact> {
-    // Optimistic pass. A parameter argument with no fact yet is ignored, so
-    // two loops whose parameters flow into each other can both inherit the
-    // fact their shared preheader argument proves.
-    // The arguments of the edges into each block from the non-OSR blocks, in
-    // reverse postorder and edge order.
+    // Optimistic pass: an argument with no fact yet is ignored, so two loops
+    // whose parameters feed each other can both inherit their preheader's fact.
     let mut incoming: SecondaryMap<Block, Vec<&[Value]>> = SecondaryMap::new();
     for &source in rpo {
         if osr_blocks.contains(&source) {
@@ -658,8 +636,7 @@ fn guard_osr_edges(func: &mut Func, facts: &HashMap<Value, Fact>) -> bool {
     changed
 }
 
-/// The values passed as a block-parameter argument anywhere.
-fn passed_on_edges(func: &Func) -> SecondaryMap<Value, bool> {
+pub(super) fn passed_on_edges(func: &Func) -> SecondaryMap<Value, bool> {
     let mut passed = SecondaryMap::new();
     for (_, data) in func.blocks.iter() {
         let Some(term) = &data.term else {
@@ -709,19 +686,9 @@ mod tests {
     use crate::runtime::codegen::opt::ir::verify::verify;
     use crate::runtime::codegen::opt::passes::testutil::{block, branch, frame, placed, push, ret};
 
-    /// A class fact that a nested arm overwrites is restored when the walk
-    /// leaves that arm, so a sibling visited later sees the dominating fact.
-    ///
-    /// ```text
-    /// entry: t0 = test.class VECTOR x; branch t0 -> a else z
-    /// a:     branch c -> p else q          ; x is a vector here
-    /// q:     t1 = test.pair x; branch t1 -> r else s
-    /// r:     return x                      ; infeasible: states x is a pair
-    /// p:     check.class PAIR x            ; must stay
-    ///        check.class VECTOR x          ; redundant
-    /// ```
-    ///
-    /// The walk visits `q` (and `r`) before `p`, so `r`'s fact must not leak.
+    /// A class fact a nested arm overwrites (an infeasible arm stating the
+    /// contrary) is restored when the walk leaves it, so a sibling visited later
+    /// still sees the dominating fact.
     #[test]
     fn an_overwritten_class_fact_is_restored_on_exit() {
         let mut func: Func<'static> = Func::new();

@@ -2,26 +2,24 @@ use crate::heap::{
     Gc, Trace,
     barrier::{IndexWrite, Unlock},
     cell::Lock,
-    object::{ClassId, builtin_class_ids, class_header_word},
+    object::builtin_class_ids,
 };
+use crate::runtime::objectmodel::class::builtin::builtin_header_word;
 use crate::runtime::{
     MutationContext,
     objectmodel::{ClassTagged, HashTable, Value, WeakTable},
 };
 use std::{cell::Cell, hash::Hash, ops::Index};
 
-/// A cache entry containing a key-value pair and usage tracking
 #[derive(Clone, Copy, Trace)]
 #[collect(no_drop)]
 pub struct CacheEntry<'gc> {
     pub key: Value<'gc>,
     pub value: Value<'gc>,
-    /// Used for LRU tracking - higher values indicate more recent usage
     access_time: u32,
 }
 
 impl<'gc> CacheEntry<'gc> {
-    /// Create an empty cache entry
     pub const fn empty() -> Self {
         Self {
             key: Value::empty(),
@@ -34,7 +32,6 @@ impl<'gc> CacheEntry<'gc> {
 const CACHE_SIZE: usize = 16;
 const CACHE_MASK: usize = CACHE_SIZE - 1;
 
-/// A fixed-size cache with `CACHE_SIZE` entries that evicts least recently used entries
 #[derive(Trace)]
 #[collect(no_drop)]
 pub struct Cache<'gc> {
@@ -50,7 +47,6 @@ impl<'gc> Cache<'gc> {
         })
     }
 
-    /// Hash a key to determine its slot in the cache
     fn hash_key(&self, key: Value<'gc>) -> usize {
         let mut hash = simplehash::Fnv1aHasher64::new();
 
@@ -58,14 +54,12 @@ impl<'gc> Cache<'gc> {
         (hash.finish_raw() as usize) & CACHE_MASK
     }
 
-    /// Get the current time and increment the clock
     fn next_time(&self) -> u32 {
         let time = self.clock.get();
         self.clock.set(time.wrapping_add(1));
         time
     }
 
-    /// Look up a value by key
     pub fn get(
         self: Gc<'gc, Self>,
         mc: MutationContext<'gc>,
@@ -73,7 +67,6 @@ impl<'gc> Cache<'gc> {
     ) -> Option<Value<'gc>> {
         let slot = self.hash_key(key);
 
-        // Linear probing for collision resolution
         for i in 0..CACHE_SIZE {
             let index = (slot + i) & CACHE_MASK;
             let entry = self.entries[index].get();
@@ -86,7 +79,6 @@ impl<'gc> Cache<'gc> {
                 return Some(entry.value);
             }
 
-            // Empty slot means key not found
             if entry.key.raw_i64() == Value::VALUE_EMPTY {
                 break;
             }
@@ -104,7 +96,6 @@ impl<'gc> Cache<'gc> {
         let slot = self.hash_key(key);
         let access_time = self.next_time();
 
-        // First try to find existing key or empty slot
         for i in 0..CACHE_SIZE {
             let index = (slot + i) & CACHE_MASK;
             let entry = self.entries[index].get();
@@ -122,7 +113,6 @@ impl<'gc> Cache<'gc> {
         false
     }
 
-    /// Insert or update a key-value pair
     pub fn insert(
         self: Gc<'gc, Self>,
         mc: MutationContext<'gc>,
@@ -132,7 +122,6 @@ impl<'gc> Cache<'gc> {
         let slot = self.hash_key(key);
         let access_time = self.next_time();
 
-        // First try to find existing key or empty slot
         for i in 0..CACHE_SIZE {
             let index = (slot + i) & CACHE_MASK;
             let entry = self.entries[index].get();
@@ -146,7 +135,6 @@ impl<'gc> Cache<'gc> {
                 return None;
             }
 
-            // Use empty slot
             if entry.key.raw_i64() == Value::VALUE_EMPTY {
                 Gc::write(mc, self)[index].unlock().set(CacheEntry {
                     key,
@@ -157,7 +145,6 @@ impl<'gc> Cache<'gc> {
             }
         }
 
-        // All slots in probe sequence are occupied, evict least recently used
         let mut lru_index = slot;
         let mut lru_time = self.entries[slot].get().access_time;
 
@@ -174,7 +161,6 @@ impl<'gc> Cache<'gc> {
             (entry.key, entry.value)
         };
 
-        // Replace the LRU entry
         Gc::write(mc, self)[lru_index].unlock().set(CacheEntry {
             key,
             value,
@@ -184,7 +170,6 @@ impl<'gc> Cache<'gc> {
         Some((evicted_key, evicted_value))
     }
 
-    /// Remove a key-value pair from the cache
     pub fn remove(
         self: Gc<'gc, Self>,
         mc: MutationContext<'gc>,
@@ -202,7 +187,6 @@ impl<'gc> Cache<'gc> {
                 return Some(old_value);
             }
 
-            // Empty slot means key not found
             if entry.key.is_empty() {
                 break;
             }
@@ -211,7 +195,6 @@ impl<'gc> Cache<'gc> {
         None
     }
 
-    /// Clear all entries from the cache
     pub fn clear(self: Gc<'gc, Self>, mc: MutationContext<'gc>) {
         for i in 0..CACHE_SIZE {
             Gc::write(mc, self)[i].unlock().set(CacheEntry::empty());
@@ -219,12 +202,10 @@ impl<'gc> Cache<'gc> {
         self.clock.set(1);
     }
 
-    /// Check if the cache contains a key
     pub fn contains_key(self: Gc<'gc, Self>, mc: MutationContext<'gc>, key: Value<'gc>) -> bool {
         self.get(mc, key).is_some()
     }
 
-    /// Get the number of entries in the cache
     pub fn len(self: Gc<'gc, Self>) -> usize {
         self.entries
             .iter()
@@ -232,7 +213,6 @@ impl<'gc> Cache<'gc> {
             .count()
     }
 
-    /// Check if the cache is empty
     pub fn is_empty(self: Gc<'gc, Self>) -> bool {
         self.len() == 0
     }
@@ -246,7 +226,6 @@ impl<'gc> Index<usize> for Cache<'gc> {
     }
 }
 
-// SAFETY: `gc` for `Cache` upholds all trait invariants
 unsafe impl<'gc> IndexWrite<usize> for Cache<'gc> {}
 
 #[derive(Trace)]
@@ -256,12 +235,9 @@ pub struct DynamicStateObject<'gc> {
 }
 
 fn dynamic_state_header_word() -> u64 {
-    class_header_word(
-        ClassId::new(builtin_class_ids::DYNAMIC_STATE).expect("builtin class id is nonzero"),
-    )
+    builtin_header_word(builtin_class_ids::DYNAMIC_STATE)
 }
 
-// SAFETY: `gc` for `DynamicStateObject` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for DynamicStateObject<'gc> {
     const CLASS_IDS: &'static [u32] = &[builtin_class_ids::DYNAMIC_STATE];
     const TYPE_NAME: &'static str = "dynamic-state";
@@ -286,19 +262,15 @@ impl<'gc> DynamicState<'gc> {
         }
     }
 
-    /// Whether a thread that is finishing can hand this state to the next
-    /// one. Only the thread-local table is private to the thread, and
-    /// [`restore`](Self::restore) replaces everything else.
+    /// Whether a finishing thread can hand this state to the next one: only the thread-local
+    /// table is private, and [`restore`](Self::restore) replaces everything else.
     pub(crate) fn is_reusable(&self) -> bool {
         self.thread_local_values.is_empty()
     }
 
     /// A second handle on the same tables, for the worker's pool.
-    ///
     /// # Safety
-    ///
-    /// The original must not be used again, and the copy must be dropped from
-    /// the pool before the next collection (pooled states are not roots).
+    /// Drop the original unused, and the copy before the next collection (pooled: not roots).
     pub(crate) unsafe fn duplicate(&self) -> Self {
         Self {
             thread_local_values: self.thread_local_values,
@@ -343,9 +315,8 @@ impl<'gc> DynamicState<'gc> {
                 .set(CacheEntry::empty());
         }
 
-        // Lookups probe from the key's hashed slot and stop at the first empty
-        // one, so entries must go back through `insert`, not into slot order.
-        // At most CACHE_SIZE entries were saved, so none is evicted.
+        // Lookups stop at the first empty slot, so entries go back through `insert`; at most
+        // CACHE_SIZE were saved, so none is evicted.
         while saved.is_pair() {
             self.cache.insert(ctx, saved.caar(), saved.cdar());
             saved = saved.cdr();
@@ -366,7 +337,7 @@ pub struct Fluid<'gc> {
 }
 
 fn fluid_header_word() -> u64 {
-    class_header_word(ClassId::new(builtin_class_ids::FLUID).expect("builtin class id is nonzero"))
+    builtin_header_word(builtin_class_ids::FLUID)
 }
 
 impl<'gc> Fluid<'gc> {
@@ -456,7 +427,6 @@ impl<'gc> Fluid<'gc> {
     }
 }
 
-// SAFETY: `gc` for `Fluid` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for Fluid<'gc> {
     const CLASS_IDS: &'static [u32] = &[builtin_class_ids::FLUID];
     const TYPE_NAME: &'static str = "fluid";
@@ -481,7 +451,6 @@ fn copy_value_table<'gc>(
 
 pub type FluidRef<'gc> = Gc<'gc, Fluid<'gc>>;
 
-/// Declare a global fluid variable.
 #[macro_export]
 macro_rules! fluid {
     ($(#[$outer:meta])* $v: vis $name: ident = $default_value: expr; $($rest:tt)*) => {

@@ -1,4 +1,4 @@
-;;; Tests for SRFI 120 (timers). The tests wait for the timer thread, so they use short delays.
+;;; The tests wait for the timer thread, so they use short delays.
 (import (rnrs) (srfi 64) (srfi 120) (only (capy concurrency) sleep))
 
 (test-begin "srfi 120")

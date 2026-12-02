@@ -29,7 +29,6 @@ use super::{Builder, Flow};
 const MAX_CLASS_TESTS: usize = 4;
 /// Maximum number of method-cache shapes lowered as a class-test chain.
 const MAX_CHAIN_TESTS: usize = 8;
-/// Maximum number of slot readers inlined.
 const MAX_SLOT_TESTS: usize = 8;
 
 /// One inlined slot reader: class, class id, layout stamp/len, slot index.
@@ -85,7 +84,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         None
     }
 
-    /// Lower a generic call from its caches.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn try_generic_call(
         &mut self,
@@ -137,7 +135,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             return Ok(Some(flow));
         }
         let argc_usize = argc as usize;
-        // Fall back to cursor cache.
         let method_entries = generic.method_cache_entries(argc_usize);
         let Some((epoch, entries)) = method_entries.filter(|(_, entries)| !entries.is_empty())
         else {
@@ -161,12 +158,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         );
         let chain_takes =
             !rest_list && matches!(values, ReturnValues::Take(1) | ReturnValues::TakeRest(1));
-        // Extend arms with subclass descendants.
         let (entries, subtree) =
             self.subclass_extension(generic, argc, entries, taking, chain_takes);
         let shapes = entries.len();
         let helper = shapes > MAX_CHAIN_TESTS || (shapes >= 2 && taking && !chain_takes);
-        // Register dependency before emitting.
         if helper && !subtree.is_empty() {
             return Ok(None);
         }
@@ -181,7 +176,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
 
         let frame = self.frame(pc, pc)?;
-        // Verify code.
         let code: CodeRef = self.code_ref_value(SchemeValue::from(block));
         self.value_op(
             Op::CheckCode(code),
@@ -234,7 +228,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(Some(Flow::Next))
     }
 
-    /// The Scheme value of an operand that is a constant, if it is one.
     pub(super) fn constant_value(&self, value: IrValue) -> Option<SchemeValue<'gc>> {
         let ValueDef::Inst(inst) = self.func.value_def(self.resolved(value)) else {
             return None;
@@ -251,12 +244,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    /// A call of a generic whose only method applies to every argument: one
-    /// primary method, without `next-method`, specialized on `<top>` at
-    /// every position. Every call runs its body, whatever the classes, so
-    /// the site calls the body directly, without the class tests or the
-    /// method lookup its cache would need, and depends on the generic's
-    /// epoch, which changes with its method set.
+    /// A generic whose only method (primary, no `next-method`, all `<top>`) applies to
+    /// every argument: call the body directly, depending on the generic's epoch, which
+    /// changes with its method set.
     #[allow(clippy::too_many_arguments)]
     fn sole_method_call(
         &mut self,
@@ -320,7 +310,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(Some(Flow::Next))
     }
 
-    /// Fold a generic call with constant arguments.
     #[allow(clippy::too_many_arguments)]
     fn fold_constant_call(
         &mut self,
@@ -389,7 +378,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(Some(Flow::Next))
     }
 
-    /// A call of a combined generic through its cached effective method.
     #[allow(clippy::too_many_arguments)]
     fn combined_call(
         &mut self,
@@ -409,7 +397,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             return Ok(None);
         }
         let argc_usize = argc as usize;
-        // Use the cached effective method or the sole bucket.
         let (epoch, key_len, class_ids, emf) = match profile::generic_emf_at(self.buffer, pc) {
             Some(cached)
                 if cached.generic.as_ptr() == generic.as_ptr()
@@ -435,7 +422,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 (epoch, key_len, class_ids, emf)
             }
         };
-        // Inline the before, primary and after methods when the site takes one value.
         if matches!(
             site,
             super::ResultSite::Taken {
@@ -482,7 +468,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(Some(Flow::Next))
     }
 
-    /// Inline before/primary/after methods.
     #[allow(clippy::too_many_arguments)]
     fn combined_inline(
         &mut self,
@@ -582,10 +567,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
         }
 
-        // The befores, the primary and the afters are not the site's result.
-        // Baseline cannot resume after one of them, so their frames are the
-        // return point's without returned values, and the check after the
-        // dispatch stays.
+        // The befores, primary and afters are not the site's result and baseline cannot
+        // resume after them, so their frames are the return point's without returned
+        // values, and the check after dispatch stays.
         let inner = self.frame(next, next)?;
         for body in befores {
             let body_block = closure_block(body);
@@ -600,7 +584,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             )?;
         }
 
-        // Read primary values.
         let primary_block = closure_block(primary);
         let primary_value = self.value_const(primary);
         let result = self.call_body(
@@ -650,7 +633,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             )?;
         }
 
-        // Deliver the values by spreading them if there is not exactly one.
         let one_after = self.value_op(Op::Const(Constant::Int32(1)), &[], Type::Int32, None);
         let ok = self.value_op(
             Op::CmpI32(Cmp::Eq),
@@ -658,7 +640,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             Type::Bool,
             None,
         );
-        // Count of extra values for the rest argument.
         let deliver = self.func.new_block();
         let respread = self.func.new_block();
         let done = self.func.new_block();
@@ -690,7 +671,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(Some(Flow::Next))
     }
 
-    /// Cursor-cache call.
     #[allow(clippy::too_many_arguments)]
     fn cursor_call(
         &mut self,
@@ -764,7 +744,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(Some(Flow::Next))
     }
 
-    /// Mark generic as cold.
     fn note_cold_generic(&mut self, generic: Gc<'gc, GenericDescriptor<'gc>>) {
         let flags = generic.flags();
         if flags.simple() && !flags.has_eql() && !flags.resolved_keys() {
@@ -772,7 +751,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    /// Record generic dependency.
     fn depend_on_generic(&mut self, generic: Gc<'gc, GenericDescriptor<'gc>>, epoch: u32) -> bool {
         let value: SchemeValue<'gc> = generic.into();
         if let Some(dep) = self
@@ -790,7 +768,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         true
     }
 
-    /// Call the body with `#f` as the next method.
     fn call_body(
         &mut self,
         body: IrValue,
@@ -803,7 +780,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.call_body_led(body, block, args, argc, values, frame, None)
     }
 
-    /// Call the body with a lead next-method.
     #[allow(clippy::too_many_arguments)]
     fn call_body_led(
         &mut self,
@@ -831,7 +807,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(self.value_op(op, &operands, Type::Any, Some(frame)))
     }
 
-    /// Class-test chain.
     fn poly_call(
         &mut self,
         callee: IrValue,
@@ -891,7 +866,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(params)
     }
 
-    /// Join values.
     fn call_parts(&mut self, call: IrValue, values: ReturnValues) -> Result<Vec<IrValue>, String> {
         match values {
             ReturnValues::Take(1) => Ok(vec![self.value_op(
@@ -910,7 +884,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    /// Slot-cache call.
     #[allow(clippy::too_many_arguments)]
     fn slot_call(
         &mut self,
@@ -943,7 +916,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             return Ok(None);
         }
 
-        // Validate before emitting.
         let mut arms = Vec::new();
         if argc == 1 {
             let epoch = generic.epoch();
@@ -961,7 +933,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                     let Some(class) = class_table(self.ctx).lookup(id) else {
                         return Ok(None);
                     };
-                    // Only Scheme classes.
                     let slot_count = class.slot_count();
                     if class.category() != ClassCategory::Scheme
                         || class.layout_stamp() != stamp
@@ -981,7 +952,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
 
         let frame = self.frame(pc, pc)?;
-        // Verify code.
         let code: CodeRef = self.code_ref_value(SchemeValue::from(block));
         self.value_op(
             Op::CheckCode(code),
@@ -1004,7 +974,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                     Some(frame),
                 )
             } else {
-                // Writer.
                 this.value_op(
                     Op::CallHelper(Helper::GenericSlotPut.helper_ref()),
                     &[generic_value, args[0], args[1]],
@@ -1022,7 +991,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(Some(Flow::Next))
     }
 
-    /// Record slot read.
     fn depend_on_class(&mut self, class: Gc<'gc, ClassDescriptor<'gc>>) {
         let value = SchemeValue::from(class);
         if self
@@ -1041,7 +1009,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         });
     }
 
-    /// Record subtree dependency.
     fn depend_on_subtree(&mut self, class: Gc<'gc, ClassDescriptor<'gc>>, stamp: u32) -> bool {
         let value = SchemeValue::from(class);
         if let Some(dep) = self
@@ -1061,7 +1028,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         true
     }
 
-    /// Subtree members.
     fn subtree_members(
         &self,
         root: Gc<'gc, ClassDescriptor<'gc>>,
@@ -1092,7 +1058,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Some(members)
     }
 
-    /// Subclass arms.
     fn subclass_arms(
         &self,
         generic: Gc<'gc, GenericDescriptor<'gc>>,
@@ -1165,7 +1130,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         (extended.len() > entries.len()).then_some((extended, dependencies))
     }
 
-    /// Subclass extension.
     fn subclass_extension(
         &self,
         generic: Gc<'gc, GenericDescriptor<'gc>>,
@@ -1191,7 +1155,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    /// Slot read chain.
     fn slot_read_chain(
         &mut self,
         obj: IrValue,
@@ -1213,7 +1176,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             );
             self.branch_to(is_class, class_ok, miss);
 
-            // Check layout stamp/len.
             self.cur = class_ok;
             let storage = self.value_op(
                 Op::Load {
@@ -1245,7 +1207,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             self.branch_to(same_layout, read, miss);
 
             self.cur = read;
-            // Load slot.
             let slot = self.value_op(
                 Op::Load {
                     field: 1 + index,
@@ -1273,7 +1234,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         joined
     }
 
-    /// Finish chain.
     fn finish_parts(
         &mut self,
         site: super::ResultSite,
@@ -1283,7 +1243,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.finish_taken_value(site, next, parts[0], parts.get(1).copied())
     }
 
-    /// Finish taken value.
     pub(super) fn finish_taken_value(
         &mut self,
         site: super::ResultSite,
@@ -1329,7 +1288,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     }
 }
 
-/// Block of a closure constant.
 fn closure_block<'gc>(value: SchemeValue<'gc>) -> Option<Gc<'gc, CodeBlock<'gc>>> {
     value
         .is::<Closure>()

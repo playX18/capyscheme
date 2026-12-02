@@ -49,7 +49,6 @@ pub(crate) fn artifact_kind_for_path(path: &Path) -> Option<LoadArtifactKind> {
     }
 }
 
-/// Whether the file at `path` starts with a FASL image
 pub(crate) fn is_fasl_file(path: &Path) -> bool {
     use std::io::Read;
 

@@ -1,10 +1,4 @@
-;;; SRFI 195: Multiple-value boxes.
-;;;
-;;; A box holds a list of values, and `unbox` returns them with `values`. The list is kept in a
-;;; sealed record. `set-box!` and `set-box-value!` never change the number of values, so the
-;;; arity of a box is the arity it was created with.
-;;;
-;;; Deviations from the specification: none known.
+;;; SRFI 195: Multiple-value boxes. The arity of a box is fixed when it is created.
 (library (srfi 195)
   (export box box? unbox set-box! box-arity unbox-value set-box-value!)
   (import (rnrs))

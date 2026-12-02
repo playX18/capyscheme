@@ -1,14 +1,12 @@
 (|#%require| (boot prim) (boot control) (boot records) (boot conditions) (boot violations))
 (|#%provide| all-defined)
 
-;; Printing an exception needs the ports and `format`, which depend on this file. The printer is
-;; installed by condition-printer.scm, which also installs the reporter of uncaught exceptions.
+;; The ports and `format` depend on this file, so condition-printer.scm installs the hooks.
 (define $exception-printer-hook #f)
 (define ($set-exception-printer-hook! proc) (set! $exception-printer-hook proc))
 (define $uncaught-report-hook #f)
 (define ($set-uncaught-report-hook! proc) (set! $uncaught-report-hook proc))
 
-;; The parameter used to print uncaught exceptions.
 (define current-exception-printer
   (make-parameter
     (lambda (exn . port)
@@ -29,8 +27,7 @@
 (define (make-nested-exception-handler what old-exn)
   (lambda (exn)
     (if (and (condition? exn) (not (serious-condition? exn)))
-      ;; A handler re-raised a non-serious condition (e.g. a warning): let it
-      ;; propagate to the remaining handlers instead of printing here.
+            ;; a re-raised non-serious condition (e.g. a warning) goes to the remaining handlers
       exn
       (default-uncaught-exception-handler
         (condition
@@ -39,9 +36,8 @@
           (make-message-condition "Exception raised while handling exception")
           (make-irritants-condition (list exn old-exn)))))))
 
-;; Marks the handler that `do-raise` is calling, so that a handler wrapper can tell a call
-;; made by `do-raise` (which chains on the value it returns) from a call made directly by the
-;; runtime for an error raised in Rust code (which has no one to chain on).
+;; Marks the handler `do-raise` calls: the wrapper tells it (chains on the result) apart from
+;; a direct runtime call for a native error (nothing to chain on).
 (define raise-active-key '|raise-active-key 0f6c2d4e-6a41-4f0b-9a52-3c8f7f1d2b11|)
 
 ;; Drops the handlers of SET up to and including SELF.
@@ -64,9 +60,8 @@
   (let loop ([set set] [v init-v])
     (cond
       [(null? set)
-        ;; No handlers remain: the exception is uncaught.  Resumption happens
-        ;; only when a handler returns, so even a continuable exception is
-        ;; reported by the uncaught handler here (R6RS 7.1).
+                 ;; Uncaught. Only a handler return resumes, so even continuable exceptions are
+                 ;; reported here (R6RS 7.1).
         (call-with-nested-handler
           (lambda ()
             ((uncaught-exception-handler) v)))]
@@ -89,9 +84,8 @@
                       exn))
         (if (and (condition? base) (serious-condition? base))
           (ueh base)
-          ;; A handler re-raised a non-serious condition: propagate it to the
-          ;; remaining handlers.  Resumption happens only when a handler
-          ;; returns (R6RS 7.1), never because a handler raised.
+                     ;; A re-raised non-serious condition goes to the remaining handlers; only a return
+                     ;; resumes, never a raise (R6RS 7.1).
           exn))))
   (define (swap)
     (let ([t (p)])
@@ -148,8 +142,7 @@
                       (make-irritants-condition args)))))))))])
       (if (eq? (continuation-mark-set-first (current-continuation-marks) raise-active-key #f) wrapper)
         chained
-        ;; Called directly by the runtime for an error raised in Rust code: nothing
-        ;; chains on the returned value, so continue to the enclosing handlers here.
+                ;; Called directly by the runtime: continue to the enclosing handlers here.
         (raise chained wrapper))))
   (call-with-exception-handler wrapper thunk))
 
@@ -171,7 +164,6 @@
           (fluid-set! p (car args))
           old)))))
 
-;; Runtime hooks for Rust, see `install-runtime-hook!`.
 (install-runtime-hook! 'raise raise)
 (install-runtime-hook! 'raise-continuable raise-continuable)
 (install-runtime-hook! 'with-exception-handler with-exception-handler)

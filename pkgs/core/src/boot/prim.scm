@@ -2,13 +2,9 @@
 (|#%require|)
 (|#%provide| all-defined)
 
-;;; Hooks
-;;;
-;;; A boot file can only refer to the files it depends on. `error` (raise.scm) and `format`
-;;; (format.scm) are defined by files that depend on almost everything, and the files below
-;;; need them to report a bad argument. So these two are hooks: the file that defines the
-;;; procedure installs it with the setter when it is instantiated, and the earlier files call
-;;; it through `$boot-error` and `$boot-format`. Calling one before it is installed is a plain error.
+;;; Hooks: `error` and `format` come from files that depend on almost everything, so earlier
+;;; files call them through `$boot-error` and `$boot-format`; the defining file installs each
+;;; with its setter. Calling one earlier is a plain error.
 
 (define $error-hook #f)
 (define ($set-error-hook! proc) (set! $error-hook proc))
@@ -81,10 +77,9 @@
                           (loop (cdr y) (inexact x) #f))
                         (else (loop (cdr y) x exact))))))))
     max))
-;; `append` is Scheme code so that the copy loop has yieldpoints, and a long list does not hold up
-;; a GC pause. The copy is a forward loop (head, tail, `set-cdr!` on the fresh tail) with no recursion,
-;; so the list length is not limited by the stack. `b` is shared, not copied. A circular `a` is
-;; found by a second cursor that moves at half the speed.
+;; Scheme code so the copy loop has yieldpoints and a long list does not delay a GC pause. It
+;; loops forward, so length is not limited by the stack. `b` is shared; a circular `a` is
+;; found by a second cursor at half speed.
 (define (%append2 a b)
   (cond
     [(pair? a)
@@ -486,8 +481,6 @@
       (if (pred (string-ref str i))
         #t
         (loop (+ i 1) n)))))
-
-;;; Generalized from one argument for R7RS.
 
 (define (bytevector-copy b . rest)
   (let* ((n (bytevector-length b))

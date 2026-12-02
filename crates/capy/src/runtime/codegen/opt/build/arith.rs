@@ -1,23 +1,7 @@
-//! Lowering of arithmetic and comparisons, by the plan of each site.
-//!
-//! A site's [`ArithPlan`] comes from its profile word and its blocked state:
-//!
-//! - `Fixnum` and `Flonum` are the speculated paths. They check each operand
-//!   and deopt before the instruction on any other kind. Two
-//!   fixnums run the total int64 arithmetic and `box.int64` promotes the
-//!   result to a fixnum or an inline one-limb bignum.
-//! - `Wide` runs when the profile saw exact integers
-//!   including a bignum. Each operand is widened through a fixnum test or
-//!   `check.bigint.fits64`, the arithmetic is checked, and an i64 overflow
-//!   deopts to baseline.
-//! - `Dual` tests each operand. Two fixnums take an int32 path, which stays
-//!   in int32 when the exact result (computed as a double, which holds every
-//!   int32 sum, difference and product exactly as far as the range check
-//!   needs) fits, and otherwise takes the generic path. Any other pair of
-//!   fixnum and flonum takes the double path, with each fixnum converted
-//!   exactly. Anything else takes the generic path.
-//! - `Generic` calls [`Helper::Arith`], which runs the baseline's numeric
-//!   operation. Only a non-number operand deopts it, and baseline raises.
+//! Lowering of arithmetic and comparisons by each site's [`ArithPlan`], from its
+//! profile word and blocked state: speculated `Fixnum`/`Flonum` paths, `Wide`
+//! checked i64 for bignum profiles, branching `Dual`, and `Generic`
+//! (`Helper::Arith`, deopting only on non-numbers).
 
 use crate::runtime::codegen::opt::ir::frame_state::FrameState;
 use crate::runtime::codegen::opt::ir::func::{Block, Value, ValueDef};
@@ -74,7 +58,6 @@ impl NumOp {
 const INT32_MIN_F64: f64 = -2147483648.0;
 const INT32_MAX_F64: f64 = 2147483647.0;
 
-/// The arithmetic profile word of the site at `pc`, if the procedure keeps one.
 fn arith_word(buffer: &crate::runtime::objectmodel::CodeBuffer<'_>, pc: usize) -> Option<u32> {
     profile_words(buffer, pc)
         .into_iter()
@@ -98,7 +81,6 @@ impl Builder<'_, '_> {
         }
     }
 
-    /// `dst = lhs op rhs`, for an add, subtract or multiply.
     pub(super) fn arith_binary(
         &mut self,
         pc: usize,
@@ -115,7 +97,6 @@ impl Builder<'_, '_> {
         Ok(Flow::Next)
     }
 
-    /// `dst = -src`.
     pub(super) fn negate(&mut self, pc: usize, dst: u32, src: u32) -> Result<Flow, String> {
         let plan = self.arith_plan(pc);
         let frame = self.frame(pc, pc)?;
@@ -201,7 +182,6 @@ impl Builder<'_, '_> {
         Ok(Flow::Next)
     }
 
-    /// `dst = lhs cmp rhs` as a value.
     pub(super) fn compare_value(
         &mut self,
         pc: usize,
@@ -232,10 +212,8 @@ impl Builder<'_, '_> {
         self.cond_jump(ins, pc, len, flag, jump_when)
     }
 
-    /// The flag of `lhs cmp rhs`, lowered by the plan of the site at `pc`.
-    ///
-    /// Flonum comparisons are ordered, so a NaN compares false, as the
-    /// baseline's flonum fast path does.
+    /// The flag of `lhs cmp rhs`, lowered by the plan of the site at `pc`. Flonum
+    /// comparisons are ordered (NaN is false), as on the baseline's flonum path.
     fn compare_flag(&mut self, pc: usize, cmp: Cmp, lhs: u32, rhs: u32) -> Result<Value, String> {
         let plan = self.arith_plan(pc);
         let frame = self.frame(pc, pc)?;
@@ -267,11 +245,8 @@ impl Builder<'_, '_> {
         })
     }
 
-    /// `dst = src + value` for an add-immediate.
-    ///
-    /// The immediate is a fixnum. A site whose source was seen only as a
-    /// flonum adds it converted to a double, as the baseline's fast path does,
-    /// and the conversion of an int32 is exact.
+    /// `dst = src + value` with a fixnum immediate. A source seen only as a flonum adds
+    /// it as a double, as the baseline does; the int32 conversion is exact.
     pub(super) fn add_immediate(
         &mut self,
         pc: usize,
@@ -369,21 +344,14 @@ impl Builder<'_, '_> {
         self.value_op(Op::Box(Repr::Int64), &[raw], Type::Any, Some(frame))
     }
 
-    /// Widens a Scheme value to an i64. A fixnum is sign-extended, a
-    /// `BIGINT` of at most one limb is unboxed, and anything else (including
-    /// a bignum that does not fit i64) deopts before the instruction.
-    /// Widens an exact-integer operand to i64. `CheckBigIntFits64` accepts a
-    /// fixnum's sign-extended payload and a one-limb bignum, so one guard
-    /// serves both representations (and deopts for a wider bignum or a
-    /// non-integer, which baseline handles).
+    /// Widens an exact-integer operand to i64. `CheckBigIntFits64` takes a fixnum or a
+    /// one-limb bignum; anything else deopts before the instruction.
     fn wide_operand(&mut self, v: Value, frame: FrameState) -> Value {
         self.value_op(Op::CheckBigIntFits64, &[v], Type::Int64, Some(frame))
     }
 
-    /// Add, subtract or multiply for a site that saw exact integers including
-    /// bignums. The operands are widened to i64; a result that leaves i64
-    /// deopts to baseline, and `box.int64` promotes the rest (a fixnum or a
-    /// one-limb bignum).
+    /// Checked add, subtract or multiply on operands widened to i64. A result leaving
+    /// i64 deopts; `box.int64` yields a fixnum or a one-limb bignum.
     fn wide_binary(&mut self, arith: Arith, lhs: Value, rhs: Value, frame: FrameState) -> Value {
         let lhs = self.wide_operand(lhs, frame);
         let rhs = self.wide_operand(rhs, frame);
@@ -419,7 +387,6 @@ impl Builder<'_, '_> {
 
     // The dual paths. Each one branches; the join block takes the result.
 
-    /// Ends the current block with a branch on `cond`.
     pub(super) fn branch_to(&mut self, cond: Value, then: Block, otherwise: Block) {
         let then = self.func.edge(then, &[]);
         let otherwise = self.func.edge(otherwise, &[]);
@@ -430,16 +397,13 @@ impl Builder<'_, '_> {
         });
     }
 
-    /// Ends the current block with a jump to `to`, passing `args`.
     pub(super) fn jump_with(&mut self, to: Block, args: &[Value]) {
         let edge = self.func.edge(to, args);
         self.terminate(Terminator::Jump(edge));
     }
 
-    /// Continues in a block where the operand `v` is a double. A fixnum is
-    /// converted exactly when `fixnums` is set, a flonum is loaded, and any
-    /// other operand jumps to `generic`. The result is the parameter of the
-    /// block the current code continues in.
+    /// Continues in a block where `v` is a double, the block's parameter. Fixnums
+    /// convert exactly when `fixnums` is set; other operands jump to `generic`.
     pub(super) fn operand_double(&mut self, v: Value, generic: Block, fixnums: bool) -> Value {
         let join = self.func.new_block();
         let result = self.func.append_param(join, Type::Double);
@@ -489,7 +453,6 @@ impl Builder<'_, '_> {
         self.cur = ok;
     }
 
-    /// The generic helper call for `op` on `lhs` and `rhs`, boxed.
     fn generic_numop(&mut self, op: NumOp, lhs: Value, rhs: Value, frame: FrameState) -> Value {
         let kind = self.bits(SchemeValue::from_i32(op as i32).bits());
         self.value_op(
@@ -500,13 +463,11 @@ impl Builder<'_, '_> {
         )
     }
 
-    /// A Bool that is true when the boxed `value` is `#t`.
     fn true_test(&mut self, value: Value) -> Value {
         let true_value = self.bits(SchemeValue::VALUE_TRUE as u64);
         self.value_op(Op::EqBits, &[value, true_value], Type::Bool, None)
     }
 
-    /// A join block with one parameter of type `ty`.
     pub(super) fn join_block(&mut self, ty: Type) -> (Block, Value) {
         let join = self.func.new_block();
         let param = self.func.append_param(join, ty);
@@ -683,7 +644,6 @@ impl Builder<'_, '_> {
         Ok(result)
     }
 
-    /// Whether `v` is a fixnum, as a Bool.
     pub(super) fn is_int32_test(&mut self, v: Value) -> Value {
         self.value_op(Op::TestInt32, &[v], Type::Bool, None)
     }
@@ -944,9 +904,8 @@ impl Builder<'_, '_> {
         self.jump_with(join, &[numerator, denominator]);
 
         self.cur = integer;
-        // A fixnum integer only. A `BIGINT` operand deopts (safe and slower);
-        // baseline then computes the instruction, including its corrected
-        // `BigInt - Rational` value.
+        // A fixnum integer only: a `BIGINT` operand deopts and baseline computes the
+        // instruction.
         let numerator = self.value_op(Op::CheckInt64, &[v], Type::Int64, Some(frame));
         let one = self.i64_const(1);
         self.jump_with(join, &[numerator, one]);

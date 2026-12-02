@@ -1,4 +1,5 @@
 (import (rnrs)
+        (only (core) include)
         (only (scheme base) modulo)
         (srfi 64)
         (capy sync)
@@ -6,14 +7,7 @@
 
 (test-begin "capy sync")
 
-(define (spawn n body)
-  (let loop ([i 0] [acc '()])
-    (if (= i n)
-      (reverse acc)
-      (loop (+ i 1) (cons (go (lambda () (body i))) acc)))))
-
-(define (join-all threads)
-  (for-each thread-join threads))
+(include "_threads.scm")
 
 
 (define (hold-until-peak peak level)

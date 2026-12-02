@@ -74,7 +74,6 @@ macro_rules! Rootable {
     };
 }
 
-/// Allocations at or above this size (including the object header) go to the large object space.
 pub(crate) const LOS_THRESHOLD_BYTES: usize = 8 * 1024;
 
 const DEFAULT_ALLOC_OPTIONS: AllocationOptions = AllocationOptions {
@@ -88,18 +87,9 @@ const DEFAULT_ALLOC_OPTIONS: AllocationOptions = AllocationOptions {
 
 pub type Root<'a, R> = <R as Rootable<'a>>::Root;
 
-/// A generic mutator of GC heap.
-///
-/// Each mutator is associated with a native thread it was created on and each native
-/// thread can only have one mutator at a time. When code is running inside [`mutate`]
-/// or [`new`] calls, the thread is marked as "in managed" state and access to GC objects is allowed.
-///
-/// GC may occur at explicit safepoints while inside `mutate`, such as compiler-emitted
-/// yieldpoints that call [`Thread::yieldpoint`](crate::heap::sync::thread::Thread::yieldpoint).
-/// Safe `#[scheme]` leaves must not call [`Mutator::yieldpoint`] or collect inline, nest
-/// via [`crate::runtime::sni`] if Scheme re-entry is required.
-/// Native code outside compiled safepoints should call [`Mutator::yieldpoint`] when
-/// [`take_yieldpoint`](Mutation::take_yieldpoint) indicates a pending GC request.
+/// A mutator of the GC heap, one per native thread, "in managed" state inside [`mutate`]
+/// or [`new`]. GC runs only at safepoints: safe `#[scheme]` leaves must not yield or
+/// collect inline, and other native code polls [`take_yieldpoint`](Mutation::take_yieldpoint).
 pub(crate) struct Mutator<R>
 where
     R: for<'a> Rootable<'a>,
@@ -136,15 +126,9 @@ where
         Self::try_new_with_thread(thread, f)
     }
 
-    /// Try to construct a new mutator from provided `Thread` handle.
-    ///
-    /// ## Constraints
-    /// - `thread` must not be registered and be a freshly created handle.
-    /// - Current thread must not already have `Mutator` instance.
-    ///
-    /// ## Panics
-    ///
-    /// Panics if thread is already managed, or current thread is already registered.
+    /// `thread` must be a fresh, unregistered handle.
+    /// # Panics
+    /// If `thread` is already managed or the current thread already has a `Mutator`.
     pub fn try_new_with_thread<F, E>(thread: Arc<Thread>, init: F) -> Result<Self, E>
     where
         F: for<'gc> FnOnce(Mutation<'gc>) -> Result<Root<'gc, R>, E>,
@@ -211,15 +195,8 @@ impl<R> Mutator<R>
 where
     R: for<'a> Rootable<'a>,
 {
-    /// Mutate the GC heap. Accepts a callback which receives a handle
-    /// to current `Mutation` and a reference to the root, and can return any non GCed value.
-    ///
-    /// Callback may mutate any part of the GC heap. GC can run at explicit safepoints
-    /// while the callback is active (for example compiler-emitted yieldpoints).
-    ///
-    /// Native code that is not at a safepoint should poll
-    /// [`take_yieldpoint()`](Mutation::take_yieldpoint) and call [`Mutator::yieldpoint`]
-    /// when a GC request is pending.
+    /// Runs `f` with the current `Mutation` and root; it returns any non-GC value.
+    /// GC can run at explicit safepoints while the callback is active.
     #[inline]
     pub fn mutate<F, T>(&self, f: F) -> T
     where
@@ -263,7 +240,7 @@ where
     }
 }
 
-/// `CAPY_GC_STRESS`, read once. Zero means off.
+/// Zero means off.
 pub fn gc_stress_interval() -> u64 {
     static INTERVAL: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *INTERVAL.get_or_init(|| crate::utils::flags::gc_stress() as u64)
@@ -271,7 +248,6 @@ pub fn gc_stress_interval() -> u64 {
 
 static STRESS_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Start the stress collections, once the boot has run.
 pub fn arm_gc_stress() {
     STRESS_ARMED.store(true, std::sync::atomic::Ordering::Release);
 }
@@ -279,7 +255,6 @@ pub fn arm_gc_stress() {
 /// Set by an allocation when a stress collection is due, cleared by the yieldpoint that runs it.
 static STRESS_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// In stress mode, request a collection on every Nth allocation that reaches the runtime.
 #[inline(never)]
 fn stress_collect_if_due() {
     let interval = gc_stress_interval();
@@ -306,22 +281,18 @@ pub(crate) fn run_pending_stress_collection() {
     if !STRESS_PENDING.swap(false, std::sync::atomic::Ordering::AcqRel) {
         return;
     }
-    // `user_collect_garbage` runs in native code.
     Thread::enter_native();
     let _ = user_collect_garbage();
     Thread::leave_native();
 }
 
-/// Like [`user_collect_garbage`], but the collection requested traces the whole
-/// heap, also under a generational plan.
+/// Like [`user_collect_garbage`], but traces the whole heap even under a generational plan.
 pub(crate) fn user_collect_full_heap() {
     collect_on_request(true);
 }
 
-/// Run a user-requested GC collection while the thread is in native code.
-///
-/// The caller must have already transitioned the thread out of the mutating world
-/// (for example via [`Thread::enter_native`](crate::heap::sync::thread::Thread::enter_native)).
+/// The caller must have left the mutating state, for example with
+/// [`Thread::enter_native`](crate::heap::sync::thread::Thread::enter_native).
 pub fn user_collect_garbage() -> bool {
     collect_on_request(false)
 }
@@ -359,17 +330,13 @@ where
 #[derive(Copy, Clone)]
 #[repr(transparent)]
 pub struct Mutation<'gc> {
-    /// The running [`VirtualThread`]. This is the value the `TC` register holds,
-    /// and native procs receive it as `ctx` (`NativeFn` takes a `Mutation` by
-    /// value), so the representation must stay the bare pointer. The worker
-    /// context is reached through [`VirtualThread::native`].
+    /// The `TC` register value, passed to native procs as `ctx` (`NativeFn` takes a `Mutation`
+    /// by value), so this must stay a bare pointer. See [`VirtualThread::native`] for the worker.
     nd: NonNull<VirtualThread>,
     _gc: PhantomData<&'gc ()>,
 }
 
-// `Mutation` is deliberately neither `Send` nor `Sync`: it points at the owning thread's
-// `VirtualThread`, whose mutable state only that thread may touch. (A manual `unsafe impl` of
-// both used to be here and nothing needed it.)
+// Not `Send`/`Sync`: only the owning thread may touch its `VirtualThread`.
 
 impl<'gc> Deref for Mutation<'gc> {
     type Target = SchemeState<'gc>;
@@ -388,20 +355,18 @@ use mmtk::util::alloc::AllocationOptions;
 impl<'gc> Mutation<'gc> {
     pub const OFFSET_OF_STATE: usize = std::mem::offset_of!(VirtualThread, state);
 
-    /// The running thread.
     #[inline(always)]
     fn g(&self) -> &'gc VirtualThread {
         // SAFETY: the slot outlives every `Mutation` handed out for it.
         unsafe { &*self.nd.as_ptr() }
     }
 
-    /// The worker context of the running thread.
     #[inline(always)]
     fn nd(&self) -> &'gc NativeCtx {
         self.g().native()
     }
 
-    /// The running thread, mutable. Only the owning thread touches it.
+    /// Only the owning thread touches it.
     #[inline(always)]
     fn virtual_thread_ptr(&self) -> *mut VirtualThread {
         self.nd.as_ptr()
@@ -410,9 +375,7 @@ impl<'gc> Mutation<'gc> {
     #[inline(always)]
     unsafe fn post_alloc(&self, object: GcObject, bytes: usize, semantics: AllocationSemantics) {
         unsafe {
-            // SAFETY: a worker touches its mutator for one thread at a
-            // time, and a thread runs on one worker at a time, so this borrow is the
-            // only live one.
+            // SAFETY: a worker runs one thread at a time, so this mutator borrow is exclusive.
             mmtk::memory_manager::post_alloc(
                 self.nd().mutator_unchecked(),
                 object
@@ -426,9 +389,8 @@ impl<'gc> Mutation<'gc> {
 
     #[inline(always)]
     /// # Safety
-    ///
-    /// `allocation` must be a valid `UnpublishedAllocation` returned by a prior
-    /// `allocate_*` call, and the caller must hold the GC's mutator lock.
+    /// `allocation` must come from an `allocate_*` call, and the caller must hold the
+    /// GC's mutator lock.
     pub unsafe fn publish(&self, allocation: UnpublishedAllocation) {
         unsafe {
             self.post_alloc(
@@ -440,12 +402,9 @@ impl<'gc> Mutation<'gc> {
     }
 
     #[inline(always)]
-    /// Publish a default-space object allocated on the fast path.
-    ///
+    /// Publishes a default-space object allocated on the fast path.
     /// # Safety
-    ///
-    /// `object` must point at a live default-space allocation whose header and
-    /// payload size are already initialized.
+    /// `object` must be a live default-space allocation with header and size initialized.
     pub unsafe fn publish_default_fast_alloc(&self, object: GcObject, payload_size: usize) {
         unsafe {
             self.post_alloc(
@@ -504,12 +463,8 @@ impl<'gc> Mutation<'gc> {
         self.nd.as_ptr() as *const ()
     }
 
-    /// Reconstruct a mutation handle from a raw native data pointer.
-    ///
     /// # Safety
-    ///
-    /// `ptr` must have been produced by [`Mutation::as_ptr`] for a live thread
-    /// whose lifetime is valid for the returned mutation handle.
+    /// `ptr` must come from [`Mutation::as_ptr`] for a thread that outlives the handle.
     pub unsafe fn from_ptr(ptr: *const ()) -> Self {
         Mutation {
             // SAFETY: `ptr` is a live thread, see `as_ptr`.
@@ -518,7 +473,6 @@ impl<'gc> Mutation<'gc> {
         }
     }
 
-    /// The worker context this handle points at.
     #[inline(always)]
     pub(crate) fn native_data(&self) -> &'gc NativeCtx {
         self.nd()
@@ -540,12 +494,7 @@ impl<'gc> Mutation<'gc> {
         self.nd().thread()
     }
 
-    /// Returns the `take_yieldpoint` value of the current thread. A non-zero
-    /// value means the thread must yield, and zero means it need not.
-    ///
-    /// Values greater than zero usually mean "yield always", and values lower than zero
-    /// mean "yield on function epilogue". Our GC returns `1` when GC is required. A
-    /// blocking adapter you implement may give the value further meanings.
+    /// Non-zero means the thread must yield; this GC returns `1` when a GC is required.
     #[must_use]
     pub fn take_yieldpoint(&self) -> i32 {
         self.g()
@@ -561,24 +510,20 @@ impl<'gc> Mutation<'gc> {
         obj.to_object_reference().is_movable()
     }
 
-    /// True if `obj` resides in a non-movable MMTk space (e.g. NonMoving alloc).
     pub fn is_in_nonmoving_space<T: 'gc>(&self, obj: Gc<'gc, T>) -> bool {
         !obj.to_object_reference().is_movable()
     }
 
-    /// Allocate `value` in the default space, with the class derived from `T`.
     #[inline(always)]
     pub fn allocate<T: 'gc + Trace>(&self, value: T) -> Gc<'gc, T> {
         self.allocate_with(value, AllocationHooksOf::<'gc, T>::class_header_word(*self))
     }
 
-    /// Allocate `value` in the default space with an explicit class header.
     #[inline(always)]
     pub fn allocate_with<T: 'gc>(&self, value: T, header_word: u64) -> Gc<'gc, T> {
         self.allocate_in(Space::Default, value, header_word)
     }
 
-    /// Allocate `value` in `space` with an explicit class header.
     #[inline(always)]
     pub fn allocate_in<T: 'gc>(&self, space: Space, value: T, header_word: u64) -> Gc<'gc, T> {
         unsafe {
@@ -596,8 +541,7 @@ impl<'gc> Mutation<'gc> {
         }
     }
 
-    /// Allocate uninitialized storage for a `T` laid out as `layout`
-    /// (`layout` may exceed `size_of::<T>()` for trailing data).
+    /// `layout` may exceed `size_of::<T>()` for trailing data.
     pub fn allocate_layout<T: 'gc + Trace>(
         &self,
         layout: Layout,
@@ -611,14 +555,9 @@ impl<'gc> Mutation<'gc> {
         }
     }
 
-    /// Allocate raw GC memory for an object of `size` payload bytes and
-    /// install `header_word` as its class header.
-    ///
+    /// Allocates `size` payload bytes with `header_word` as the class header.
     /// # Safety
-    ///
-    /// `header_word` must encode the class of the object the caller writes
-    /// into the returned allocation, and the caller must initialize the
-    /// payload before the next safepoint.
+    /// The header must match the object written, initialized before the next safepoint.
     #[inline(always)]
     pub unsafe fn allocate_raw(
         &self,
@@ -635,12 +574,8 @@ impl<'gc> Mutation<'gc> {
         }
     }
 
-    /// Allocates an object that already has an identity hash.
-    ///
     /// # Safety
-    ///
-    /// As [`allocate_raw`](Self::allocate_raw), and `size` is a multiple of the
-    /// word size.
+    /// As [`allocate_raw`](Self::allocate_raw), and `size` is a multiple of the word size.
     pub(crate) unsafe fn allocate_raw_hashed(
         &self,
         size: usize,
@@ -671,13 +606,9 @@ impl<'gc> Mutation<'gc> {
         }
     }
 
-    /// Like [`allocate_raw`](Self::allocate_raw), but the object is not yet
-    /// visible to MMTk metadata.
-    ///
+    /// Like [`allocate_raw`](Self::allocate_raw), but not yet visible to MMTk metadata.
     /// # Safety
-    ///
-    /// The caller must initialize every field used by GC sizing and tracing
-    /// before calling [`publish`](Self::publish).
+    /// Initialize every field GC sizing and tracing use before [`publish`](Self::publish).
     #[inline(always)]
     pub unsafe fn allocate_raw_unpublished(
         &self,
@@ -726,7 +657,6 @@ impl<'gc> Mutation<'gc> {
         }
     }
 
-    /// Taxes an allocation slow path while the `tax` pacer is armed.
     #[inline(never)]
     unsafe fn pace_allocation(&self, size: usize, semantics: AllocationSemantics) {
         use super::heuristics::pacer::PACER;
@@ -745,7 +675,6 @@ impl<'gc> Mutation<'gc> {
         });
     }
 
-    /// Allocate through MMTk, bypassing the TLAB.
     unsafe fn allocate_out_of_line(
         &self,
         size: usize,
@@ -763,9 +692,7 @@ impl<'gc> Mutation<'gc> {
 
         unsafe {
             self.flush_tlab();
-            // MMTk exclusivity. A worker touches its mutator for one thread at a
-            // time, and a thread runs on one worker at a time, so this borrow is the
-            // only live one.
+            // SAFETY: a worker runs one thread at a time, so this mutator borrow is exclusive.
             let mutator = self.nd().mutator_unchecked();
             let bytes = size + size_of::<HeapObjectHeader>();
             let offset = OBJECT_REF_OFFSET as usize;
@@ -791,8 +718,7 @@ impl<'gc> Mutation<'gc> {
             self.refill_tlab();
 
             let object_start = if object_start.is_zero() {
-                // Collect and try once more, since the failure may be fragmentation or a limit that
-                // a full collection relieves.
+                // The failure may be fragmentation or a limit a full collection relieves.
                 Thread::enter_native();
                 let _ = user_collect_garbage();
                 Thread::leave_native();
@@ -813,8 +739,7 @@ impl<'gc> Mutation<'gc> {
             };
 
             if object_start.is_zero() {
-                // The allocation functions cannot fail by signature, so there is nothing to
-                // unwind to. Say what happened and stop; a panic backtrace would hide it.
+                // Allocation cannot fail by signature; exit instead of hiding the cause in a panic.
                 eprintln!(
                     "capy: out of memory: could not allocate {bytes} bytes \
                      (payload {size}, {semantics:?} space) after a full collection; \
@@ -828,13 +753,8 @@ impl<'gc> Mutation<'gc> {
         }
     }
 
-    /// Flush TLAB and reset it to the initial state. This function must be used before
-    /// calling into MMTk API such as
-    /// [`allocate_out_of_line`](Self::allocate_out_of_line).
-    ///
     /// # Safety
-    ///
-    /// This function is safe only if TLAB is flushed *before* call into MMTK API such as
+    /// Must be called before MMTk allocation APIs such as
     /// [`allocate_out_of_line`](Self::allocate_out_of_line).
     pub unsafe fn flush_tlab(&self) {
         let (cursor, limit) = unsafe { (*self.virtual_thread_ptr()).lab_take() };
@@ -851,9 +771,7 @@ impl<'gc> Mutation<'gc> {
 
         match selector {
             AllocatorSelector::Immix(_) => unsafe {
-                // SAFETY: a worker touches its mutator for one thread at a
-                // time, and a thread runs on one worker at a time, so this borrow is the
-                // only live one.
+                // SAFETY: a worker runs one thread at a time, so this mutator borrow is exclusive.
                 let allocator = self
                     .nd()
                     .mutator_unchecked()
@@ -862,9 +780,7 @@ impl<'gc> Mutation<'gc> {
             },
 
             AllocatorSelector::BumpPointer(_) => unsafe {
-                //SAFETY: a worker touches its mutator for one thread at a
-                // time, and a thread runs on one worker at a time, so this borrow is the
-                // only live one.
+                // SAFETY: a worker runs one thread at a time, so this mutator borrow is exclusive.
                 let allocator = self
                     .nd()
                     .mutator_unchecked()
@@ -876,19 +792,11 @@ impl<'gc> Mutation<'gc> {
         }
     }
 
-    /// Refill TLAB with new memory.
-    ///
-    /// This function must be invoked after slowpath calls like
-    /// `allocate_out_of_line`. Otherwise TLAB might contain
-    /// invalid data and cause memory corruption.
-    ///
     /// # Safety
-    ///
-    /// This function is safe only if TLAB is refilled *after* call into MMTk API such as
-    /// [`allocate_out_of_line`](Self::allocate_out_of_line).
+    /// Call after MMTk slow paths like [`allocate_out_of_line`](Self::allocate_out_of_line),
+    /// or the TLAB holds stale data and corrupts memory.
     pub unsafe fn refill_tlab(&self) {
-        // Stress mode keeps the window inside MMTk, so every allocation reaches
-        // `allocate_out_of_line` and is counted.
+        // In stress mode every allocation must reach `allocate_out_of_line` to be counted.
         if gc_stress_interval() != 0 {
             return;
         }
@@ -925,18 +833,14 @@ impl<'gc> Mutation<'gc> {
     }
 
     /// Raw weak reference load barrier.
-    ///
     /// # Safety
-    ///
-    /// May cause UB if not used during a concurrent mark.
+    /// May be undefined behavior outside a concurrent mark.
     pub unsafe fn raw_weak_reference_load(&self, weak: GcObject) {
         if weak.is_null() {
             return;
         }
 
-        // SAFETY: a worker touches its mutator for one thread at a
-        // time, and a thread runs on one worker at a time, so this borrow is the
-        // only live one.
+        // SAFETY: a worker runs one thread at a time, so this mutator borrow is exclusive.
         unsafe {
             self.nd().mutator_unchecked().barrier().load_weak_reference(
                 weak.to_object_reference()
@@ -945,13 +849,9 @@ impl<'gc> Mutation<'gc> {
         }
     }
 
-    /// Raw object reference write post barrier.
-    ///
+    /// Object reference write post barrier.
     /// # Safety
-    ///
-    /// `src` must be a valid GC object. `slot` and `target` are not required
-    /// to be valid and can be NULL (`slot` can point to a NULL), but this is
-    /// subject to change in the future.
+    /// `src` must be a valid GC object; `slot` and `target` may currently be null.
     pub unsafe fn raw_object_reference_write(
         &self,
         src: GcObject,
@@ -959,15 +859,13 @@ impl<'gc> Mutation<'gc> {
         target: GcObject,
     ) {
         match self.nd().barrier() {
-            BarrierSelector::ObjectBarrier => unsafe {
+            BarrierSelector::ObjectBarrier | BarrierSelector::SATBBarrier => unsafe {
                 let addr = src.to_address();
                 let meta_addr = global_side_metadata_vm_base_address() + (addr >> 6);
                 let shift = (addr >> 3) & 0b111;
                 let byte_val = meta_addr.load::<u8>();
 
-                // SAFETY: a worker touches its mutator for one thread at a
-                // time, and a thread runs on one worker at a time, so this borrow is the
-                // only live one.
+                // SAFETY: a worker runs one thread at a time, so this mutator borrow is exclusive.
                 if (byte_val >> shift) & 1 == 1 {
                     self.nd()
                         .mutator_unchecked()
@@ -980,47 +878,15 @@ impl<'gc> Mutation<'gc> {
                 }
             },
 
-            BarrierSelector::SATBBarrier => {
-                let addr = src.to_address();
-                let meta_addr = global_side_metadata_vm_base_address() + (addr >> 6);
-                let shift = (addr >> 3) & 0b111;
-                let byte_val = unsafe { meta_addr.load::<u8>() };
-                if (byte_val >> shift) & 1 == 1 {
-                    // SAFETY: a worker touches its mutator for one thread at a
-                    // time, and a thread runs on one worker at a time, so this borrow is the
-                    // only live one.
-                    unsafe {
-                        self.nd()
-                            .mutator_unchecked()
-                            .barrier()
-                            .object_reference_write_slow(
-                                src.to_object_reference().unwrap_unchecked(),
-                                slot,
-                                target.to_object_reference(),
-                            );
-                    }
-                }
-            }
-
             BarrierSelector::FieldBarrier => {}
 
             BarrierSelector::NoBarrier => {}
         }
     }
 
-    /// Remember a freshly allocated non-nursery object that was initialized
-    /// with references to objects that may be in the nursery.
-    ///
-    /// MMTk's non-moving space does not mark new objects as unlogged, so in a
-    /// generational plan the write barrier ignores stores into them and a
-    /// nursery collection never looks at them. This marks `src` unlogged and
-    /// then logs it, which puts it in the remembered set like any mature
-    /// object that was written to.
-    ///
+    /// Logs `src`: MMTk's non-moving space leaves new objects logged, hiding their stores.
     /// # Safety
-    ///
-    /// `src` must be a live object outside the nursery whose reference
-    /// fields are all initialized.
+    /// `src` must be live, outside the nursery, with all reference fields initialized.
     pub unsafe fn remember_new_object(&self, src: GcObject) {
         // The other barriers either need nothing for a new object or have no
         // generational remembered set.
@@ -1044,12 +910,8 @@ impl<'gc> Mutation<'gc> {
         self.nd().barrier()
     }
 
-    /// Return the current thread with an extended lifetime.
-    ///
     /// # Safety
-    ///
-    /// The returned reference must not outlive the actual runtime thread, and
-    /// callers must ensure it is not used after the thread has been torn down.
+    /// The reference must not be used after the runtime thread is torn down.
     pub unsafe fn thread_unchecked(&self) -> &'static Thread {
         unsafe { std::mem::transmute(self.thread()) }
     }

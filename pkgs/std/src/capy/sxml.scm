@@ -1,43 +1,14 @@
-;;; SXML: XML as S-expressions. Writing SXML as XML, parsing XML into SXML, and selecting
-;;; nodes by path.
-;;;
-;;;   (sxml->xml '(note (@ (id "n1") (lang "en")) (to "Tove") (body "A & B")))
-;;;     => "<note id=\"n1\" lang=\"en\"><to>Tove</to><body>A &amp; B</body></note>"
-;;;   (xml->sxml "<note id=\"n1\"><to>Tove</to></note>")
-;;;     => (*TOP* (note (@ (id "n1")) (to "Tove")))
-;;;   (sxml-select doc "//item/@href")   => ("a.html" "b.html")
-;;;   (sxml-find doc "channel/title")    => (title "News"), or #f
-;;;   (sxml-text (sxml-find doc "channel/title"))  => "News"
-;;;
-;;; A node is one of:
-;;;
-;;;   (name (@ (attr "value") ...) child ...)   an element; the attribute list is optional
-;;;   "text"                                    text (numbers and characters are text too)
-;;;   (*TOP* node ...)                          a document
-;;;   (*PI* target "data")                      a processing instruction, <?target data?>
-;;;   (*COMMENT* "text")                        a comment
-;;;   (*DECL* DOCTYPE html)                     a declaration, <!DOCTYPE html>
-;;;   (*RAW* "<b>x</b>")                        text written as it is, not escaped
-;;;
-;;; For templates written with quasiquote, a list whose head is not a symbol is spliced into
-;;; its parent, and #f and () are left out, so `,@` and `(and test node)` both work. An
-;;; attribute whose value is #f is left out; #t (or no value) writes the name as the value.
-;;; Names with a namespace prefix (`svg:rect`) are written and read as they are.
-;;;
-;;; The parser checks that its input is well-formed XML 1.0: one root element, matching tags,
-;;; unique attributes, valid names, characters and references. It expands the five predefined
-;;; entities, character references and the internal entities of the DOCTYPE (at most a million
-;;; characters in all), never external ones, and gives an `&xml-error` with the line and
-;;; column of the first problem. The DOCTYPE is not part of the result.
+;;; SXML: XML writing, parsing and path selection. Nodes: (name (@ (a "v")) child ...), text,
+;;; *TOP*, *PI*, *COMMENT*, *DECL*, *RAW* (unescaped). Templates: non-symbol heads splice; #f and
+;;; () are omitted. Attribute #f omits, #t writes the name. The parser checks XML 1.0
+;;; well-formedness, expands only internal entities (<= 1M chars) and raises `&xml-error`.
+;;;   (sxml->xml '(to "Tove"))   (xml->sxml "<to/>")   (sxml-select doc "//item/@href")
 
 (library (capy sxml)
   (export
-    ;; writing
     sxml->xml
     write-xml
-    ;; parsing
     xml->sxml
-    ;; access
     sxml-element?
     sxml-name
     sxml-attributes
@@ -45,16 +16,15 @@
     sxml-children
     sxml-elements
     sxml-text
-    ;; selection
     sxml-select
     sxml-find
-    ;; errors
     &xml-error
     xml-error?
     xml-error-line
     xml-error-column)
   (import (except (rnrs) define)
-    (rename (only (core kw) new-define) (new-define define)))
+    (rename (only (core kw) new-define) (new-define define))
+    (only (capy) string-contains))
 
   (define-condition-type &xml-error &error
     make-xml-error xml-error?
@@ -119,24 +89,24 @@
 
   (define special-names '(*TOP* *PI* *COMMENT* *DECL* *RAW* @ @@ *ENTITY* *NAMESPACES*))
 
-  ;; Whether X is an element: a list whose head is a symbol other than the special ones.
+  ;; A list headed by a symbol other than the special ones.
   (define (sxml-element? x)
     (and (pair? x) (symbol? (car x)) (not (memq (car x) special-names))))
 
-  ;; The name of the element NODE, or #f when NODE is not one.
+  ;; #f when NODE is not an element.
   (define (sxml-name node)
     (and (sxml-element? node) (car node)))
 
   (define (attribute-list? x)
     (and (pair? x) (eq? (car x) '@)))
 
-  ;; The attributes of NODE, as ((name value) ...); () when it has none.
+  ;; ((name value) ...), () when none.
   (define (sxml-attributes node)
     (if (and (pair? node) (pair? (cdr node)) (attribute-list? (cadr node)))
       (cdadr node)
       '()))
 
-  ;; The value of the attribute NAME (a symbol) of NODE, or DEFAULT (#f) when it has none.
+  ;; The value of attribute NAME, or DEFAULT (#f).
   (define (sxml-attr node name [default #f])
     (let ([a (assq name (sxml-attributes node))])
       (cond
@@ -144,7 +114,7 @@
         [(null? (cdr a)) (symbol->string name)]
         [else (apply string-append (map text-of (cdr a)))])))
 
-  ;; The contents of NODE after its name and attributes.
+  ;; Without name and attributes.
   (define (sxml-children node)
     (cond
       [(not (pair? node)) '()]
@@ -154,12 +124,12 @@
   (define (skip-annotations l)
     (if (and (pair? l) (pair? (car l)) (eq? (caar l) '@@)) (skip-annotations (cdr l)) l))
 
-  ;; The element children of NODE, all of them or those named NAME.
+  ;; All, or those named NAME.
   (define (sxml-elements node [name #f])
     (filter (lambda (c) (and (sxml-element? c) (or (not name) (eq? (car c) name))))
       (flatten-children (sxml-children node))))
 
-  ;; Children with the spliced lists of templates flattened into place.
+  ;; Splices template lists into place.
   (define (flatten-children l)
     (let loop ([l l] [out '()])
       (cond
@@ -179,7 +149,7 @@
     (let ([s (number->string x)])
       (if (and (> (string-length s) 1) (char=? (string-ref s 0) #\+)) (substring s 1 (string-length s)) s)))
 
-  ;; The text of NODE and everything in it, joined: "A & B" for (p "A " (b "&") " B").
+  ;; Joined text of NODE and all in it: "A & B" for (p "A " (b "&") " B").
   (define (sxml-text node)
     (call-with-string-output-port
       (lambda (out)
@@ -192,18 +162,8 @@
             [(pair? x) (for-each walk x)]
             [else #f])))))
 
-
-  ;; A path is a list of steps, or a string of steps separated by '/':
-  ;;
-  ;;   name       "name"     the element children of that name
-  ;;   *          "*"        all element children
-  ;;   //         "//"       the nodes and all the elements in them, at any depth, so that
-  ;;                         "//a" is every a element of the document
-  ;;   (@ name)   "@name"    the values of the attribute
-  ;;   *text*     "text()"   the text children
-  ;;   a procedure           the nodes it is true of
-  ;;
-  ;; A path starts from NODE itself: from a `*TOP*`, "html/body" is the body of the root.
+  ;; A path is a step list or '/'-separated string, from NODE: name, * (elements), // (any depth),
+  ;; @name (attribute values), text() (text), or a predicate procedure.
 
   (define (parse-path path)
     (cond
@@ -265,27 +225,18 @@
       [(procedure? step) (filter step nodes)]
       [else (assertion-violation 'sxml-select "not a path step" step)]))
 
-  ;; The nodes (or attribute values, or strings) that PATH selects from NODE, in document order.
+  ;; Nodes, attribute values or strings, in document order.
   (define (sxml-select node path)
     (fold-left (lambda (nodes step) (apply-step step nodes)) (list node) (parse-path path)))
 
-  ;; The first of what PATH selects from NODE, or DEFAULT (#f) when it selects nothing.
+  ;; The first selection, or DEFAULT (#f).
   (define (sxml-find node path [default #f])
     (let ([found (sxml-select node path)])
       (if (null? found) default (car found))))
 
-  ;; ---- Writing ----
-
   (define (unspecified? x) (eq? x (if #f #f)))
 
-  ;; What a template leaves out: #f, () and the unspecified value of a one-armed `if`.
   (define (skip? x) (or (not x) (null? x) (unspecified? x)))
-
-  (define (contains? s part)
-    (let ([n (string-length s)] [m (string-length part)])
-      (let loop ([i 0])
-        (and (<= (+ i m) n)
-          (or (string=? (substring s i (+ i m)) part) (loop (+ i 1)))))))
 
   (define (check-chars s who)
     (string-for-each
@@ -294,8 +245,7 @@
           (write-error who "a character that XML cannot hold" c)))
       s))
 
-  ;; Escapes the text S; ATTRIBUTE? also escapes '"' and the whitespace that attribute value
-  ;; normalisation would turn into spaces.
+  ;; ATTRIBUTE? also escapes '"' and whitespace that attribute normalisation would turn to spaces.
   (define (write-escaped s out attribute? who)
     (let ([n (string-length s)])
       (let loop ([i 0] [from 0])
@@ -346,8 +296,7 @@
       [(list? v) (for-each (lambda (x) (write-attribute-value x out who)) v)]
       [else (write-error who "an attribute value must be text" v)]))
 
-  ;; Whether the children of an element are only elements and markup, so that indenting them
-  ;; adds no text that matters.
+  ;; Only elements and markup, so indenting adds no significant text.
   (define (element-only? children)
     (and (pair? children)
       (for-all (lambda (c) (and (pair? c) (symbol? (car c)) (not (eq? (car c) '*RAW*)))) children)))
@@ -382,7 +331,7 @@
                   (write-error who "a processing instruction is (*PI* target \"data\")" x))
                 (let ([target (check-name (cadr x) who "processing instruction")]
                       [data (apply string-append (map text-of (cddr x)))])
-                  (when (contains? data "?>")
+                  (when (string-contains data "?>")
                     (write-error who "a processing instruction cannot contain \"?>\"" data))
                   (check-chars data who)
                   (put-string out "<?") (put-string out target)
@@ -390,7 +339,7 @@
                   (put-string out "?>"))]
               [(eq? head '*COMMENT*)
                 (let ([text (apply string-append (map text-of (cdr x)))])
-                  (when (or (contains? text "--")
+                  (when (or (string-contains text "--")
                           (and (> (string-length text) 0)
                             (char=? (string-ref text (- (string-length text) 1)) #\-)))
                     (write-error who "a comment cannot contain \"--\" or end with \"-\"" text))
@@ -436,9 +385,8 @@
       (let ([first (find (lambda (c) (not (attribute-list? c))) (cdr node))])
         (and (pair? first) (eq? (car first) '*PI*) (pair? (cdr first)) (eq? (cadr first) 'xml)))))
 
-  ;; Writes NODE as XML to PORT. #:declaration? starts with <?xml version="1.0"
-  ;; encoding="UTF-8"?> (unless NODE is a *TOP* that has one); #:indent (spaces or a string)
-  ;; puts the children of elements that hold no text on lines of their own.
+  ;; #:declaration? writes <?xml ...?> (unless a *TOP* has one); #:indent (spaces or string)
+  ;; breaks lines in elements without text.
   (define (write-xml node [port (current-output-port)]
             #:declaration? [declaration? #f]
             #:indent [indent #f])
@@ -447,7 +395,7 @@
       (put-char port #\newline))
     (write-sxml-xml node port 'write-xml indent))
 
-  ;; NODE as an XML string; the keywords are those of `write-xml`.
+  ;; Keywords as for `write-xml`.
   (define (sxml->xml node #:declaration? [declaration? #f] #:indent [indent #f])
     (call-with-string-output-port
       (lambda (out)
@@ -456,8 +404,7 @@
           (put-char out #\newline))
         (write-sxml-xml node out 'sxml->xml indent))))
 
-
-  ;; The text with line ends normalised to #\newline (XML 1.0, 2.11).
+  ;; XML 1.0, 2.11: line ends become #\newline.
   (define (normalize-line-ends s)
     (if (not (string-index s #\return))
       s
@@ -482,10 +429,8 @@
 
   (define max-expansion 1000000)
 
-  ;; The SXML of the XML document INPUT: a string, a textual input port (read to its end) or a
-  ;; UTF-8 bytevector. #:trim-whitespace? leaves out the text nodes that are only whitespace;
-  ;; #:comments? keeps comments as (*COMMENT* "..."); #:entities is an alist of more entities,
-  ;; ((name . "replacement text") ...), that the document may refer to.
+  ;; INPUT is a string, textual port or UTF-8 bytevector. #:trim-whitespace? drops blank text,
+  ;; #:comments? keeps comments, #:entities adds ((name . "text") ...) entities.
   (define (xml->sxml input
             #:trim-whitespace? [trim? #f]
             #:comments? [comments? #f]
@@ -561,7 +506,7 @@
         (let loop () (when (and (< i n) (name-char? (string-ref s i))) (set! i (+ i 1)) (loop)))
         (substring s start i)))
 
-    ;; A character reference after "&#"; I is after the '#'.
+    ;; I is after "&#".
     (define (read-char-ref start)
       (let ([semi (let find ([k i]) (cond [(= k n) #f] [(char=? (string-ref s k) #\;) k]
                                       [(> (- k i) 10) #f] [else (find (+ k 1))]))])
@@ -570,7 +515,7 @@
           (set! i (+ semi 1))
           c)))
 
-    ;; The character of the reference "#123" or "#x1F" (the text between '&' and ';').
+    ;; For "#123" or "#x1F" (the text between '&' and ';').
     (define (char-ref-value ref start)
       (let* ([hex? (and (> (string-length ref) 1) (char=? (string-ref ref 1) #\x))]
              [digits (substring ref (if hex? 2 1) (string-length ref))]
@@ -589,7 +534,6 @@
 
     (define (predefined? name) (member name '("lt" "gt" "amp" "apos" "quot")))
 
-    ;; The replacement text of the entity NAME, referred to at START.
     (define (entity-text name start)
       (cond
         [(string=? name "lt") "<"]
@@ -608,9 +552,7 @@
       (when (> expanded max-expansion)
         (fail-at start "entity expansion is too large")))
 
-    ;; ---- Attribute values ----
-
-    ;; The value of a quoted attribute; I is at the quote.
+    ;; I is at the quote.
     (define (read-attribute-value)
       (let ([q (peek)])
         (unless (memv q '(#\" #\'))
@@ -638,8 +580,7 @@
                   [(xml-char? c) (put-char out c) (set! i (+ i 1)) (loop)]
                   [else (fail "a character XML does not allow")])))))))
 
-    ;; Puts the replacement text of the entity NAME, referred to at START in an attribute
-    ;; value, with the references in it expanded. ACTIVE are the entities being expanded.
+    ;; Puts NAME's replacement text, references expanded; ACTIVE are the entities being expanded.
     (define (put-entity-in-attribute! name out active start)
       (when (member name active)
         (fail-at start (string-append "entity '" name "' refers to itself")))
@@ -669,10 +610,7 @@
                     [(space? c) (put-char out #\space) (loop (+ k 1))]
                     [else (put-char out c) (loop (+ k 1))]))))))))
 
-    ;; ---- Content ----
-
-    ;; Reads content up to the end tag of NAME (or to the end of the input when NAME is #f,
-    ;; for the replacement text of an entity) and returns the nodes, in order.
+    ;; Returns nodes in order, up to NAME's end tag, or end of input when NAME is #f (entity text).
     (define (read-content name active)
       (let loop ([nodes '()] [text '()])
         (define (flush)
@@ -743,7 +681,7 @@
                   (check-chars-between start i)
                   (loop nodes (cons t text))))]))))
 
-    ;; The replacement text of an entity, read as content: text joins the text around it.
+    ;; Text joins the surrounding text.
     (define (expand-entity-content replacement ename active start nodes text loop)
       (let ([saved-s s] [saved-n n] [saved-i i])
         (set! s replacement) (set! n (string-length replacement)) (set! i 0)
@@ -835,8 +773,6 @@
           (cons tag children)
           (cons* tag (cons '@ attributes) children))))
 
-    ;; ---- Prolog ----
-
     (define (read-xml-declaration)
       ;; I is at "<?xml" followed by whitespace
       (let ([start i])
@@ -865,7 +801,7 @@
             (set! i (+ end 1))
             text))))
 
-    ;; The literal value of an entity declaration, with its character references expanded.
+    ;; Character references expanded.
     (define (read-entity-value)
       (let ([q (peek)])
         (unless (memv q '(#\" #\')) (fail "expected the quoted value of the entity"))
@@ -905,7 +841,7 @@
                 (hashtable-set! entities name #f))
               (skip-declaration!)]))))
 
-    ;; Skips to the '>' that ends a markup declaration, over quoted strings.
+    ;; Skips to the closing '>', over quoted strings.
     (define (skip-declaration!)
       (let loop ()
         (let ([c (peek)])

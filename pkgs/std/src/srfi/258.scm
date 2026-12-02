@@ -1,12 +1,6 @@
-;;; SRFI 258: Uninterned symbols.
-;;;
-;;; Capy's `string->uninterned-symbol` and `uninterned-symbol?` from (core primitives) are
-;;; re-exported as the SRFI's procedures, with `symbol-interned?` as the negation of the
-;;; predicate. `generate-uninterned-symbol` names each new symbol from its prefix and a counter.
-;;; The name only helps a reader of printed output, since uninterned symbols compare by identity.
-;;;
-;;; Deviations from the specification: none known. The printed form of an uninterned symbol is
-;;; Capy's own.
+;;; SRFI 258: Uninterned symbols, over Capy's (core primitives). The names made by
+;;; `generate-uninterned-symbol` only help readers of printed output; identity is by `eq?`.
+;;; The printed form of an uninterned symbol is Capy's own.
 (library (srfi 258)
   (export string->uninterned-symbol symbol-interned? generate-uninterned-symbol)
   (import (rnrs) (only (core primitives) string->uninterned-symbol uninterned-symbol?))

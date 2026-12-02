@@ -7,7 +7,6 @@
 
   (define (run-lists-tests)
 
-    ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
     ;;  Tests originally from R6RS
 
     (test (find even? '(3 1 4 1 5 9)) 4)
@@ -15,7 +14,6 @@
 
     (test (for-all even? '()) #t)
     (test (for-all even? '(3 1 4 1 5 9)) #f)
-    ;; (test (for-all even? '(3 1 4 1 5 9 . 2)) #f) ; removed from R6RS
     (test (for-all even? '(2 4 14)) #t)
     (test/exn (for-all even? '(2 4 14 . 9)) &assertion)
     (test (for-all (lambda (n) (and (even? n) n))
@@ -84,7 +82,6 @@
     (test (memq 'a '(a b c)) '(a b c))
     (test (memq 'b '(a b c)) '(b c))
     (test (memq 'a '(b c d)) #f)
-    #;(test (memq (list 'a) '(b (a) c)) #f)
     (test (member (list 'a) '(b (a) c)) '((a) c))
     (test/unspec (memq 101 '(100 101 102)))
     (test (memv 101 '(100 101 102)) '(101 102))
@@ -109,7 +106,6 @@
     (test (cons* 1 2 3) '(1 2 . 3))
     (test (cons* 1) 1)
 
-    ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
     ;; Tests originally from Ikarus
 
     (test (for-all even? '(1 2 3 4)) #f)
@@ -120,11 +116,8 @@
     (test (for-all (lambda (x) x) '(12 14)) 14)
     (test (for-all (lambda (x) x) '(12)) 12)
     (test (for-all (lambda (x) x) '()) #t)
-    ;; (test (for-all even? '(13 . 14)) #f) ; removed from R6RS
     (test (for-all cons '(1 2 3) '(a b c)) '(3 . c))
     (test (for-all (lambda (a b) (= a 1)) '(1 2 3) '(a b c)) #f)
-    ;; R6RS merely says that this *should* work, but not must:
-    ;; (test (for-all (lambda (a b) (= a 1)) '(1 2) '(a b c)) #f)
     (test (fold-left + 0 '(1 2 3 4 5)) 15)
     (test (fold-left (lambda (a b) (cons b a)) '() '(1 2 3 4 5))
       '(5 4 3 2 1))
@@ -148,6 +141,4 @@
            '(3 1 4 1 5 9 2 6 5 3))
       '(3 1 1 5 9 5 3))
     (test (fold-right + 0 '(1 2 3) '(4 5 6)) 21)
-
-    ;;
     ))

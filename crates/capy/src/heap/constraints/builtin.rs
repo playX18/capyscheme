@@ -5,7 +5,6 @@ use super::{
 };
 use crate::heap::GarbageCollector;
 
-/// Register built-in constraints (OopStorage, globals, weak/ephemeron, finalizers).
 pub fn add_core_constraints(set: &mut MarkingConstraintSet) {
     // Strong OopStorage, also scanned in scan_vm_specific_roots, constraint keeps the
     // GreyedByExecution slot for wavefront accounting / re-entry after mutator resume.

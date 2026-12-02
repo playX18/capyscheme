@@ -1,8 +1,6 @@
-;; SHA-1 (FIPS 180-4, section 6.1).
-;;
-;; One-shot: (sha1 bv) -> 20-byte bytevector.
-;; Streaming: (make-sha1-state), (sha1-update! st bv start end), (sha1-finish st).
-;; sha1-finish consumes the state.
+;; SHA-1 (FIPS 180-4, 6.1). (sha1 bv) -> 20-byte bytevector.
+;; Streaming: (make-sha1-state), (sha1-update! st bv start end), (sha1-finish st), which
+;; consumes the state.
 
 (library (capy crypto sha1)
   (export sha1
@@ -19,9 +17,9 @@
 
   (define-record-type sha1-state
     (fields
-      h   ; vector of 5 signed 32-bit words
-      w   ; message schedule, 80 words
-      buf ; pending bytes, up to one block
+      h  ; vector of 5 signed 32-bit words
+      w  ; message schedule, 80 words
+      buf  ; pending bytes, up to one block
       (mutable buflen)
       (mutable total))
     (protocol
@@ -102,11 +100,6 @@
                   (compress! st buf 0)
                   (sha1-state-buflen-set! st 0))
                 (loop (fx+ pos n)))])))))
-
-  (define (zero-fill! bv start end)
-    (do ([i start (fx+ i 1)])
-        ((fx>=? i end))
-      (bytevector-u8-set! bv i 0)))
 
   (define (sha1-finish st)
     (let* ([buf (sha1-state-buf st)]

@@ -76,7 +76,6 @@ pub(super) struct Compiler<'gc> {
     blocks: Vec<Option<DirectCode<'gc>>>,
     /// Linklet slots that may be unbound when read (`GlobalRef` checks them).
     checked: HashSet<usize>,
-    /// `(#%capy . name)` cache keys, one pair per name so procedures share the cell.
     error: Option<String>,
 }
 
@@ -298,8 +297,6 @@ impl<'a, 'gc> FnCx<'a, 'gc> {
         self.link(proc, arity, size)
     }
 
-    // ----- frame slots
-
     fn touch(&mut self, reg: u32) {
         self.max_reg = self.max_reg.max(reg);
     }
@@ -366,8 +363,6 @@ impl<'a, 'gc> FnCx<'a, 'gc> {
         self.mask_index.insert(bits, index);
         PoolReference(index)
     }
-
-    // ----- instructions
 
     fn ins(&mut self, ins: bc::LinkableInstruction) {
         self.atoms.push(Atom::Ins(ins));
@@ -502,8 +497,6 @@ impl<'a, 'gc> FnCx<'a, 'gc> {
         );
     }
 
-    // ----- terms
-
     fn comp_to_reg(&mut self, term: TermRef<'gc>, dst: u32) {
         self.comp(term, Dest::Reg(dst));
         self.define(dst);
@@ -537,11 +530,9 @@ impl<'a, 'gc> FnCx<'a, 'gc> {
             TermKind::Let(let_) => {
                 let mark = self.mark();
                 match let_.style {
-                    // `let` evaluates its inits right to left, as the Scheme compiler does
-                    // (`convert-let-bindings`). The compiler's own boot code has side effects in
-                    // `let` inits (psyntax allocating names and labels), so a seed-compiled
-                    // compiler must run them in the same order for its output to match a
-                    // compiler built by itself.
+                    // `let` inits run right to left as in `convert-let-bindings`: boot code has side
+                    // effects there (psyntax allocating names), and a seed-compiled compiler
+                    // must match a self-built one's output.
                     LetStyle::Let => {
                         let regs: Vec<_> = let_.lhs.iter().map(|_| self.alloc()).collect();
                         for (rhs, reg) in let_.rhs.iter().zip(regs.iter()).rev() {
@@ -709,8 +700,6 @@ impl<'a, 'gc> FnCx<'a, 'gc> {
             self.label(end_label);
         }
     }
-
-    // ----- values and calls
 
     fn comp_values(&mut self, term: TermRef<'gc>, values: &[TermRef<'gc>], dest: Dest) {
         match dest {
@@ -913,8 +902,6 @@ impl<'a, 'gc> FnCx<'a, 'gc> {
         self.release(mark);
     }
 
-    // ----- everything that has exactly one value and no control flow of its own
-
     fn comp_atom(&mut self, term: TermRef<'gc>, dest: Dest) {
         match dest {
             Dest::Reg(dst) => self.atom(term, dst),
@@ -1114,8 +1101,6 @@ impl<'a, 'gc> FnCx<'a, 'gc> {
         }
     }
 
-    // ----- closures
-
     /// Compile `proc` and make its closure in `dst`, without its free variables. Returns them.
     fn closure_instruction(&mut self, proc: ProcRef<'gc>, dst: u32) -> Vec<LVarRef<'gc>> {
         let free = self.c.an.free_vars(proc);
@@ -1241,8 +1226,6 @@ impl<'a, 'gc> FnCx<'a, 'gc> {
         )
     }
 
-    // ----- primitives
-
     /// The variable of the primitive `name`, from the cache cell of the program: the first use
     /// of a name makes the cell, the others read it.
     fn prim_ref(&mut self, name: Value<'gc>, dst: u32) {
@@ -1360,8 +1343,6 @@ impl<'a, 'gc> FnCx<'a, 'gc> {
         }
         self.release(mark);
     }
-
-    // ----- linking
 
     fn link(&mut self, proc: ProcRef<'gc>, arity: i32, size: u32) -> DirectCode<'gc> {
         let atoms = std::mem::take(&mut self.atoms);

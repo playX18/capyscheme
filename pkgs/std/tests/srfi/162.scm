@@ -1,4 +1,3 @@
-;;; Adapted from the old SRFI 162 smoke test, plus cases from the SRFI document.
 (import (except (rnrs) string-hash string-ci-hash symbol-hash) (srfi 64) (srfi 162))
 
 (test-begin "srfi 162")

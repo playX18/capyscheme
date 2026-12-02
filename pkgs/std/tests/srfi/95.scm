@@ -1,4 +1,3 @@
-;;; Ported from the SRFI 95 smoke test, with cases from the SRFI document.
 (import (scheme base) (srfi 64) (srfi 95))
 
 (test-begin "srfi 95")

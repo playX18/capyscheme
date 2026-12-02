@@ -32,10 +32,8 @@ impl Target {
     }
 }
 
-/// Finds a C compiler by trying `cc`, `clang`, then `gcc`.
-///
-/// `$CC` comes first when it is set and non-empty, so that a build picks the compiler the rest of
-/// the environment uses.
+/// Finds a C compiler: `$CC` first when set and non-empty, so a build picks the compiler the rest
+/// of the environment uses, then `cc`, `clang` and `gcc`.
 pub fn find_cc() -> Option<String> {
     // The compiler the user named, read once per probe: a cache of bindings is keyed by the
     // compiler's identity, so a changed $CC is a different binding.

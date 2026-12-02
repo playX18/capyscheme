@@ -45,20 +45,15 @@ impl<'gc> ConstantTable<'gc> {
     }
 }
 
-/// The table for `func`'s code blocks: the root and each nested block. Returns
-/// the table and the table slot of each [`CodeRef`](super::ir::types::CodeRef),
-/// by index.
-///
-/// A nested block is named by its pool constant, which the root's buffer holds
-/// and which is copied here, so code reaches it through the table like the
-/// root.
+/// The table for `func`'s root and nested code blocks, plus each block's slot by
+/// `CodeRef` index. Nested blocks are copied from the root's pool so code
+/// reaches them through the table.
 pub(crate) fn for_codes<'gc>(
     func: &Func<'gc>,
     root: Gc<'gc, CodeBlock<'gc>>,
 ) -> Result<(ConstantTable<'gc>, Vec<u32>), String> {
     let mut table = ConstantTable::new();
-    // The folded heap values take the first slots, in the order the builder
-    // interned them (`Func::heap_constant`).
+    // Folded heap values take the first slots, in `Func::heap_constant` order.
     for &value in &func.heap_constants {
         table.intern(value);
     }

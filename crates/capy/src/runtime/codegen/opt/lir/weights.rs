@@ -1,14 +1,10 @@
-//! Static block weights, shared by block layout and register allocation.
-//!
-//! Tier 2 has no runtime profile, so the weights are purely structural: a
-//! natural-loop body counts more than straight-line code, and each enclosing
-//! loop adds to it, so an inner loop body outranks an outer one.
+//! Static block weights for layout and register allocation. With no runtime
+//! profile they are structural: each enclosing loop raises a block's weight.
 
 use cranelift_entity::SecondaryMap;
 
 use super::*;
 
-/// The successors of `block`, without duplicates.
 pub(crate) fn successors(func: &LirFunc, block: LBlock) -> Vec<LBlock> {
     let Some(term) = &func.blocks[block].term else {
         return Vec::new();
@@ -43,8 +39,6 @@ pub(crate) fn successors(func: &LirFunc, block: LBlock) -> Vec<LBlock> {
     out
 }
 
-/// Static block weights: a natural-loop body counts more than straight-line
-/// code, and the entry is always hot.
 pub(crate) fn block_weights(func: &LirFunc) -> SecondaryMap<LBlock, u64> {
     let mut loops: SecondaryMap<LBlock, u64> = SecondaryMap::with_default(0);
     let mut state: SecondaryMap<LBlock, u8> = SecondaryMap::with_default(0);
@@ -88,13 +82,8 @@ pub(crate) fn block_weights(func: &LirFunc) -> SecondaryMap<LBlock, u64> {
                 preds[succ].push(block);
             }
         }
-        // A block counts once for each loop it is in, inner loops included:
-        // the natural loop of a header is every block that reaches one of
-        // its back edges without passing the header. The DFS path alone
-        // misses the blocks of an inner loop body when the outer back edge
-        // is found, so nested bodies would weigh no more than their outer
-        // loop. The walk never passes the entry, which an OSR entry reaches
-        // loop headers from.
+        // A block counts once per loop it is in; the DFS path alone misses inner loop
+        // bodies. The walk never passes the entry, which OSR enters loop headers from.
         let mut headers: Vec<LBlock> = back_edges.iter().map(|&(_, h)| h).collect();
         headers.sort_unstable();
         headers.dedup();

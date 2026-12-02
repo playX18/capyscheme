@@ -1,4 +1,3 @@
-;;; Tests for the SRFI 46 syntax-rules extensions: custom ellipsis and tail patterns.
 (import (rnrs) (srfi 64) (srfi 46))
 
 (test-begin "srfi 46")

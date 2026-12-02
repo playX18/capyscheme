@@ -56,9 +56,8 @@
       [(_ proto . body)
         (let-values ([(id mk-rhs)
                        (letrec ([simple-proto
-                                  ;; check the args and set up a proc-maker. We return
-                                  ;; a proc maker instead of a final proc to enable
-                                  ;; left-to-right checking of the function protos
+                                  ;; Returns a proc maker, not a final proc, to check the protos
+                                  ;; left to right.
                                   (lambda (proto)
                                     (let-values ([(args rets mk-rhs)
                                                    (syntax-case proto ()

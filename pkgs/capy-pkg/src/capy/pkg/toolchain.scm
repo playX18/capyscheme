@@ -1,5 +1,4 @@
-;;; Toolchain handling, used by bootstrap and for development of Capy. 
-;;; Not for public use!
+;;; Toolchain handling for bootstrap and development of Capy. Not for public use.
 
 (library (capy pkg toolchain)
   (export locate-toolchain
@@ -25,11 +24,7 @@
   (define-record-type toolchain
     (fields runtime libmap-path libmap table))
 
-;; The toolchain of a build that makes the toolchain itself: it is the runtime that compiles, and
-  ;; there is no libmap, since the libraries are the ones being built. The runtime is `capy-rt` next
-  ;; to the driver, or the one `CAPY_RT` names.
-  ;; The libraries the runtime defines natively (`(capy)`, `(|#%capy|)`) have no source: they are
-  ;; there before anything is compiled.
+  ;; Natively defined libraries have no source: they exist before anything is compiled.
   (define native-libraries '((capy) (|#%capy|)))
 
   (define (make-bootstrap-toolchain)
@@ -55,43 +50,35 @@
         (for-each (lambda (entry) (hashtable-set! table (car entry) entry)) (libmap-entries libmap))
         (make-toolchain (locate-runtime) libmap-path libmap table))))
 
-  ;; Whether the toolchain has the library KEY: one of its libmap, or one the runtime defines
-  ;; natively, which no libmap lists.
+    ;; Natively defined libraries are in no libmap.
   (define (toolchain-has-library? tc key)
     (or (and (hashtable-ref (toolchain-table tc) key #f) #t)
       (and (member key native-libraries) #t)))
 
-  ;; The entry `(key source fasl index interface-hash wpo)` of the library KEY, or #f.
   (define (toolchain-entry tc key) (hashtable-ref (toolchain-table tc) key #f))
 
-  ;; The ids of the packages of the toolchain.
   (define (toolchain-package-ids tc)
     (if (toolchain-libmap tc) (map car (libmap-views (toolchain-libmap tc))) '()))
 
-  ;; The entries of the toolchain with absolute paths, so that they can go in the libmap of a
-  ;; package build, which is in another directory.
+    ;; Absolute paths, for use in the libmap of a package build in another directory.
   (define (toolchain-entries tc)
     (if (not (toolchain-libmap tc))
       '()
-      (toolchain-entries* tc)))
+      (let ([directory (path-directory (toolchain-libmap-path tc))])
+        (define (absolute path) (and path (path-join directory path)))
+        (map (lambda (entry)
+              (list (list-ref entry 0)
+                (absolute (list-ref entry 1))
+                (absolute (list-ref entry 2))
+                (list-ref entry 3)
+                (list-ref entry 4)
+                (absolute (list-ref entry 5))))
+          (libmap-entries (toolchain-libmap tc))))))
 
-;; The native extensions of the toolchain, `(key file identity)` with absolute files.
   (define (toolchain-native-entries tc)
     (if (not (toolchain-libmap tc))
       '()
       (let ([directory (path-directory (toolchain-libmap-path tc))])
         (map (lambda (entry)
               (list (car entry) (path-join directory (cadr entry)) (caddr entry)))
-          (libmap-native (toolchain-libmap tc))))))
-
-  (define (toolchain-entries* tc)
-    (let ([directory (path-directory (toolchain-libmap-path tc))])
-      (define (absolute path) (and path (path-join directory path)))
-      (map (lambda (entry)
-            (list (list-ref entry 0)
-              (absolute (list-ref entry 1))
-              (absolute (list-ref entry 2))
-              (list-ref entry 3)
-              (list-ref entry 4)
-              (absolute (list-ref entry 5))))
-        (libmap-entries (toolchain-libmap tc))))))
+          (libmap-native (toolchain-libmap tc)))))))

@@ -1,8 +1,5 @@
-//! Allocation: pairs, closures, environments, rest lists.
-//!
-//! Pairs, closures and environments allocate through
-//! [`GcCodegen::emit_alloc`] and initialize after its join. Rest lists
-//! cons a frame range, so they call their operation outright.
+//! Allocation. Pairs, closures and environments allocate through [`GcCodegen::emit_alloc`]
+//! and initialize after its join; rest lists call an operation.
 
 use onlineasm::onlineasm;
 use smallvec::SmallVec;
@@ -47,10 +44,8 @@ pub fn op_closure_env<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     emit_closure(masm, context, true);
 }
 
-/// `closure dst, constant, nfree` and `closure_env dst, constant, nfree, env`
-/// (`Closure::new`): the machine entry and the code block, `nfree`, the
-/// code block's metadata, and free variables that are undefined, or the
-/// environment in the first.
+/// `closure dst, constant, nfree` and `closure_env dst, constant, nfree, env`: free
+/// variables start undefined, or the first one holds the environment.
 fn emit_closure<C: TemplateContext>(masm: &mut Masm, context: &mut C, env: bool) {
     let (constant, nfree, signed, dst) = if env {
         (
@@ -109,7 +104,6 @@ fn emit_closure<C: TemplateContext>(masm: &mut Masm, context: &mut C, env: bool)
     gc.emit_alloc_slow(masm, context, pending);
 }
 
-/// `make_env dst, size`
 pub fn op_make_env<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let gc = GcCodegen::new();
     let (t0, t1, t2, rv) = (tmp::T0, tmp::T1, tmp::T2, regs::RV);

@@ -1,29 +1,8 @@
-//! Lazy code: edges that generate their target on first use.
-//!
-//! A [`Lazy`] is the behaviour behind a lazy edge: an arithmetic site, and
-//! later call inline caches, block versions or side exits. Generated code
-//! reaches it through an edge ([`edge`]) that jumps through the `target`
-//! word of the lazy's *cell*. The word starts at the edge's own hit block,
-//! which leaves through [`capy_lazy_hit`] with the cell as argument, and the
-//! hit runs [`Lazy::hit`]: by default it materializes code for the lazy's
-//! fresh state ([`Lazy::materialize`]) and continues there. A lazy that must
-//! also make progress on the hit (arithmetic runs the generic operation
-//! first) overrides `hit` and drives the same machinery through
-//! [`HitCx::materialize`].
-//!
-//! Cells are erased: [`ErasedCell`] owns a `Cell<T>` whose [`CellHeader`]
-//! comes first, so every kind shares one runtime entry, one state machine
-//! and one arena ([`CellArena`], owned by the code unit's resume table).
-//! Cells are ordinary heap data, not code, and each is its own allocation so
-//! its address, baked into generated code, never moves. A cell stores no
-//! heap references: only raw addresses of bytecode and metadata, which never
-//! move, and plain data.
-//!
-//! Edges are declared through [`Lazies`], the same call before load
-//! ([`Emission`](super::emission::Emission): the cell is pending and its
-//! address a [`Reloc::Cell`](super::reloc::Reloc::Cell)) and after
-//! ([`MaterializeCx`]: the cell is allocated now and its address baked), so
-//! code materialized from an edge can declare edges of its own.
+//! Lazy code: edges that generate their target on first use. An [`edge`] jumps
+//! through the `target` word of the lazy's cell, initially a hit block that calls
+//! [`capy_lazy_hit`]. Cells are individually boxed so the addresses baked into
+//! code never move, and store no heap references: only bytecode and metadata
+//! addresses and plain data.
 
 pub(crate) mod builder;
 pub(crate) mod call;
@@ -59,14 +38,10 @@ use crate::utils::flags;
 
 type MutatorPointer = *const ();
 
-/// Behaviour behind a lazy edge. One impl per kind: arith site, call IC,
-/// block version, side exit, deopt exit.
-///
-/// The impl type is `'static` only so its vtable can live in the cell
-/// header: a lazy never stores heap data with a lifetime, just raw stable
-/// addresses and plain data.
+/// Behaviour behind a lazy edge, one impl per kind. `'static` so the vtable can
+/// live in the cell header: a lazy stores no heap data with a lifetime.
 pub(crate) trait Lazy: Sized + 'static {
-    /// Short name for logs and symbols (`math` keeps the historic lines).
+    /// Short name for logs and symbols.
     const NAME: &'static str;
 
     /// The bytecode offset this lazy stands for, for logs and listings.
@@ -82,11 +57,9 @@ pub(crate) trait Lazy: Sized + 'static {
         String::new()
     }
 
-    /// A hit on the unresolved edge, on the mutator with Scheme state
-    /// saved. Returns the machine address to continue at. Default:
-    /// materialize, then continue at the new code, or in the interpreter at
-    /// the staged instruction when no code was generated. A lazy that has
-    /// work of its own to do on a hit overrides this.
+    /// A hit on the unresolved edge, with Scheme state saved. Returns the address to
+    /// continue at. By default materializes and enters the new code, else the
+    /// interpreter; a lazy with work of its own on a hit overrides this.
     fn hit<'gc>(&self, cx: &mut HitCx<'gc>) -> *const u8 {
         cx.materialize_and_enter(self)
     }
@@ -132,7 +105,6 @@ impl CellState {
     }
 }
 
-/// The type-erased operations of one [`Lazy`] impl.
 pub(crate) struct CellVTable {
     pub(crate) name: &'static str,
     hit: for<'gc> unsafe fn(*const CellHeader, &mut HitCx<'gc>) -> *const u8,
@@ -153,10 +125,8 @@ pub(crate) struct CellHeader {
     /// lock-free.
     lock: Mutex<()>,
     vtable: &'static CellVTable,
-    /// The span of the image holding the patchable direct jump of a
-    /// [`EdgeKind::Direct`] edge, and the image offset of the jump. Unset
-    /// for any other edge. Set once, when the code holding the jump is
-    /// loaded, before the cell can be hit.
+    /// Image span and offset of a direct edge's patchable jump (unset otherwise). Set
+    /// once, when the code holding the jump is loaded, before the cell can be hit.
     direct: OnceLock<(DirectSpan, CodeOffset)>,
     /// The unit's resume table, resolving baked exits and holding the
     /// arena new cells join. Set when the unit reaches its owner, before
@@ -164,7 +134,6 @@ pub(crate) struct CellHeader {
     origin: OnceLock<OriginTable>,
 }
 
-/// The resume table of the unit a cell belongs to.
 struct OriginTable(NonNull<ResumeTable>);
 
 const _: () = assert!(core::mem::offset_of!(CellHeader, target) == 0);
@@ -178,7 +147,6 @@ impl CellHeader {
         self.kind
     }
 
-    /// The lazy's bytecode offset.
     pub(crate) fn pc(&self) -> usize {
         // SAFETY: a header is the prefix of the cell its vtable was made
         // for (`ErasedCell::new`).
@@ -208,7 +176,6 @@ impl CellHeader {
         );
     }
 
-    /// Record the resume table of the unit this cell belongs to.
     fn bind_origin(&self, table: &ResumeTable) {
         assert!(
             self.origin.set(OriginTable(NonNull::from(table))).is_ok(),
@@ -216,7 +183,6 @@ impl CellHeader {
         );
     }
 
-    /// The impl's name.
     pub(crate) fn name(&self) -> &'static str {
         self.vtable.name
     }
@@ -229,11 +195,9 @@ struct Cell<T: Lazy> {
     value: T,
 }
 
-// SAFETY: a cell is pinned data. Its payload (a `Lazy`) holds only raw stable
-// addresses and plain data, its header's atomics and `OnceLock`s synchronize
-// the rest, and the code-memory writes behind `DirectSpan` and the resume
-// table behind `OriginTable` go through `CodeMemory` under its lock. Both
-// live in the unit's heap owner, which outlives its cells and never moves.
+// SAFETY: a cell is pinned data. Its payload holds only stable addresses and plain
+// data, atomics and `OnceLock`s synchronize the header, code writes go through
+// `CodeMemory` under its lock, and the unit's heap owner outlives its cells.
 unsafe impl Send for CellHeader {}
 unsafe impl Sync for CellHeader {}
 unsafe impl<T: Lazy> Send for Cell<T> {}
@@ -285,7 +249,6 @@ pub(crate) struct ErasedCell {
 }
 
 impl ErasedCell {
-    /// A cell for `value`, its target not yet set.
     pub(crate) fn new<T: Lazy>(kind: EdgeKind, value: T) -> Self {
         Self {
             cell: Box::pin(Cell {
@@ -322,9 +285,7 @@ pub(crate) struct ExtraImage {
     pub(crate) bytes: usize,
 }
 
-/// The cells of one code unit and the code materialized for them.
-///
-/// Appends happen under the lock, on the hitting mutator. Cells are boxed
+/// The cells of one code unit and the code materialized for them. Cells are boxed
 /// one by one, so appending never moves one.
 pub(crate) struct CellArena {
     cells: Mutex<Vec<ErasedCell>>,
@@ -340,7 +301,6 @@ impl CellArena {
         }
     }
 
-    /// Append `cell`, returning its stable address.
     pub(crate) fn push(&self, cell: ErasedCell) -> Address {
         let addr = cell.addr();
         self.cells.lock().unwrap().push(cell);
@@ -355,7 +315,6 @@ impl CellArena {
         (cells.len() - 1, addr)
     }
 
-    /// The arena index of the cell at `addr`.
     pub(crate) fn index_of(&self, addr: Address) -> Option<usize> {
         self.cells
             .lock()
@@ -364,7 +323,6 @@ impl CellArena {
             .position(|cell| cell.addr() == addr)
     }
 
-    /// The address of cell `index`.
     pub(crate) fn addr_of(&self, index: usize) -> Option<Address> {
         self.cells
             .lock()
@@ -373,7 +331,6 @@ impl CellArena {
             .map(|cell| cell.addr())
     }
 
-    /// Number of cells.
     pub(crate) fn len(&self) -> usize {
         self.cells.lock().unwrap().len()
     }
@@ -383,7 +340,6 @@ impl CellArena {
         self.extra.lock().unwrap().push(extra);
     }
 
-    /// Number of materialized pieces.
     pub(crate) fn extra_count(&self) -> usize {
         self.extra.lock().unwrap().len()
     }
@@ -438,13 +394,9 @@ impl<'gc> HitCx<'gc> {
         (tc.stack.fp.get(), tc.ip.get())
     }
 
-    /// Resume the frame at `fp` at bytecode `ip`: compiled code when it has
-    /// the instruction, else the interpreter.
-    ///
+    /// Resume the frame at `fp` at bytecode `ip`, compiled if possible.
     /// # Safety
-    ///
-    /// `fp` is the live frame of the hit, and `ip` an instruction of its
-    /// code.
+    /// `fp` is the live frame of the hit, and `ip` an instruction of its code.
     pub(crate) unsafe fn resume_at(&self, fp: Slot<'gc>, ip: Ip) -> *const u8 {
         if flags::jit_stats() {
             super::jit::SLOW_HELPER.fetch_add(1, Relaxed);
@@ -457,11 +409,9 @@ impl<'gc> HitCx<'gc> {
         super::slow::resume_addr(cp, ip)
     }
 
-    /// Run the state machine for `value`: if its state calls for it and no
-    /// other thread is generating, materialize and publish the new code.
-    /// Returns the new entry, or `None` when nothing was generated (already
-    /// terminal, another thread is generating, over budget, declined, or
-    /// failed): the caller carries on with the generic path.
+    /// Materialize and publish new code if the state calls for it and no other thread
+    /// is generating. Returns the new entry, or `None` when nothing was generated and
+    /// the caller should carry on with the generic path.
     pub(crate) fn materialize<T: Lazy>(&mut self, value: &T) -> Option<Address> {
         // SAFETY: the cell is alive for the hit.
         let header = unsafe { self.cell.as_ref() };
@@ -537,12 +487,8 @@ impl<'gc> HitCx<'gc> {
         }
     }
 
-    /// The default hit: materialize and continue at the new code. When
-    /// nothing was generated (another thread is generating, over budget,
-    /// declined), resume the staged instruction in the interpreter, which
-    /// is always correct for an edge that has done no work of its own. A
-    /// lazy that runs the generic operation itself overrides
-    /// [`Lazy::hit`].
+    /// The default hit: materialize and continue at the new code, else interpret the
+    /// staged instruction, which is correct only for an edge that has done no work.
     pub(crate) fn materialize_and_enter<T: Lazy>(&mut self, value: &T) -> *const u8 {
         if let Some(entry) = self.materialize(value) {
             return entry.to_ptr();
@@ -605,7 +551,6 @@ impl<'gc> MaterializeCx<'gc> {
         self.mutator
     }
 
-    /// The state the cell is materializing from.
     pub(crate) fn state(&self) -> CellState {
         self.from
     }
@@ -616,7 +561,6 @@ impl<'gc> MaterializeCx<'gc> {
         Address::from_ptr(self.cell.as_ptr())
     }
 
-    /// The resume table of the unit the cell belongs to.
     pub(crate) fn origin_table(&self) -> &'gc ResumeTable {
         // SAFETY: the cell is alive while it materializes.
         let origin = unsafe { self.cell.as_ref() }
@@ -652,10 +596,8 @@ impl<'gc> MaterializeCx<'gc> {
         Materialize::Sticky("error")
     }
 
-    /// Finish `masm` (whose code starts at `start`), load it, and make its
-    /// entry the cell's next target. The unit owns the image. Cells
-    /// declared through [`Lazies`] start at their hit blocks, and the direct
-    /// jumps of direct edges are located in the loaded image.
+    /// Finish `masm` (code starting at `start`), load it and make its entry the cell's
+    /// next target. The unit owns the image; direct jumps are located in it.
     pub(crate) fn install(
         &mut self,
         mut masm: Masm,
@@ -745,16 +687,8 @@ impl Lazies for MaterializeCx<'_> {
     }
 }
 
-/// The single runtime entry of every lazy edge: the hit block's
-/// `call`. Dispatches through the cell's vtable on the mutator `th`, and
-/// returns the machine address to continue at.
-///
-/// This is the FFI boundary: the C signature cannot name `'gc`, so the
-/// mutator is rebuilt here from `th`, valid for the duration of the call.
-/// Nothing derived from it is returned or stored.
-///
+/// The single runtime entry of every lazy edge; returns the address to continue at.
 /// # Safety
-///
 /// `th` is the calling mutator, and `cell` a live cell of a loaded unit.
 pub(crate) unsafe extern "C" fn capy_lazy_hit(
     th: MutatorPointer,

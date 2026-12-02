@@ -4,8 +4,6 @@
 ;;; its codepoint with `char->integer` and all class tests are `fx` comparisons on fixnums, so
 ;;; no generic arithmetic is used. Procedures that return a character or codepoint keep the
 ;;; argument's type. The library has no rest-argument or closure-allocating hot paths.
-;;;
-;;; Deviations from the specification: none known.
 (library (srfi 175)
   (export ascii-codepoint? ascii-bytevector? ascii-char? ascii-string?
           ascii-control? ascii-non-control? ascii-space-or-tab?
@@ -26,7 +24,6 @@
           ((fixnum? x) x)
           (else #f)))
 
-  ;; Rebuilds an object of the same type as X (a character or an integer) from codepoint C.
   (define (same-type x c)
     (if (char? x) (integer->char c) c))
 
@@ -80,7 +77,6 @@
   (define-class ascii-upper-case? (c) (and (fx<=? 65 c) (fx<=? c 90)))
   (define-class ascii-lower-case? (c) (and (fx<=? 97 c) (fx<=? c 122)))
 
-  ;; Case folding: upper-case ASCII letters map to lower case, nothing else changes.
   (define (fold c)
     (if (and (fx<=? 65 c) (fx<=? c 90)) (fx+ c 32) c))
 
@@ -92,7 +88,6 @@
   (define (ascii-ci<=? a b) (fx<=? (ci-code a) (ci-code b)))
   (define (ascii-ci>=? a b) (fx>=? (ci-code a) (ci-code b)))
 
-  ;; Three-way comparison of two strings, case-folded: -1, 0 or 1.
   (define (string-ci-compare s1 s2)
     (let ((n1 (string-length s1)) (n2 (string-length s2)))
       (let loop ((i 0))

@@ -9,12 +9,10 @@
 
   (define (add1 x) (+ x 1))
 
-  ;; an `if` and a `let`
   (define (clamp x lo hi)
     (let ([y (if (< x lo) lo x)])
       (if (> y hi) hi y)))
 
-  ;; calls another inline body
   (define (twice-sum a b) (+ (add1 a) (add1 b)))
 
   (define (first-or x default)

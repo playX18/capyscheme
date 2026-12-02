@@ -1,4 +1,3 @@
-;;; SRFI 139 tests: the old port's smoke tests in SRFI 64 form.
 (import (scheme base) (srfi 64) (srfi 139))
 
 (test-begin "srfi 139")

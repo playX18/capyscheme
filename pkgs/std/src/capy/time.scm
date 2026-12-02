@@ -1,61 +1,24 @@
-;;; Time: instants, durations, clocks, civil dates and times, time zones, parsing and formatting.
+;;; Time: instants, durations, clocks, civil datetimes, time zones, parsing and formatting.
 ;;;
-;;;   (import (capy time))
-;;;
-;;;   (now)                                   ; => #<instant 2026-11-25T10:31:07.118374Z>
 ;;;   (format-rfc3339 (now))                  ; => "2026-11-25T10:31:07.118374Z"
-;;;   (define t (parse-rfc3339 "2024-02-28T22:30:00+01:00"))
-;;;   (datetime-weekday t)                    ; => 3, a Wednesday (Sunday is 0)
-;;;   (format-datetime (datetime-add t #:days 2) "%A %e %B %Y, %H:%M")
-;;;                                           ; => "Friday  1 March 2024, 22:30"
-;;;   (format-http-date (datetime->instant t)); => "Wed, 28 Feb 2024 21:30:00 GMT"
-;;;   (parse-http-date "Sun, 06 Nov 1994 08:49:37 GMT")   ; => #<instant 1994-11-06T08:49:37Z>
-;;;
-;;;   (define berlin (load-zone "Europe/Berlin"))
-;;;   (instant->datetime (now) berlin)        ; => #<datetime 2026-11-25T11:31:07.118374+01:00 Europe/Berlin>
-;;;   (make-datetime 2024 3 31 2 30 #:zone berlin)   ; in the spring gap: 03:30+02:00
-;;;
-;;;   (define sw (stopwatch))  ...  (duration->string (sw))   ; => "12.5ms"
-;;;   (duration #:hours 1 #:minutes 30)       ; => #<duration 1h30m>
-;;;   (parse-duration "1h30m")                ; the same
-;;;
-;;; The pieces:
-;;;
-;;; - An *instant* is a point on the UTC time line: seconds and nanoseconds since 1970-01-01T00:00Z,
-;;;   leap seconds not counted (POSIX time). `now` reads the system clock.
-;;; - A *duration* is an exact span of time, seconds and nanoseconds, negative or positive.
-;;;   `monotonic-now` reads a clock that never jumps back; `stopwatch` and `elapsed` use it.
-;;; - A *datetime* is a civil date and time of day with the UTC offset it was read or computed
-;;;   at, in seconds east of UTC, and optionally the zone it belongs to. Years are proleptic
-;;;   Gregorian and unbounded; months and days count from 1, weekdays from Sunday = 0.
-;;; - A *zone* maps instants to offsets: `utc`, `(fixed-zone secs)`, `(load-zone "Area/City")`
-;;;   from the system's tz database, `(posix-zone "EST5EDT,M3.2.0,M11.1.0")` and `(local-zone)`.
-;;;
-;;; Formats: RFC 3339 and ISO 8601 (`format-rfc3339`, `parse-rfc3339`, `format-iso8601`,
-;;; `parse-iso8601`), HTTP dates (RFC 9110/7231: `format-http-date`, `parse-http-date`, which
-;;; accepts the obsolete RFC 850 and asctime forms too), and strftime/strptime-style patterns
-;;; (`format-datetime`, `parse-datetime`).
+;;;   (make-datetime 2024 3 31 2 30 #:zone (load-zone "Europe/Berlin"))  ; DST gap: 03:30+02:00
+;;;   (duration->string (duration #:hours 1 #:minutes 30))               ; => "1h30m"
+;;;   (parse-http-date "Sun, 06 Nov 1994 08:49:37 GMT")    ; => #<instant 1994-11-06T08:49:37Z>
 (library (capy time)
   (export
-    ;; instants
     instant? make-instant instant-seconds instant-nanoseconds now unix-time
     instant->seconds seconds->instant instant+ instant- instant=? instant<? instant<=?
     instant>? instant>=? instant-compare unix-epoch
-    ;; durations
     duration? make-duration duration duration-seconds duration-nanoseconds
     duration->seconds seconds->duration duration->nanoseconds nanoseconds->duration
     duration->milliseconds
     duration+ duration- duration* duration-negate duration-abs duration-zero?
     duration-negative? duration=? duration<? duration<=? duration>? duration>=?
     duration->string parse-duration zero-duration
-    ;; clocks
     monotonic-now clock-time stopwatch elapsed
-    ;; calendar
     leap-year? days-in-month days-in-year day-of-week day-of-year weekday-name month-name
-    ;; zones
     zone? zone-name utc fixed-zone load-zone posix-zone local-zone zone-offset-at
     zone-abbreviation-at zone-dst-at? zone-fixed-offset tzif->zone zone-search-path
-    ;; datetimes
     datetime? make-datetime datetime-year datetime-month datetime-day datetime-hour
     datetime-minute datetime-second datetime-nanosecond datetime-offset datetime-zone
     datetime-weekday datetime-day-of-year datetime-iso-week datetime-days
@@ -63,7 +26,6 @@
     current-datetime today datetime+ datetime- datetime-add datetime-truncate
     datetime=? datetime<? datetime<=? datetime>? datetime>=? datetime-compare
     days-between datetime-abbreviation
-    ;; formats
     format-rfc3339 parse-rfc3339 format-iso8601 parse-iso8601
     format-http-date parse-http-date format-datetime parse-datetime
     &time-parse-error time-parse-error? time-parse-error-input)
@@ -79,11 +41,8 @@
 
   (define billion 1000000000)
 
-  ;; ======================================================================================
-  ;; Durations
-  ;; ======================================================================================
-
-  ;; Normalized: 0 <= nanoseconds < 10^9, seconds any exact integer. -1.5s is (-2, 5*10^8).
+  ;; A duration is an exact signed span of time, normalized: 0 <= nanoseconds < 10^9, seconds any
+  ;; exact integer. -1.5s is (-2, 5*10^8).
   (define-record-type (<duration> %make-duration duration?)
     (fields (immutable seconds duration-seconds)
             (immutable nanoseconds duration-nanoseconds)))
@@ -226,9 +185,8 @@
                   (unless u (fail))
                   (loop k (+ total (exact (round (* (exact value) (cdr u))))))))))))))
 
-  ;; ======================================================================================
-  ;; Instants
-  ;; ======================================================================================
+  ;; An instant is a point on the UTC time line: seconds and nanoseconds since 1970-01-01T00:00Z,
+  ;; leap seconds not counted (POSIX time).
 
   (define-record-type (<instant> %make-instant instant?)
     (fields (immutable seconds instant-seconds)
@@ -296,10 +254,6 @@
   (define (instant>? a b) (= 1 (instant-compare a b)))
   (define (instant>=? a b) (>= (instant-compare a b) 0))
 
-  ;; ======================================================================================
-  ;; Clocks
-  ;; ======================================================================================
-
   (define (clock-time clock)
     "The reading of CLOCK as a duration: realtime (since the epoch), monotonic (since an
 unspecified start), process or thread (CPU time used)."
@@ -317,10 +271,6 @@ unspecified start), process or thread (CPU time used)."
     "A procedure that returns the duration since the stopwatch was made."
     (let ([start (monotonic-now)])
       (lambda () (elapsed start))))
-
-  ;; ======================================================================================
-  ;; Calendar
-  ;; ======================================================================================
 
   (define (day-of-week y m d)
     "0 for Sunday through 6 for Saturday."
@@ -344,9 +294,8 @@ unspecified start), process or thread (CPU time used)."
     (unless (and (fixnum? m) (<= 1 m 12)) (assertion-violation 'month-name "month out of range" m))
     (let ([s (vector-ref month-names (- m 1))]) (if short? (abbrev s) s)))
 
-  ;; ======================================================================================
-  ;; Zones
-  ;; ======================================================================================
+  ;; A zone maps instants to offsets: `utc`, `fixed-zone`, `load-zone` (the system tz database),
+  ;; `posix-zone` (a TZ string) and `local-zone`.
 
   (define-record-type (<zone> %make-zone zone?)
     (fields (immutable name zone-name) (immutable data zone-data)))
@@ -514,9 +463,8 @@ database. Raises an error naming the directories searched if there is no such zo
             [v2 (- local o2)]
             [else (- local o1)])))))
 
-  ;; ======================================================================================
-  ;; Datetimes
-  ;; ======================================================================================
+  ;; A civil date and time with the UTC offset in seconds (east positive) and optionally a zone.
+  ;; Years are proleptic Gregorian and unbounded; months and days count from 1, weekdays Sunday = 0.
 
   (define-record-type (<datetime> %make-datetime datetime?)
     (fields (immutable year datetime-year)
@@ -549,16 +497,13 @@ database. Raises an error naming the directories searched if there is no such zo
   (define (civil->local y m d h mi s)
     (+ (* 86400 (civil->days y m d)) (* 3600 h) (* 60 mi) s))
 
-  ;; A datetime from an instant in seconds/ns and a zone (or #f and a fixed offset).
   (define (secs->datetime secs ns offset zone)
     (let* ([local (+ secs offset)] [days (div local 86400)] [rem (mod local 86400)])
       (let-values ([(y m d) (days->civil days)])
         (%make-datetime y m d (div rem 3600) (div (mod rem 3600) 60) (mod rem 60) ns offset zone))))
 
-  ;; (make-datetime 2024 1 2)  (make-datetime 2024 1 2 15 30 #:offset 3600)
-  ;; (make-datetime 2024 3 31 2 30 #:zone (load-zone "Europe/Berlin"))
-  ;; Without #:offset or #:zone the datetime is in UTC. With #:zone, a local time that does not
-  ;; exist (a DST gap) moves forward by the gap, and an ambiguous one takes the earlier instant.
+  ;; (make-datetime 2024 3 31 2 30 #:zone (load-zone "Europe/Berlin")). The default is UTC. With
+  ;; #:zone, a local time in a DST gap moves forward by the gap; an ambiguous one takes the earlier.
   (define (make-datetime year month day [hour 0] [minute 0] [second 0] [nanosecond 0]
                          #:offset [offset #f] #:zone [zone #f])
     (validate-civil 'make-datetime year month day hour minute second nanosecond)
@@ -703,10 +648,6 @@ A week starts on Monday."
   (define (datetime>? a b) (= 1 (datetime-compare a b)))
   (define (datetime>=? a b) (>= (datetime-compare a b) 0))
 
-  ;; ======================================================================================
-  ;; Formatting
-  ;; ======================================================================================
-
   (define (pad n width [ch #\0])
     (let ([s (number->string n)])
       (if (>= (string-length s) width) s (string-append (make-string (- width (string-length s)) ch) s))))
@@ -770,14 +711,8 @@ An offset of zero is written Z unless #:z? is #f."
                      (pad (datetime-hour dt) 2) ":" (pad (datetime-minute dt) 2) ":"
                      (pad (datetime-second dt) 2) " GMT")))
 
-  ;; strftime. Conversions:
-  ;;   %Y year  %C century  %y 2-digit year  %G %g ISO week year  %m month  %B %b %h month name
-  ;;   %d day  %e day space-padded  %j day of year  %H %k hour (00-23)  %I %l hour (01-12)
-  ;;   %M minute  %S second  %f microseconds  %N nanoseconds (%3N: milliseconds, %6N, ...)
-  ;;   %p AM/PM  %P am/pm  %A %a weekday name  %u weekday 1-7 (Monday 1)  %w weekday 0-6
-  ;;   %U %W week of year (Sunday/Monday first)  %V ISO week  %z +hhmm  %:z +hh:mm  %Z zone
-  ;;   %s seconds since the epoch  %F %Y-%m-%d  %T %H:%M:%S  %R %H:%M  %D %m/%d/%y
-  ;;   %r %I:%M:%S %p  %c %a %b %e %H:%M:%S %Y  %x %m/%d/%y  %X %H:%M:%S  %n %t %%
+  ;; strftime conversions: %Y %C %y %G %g %m %B %b %h %d %e %j %H %k %I %l %M %S %f (microseconds)
+  ;; %N (%3N, %6N, ...) %p %P %A %a %u %w %U %W %V %z %:z %Z %s %F %T %R %D %r %c %x %X %n %t %%.
   ;; Flags after %: - no padding, _ pad with spaces, 0 pad with zeros, ^ upper case.
   (define (format-datetime x fmt)
     (let ([dt (as-datetime 'format-datetime x)] [n (string-length fmt)])
@@ -788,7 +723,6 @@ An offset of zero is written Z unless #:z? is #f."
               (let ([c (string-ref fmt i)])
                 (if (or (not (char=? c #\%)) (= (+ i 1) n))
                   (begin (put-char out c) (loop (+ i 1)))
-                  ;; flags, width, colon, conversion
                   (let flags ([j (+ i 1)] [padc #f] [upper? #f])
                     (let ([f (string-ref fmt j)])
                       (cond
@@ -866,10 +800,6 @@ An offset of zero is written Z unless #:z? is #f."
         [(#\%) "%"]
         [else (assertion-violation 'format-datetime "unknown conversion" (string #\% c))])))
 
-  ;; ======================================================================================
-  ;; Parsing
-  ;; ======================================================================================
-
   (define-condition-type &time-parse-error &error
     make-time-parse-error time-parse-error?
     (input time-parse-error-input))
@@ -902,8 +832,8 @@ An offset of zero is written Z unless #:z? is #f."
             (values (* v (expt 10 (- 9 k))) j)))
         (values 0 i))))
 
-  ;; Build a datetime from parsed fields, allowing second 60 (a leap second, which becomes the
-  ;; first second of the next minute) and hour 24:00:00 (the end of the day).
+  ;; Allows second 60 (a leap second: the first second of the next minute) and hour 24:00:00 (the
+  ;; end of the day).
   (define (build who input y m d h mi s ns offset)
     (unless (and (<= 1 m 12) (<= 1 d (days-in-month y m)) (<= 0 h 24) (<= 0 mi 59) (<= 0 s 60)
                  (or (< h 24) (and (= mi 0) (= s 0) (= ns 0)))
@@ -956,17 +886,15 @@ The offset is required; \"t\", \"z\" and a space for the T are accepted. Raises 
         (unless (and off (= i n) (< h 24)) (fail))
         (build 'parse-rfc3339 str y m d h mi s ns off))))
 
-  ;; ISO 8601: calendar dates (2024-01-02, 20240102), ordinal dates (2024-002, 2024002), week
-  ;; dates (2024-W01-2, 2024W012), each optionally followed by T (or a space) and a time
-  ;; (hh, hh:mm, hh:mm:ss, hhmm, hhmmss, with a fraction on the last part) and an offset
-  ;; (Z, +hh, +hh:mm, +hhmm). Without an offset the time is at #:offset, 0 by default.
+  ;; Calendar, ordinal and week dates, extended or basic, optionally followed by T or space, a time
+  ;; (a fraction allowed on its last part) and an offset (Z, +hh, +hh:mm, +hhmm). Without an offset
+  ;; the time is at #:offset, 0 by default.
   (define (parse-iso8601 str #:offset [default-offset 0])
     (define (fail) (raise-parse-error 'parse-iso8601 "invalid ISO 8601 date or time" str))
     (unless (string? str) (assertion-violation 'parse-iso8601 "expected a string" str))
     (let ([n (string-length str)])
       (define (at? i c) (and (< i n) (char=? (string-ref str i) c)))
       (define (digits i k) (let-values ([(v j) (read-digits str i k k)]) (unless v (fail)) (values v j)))
-      ;; The date part: (values days next).
       (define (date-part)
         (let*-values ([(sign i) (cond [(at? 0 #\+) (values 1 1)] [(at? 0 #\-) (values -1 1)] [else (values 1 0)])]
                       [(y i) (if (= i 0) (digits i 4)
@@ -1106,7 +1034,6 @@ of RFC 9110 (\"Sun, 06 Nov 1994 08:49:37 GMT\") and the obsolete RFC 850
                                                            [y (if (> y (+ this 50)) (- y 100) y)])
                                                       (make y mo d h mi sec)))))))))]
                          [else #f])))]
-               ;; asctime: "Sun Nov  6 08:49:37 1994"
                [(at? w #\space)
                 (let*-values ([(mo i) (month-index s (+ w 1))])
                   (and mo (at? i #\space)
@@ -1126,11 +1053,9 @@ of RFC 9110 (\"Sun, 06 Nov 1994 08:49:37 GMT\") and the obsolete RFC 850
            [b (let loop ([i n]) (if (and (> i a) (char-whitespace? (string-ref s (- i 1)))) (loop (- i 1)) i))])
       (substring s a b)))
 
-  ;; strptime. The conversions of `format-datetime` that make sense to read back:
-  ;;   %Y %y %C %m %d %e %j %H %k %I %l %M %S %f %N %p %P %b %h %B %a %A %u %w %z %:z %Z %s
-  ;;   %F %T %R %D %%, and whitespace, which matches any amount of whitespace.
-  ;; Names match any case. %Z reads UTC, GMT, Z or an offset; %a and %A are read and ignored.
-  ;; Missing fields default to 1970-01-01T00:00:00 at #:offset (0 by default).
+  ;; Reads %Y %y %C %m %d %e %j %H %k %I %l %M %S %f %N %p %P %b %h %B %a %A %u %w %z %:z %Z %s %F
+  ;; %T %R %D %%; whitespace matches any amount. Names match any case; %a %A are ignored; %Z reads
+  ;; UTC, GMT, Z or an offset. Missing fields default to 1970-01-01T00:00:00 at #:offset (0).
   (define (parse-datetime str fmt #:offset [default-offset 0])
     (define (fail) (raise-parse-error 'parse-datetime (string-append "does not match the format " fmt) str))
     (define n (string-length str))
@@ -1226,10 +1151,6 @@ of RFC 9110 (\"Sun, 06 Nov 1994 08:49:37 GMT\") and the obsolete RFC 850
              (let-values ([(y mo d) (days->civil (ordinal->days year yday))])
                (build 'parse-datetime str y mo d hour minute sec ns (or offset default-offset))))
            (build 'parse-datetime str year month day hour minute sec ns (or offset default-offset))))]))
-
-  ;; ======================================================================================
-  ;; Printing
-  ;; ======================================================================================
 
   (set-rtd-printer! (record-type-descriptor <instant>)
     (lambda (x port quote?)

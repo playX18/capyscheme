@@ -1,21 +1,13 @@
-;;; SRFI 148: Eager syntax-rules.
-;;;
-;;; `em-syntax-rules` is an explicit matcher and expander over syntax objects. The
-;;; `(template => pattern)` binding specs work for data templates, and custom ellipses are
-;;; honoured.
-;;;
-;;; Deviations from the specification:
-;;; - Input elements in pattern position are not expanded before matching. Doing so needs
-;;;   expander access that a portable program does not have.
-;;; - Macro output is expanded normally, so a quoted template does not suppress expansion.
-;;; - In patterns, 'identifier is treated as a plain pattern variable.
+;;; SRFI 148: Eager syntax-rules, an explicit matcher and expander over syntax objects, with
+;;; `(template => pattern)` specs for data templates and custom ellipses.
+;;; Deviations: pattern-position input is not expanded before matching (that needs expander access);
+;;; output is expanded normally, so a quoted template does not suppress expansion; 'identifier in
+;;; patterns is a plain pattern variable.
 (library (srfi 148)
   (export em-syntax-rules)
   (import (scheme base) (rnrs syntax-case (6)))
 
-    ;; ---------- datum utilities ----------
     (define (%ellipsis? x) (and (symbol? x) (string=? (symbol->string x) "...")))
-    ;; replace custom ellipsis symbol E with ... in datum X
     (define (%norm-ellipsis x e)
       (cond ((eq? x e) (string->symbol "..."))
             ((pair? x)
@@ -36,21 +28,18 @@
             ((vector? x)
              (list->vector (map %strip-eager (vector->list x))))
             (else x)))
-    ;; ---------- environments ----------
     ;; env: alist of (symbol kind . payload); kind = scalar/ellipsis
     (define (%env-lookup env sym)
       (let loop ((xs env))
         (cond ((null? xs) #f)
               ((eq? (car (car xs)) sym) (car xs))
               (else (loop (cdr xs))))))
-    ;; same-ish comparison for duplicate bindings
     (define (%same-syntax? a b)
       (cond ((and (identifier? a) (identifier? b))
              (free-identifier=? a b))
             ((or (identifier? a) (identifier? b)) #f)
             (else (equal? (syntax->datum a) (syntax->datum b)))))
 
-    ;; portable syntax list -> list of syntax objects
     (define (%syntax-list stx)
       (syntax-case stx ()
         (() '())
@@ -80,7 +69,7 @@
              '())
             ((symbol? pat)
              (if (%literal? pat lits)
-                 (if (and (identifier? in) (%free-of? in pat lits))
+                 (if (and (identifier? in) (%literal? pat lits))
                      '()
                      #f)
                  (list (cons pat
@@ -101,7 +90,6 @@
                  #f
                  (%match-list pat (%syntax-list in) lits ellipsis?)))
             (else
-             ;; literal datum: compare datum values
              (if (equal? pat (syntax->datum in)) '() #f))))
     ;; literals are matched by name (portable subset)
     (define (%literal? sym lits)
@@ -112,23 +100,10 @@
                               (symbol->string sym)))
                #t)
               (else (loop (cdr xs))))))
-    (define (%free-of? in sym lits)
-      (and (identifier? in) (%literal? sym lits)))
-    (define (%has-ellipsis? pat)
-      (cond ((%ellipsis? pat) #t)
-            ((pair? pat)
-             (or (%has-ellipsis? (car pat)) (%has-ellipsis? (cdr pat))))
-            ((vector? pat)
-             (let loop ((xs (vector->list pat)))
-               (and (pair? xs)
-                    (or (%has-ellipsis? (car xs)) (loop (cdr xs))))))
-            (else #f)))
-    ;; match a proper pattern list against input syntax list
     ;; handles one ... group: (pre ... post)
     (define (%match-list pats inps lits ellipsis?)
       (let ((pos (%ellipsis-pos pats)))
         (if (not pos)
-            ;; 1:1 matching
             (if (not (= (length pats) (length inps)))
                 #f
                 (let loop ((ps pats) (is inps) (acc '()))
@@ -139,7 +114,6 @@
                             #f
                             (let ((m (%env-merge acc e)))
                               (if (not m) #f (loop (cdr ps) (cdr is) m))))))))
-            ;; (pre rep ... post)
             (let ((pre (car pos)) (rep (car (cdr pos)))
                   (post (car (cdr (cdr pos)))))
               (if (< (length inps) (+ (length pre) (length post)))
@@ -177,7 +151,6 @@
                    #f
                    (list (reverse (cdr pre)) (car pre) (cdr xs))))
               (else (loop (cdr xs) (cons (car xs) pre))))))
-    ;; all non-literal pattern variables in datum (except ... and _)
     (define (%pattern-vars p lits)
       (cond ((symbol? p)
              (if (or (%ellipsis? p)
@@ -239,8 +212,7 @@
     (define (%drop xs n)
       (if (or (= n 0) (null? xs)) xs
           (%drop (cdr xs) (- n 1))))
-    ;; ---------- template expander ----------
-    ;; vars bound with kind ellipsis map to lists; replicate (t ...)
+    ;; vars bound with kind ellipsis map to lists; (t ...) is replicated over them
     (define (%ellipsis-vars t env)
       (cond ((symbol? t)
              (let ((b (%env-lookup env t)))
@@ -282,7 +254,6 @@
     (define (%subst-error msg . args)
       (error (string-append "srfi-148: " msg)
              (if (pair? args) (car args) "?")))
-    ;; (rep ... . rest): replicate rep over ellipsis bindings
     (define (%subst-repeat rep rest env)
       (let ((vs (%ellipsis-vars rep env)))
         (if (null? vs)
@@ -314,9 +285,7 @@
                        e))
                  e))
            env))
-    ;; ---------- rule application ----------
-    ;; RULE: (pattern specs template) all datum; IN: arg syntax list.
-    ;; returns output syntax or #f.
+    ;; RULE: (pattern specs template), all datum; IN: argument syntax list. Returns syntax or #f.
     (define (%apply-rule rule in lits ctx)
       (let ((env (if (list? (car rule))
                      (%match-list (car rule) in lits #f)
@@ -334,9 +303,7 @@
                             #f
                             (let ((m (%env-merge e ne)))
                               (if (not m) #f (loop (cdr specs) m))))))))))))
-    ;; ---------- transformer maker ----------
-    ;; RULES: list of (pattern specs template), all datum.
-    ;; LITS: literal identifier syntax list.
+    ;; RULES: list of (pattern specs template), all datum. LITS: literal identifier syntax list.
     (define (em-transformer-maker rules lits)
       (lambda (use)
         (let ((forms (%syntax-list use)))

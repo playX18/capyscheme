@@ -1,28 +1,10 @@
-;; Dominator-based contification candidates.
-;;
-;; Port of crates/capy/src/compiler/cps/dom_contify.rs.
-;;
-;; API:
-;;   (find-candidate choose-insertion graph active-link term live body)
-;;       Same convention as (core compiler cps scc-contify): CHOOSE-INSERTION is
-;;       (lambda (graph site return-cont binders functions) ...) => insertion or #f,
-;;       LIVE a list of (function-link . function-id) pairs.
-;;       => contify-candidate (source 'Dominator) or #f
-;;
-;; Determinism notes (relative to the Rust):
-;;   * the `nodes' / `reverse' HashMaps and the `destinations' HashMap are only
-;;     looked up; the one iteration (`nodes.iter()' to add the root -> cont
-;;     edges) only adds edges, and the immediate-dominator tree does not depend
-;;     on edge order, so any order gives the same result.  Here the dominators
-;;     are computed with the Cooper-Harvey-Kennedy algorithm (petgraph's
-;;     `simple_fast'), whose result is unique.
-;;   * `groups' follows `live' order; the final sort by group size (descending)
-;;     is stable, as Vec::sort_by_key is.
+;; Dominator-based contification candidates. `find-candidate' follows the convention of
+;; (core compiler cps scc-contify) and returns a contify-candidate (source 'Dominator) or #f.
 (library (core compiler cps dom-contify)
   (export find-candidate)
   (import (core) (capy) (core compiler cps graph) (core compiler cps scc-contify))
 
-  ;; DomLoc / Destination: (Root), (Func . id), (Cont . id); compared with equal?.
+  ;; A location is (Root), (Func . id) or (Cont . id), compared with equal?.
   (define loc-root (cons 'Root 0))
   (define (loc-func f) (cons 'Func f))
   (define (loc-cont b) (cons 'Cont b))
@@ -42,11 +24,9 @@
       live-binders escaped-binders ineligible   ; entity-sets of BoundVar
       (mutable calls dom-facts-calls dom-facts-calls-set!)))
 
-  ;; With OWNER-OF, a procedure from a function to the term link of the Fix or Letk
-  ;; that binds it, the facts come from the uses of the binders (see
-  ;; `for-each-use-of-live-binders' in scc-contify) instead of a walk of the scope.
-  ;; Nothing below depends on the order of the calls: the immediate dominators are
-  ;; unique, and the groups follow LIVE.
+  ;; With OWNER-OF (function -> term link of its Fix or Letk) the facts come from the uses of
+  ;; the binders instead of a walk of the scope. Call order does not matter: immediate
+  ;; dominators are unique and the groups follow LIVE.
   (define find-candidate
     (case-lambda
       [(choose-insertion g active-link term live body)
@@ -338,7 +318,7 @@
                            [top (topmost-non-root-dominator node)])
                       (when top
                         (let ([loc (vector-ref loc-vector top)])
-                          ;; destination_from_loc: Root has none
+                          ;; Root has no destination.
                           (unless (eq? (car loc) 'Root)
                             (unless (and (eq? (car loc) 'Func) (= (cdr loc) function))
                               (set! groups (push-group groups loc function))))))))))
@@ -384,11 +364,8 @@
                         (make-contify-candidate binders return-cont insertion 'Dominator)
                         (loop (cdr groups))))))]))))))
 
-  ;; A contified `Letk' is a block of one procedure; calls from two different
-  ;; procedures cannot reach it.  A call made from inside the group (a loop's own
-  ;; back edge, or `inner' calling `loop') becomes a jump within the block the
-  ;; group turns into, so only the calls from outside decide which procedure
-  ;; the group lands in.
+  ;; A contified `Letk' is a block of one procedure. Calls from inside the group become jumps
+  ;; within it, so only the calls from outside decide where the group lands.
   (define (calls-share-proc? facts functions)
     (let loop ([calls (dom-facts-calls facts)] [proc #f] [first #t])
       (cond

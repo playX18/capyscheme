@@ -20,36 +20,49 @@ use super::template_image::resolve_slow_path;
 use crate::runtime::interp::stack::Ip;
 use crate::runtime::sabi::{self, regs};
 
-/// A deferred slow/taken block
 #[derive(Clone)]
 pub(crate) enum Deferred {
     /// Stage `ip` (and `md` for calls) and leave through `path`.
-    Control { path: SlowPath, ip: Ip, md: usize },
-    /// Jump to the already-decoded `target`.
-    Jump { target: Label },
+    Control {
+        path: SlowPath,
+        ip: Ip,
+        md: usize,
+    },
+    Jump {
+        target: Label,
+    },
     /// Jump to a machine address known at emission time.
-    JumpOrigin { pc: usize },
+    JumpOrigin {
+        pc: usize,
+    },
     /// A dense switch jump table: one machine address per bytecode-pc
     /// `target`, reserved here and patched at link.
-    Table { targets: Vec<usize> },
+    Table {
+        targets: Vec<usize>,
+    },
     /// A lazy indirect edge: load pending cell `pending`'s address (patched
     /// at link) and jump through its `target` word, which points at the
     /// edge's hit block until code is generated.
-    LazyEdge { pending: usize },
-    /// The direct jump of a [`Direct`](EdgeKind::Direct) edge: patch-aligned,
-    /// to the edge's `thunk`. Its location is recorded for pending cell
-    /// `pending`; link binds it into the cell.
-    LazyDirect { pending: usize, thunk: Label },
-    /// A lazy edge's hit block: stage `ip` and leave through
-    /// [`capy_lazy_hit`](super::lazy::capy_lazy_hit), passing the cell
-    /// (inherited in [`SITE_TMP`](edge::SITE_TMP) from its edge) in the
-    /// second C argument.
-    LazyHit { ip: Ip },
-    /// An operation call, its fields already resolved to frame slots and
-    /// immediates: the drain has no instruction context. `Next` resumes
-    /// past `ip` through [`SlowPath::Nop`], errors leave through
-    /// [`SlowPath::PrimError`].
-    Operation { call: OperationCall, ip: Ip },
+    LazyEdge {
+        pending: usize,
+    },
+    /// The patch-aligned jump of a [`Direct`](EdgeKind::Direct) edge, to its `thunk`;
+    /// link binds its location into pending cell `pending`.
+    LazyDirect {
+        pending: usize,
+        thunk: Label,
+    },
+    /// A lazy edge's hit block: leaves through [`capy_lazy_hit`](super::lazy::capy_lazy_hit)
+    /// with the cell from [`SITE_TMP`](edge::SITE_TMP) as second C argument.
+    LazyHit {
+        ip: Ip,
+    },
+    /// An operation call with operands resolved: `Next` resumes past `ip` through
+    /// [`SlowPath::Nop`], errors leave through [`SlowPath::PrimError`].
+    Operation {
+        call: OperationCall,
+        ip: Ip,
+    },
 }
 
 /// A lazy cell declared before load: the cell, and the label of its edge's
@@ -59,7 +72,6 @@ pub(crate) struct PendingCell {
     pub(crate) hit: Label,
 }
 
-/// The per-compile record of everything that is not yet machine code.
 #[derive(Default)]
 pub(crate) struct Emission {
     pub(crate) slows: Vec<(Label, Deferred)>,
@@ -101,19 +113,16 @@ pub(crate) struct Linked {
     pub(crate) entry_off: Option<usize>,
     /// Image offset of the owner word, patched at publish.
     pub(crate) owner_at: usize,
-    /// Every import slot of the image. Those `link` could not resolve
-    /// still hold zero: the driver fills them with
-    /// [`LoadedImage::patch_word`] once their values exist.
+    /// Slots `link` could not resolve hold zero until the driver calls
+    /// [`LoadedImage::patch_word`].
     pub(crate) imports: Vec<ImportSlot>,
 }
 
 impl Emission {
-    /// Defer `block` to the end of the code, bound at `label`.
     pub(crate) fn defer(&mut self, label: Label, block: Deferred) {
         self.slows.push((label, block));
     }
 
-    /// Record a value to patch after load.
     pub(crate) fn reloc(&mut self, reloc: Reloc) {
         self.relocs.push(reloc);
     }
@@ -134,15 +143,10 @@ impl Emission {
         self.fallthrough_checks.push((pc, op, point, next));
     }
 
-    /// Register `bytes` at `start` as data
     pub(crate) fn data_range(&mut self, start: Label, len: usize) {
         self.data.push((start, len));
     }
 
-    /// Emit the deferred blocks: bind each label and emit its block, in
-    /// template order. Runs after the last instruction, inside the
-    /// function. Tables hold data, never executed: every preceding block
-    /// jumps away.
     /// The deferred blocks that stand for one instruction of the code at
     /// `entry`, with its pc.
     pub(crate) fn deferred_pcs(&self, entry: Ip) -> impl Iterator<Item = (Label, usize)> {
@@ -155,6 +159,8 @@ impl Emission {
         })
     }
 
+    /// Emits the deferred blocks in template order after the last instruction. Table data is
+    /// never executed: every preceding block jumps away.
     pub(crate) fn emit_deferred(&mut self, masm: &mut Masm, paths: SlowPaths) {
         for (label, slow) in std::mem::take(&mut self.slows) {
             masm.bind(label);
@@ -222,12 +228,8 @@ impl Emission {
         }
     }
 
-    /// Verify the finished masm, load it and resolve every relocation.
-    ///
-    /// Takes `memory` only after the verification, so a worker's last
-    /// yieldpoint comes before the lock. Pre-publication and
-    /// single-threaded: nothing executes the image yet. Returns the
-    /// loaded image with its cells, as the driver publishes it.
+    /// Verifies, loads and relocates the masm. Takes `memory` after verification so a worker's
+    /// last yieldpoint comes before the lock. Nothing executes the image yet.
     pub(crate) fn link(
         self,
         image: UnloadedImage,
@@ -329,8 +331,7 @@ impl Emission {
             });
         }
         data.sort_by_key(|range| range.offset);
-        // Per-instruction machine spans, in pc order, for listings: each runs
-        // to the next instruction's offset, the last to the slows region.
+        // Each span runs to the next instruction's offset, the last to the slows region.
         let slows_start_off = off(layout.slows_start);
         let end_off = off(layout.end);
         let entry_off = layout.entry.map(off);

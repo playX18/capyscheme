@@ -1,5 +1,5 @@
-;;; Tests of SRFI 115, after the examples of the SRFI and the regexp tests of Chibi Scheme,
-;;; plus Unicode cases and a differential test of the DFA against the Pike VM.
+;;; Includes examples of the SRFI and the regexp tests of Chibi Scheme, plus Unicode cases and a
+;;; differential test of the DFA against the Pike VM.
 (import (rnrs)
   (rnrs mutable-pairs)
   (srfi 64)

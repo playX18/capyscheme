@@ -1,4 +1,3 @@
-;; Eql benchmark.
 (import (rnrs) (scheme time) (capy))
 
 (define-generic eql-classify)

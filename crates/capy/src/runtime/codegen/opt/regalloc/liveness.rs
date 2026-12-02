@@ -3,11 +3,11 @@
 use cranelift_entity::{EntityRef, SecondaryMap};
 
 use super::pos;
+use crate::runtime::codegen::opt::ir::func::reverse_postorder;
 use crate::runtime::codegen::opt::lir::{LBlock, LirFunc, Operand, Role};
 
 /// Linear numbering of the blocks and instructions of a function.
 pub(crate) struct Numbering {
-    /// Blocks in linear order.
     pub order: Vec<LBlock>,
     /// Global index of the first instruction of each block.
     pub base: SecondaryMap<LBlock, u32>,
@@ -26,7 +26,15 @@ impl Numbering {
                 return Err(format!("{b} has no terminator"));
             }
         }
-        let order = reverse_postorder(func);
+        let mut visited: SecondaryMap<LBlock, bool> = SecondaryMap::new();
+        let order = reverse_postorder(
+            func.entry,
+            |b| {
+                let term = func.blocks[b].term.as_ref().expect("checked above");
+                term.edges().into_iter().map(|e| e.block)
+            },
+            |b| !std::mem::replace(&mut visited[b], true),
+        );
         if order.len() != func.blocks.len() {
             return Err("the LIR has unreachable blocks".to_string());
         }
@@ -80,36 +88,6 @@ impl Numbering {
     }
 }
 
-fn reverse_postorder(func: &LirFunc) -> Vec<LBlock> {
-    let succs = |b: LBlock| -> Vec<LBlock> {
-        match &func.blocks[b].term {
-            Some(term) => term.edges().iter().map(|e| e.block).collect(),
-            None => Vec::new(),
-        }
-    };
-    let entry = func.entry;
-    let mut visited: SecondaryMap<LBlock, bool> = SecondaryMap::new();
-    let mut post = Vec::new();
-    visited[entry] = true;
-    let mut stack: Vec<(LBlock, Vec<LBlock>, usize)> = vec![(entry, succs(entry), 0)];
-    while let Some(top) = stack.last_mut() {
-        if top.2 < top.1.len() {
-            let s = top.1[top.2];
-            top.2 += 1;
-            if !visited[s] {
-                visited[s] = true;
-                let ss = succs(s);
-                stack.push((s, ss, 0));
-            }
-        } else {
-            post.push(top.0);
-            stack.pop();
-        }
-    }
-    post.reverse();
-    post
-}
-
 /// A dense set of virtual registers.
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub(crate) struct BitSet {
@@ -123,7 +101,6 @@ impl BitSet {
         }
     }
 
-    /// Inserts `i`, returning whether it was absent.
     pub(crate) fn insert(&mut self, i: usize) -> bool {
         let word = &mut self.words[i / 64];
         let old = *word;
@@ -154,7 +131,6 @@ impl BitSet {
         changed
     }
 
-    /// Removes every member of `other`.
     pub(crate) fn subtract(&mut self, other: &BitSet) {
         for (a, b) in self.words.iter_mut().zip(&other.words) {
             *a &= !*b;

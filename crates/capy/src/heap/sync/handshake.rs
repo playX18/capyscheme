@@ -1,19 +1,8 @@
-//! Soft handshakes: run an operation on every mutator at its next
-//! yieldpoint without stopping the world.
+//! Soft handshakes: run an op on every mutator at its next yieldpoint without stopping
+//! the world. For a thread in native code the requester runs it under that thread's monitor.
 //!
-//! - an op is a closure object run by the target itself
-//! - a target in native code is not waited for: the requester runs the op on
-//!   its behalf while holding the target's monitor (see
-//!   [`Thread::deliver_handshake`])
-//! - each thread has an op queue, so concurrent requesters do not serialize
-//!   on one request bit, and each op has its own completion counter
-//! - a lone mutator runs the op inline
-//!
-//! # Rules for [`HandshakeOp::do_thread`]
-//!
-//! It runs either on the target at a yieldpoint, or on the requester while
-//! the target cannot run Scheme. It must not allocate on the GC heap, enter
-//! Scheme, request a handshake, or lock the target's monitor.
+//! [`HandshakeOp::do_thread`] must not allocate on the GC heap, enter Scheme, request a
+//! handshake, or lock the target's monitor.
 
 use std::cell::Cell;
 use std::sync::Arc;
@@ -24,7 +13,6 @@ use parking_lot::{Condvar, Mutex};
 use super::thread::Thread;
 use crate::heap::GarbageCollector;
 
-/// One operation to run once per mutator.
 pub trait HandshakeOp: Send + Sync {
     /// Runs once per mutator: on that thread at a yieldpoint, or on the
     /// requester while the target is in native code.
@@ -84,7 +72,6 @@ impl Completion {
     }
 }
 
-/// An op queued on a thread, with the completion it counts toward.
 pub(crate) struct Pending {
     op: Arc<dyn HandshakeOp>,
     done: Arc<Completion>,
@@ -114,7 +101,6 @@ pub(crate) fn run_op(op: &dyn HandshakeOp, thread: &Thread) {
     IN_HANDSHAKE_OP.with(|flag| flag.set(false));
 }
 
-/// Whether the current thread is inside a [`HandshakeOp::do_thread`].
 pub fn in_handshake_op() -> bool {
     IN_HANDSHAKE_OP.with(Cell::get)
 }
@@ -141,13 +127,8 @@ fn dispatch(op: &Arc<dyn HandshakeOp>) -> Arc<Completion> {
     done
 }
 
-/// Run `op` for every mutator and return when all have finished it: each
-/// ran it at a yieldpoint, or the requester ran it for a thread in native
-/// code. A thread that registers after the snapshot is not included; it
-/// starts with no stale state.
-///
-/// Waits in the `InNative` state, so a collection started meanwhile does not
-/// wait for the requester.
+/// Runs `op` on every mutator registered at the call and waits for all of them, in the
+/// `InNative` state so a collection started meanwhile does not wait for the requester.
 pub fn handshake(op: Arc<dyn HandshakeOp>) {
     let done = dispatch(&op);
     done.finish_one();
@@ -171,9 +152,8 @@ pub fn handshake_async(op: Arc<dyn HandshakeOp>) {
     done.finish_one();
 }
 
-/// Returns once every mutator has passed a yieldpoint (or was outside
-/// Scheme) since the call began. Run after clearing caches, this guarantees
-/// no thread still executes through a cleared entry.
+/// Returns once every mutator has passed a yieldpoint or was outside Scheme. Run after
+/// clearing caches, it guarantees no thread still executes through a cleared entry.
 pub fn grace_period() {
     handshake(Arc::new(NoOp));
 }

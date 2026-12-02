@@ -1,17 +1,8 @@
-;;; SRFI 178: Bitvectors.
-;;;
-;;; A bitvector is a record around a bytevector with one byte per bit, each byte 0 or 1. The
-;;; element-wise boolean operations are fixnum loops over those bytes, and `fxand`, `fxior`,
-;;; `fxxor` act on single bits directly, so `not` is `fxxor` with 1 and the two-argument
-;;; operations are one expression each, expanded inline by `define-binary`. Bit arguments are
-;;; normalised to 0 or 1 once at the entry of each procedure.
-;;;
-;;; Deviations from the specification:
-;;; - Bitvector literals (#*0101) are not read by the reader; `string->bitvector` and
-;;;   `bitvector->string` provide the same format.
-;;; - Generators and accumulators are plain procedures returning the end-of-file object at
-;;;   the end, not SRFI 158 objects, so they are compatible with SRFI 158 use but not with its
-;;;   generator record type.
+;;; SRFI 178: Bitvectors, a record around a bytevector with one byte (0 or 1) per bit; bit
+;;; arguments are normalised on entry.
+;;; Deviations: the reader has no #*0101 literals (use `string->bitvector`); generators and
+;;; accumulators are plain procedures ending with the eof object, usable as SRFI 158 ones but not
+;;; of its generator record type.
 (library (srfi 178)
   (export
     bit->integer bit->boolean
@@ -59,7 +50,6 @@
     (unless (bitvector? x)
       (assertion-violation who "not a bitvector" x)))
 
-  ;; Normalises a bit argument (0, 1, #f or #t) to the fixnum 0 or 1.
   (define (->bit who x)
     (cond ((or (eqv? x 0) (eqv? x #f)) 0)
           ((or (eqv? x 1) (eqv? x #t)) 1)
@@ -68,7 +58,6 @@
   (define (bit->integer b) (->bit 'bit->integer b))
   (define (bit->boolean b) (fx=? (->bit 'bit->boolean b) 1))
 
-  ;; The optional [start [end]] arguments of a sequence of length LEN, checked.
   (define (range-of who len opt)
     (let ((start (if (pair? opt) (car opt) 0))
           (end (if (and (pair? opt) (pair? (cdr opt))) (cadr opt) len)))
@@ -76,7 +65,6 @@
         (assertion-violation who "invalid range" start end))
       (values start end)))
 
-  ;; A new bytevector holding bytes START..END-1 of SRC.
   (define (sub-bytes src start end)
     (let* ((n (fx- end start)) (dst (make-bytevector n)))
       (let loop ((i 0))
@@ -125,8 +113,6 @@
   (define (check-field who bv start end)
     (unless (and (fixnum? start) (fixnum? end) (<= 0 start) (<= start end) (<= end (bv-len bv)))
       (assertion-violation who "invalid field" start end)))
-
-  ;;; Bit conversion and constructors
 
   (define make-bitvector
     (case-lambda
@@ -195,8 +181,6 @@
                                           (list start end))))
               (loop (cdddr args) (cons (sub-bytes (%bytes bv) s e) parts)))))))
 
-  ;;; Predicates and selectors
-
   (define (bitvector-empty? bv)
     (check-bv 'bitvector-empty? bv)
     (fx=? (bv-len bv) 0))
@@ -249,8 +233,6 @@
                   (cons (%wrap (sub-bytes (%bytes bv) start (fxmin len (fx+ start n))))
                         acc))))))
 
-  ;;; Folds, maps and iteration
-
   ;; Applies KONS to the states and the k-th element of each bitvector in BVS, in index order
   ;; (or reverse order when RIGHT?), converting each element with CONVERT.
   (define (fold-core who kons knil bvs convert right?)
@@ -288,7 +270,6 @@
   (define (bitvector-fold-right/bool kons knil bv . bvs)
     (fold-core 'bitvector-fold-right/bool kons knil (cons bv bvs) bool-value #t))
 
-  ;; Builds the bitvector of F applied to corresponding elements, converted with CONVERT.
   (define (map-core who f convert bvs)
     (for-each (lambda (bv) (check-bv who bv)) bvs)
     (let ((len (bv-len (car bvs))))
@@ -362,8 +343,6 @@
     (for-each-core 'bitvector-for-each/int f int-value (cons bv bvs)))
   (define (bitvector-for-each/bool f bv . bvs)
     (for-each-core 'bitvector-for-each/bool f bool-value (cons bv bvs)))
-
-  ;;; Prefixes, suffixes, padding and trimming
 
   (define (bitvector-prefix-length bv1 bv2)
     (check-bv 'bitvector-prefix-length bv1)
@@ -444,8 +423,6 @@
           (%wrap (sub-bytes bytes s (fx+ (skip-backward bytes b) 1)))
           (%wrap (make-bytevector 0)))))
 
-  ;;; Mutators
-
   (define (bitvector-set! bv i bit)
     (check-bv 'bitvector-set! bv)
     (bytevector-u8-set! (%bytes bv) i (->bit 'bitvector-set! bit)))
@@ -483,8 +460,6 @@
         (assertion-violation 'bitvector-reverse-copy! "destination range out of bounds" at))
       (let ((src (reverse-sub-bytes (%bytes from) start end)))
         (copy-bytes! (%bytes to) at src 0 (bytevector-length src)))))
-
-  ;;; Conversion
 
   (define (bitvector->list-core who bv opt convert reverse?)
     (check-bv who bv)
@@ -576,8 +551,6 @@
           (loop (fx+ i 1))))
       (%wrap dst)))
 
-  ;;; Generators and accumulators
-
   (define (make-bitvector-generator who convert bv)
     (check-bv who bv)
     (let ((i 0) (bytes (%bytes bv)))
@@ -600,8 +573,6 @@
             (list->bitvector (reverse bits))
             (begin (set! bits (cons (->bit 'make-bitvector-accumulator x) bits))
                    (if #f #f))))))
-
-  ;;; Basic operations
 
   (define (bitvector-not bv)
     (check-bv 'bitvector-not bv)
@@ -680,8 +651,6 @@
   (define (bitvector-eqv bv1 bv2 . bvs) (fold-op bitvector-eqv-2 bv1 (cons bv2 bvs)))
   (define (bitvector-eqv! bv1 bv2 . bvs) (fold-op! bitvector-eqv!-2 bv1 (cons bv2 bvs)))
 
-  ;;; Quasi-integer operations
-
   (define (bitvector-logical-shift bv count bit)
     (check-bv 'bitvector-logical-shift bv)
     (let* ((n (bv-len bv)) (b (->bit 'bitvector-logical-shift bit))
@@ -737,8 +706,6 @@
               ((fx=? (bytevector-u8-ref bytes i) b) i)
               (else (loop (fx+ i 1)))))))
 
-  ;;; Bit field operations
-
   (define (bitvector-field-any? bv start end)
     (check-bv 'bitvector-field-any? bv)
     (check-field 'bitvector-field-any? bv start end)
@@ -776,7 +743,6 @@
   (define (bitvector-field-set! bv start end)
     (field-copy! 'bitvector-field-set! bv start end 1))
 
-  ;; Writes SOURCE's first (END - START) bits into DST at START..END-1.
   (define (replace-into! dst start end source)
     (let ((src (%bytes source)))
       (let loop ((i start))

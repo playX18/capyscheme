@@ -1,5 +1,3 @@
-;; mop/invocation: the invocation protocol generics exist with standard
-;; methods, and they answer for a standard generic.
 (import (srfi 64)
         (capy)
         (capy mop))

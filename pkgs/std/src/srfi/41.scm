@@ -1,14 +1,7 @@
-;;; SRFI 41: Streams.
-;;;
-;;; A stream is a promise holding either the null marker or a pair of a head and a stream. Forcing
-;;; a stream collapses delay layers and memoizes, so each element is computed at most once.
-;;; `stream-cons` delays its head as well as its tail, so taking the tail never evaluates the head.
-;;;
-;;; Deviations from the specification:
-;;; - define-stream matches proper formals only, not dotted (name . formal) patterns.
-;;; - stream-let binds its tag with letrec and calls it, rather than applying a letrec form.
-;;; - stream-match is a simple recursive matcher with no fenders; it evaluates its input once.
-;;; - `_` is not exported; macro hygiene covers it.
+;;; SRFI 41: Streams. `stream-cons` delays the head too, so taking the tail never evaluates it.
+;;; Deviations: define-stream matches only proper formals; stream-let binds its tag with letrec
+;;; and calls it; stream-match is a recursive matcher without fenders that evaluates its input
+;;; once; `_` is not exported.
 (define-library (srfi 41)
   (import (scheme base) (scheme lazy))
   (export stream-null stream-cons stream? stream-null? stream-pair?
@@ -22,7 +15,7 @@
           stream-take stream-take-while stream-unfold stream-unfolds
           stream-zip stream-of)
   (begin
-    ;; -- primitive streams (after the SRFI-41 reference) -------------------
+    ;; Primitive streams follow the SRFI 41 reference.
     (define-record-type <stream>
       (%wrap-stream cell)
       stream?
@@ -102,7 +95,6 @@
         ((_ name b1 b2 ...)
          (define name (stream-lazy (begin b1 b2 ...))))))
 
-    ;; -- derived streams ---------------------------------------------------
     (define (%any pred? lst)
       (and (pair? lst) (or (pred? (car lst)) (%any pred? (cdr lst)))))
 

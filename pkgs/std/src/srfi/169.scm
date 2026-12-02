@@ -1,18 +1,10 @@
-;;; SRFI 169: Underscores in numbers.
-;;;
-;;; The reader implements the SRFI (`get-number` in pkgs/core/src/boot/reader.scm): a numeric
-;;; literal may have single underscores between digits of its radix, so `1_000_000`,
-;;; `#xdead_beef` and `3.141_592` read as numbers. This library adds the SRFI's reference
-;;; `read-number`, which reads one number with that grammar from the current input port.
-;;;
-;;; Deviations from the specification:
-;;; - `string->number` does not accept underscores; only the reader and `read-number` do.
-;;; - `read-number` does not read complex numbers (the reference reader does not either).
+;;; SRFI 169: Underscores in numbers. The reader (pkgs/core/src/boot/reader.scm) accepts single
+;;; underscores between digits; this library adds the reference `read-number` on the current input.
+;;; Deviations: `string->number` rejects underscores; `read-number` does not read complex numbers.
 (library (srfi 169)
   (export read-number)
   (import (scheme base) (scheme char) (scheme inexact))
 
-  ;; Reads one character if it is one of CHARS (given the limit on the index).
   (define (read-char-limit? chars limit)
     (let ((ch (peek-char)))
       (let loop ((i 0))

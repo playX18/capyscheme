@@ -53,6 +53,25 @@ pub const fn make_flonum(s: i32, m: i64, e: i32) -> f64 {
     f64::from_bits(u)
 }
 
+fn not_flonum<'gc>(
+    call: &NativeCall<'_, 'gc>,
+    who: &str,
+    culprit: Value<'gc>,
+    position: usize,
+    argc: usize,
+    args: &[Value<'gc>],
+) -> Value<'gc> {
+    call.wrong_argument_violation(
+        who,
+        "argument must be a flonum",
+        Some(culprit),
+        Some(position),
+        argc,
+        args,
+    );
+    Value::undefined()
+}
+
 #[scheme(path = capy)]
 mod arith_operations {
     #[scheme(name = "compnum?")]
@@ -107,11 +126,8 @@ mod arith_operations {
         if x.is_sign_negative() { 1 } else { 0 }
     }
 
-    /// Return the unbiased exponent of a flonum as a fixnum.
-    ///
-    /// The returned value is the "natural" exponent in the sense that if
-    /// F is a nonnegative flonum, then
-    ///        F = (float-significand F) * (expt 2 (float-exponent F))
+    /// Return the natural exponent of a flonum as a fixnum: for nonnegative F,
+    /// F = (float-significand F) * (expt 2 (float-exponent F)).
     #[scheme(name = "float-exponent")]
     pub fn float_exponent(x: f64) -> i32 {
         let (_mantissa, exp, _sign) = super::decode_flonum(x);
@@ -139,9 +155,7 @@ mod arith_operations {
             );
         }
 
-        // Fixnums in base 10 (hash keys, counters, ids): format directly
-        // into a stack buffer, skipping the formatting machinery and the
-        // intermediate string.
+        // Fast path for base-10 fixnums: format into a stack buffer, no intermediate string.
         if radix == 10
             && let Number::Fixnum(n) = x
         {
@@ -270,7 +284,7 @@ mod arith_operations {
 
         let result = Number::quotient(ctx, x, y);
 
-        (result).into_value(ctx)
+        result.into_value(ctx)
     }
 
     #[scheme(name = "remainder")]
@@ -314,7 +328,7 @@ mod arith_operations {
 
         let result = Number::remainder(ctx, x, y);
 
-        (result).into_value(ctx)
+        result.into_value(ctx)
     }
 
     #[scheme(name = "modulo")]
@@ -358,7 +372,7 @@ mod arith_operations {
 
         let result = Number::modulo(ctx, x, y);
 
-        (result).into_value(ctx)
+        result.into_value(ctx)
     }
 
     #[scheme(name = "-")]
@@ -397,7 +411,6 @@ mod arith_operations {
 
     #[scheme(name = "exact")]
     pub fn exact(x: Number<'gc>) -> Result<Number<'gc>, Value<'gc>> {
-        // A NaN or an infinity has no exact counterpart.
         if let Number::Flonum(f) = x
             && !f.is_finite()
         {
@@ -626,7 +639,7 @@ mod arith_operations {
             );
         }
         let res = Number::integer_div(ctx, x, y);
-        (res).into_value(ctx)
+        res.into_value(ctx)
     }
 
     #[scheme(name = "div0")]
@@ -680,7 +693,7 @@ mod arith_operations {
         }
 
         let res = Number::integer_div0(ctx, x, rhs);
-        (res).into_value(ctx)
+        res.into_value(ctx)
     }
 
     #[scheme(name = "denominator")]
@@ -706,7 +719,7 @@ mod arith_operations {
                 rn.denominator
             };
 
-            return (deno).into_value(ctx);
+            return deno.into_value(ctx);
         }
 
         if inexact {
@@ -767,10 +780,10 @@ mod arith_operations {
             let log = Number::log(ctx, x);
             let log_base = Number::log(ctx, y);
             let result = Number::div(ctx, log, log_base);
-            return (result).into_value(ctx);
+            return result.into_value(ctx);
         }
         let log = Number::log(ctx, x);
-        (log).into_value(ctx)
+        log.into_value(ctx)
     }
 
     #[scheme(name = "sin")]
@@ -833,7 +846,7 @@ mod arith_operations {
             );
         }
         let atan2 = Number::atan2(ctx, lhs, rhs);
-        (atan2).into_value(ctx)
+        atan2.into_value(ctx)
     }
 
     #[scheme(name = "sqrt")]
@@ -1402,7 +1415,7 @@ mod arith_operations {
     #[scheme(name = "logior")]
     pub fn logior(w: ExactInteger<'gc>, rest: &'gc [Value<'gc>]) -> Value<'gc> {
         if rest.is_empty() {
-            return (w).into();
+            return w.into();
         }
         let mut w = w;
 
@@ -1416,13 +1429,13 @@ mod arith_operations {
             w = ExactInteger::bitor(ctx, w, z);
         }
 
-        (w).into()
+        w.into()
     }
 
     #[scheme(name = "logxor")]
     pub fn logxor(w: ExactInteger<'gc>, rest: &'gc [Value<'gc>]) -> Value<'gc> {
         if rest.is_empty() {
-            return (w).into();
+            return w.into();
         }
         let mut w = w;
 
@@ -1436,13 +1449,13 @@ mod arith_operations {
             w = ExactInteger::bitxor(ctx, w, z);
         }
 
-        (w).into()
+        w.into()
     }
 
     #[scheme(name = "logand")]
     pub fn logand(w: ExactInteger<'gc>, rest: &'gc [Value<'gc>]) -> Value<'gc> {
         if rest.is_empty() {
-            return (w).into();
+            return w.into();
         }
         let mut w = w;
 
@@ -1456,7 +1469,7 @@ mod arith_operations {
             w = ExactInteger::bitand(ctx, w, z);
         }
 
-        (w).into()
+        w.into()
     }
 
     #[scheme(name = "lognot")]
@@ -1644,15 +1657,7 @@ mod arith_operations {
 
         for z in rest.iter() {
             if !z.is_flonum() {
-                call.wrong_argument_violation(
-                    "fl=?",
-                    "argument must be a flonum",
-                    Some(*z),
-                    Some(1),
-                    2,
-                    &[w.into_value(ctx), *z],
-                );
-                return Err(Value::undefined());
+                return Err(not_flonum(call, "fl=?", *z, 1, 2, &[w.into_value(ctx), *z]));
             }
             let z = z.as_flonum();
             if w != z {
@@ -1677,15 +1682,7 @@ mod arith_operations {
 
         for z in rest.iter() {
             if !z.is_flonum() {
-                call.wrong_argument_violation(
-                    "fl<?",
-                    "argument must be a flonum",
-                    Some(*z),
-                    Some(1),
-                    2,
-                    &[w.into_value(ctx), *z],
-                );
-                return Err(Value::undefined());
+                return Err(not_flonum(call, "fl<?", *z, 1, 2, &[w.into_value(ctx), *z]));
             }
             let z = z.as_flonum();
             if w.partial_cmp(&z) != Some(Ordering::Less) {
@@ -1710,15 +1707,7 @@ mod arith_operations {
 
         for z in rest.iter() {
             if !z.is_flonum() {
-                call.wrong_argument_violation(
-                    "fl>?",
-                    "argument must be a flonum",
-                    Some(*z),
-                    Some(1),
-                    2,
-                    &[w.into_value(ctx), *z],
-                );
-                return Err(Value::undefined());
+                return Err(not_flonum(call, "fl>?", *z, 1, 2, &[w.into_value(ctx), *z]));
             }
             let z = z.as_flonum();
             if w.partial_cmp(&z) != Some(Ordering::Greater) {
@@ -1743,15 +1732,14 @@ mod arith_operations {
 
         for z in rest.iter() {
             if !z.is_flonum() {
-                call.wrong_argument_violation(
+                return Err(not_flonum(
+                    call,
                     "fl<=?",
-                    "argument must be a flonum",
-                    Some(*z),
-                    Some(1),
+                    *z,
+                    1,
                     2,
                     &[w.into_value(ctx), *z],
-                );
-                return Err(Value::undefined());
+                ));
             }
             let z = z.as_flonum();
             if !matches!(w.partial_cmp(&z), Some(Ordering::Less | Ordering::Equal)) {
@@ -1776,15 +1764,14 @@ mod arith_operations {
 
         for z in rest.iter() {
             if !z.is_flonum() {
-                call.wrong_argument_violation(
+                return Err(not_flonum(
+                    call,
                     "fl>=?",
-                    "argument must be a flonum",
-                    Some(*z),
-                    Some(1),
+                    *z,
+                    1,
                     2,
                     &[w.into_value(ctx), *z],
-                );
-                return Err(Value::undefined());
+                ));
             }
             let z = z.as_flonum();
             if !matches!(w.partial_cmp(&z), Some(Ordering::Greater | Ordering::Equal)) {
@@ -1847,15 +1834,14 @@ mod arith_operations {
 
         for z in rest.iter() {
             if !z.is_flonum() {
-                call.wrong_argument_violation(
+                return Err(not_flonum(
+                    call,
                     "flmax",
-                    "argument must be a flonum",
-                    Some(*z),
-                    Some(1),
+                    *z,
+                    1,
                     2,
                     &[max.into_value(ctx), *z],
-                );
-                return Err(Value::undefined());
+                ));
             }
             let z = z.as_flonum();
             if z > max || max.is_nan() {
@@ -1872,15 +1858,14 @@ mod arith_operations {
 
         for z in rest.iter() {
             if !z.is_flonum() {
-                call.wrong_argument_violation(
+                return Err(not_flonum(
+                    call,
                     "flmin",
-                    "argument must be a flonum",
-                    Some(*z),
-                    Some(1),
+                    *z,
+                    1,
                     2,
                     &[min.into_value(ctx), *z],
-                );
-                return Err(Value::undefined());
+                ));
             }
             let z = z.as_flonum();
             if z < min || min.is_nan() {
@@ -1899,42 +1884,18 @@ mod arith_operations {
 
         if args.len() == 1 {
             let Some(arg) = args[0].flonum() else {
-                call.wrong_argument_violation(
-                    "fl+",
-                    "argument must be a flonum",
-                    Some(args[0]),
-                    Some(0),
-                    1,
-                    args,
-                );
-                return Err(Value::undefined());
+                return Err(not_flonum(call, "fl+", args[0], 0, 1, args));
             };
             return Ok(arg);
         }
 
         let Some(mut acc) = args[0].flonum() else {
-            call.wrong_argument_violation(
-                "fl+",
-                "argument must be a flonum",
-                Some(args[0]),
-                Some(0),
-                args.len(),
-                args,
-            );
-            return Err(Value::undefined());
+            return Err(not_flonum(call, "fl+", args[0], 0, args.len(), args));
         };
 
         for arg in args[1..].iter() {
             let Some(arg) = arg.flonum() else {
-                call.wrong_argument_violation(
-                    "fl+",
-                    "argument must be a flonum",
-                    Some(*arg),
-                    Some(1),
-                    args.len(),
-                    args,
-                );
-                return Err(Value::undefined());
+                return Err(not_flonum(call, "fl+", *arg, 1, args.len(), args));
             };
             acc += arg;
         }
@@ -1952,15 +1913,7 @@ mod arith_operations {
             let mut args = Vec::with_capacity(1 + rest.len());
             args.push(x.into_value(ctx));
             args.extend_from_slice(rest);
-            call.wrong_argument_violation(
-                "fl-",
-                "argument must be a flonum",
-                Some(rest[0]),
-                Some(1),
-                args.len(),
-                &args,
-            );
-            return Err(Value::undefined());
+            return Err(not_flonum(call, "fl-", rest[0], 1, args.len(), &args));
         };
         acc = x - acc;
         for arg in rest[1..].iter() {
@@ -1968,15 +1921,7 @@ mod arith_operations {
                 let mut args = Vec::with_capacity(1 + rest.len());
                 args.push(acc.into_value(ctx));
                 args.extend_from_slice(rest);
-                call.wrong_argument_violation(
-                    "fl-",
-                    "argument must be a flonum",
-                    Some(*arg),
-                    Some(1),
-                    args.len(),
-                    &args,
-                );
-                return Err(Value::undefined());
+                return Err(not_flonum(call, "fl-", *arg, 1, args.len(), &args));
             };
             acc -= arg;
         }
@@ -1992,42 +1937,18 @@ mod arith_operations {
 
         if args.len() == 1 {
             let Some(arg) = args[0].flonum() else {
-                call.wrong_argument_violation(
-                    "fl*",
-                    "argument must be a flonum",
-                    Some(args[0]),
-                    Some(0),
-                    1,
-                    args,
-                );
-                return Err(Value::undefined());
+                return Err(not_flonum(call, "fl*", args[0], 0, 1, args));
             };
             return Ok(arg);
         }
 
         let Some(mut acc) = args[0].flonum() else {
-            call.wrong_argument_violation(
-                "fl*",
-                "argument must be a flonum",
-                Some(args[0]),
-                Some(0),
-                args.len(),
-                args,
-            );
-            return Err(Value::undefined());
+            return Err(not_flonum(call, "fl*", args[0], 0, args.len(), args));
         };
 
         for arg in args[1..].iter() {
             let Some(arg) = arg.flonum() else {
-                call.wrong_argument_violation(
-                    "fl*",
-                    "argument must be a flonum",
-                    Some(*arg),
-                    Some(1),
-                    args.len(),
-                    args,
-                );
-                return Err(Value::undefined());
+                return Err(not_flonum(call, "fl*", *arg, 1, args.len(), args));
             };
             acc *= arg;
         }
@@ -2050,15 +1971,7 @@ mod arith_operations {
             let mut args = Vec::with_capacity(1 + rest.len());
             args.push(x.into_value(ctx));
             args.extend_from_slice(rest);
-            call.wrong_argument_violation(
-                "fl/",
-                "argument must be a flonum",
-                Some(rest[0]),
-                Some(1),
-                args.len(),
-                &args,
-            );
-            return Err(Value::undefined());
+            return Err(not_flonum(call, "fl/", rest[0], 1, args.len(), &args));
         };
         acc = x / acc;
 
@@ -2067,15 +1980,7 @@ mod arith_operations {
                 let mut args = Vec::with_capacity(1 + rest.len());
                 args.push(acc.into_value(ctx));
                 args.extend_from_slice(rest);
-                call.wrong_argument_violation(
-                    "fl/",
-                    "argument must be a flonum",
-                    Some(*arg),
-                    Some(1),
-                    args.len(),
-                    &args,
-                );
-                return Err(Value::undefined());
+                return Err(not_flonum(call, "fl/", *arg, 1, args.len(), &args));
             };
 
             acc /= arg;
@@ -2099,7 +2004,7 @@ mod arith_operations {
             );
         }
         let res = Number::integer_div(ctx, Number::Flonum(x), Number::Flonum(y));
-        (res).into_value(ctx)
+        res.into_value(ctx)
     }
 
     #[scheme(name = "fldiv0")]
@@ -2116,7 +2021,7 @@ mod arith_operations {
             );
         }
         let res = Number::integer_div0(ctx, Number::Flonum(x), Number::Flonum(y));
-        (res).into_value(ctx)
+        res.into_value(ctx)
     }
 
     /// `(fx+/wraparound x y)`: the sum modulo 2^32, as a signed fixnum.
@@ -2329,9 +2234,8 @@ mod arith_operations {
             (x + y + 1).wrapping_div(y)
         };
 
-        // (fx- x (fx* (fxdiv x y) y))
         let r = x - (fxdiv.wrapping_mul(y));
-        (r).into()
+        r.into()
     }
 
     #[scheme(name = "bitwise-arithmetic-shift")]
@@ -2371,7 +2275,7 @@ mod arith_operations {
                 &[x, y],
             );
         };
-        (shifted).into_value(ctx)
+        shifted.into_value(ctx)
     }
 
     #[scheme(name = "bitwise-bit-count")]
@@ -2959,18 +2863,13 @@ mod arith_operations {
                 &[x, y],
             );
         }
-        /*let Some(res) = x.checked_div(y) else {
-            let x = x.into_value(ctx);
-            let y = y.into_value(ctx);
-            return nctx.implementation_restriction_violation("fxdiv", "integer overflow", &[x, y]);
-        };*/
         let n = Number::integer_div(ctx, Number::Fixnum(x), Number::Fixnum(y));
         if !matches!(n, Number::Fixnum(_)) {
             let x = x.into_value(ctx);
             let y = y.into_value(ctx);
             return call.implementation_restriction_violation("fxdiv", "integer overflow", &[x, y]);
         }
-        (n).into_value(ctx)
+        n.into_value(ctx)
     }
 
     #[scheme(name = "fxdiv0")]
@@ -2996,7 +2895,7 @@ mod arith_operations {
                 &[x, y],
             );
         }
-        (n).into_value(ctx)
+        n.into_value(ctx)
     }
 
     #[scheme(name = "fxnot")]
@@ -3258,7 +3157,7 @@ mod arith_operations {
                 &[fx1, fx2],
             );
         };
-        (n).into()
+        n.into()
     }
 
     #[scheme(name = "fxbit-field")]
@@ -3321,7 +3220,7 @@ mod arith_operations {
                     let field = from & mask;
                     let clear_mask = !(mask << start);
                     let result = (to & clear_mask) | (field << start);
-                    return (result).into();
+                    return result.into();
                 } else {
                     return call.wrong_argument_violation(
                         "fxcopy-bit-field",
@@ -3375,7 +3274,7 @@ mod arith_operations {
 
         let fl = x.real_to_f64(ctx);
 
-        (fl).into()
+        fl.into()
     }
 
     #[scheme(name = "flsqrt")]

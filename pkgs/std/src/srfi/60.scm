@@ -1,14 +1,5 @@
-;;; SRFI 60: Integers as Bits.
-;;;
-;;; Most procedures are the R6RS bitwise builtins under their SRFI names, so they are the same
-;;; procedures the JIT inlines: logand, logior, logxor, lognot, integer-length, first-set-bit,
-;;; bit-field, reverse-bit-field and arithmetic-shift (ash). logcount differs from the R6RS
-;;; bitwise-bit-count only for negative integers, so it wraps that builtin. The rest are short
-;;; definitions in terms of the builtins, for the cases where the argument order differs
-;;; (logbit?, copy-bit) or where no R6RS builtin exists (copy-bit-field, rotate-bit-field,
-;;; the list conversions).
-;;;
-;;; Deviations from the specification: none known.
+;;; SRFI 60: Integers as Bits. Mostly the R6RS bitwise builtins under their SRFI names, so they
+;;; are the same procedures the JIT inlines.
 (library (srfi 60)
   (export logand bitwise-and
           logior bitwise-ior

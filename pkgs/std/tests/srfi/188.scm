@@ -1,4 +1,3 @@
-;;; Tests for SRFI 188 (splicing binding constructs).
 (import (rnrs)
   (srfi 64)
   (srfi 188))

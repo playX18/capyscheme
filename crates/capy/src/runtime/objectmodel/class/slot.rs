@@ -200,9 +200,7 @@ pub struct SlotDescriptor<'gc> {
 
 // SAFETY: GC trace for `SlotDescriptor`, all reachable heap fields are visited
 unsafe impl Trace for SlotDescriptor<'_> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, visitor: &mut Visitor) {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             self.name.trace(visitor);
             self.init_value.trace(visitor);
@@ -218,9 +216,7 @@ unsafe impl Trace for SlotDescriptor<'_> {
         }
     }
 
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, weak_processor: &mut WeakProcessor) {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             self.name.process_weak_refs(weak_processor);
             self.init_value.process_weak_refs(weak_processor);
@@ -290,7 +286,7 @@ impl<'gc> SlotDescriptor<'gc> {
     }
 
     pub fn name(&self) -> &str {
-        // SAFETY: The byte content is known to be valid UTF-8
+        // SAFETY: `name` holds bytes copied from a `&str`.
         unsafe { std::str::from_utf8_unchecked(self.name.as_slice()) }
     }
 
@@ -396,20 +392,9 @@ impl<'gc> SlotDescriptor<'gc> {
     }
 }
 
-/// AMOP `compute-slots` for a standard class.
-///
-/// `inherited` are the candidate slots of the superclasses, most general first
-/// (the reverse class precedence list), and `own` are the class's direct slot
-/// declarations, which are more specific than any inherited one.
-///
-/// Definitions are grouped by name. Each group becomes ONE effective slot:
-/// the most specific definition gives the owner, the allocation and the
-/// options, the most specific initform wins, and the init keywords are
-/// united. The merged slot takes the position of the group's first
-/// definition, so a redeclaring subclass keeps its superclass's layout.
-///
-/// Returns `(direct, effective)`: the class's direct slots, with their
-/// positions in the effective layout, and the effective layout.
+/// AMOP `compute-slots`. `inherited` is most general first. Same-named definitions merge into
+/// one slot at the first one's position, so redeclaring keeps the layout; the most specific
+/// wins and init keywords are united. Returns `(direct, effective)`.
 pub(crate) fn compute_effective_slots<'gc>(
     ctx: MutationContext<'gc>,
     owner: ClassId,
@@ -438,9 +423,7 @@ pub(crate) fn compute_effective_slots<'gc>(
         group_of_def.push(g);
     }
 
-    // Per AMOP, every definition sharing a name merges into one effective
-    // slot, whether the owners lie on one superclass chain (a redeclaration)
-    // or on different branches.
+    // Per AMOP, same-named definitions merge, whether from one superclass chain or several.
     let merged: Vec<bool> = groups.iter().map(|members| members.len() > 1).collect();
 
     // Position of each definition in the effective layout: a merged group
@@ -585,9 +568,7 @@ pub struct SlotAccessorDescriptor<'gc> {
 
 // SAFETY: GC trace for `SlotAccessorDescriptor`, all reachable heap fields are visited
 unsafe impl Trace for SlotAccessorDescriptor<'_> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, visitor: &mut Visitor) {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             self.name.trace(visitor);
             self.init_value.trace(visitor);
@@ -602,9 +583,7 @@ unsafe impl Trace for SlotAccessorDescriptor<'_> {
         }
     }
 
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, weak_processor: &mut WeakProcessor) {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             self.name.process_weak_refs(weak_processor);
             self.init_value.process_weak_refs(weak_processor);
@@ -661,7 +640,7 @@ impl<'gc> SlotAccessorDescriptor<'gc> {
     }
 
     pub fn name(&self) -> &str {
-        // SAFETY: The byte content is known to be valid UTF-8
+        // SAFETY: `name` holds bytes copied from a `&str`.
         unsafe { std::str::from_utf8_unchecked(self.name.as_slice()) }
     }
 
@@ -779,7 +758,7 @@ impl<'gc> SlotDefinitionDescriptor<'gc> {
     }
 
     pub fn name(&self) -> &str {
-        // SAFETY: The byte content is known to be valid UTF-8
+        // SAFETY: `name` holds bytes copied from a `&str`.
         unsafe { std::str::from_utf8_unchecked(self.name.as_slice()) }
     }
 
@@ -836,7 +815,6 @@ impl<'gc> SlotDefinitionDescriptor<'gc> {
     }
 }
 
-// SAFETY: `gc` for `SlotDefinitionDescriptor` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for SlotDefinitionDescriptor<'gc> {
     const TYPE_NAME: &'static str = "slot-definition";
     const CLASS_IDS: &'static [u32] = &[
@@ -892,7 +870,7 @@ impl<'gc> SlotAccessorDefinition<'gc> {
     }
 
     pub fn name(&self) -> &str {
-        // SAFETY: The byte content is known to be valid UTF-8
+        // SAFETY: `name` holds bytes copied from a `&str`.
         unsafe { std::str::from_utf8_unchecked(self.name.as_slice()) }
     }
 
@@ -966,7 +944,6 @@ impl<'gc> SlotAccessorDefinition<'gc> {
     }
 }
 
-// SAFETY: `gc` for `SlotAccessorDefinition` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for SlotAccessorDefinition<'gc> {
     const TYPE_NAME: &'static str = "slot-accessor";
     const CLASS_IDS: &'static [u32] = &[builtin_class_ids::SLOT_ACCESSOR];

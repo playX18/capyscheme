@@ -143,6 +143,4 @@
     (test (string-normalize-nfkc "\xE9;") "\xE9;")
     (test (string-normalize-nfkd "\x65;\x301;") "\x65;\x301;")
     (test (string-normalize-nfkc "\x65;\x301;") "\xE9;")
-
-    ;;
     ))

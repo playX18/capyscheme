@@ -8,12 +8,8 @@ pub enum ExactInteger<'gc> {
 }
 
 impl<'gc> ExactInteger<'gc> {
-    /// A bignum result as an integer, as a fixnum when it fits the i32 range.
     fn from_big(res: Gc<'gc, BigInt<'gc>>) -> Self {
-        match res.try_as_i64() {
-            Some(v) if v >= i32::MIN as i64 && v <= i32::MAX as i64 => Self::Fixnum(v as i32),
-            _ => Self::BigInt(res),
-        }
+        res.try_as_i32().map_or(Self::BigInt(res), Self::Fixnum)
     }
 
     pub fn to_number(self, _ctx: MutationContext<'gc>) -> Number<'gc> {
@@ -216,11 +212,7 @@ impl<'gc> From<ExactInteger<'gc>> for Value<'gc> {
     fn from(value: ExactInteger<'gc>) -> Self {
         match value {
             ExactInteger::Fixnum(n) => Value::new(n),
-            ExactInteger::BigInt(b) => b
-                .try_as_i64()
-                .filter(|&v| v >= i32::MIN as i64 && v <= i32::MAX as i64)
-                .map(|v| Value::new(v as i32))
-                .unwrap_or_else(|| b.into()),
+            ExactInteger::BigInt(b) => b.try_as_i32().map(Value::new).unwrap_or_else(|| b.into()),
         }
     }
 }
@@ -229,11 +221,7 @@ impl<'gc> From<ExactInteger<'gc>> for Number<'gc> {
     fn from(value: ExactInteger<'gc>) -> Self {
         match value {
             ExactInteger::Fixnum(n) => Number::Fixnum(n),
-            ExactInteger::BigInt(b) => b
-                .try_as_i64()
-                .filter(|&v| v >= i32::MIN as i64 && v <= i32::MAX as i64)
-                .map(|v| Number::Fixnum(v as i32))
-                .unwrap_or_else(|| Number::BigInt(b)),
+            ExactInteger::BigInt(b) => b.try_as_i32().map_or(Number::BigInt(b), Number::Fixnum),
         }
     }
 }
@@ -242,11 +230,7 @@ impl<'gc> IntoValue<'gc> for ExactInteger<'gc> {
     fn into_value(self, _ctx: MutationContext<'gc>) -> Value<'gc> {
         match self {
             Self::Fixnum(n) => Value::new(n),
-            Self::BigInt(b) => b
-                .try_as_i64()
-                .filter(|&v| v >= i32::MIN as i64 && v <= i32::MAX as i64)
-                .map(|v| Value::new(v as i32))
-                .unwrap_or_else(|| b.into()),
+            Self::BigInt(b) => b.try_as_i32().map(Value::new).unwrap_or_else(|| b.into()),
         }
     }
 }

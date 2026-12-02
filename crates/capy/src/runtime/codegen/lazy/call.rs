@@ -1,22 +1,7 @@
-//! Lazy call sites: a baseline call's slow edge materializes a guarded
-//! direct-entry stub the first time it misses.
-//!
-//! With lazy optimizations, the baseline
-//! call templates stop emitting their inline mono/poly condition and jump
-//! every call to this lazy edge (`lazy_call_edge`). The first call runs the
-//! existing miss path (`control_enter` with the site's `CallLinkInfo`),
-//! records the callee in the site's case array, and materializes a small
-//! stub:
-//!
-//! - a guarded dispatch over the site's recorded code blocks, entering each
-//!   callee's compiled entry directly (`emit_jump_compiled_entry`), or its
-//!   `closure.code` when it has none. An unknown callee jumps back into the
-//!   cell's hit block, which records it and grows the stub;
-//! - when a recorded callee is a record accessor, an RTD-guarded direct tuple load instead of the
-//!   native accessor call ([`super::record`]);
-//! - when the site's generic dispatch cache is filled and the first callee
-//!   is a generic procedure, a class/epoch-guarded method-body entry
-//!   ([`super::generic`]).
+//! Lazy call sites: a baseline call's slow edge materializes a stub that dispatches
+//! over the recorded callees and enters them directly, with guarded paths for
+//! record accessors ([`super::record`]) and generics ([`super::generic`]). An
+//! unknown callee returns to the cell, which records it and grows the stub.
 
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
 
@@ -38,9 +23,7 @@ use super::{CellState, HitCx, Lazy, Materialize, MaterializeCx};
 /// One baseline call site's lazy cell.
 pub(crate) struct CallSite {
     pub(crate) pc: usize,
-    /// The call instruction's bytecode address
     pub(crate) ip: Ip,
-    /// The site's `CallLinkInfo`,
     pub(crate) link: usize,
     /// Callee frame offset in slots from `SFP` (0 for tail calls).
     pub(crate) base: usize,
@@ -166,7 +149,6 @@ impl Lazy for CallSite {
 }
 
 impl CallSite {
-    /// What the fresh site calls for.
     fn plan(&self, link: &CallLinkInfo) -> Plan {
         // A generic site is only specialized while it is monomorphic: the
         // cached dispatch describes the first callee, and a second callee
@@ -202,7 +184,6 @@ impl CallSite {
     }
 }
 
-/// The plan a call site's fresh state calls for.
 enum Plan {
     Plain,
     Record(super::record::RecordPlan),
@@ -343,10 +324,9 @@ fn emit_plain_stub(masm: &mut Masm, link: &CallLinkInfo, ip: Ip, cell: usize, is
             bqeq {t2}, {t3}, {entered};
         );
     }
-    // A megamorphic site has nothing left to record: a closure callee enters
-    // through its own compiled entry without a Rust round trip. A
-    // non-closure callee still goes through the cell, which owns that
-    // dispatch (and left `CP` at the caller's closure).
+    // A megamorphic site has nothing left to record: a closure callee enters through
+    // its compiled entry. A non-closure callee still goes through the cell, which
+    // owns that dispatch (and left `CP` at the caller's closure).
     if link_is_mega {
         use crate::runtime::sabi::builtin_class_ids;
         let callee_at = if is_call {

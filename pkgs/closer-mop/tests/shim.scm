@@ -1,4 +1,3 @@
-;; (closer-mop capy): the Closer-MOP names, mapped onto Capy's protocol.
 (import (srfi 64)
         (capy)
         (capy mop)

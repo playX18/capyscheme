@@ -4,8 +4,6 @@
 ;;; unchanged. The Euclidean operators are R6RS `div`, `mod` and `div-and-mod`, which have the
 ;;; same contract. The ceiling, round and balanced operators have no builtin, so they are
 ;;; defined here from the floor operators.
-;;;
-;;; Deviations from the specification: none known.
 
 (define-library (srfi 141)
   (export floor/ floor-quotient floor-remainder
@@ -25,13 +23,11 @@
       (- n (* d (ceiling-quotient n d))))
     (define (ceiling/ n d)
       (values (ceiling-quotient n d) (ceiling-remainder n d)))
-    ;; Round-half-to-even quotient.
     (define (round-quotient n d)
       (let ((q (floor-quotient n d)) (r (floor-remainder n d)))
         (let ((twice-r (* 2 (abs r))) (ad (abs d)))
           (cond ((< twice-r ad) q)
                 ((> twice-r ad) (+ q (if (negative? d) -1 1)))
-                ;; exactly half: pick even quotient
                 ((even? q) q)
                 (else (+ q (if (negative? d) -1 1)))))))
     (define (round-remainder n d)

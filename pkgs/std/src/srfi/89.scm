@@ -1,13 +1,6 @@
-;;; SRFI 89: Optional positional and named parameters.
-;;;
-;;; lambda* and define* take required and optional positional parameters, named (keyword)
-;;; parameters, and a rest parameter. The transformer parses the formals at expansion time and
-;;; builds self-contained code: only (scheme base) procedures appear in the expansion, and the
-;;; temporaries are uninterned symbols. A keyword is a symbol ending in a colon, which is how
-;;; Capy reads it. Keyword arguments are matched by name against the declared keywords.
-;;;
-;;; Deviations from the specification:
-;;; - Keywords are the trailing-colon symbols of Capy's reader, not SRFI 88 keyword objects.
+;;; SRFI 89: Optional positional and named parameters. The expansion uses only (scheme base) and
+;;; uninterned temporaries.
+;;; Deviation: keywords are the trailing-colon symbols of Capy's reader, not SRFI 88 objects.
 
 (define-library (srfi 89)
   (export lambda* define*)
@@ -56,14 +49,12 @@
                             (cons (list 'opt (car e) (cadr e))
                                   (parse more named?)))
                            (else (fail "bad formal" e)))))))
-          ;; Split a formals datum into entries + rest variable.
           (define (split formals)
             (let loop ((fs formals) (acc '()))
               (cond ((null? fs) (list (reverse acc) #f))
                     ((symbol? fs) (list (reverse acc) fs))
                     ((not (pair? fs)) (fail "bad formals" formals))
                     (else (loop (cdr fs) (cons (car fs) acc))))))
-          ;; Distinctness of variables and keywords.
           (define (check-distinct entries)
             (let ((vars (map (lambda (e)
                                (if (eq? (car e) 'named) (caddr e) (cadr e)))
@@ -89,7 +80,7 @@
               (cond ((null? es) '())
                     ((eq? (caar es) kind) (cons (car es) (f (cdr es))))
                     (else (f (cdr es))))))
-          ;; --- datum builders (A... are datum expressions) ---
+          ;; datum builders (A... are datum expressions)
           (define (rest-tail rest-var body A)
             (cond (rest-var
                    (list 'let (list (list rest-var A))
@@ -180,7 +171,6 @@
                            (list 'let (list (list v (list 'car A)))
                                  (pos-datum (cdr reqs) opts (list 'cdr A)
                                             tail-fn)))))))
-          ;; --- main ---
           (if (or (not (list? src)) (< (length src) 2))
               (fail "bad lambda* form" src))
           (let ((formals (cadr src)) (body (cddr src)))

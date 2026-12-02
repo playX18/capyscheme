@@ -18,7 +18,6 @@
 
 (define unix:open-read #x01) ; open for read
 (define unix:open-write #x02) ; open for write
-(define unix:open-append #x04) ; position at end (writing)
 (define unix:open-create #x08) ; create if not existing (writing)
 (define unix:open-trunc #x10) ; truncate if existing (writing)
 (define unix:open-binary #x20) ; binary mode
@@ -27,9 +26,6 @@
 ; Parameters for unix:access; the magic numbers are portable.
 
 (define unix:access-exists #x01) ; path searchable, file exists
-(define unix:access-read #x02) ; file readable
-(define unix:access-write #x04) ; file writable
-(define unix:access-execute #x08) ; file executable
 
 (define (unix:open filename flags mode)
   (syscall:open filename flags mode))
@@ -48,10 +44,6 @@
 
 (define (unix:pollinput fd) ; #t if ready
   (= (syscall:pollinput fd) 1))
-
-; System dependent values.
-
-(define osdep/newline 10)
 
 ; Console.
 ;

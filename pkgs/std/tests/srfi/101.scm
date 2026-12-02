@@ -1,4 +1,3 @@
-;;; Ported from the SRFI 101 smoke test, with cases from the SRFI document.
 (import (except (scheme base) cons car cdr pair? null? list? list make-list
                 length append reverse list-tail list-ref map for-each)
         (srfi 64)
@@ -24,7 +23,6 @@
 (test-assert "set-last" (eq? (car (list-tail (list-set abc 3 'z) 3)) 'z))
 (let-values (((old new) (list-ref/update abc 0 symbol->string)))
   (test-assert "ref/update" (and (eq? old 'a) (equal? (list-ref new 0) "a"))))
-;; conversions round-trip
 (test-assert "->linear" (equal? (random-access-list->linear-access-list abc) '(a b c d)))
 (test-assert "->linear-empty" (equal? (random-access-list->linear-access-list (list)) '()))
 (test-assert "dotted->linear"
@@ -44,7 +42,6 @@
                        (= (list-ref big 19) 19)))
 (test-assert "big-set" (eq? (list-ref (list-set big 15 'x) 15) 'x))
 (test-assert "big-tail" (= (list-ref (list-tail big 17) 0) 17))
-;; list utilities
 (test-assert "append" (equal? (random-access-list->linear-access-list
                          (append (list 'a) (list 'b 'c))) '(a b c)))
 (test-assert "append-dot" (equal? (random-access-list->linear-access-list

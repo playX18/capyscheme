@@ -27,6 +27,132 @@ impl<'gc> Term<'gc> {
     }
 }
 
+impl<'gc> Term<'gc> {
+    pub fn count_refs(&self) {
+        match self.kind {
+            TermKind::Const(_)
+            | TermKind::PrimRef(_)
+            | TermKind::GlobalRef(_, _, GlobalSlot::Variable(_)) => (),
+            TermKind::LRef(lvar) | TermKind::GlobalRef(_, _, GlobalSlot::Box(lvar)) => {
+                lvar.reference();
+            }
+
+            TermKind::GlobalSet(_, _, slot, val) => {
+                if let GlobalSlot::Box(lvar) = slot {
+                    lvar.reference();
+                }
+                val.count_refs();
+            }
+
+            TermKind::Linklet(linklet) => {
+                for slot in linklet.slots.iter() {
+                    slot.set_count.set(0);
+                    slot.ref_count.set(0);
+                }
+                linklet.body.count_refs();
+            }
+
+            TermKind::LSet(lvar, val) => {
+                lvar.mutate();
+                val.count_refs();
+            }
+
+            TermKind::Call(proc, args) => {
+                proc.count_refs();
+                for arg in args.iter() {
+                    arg.count_refs();
+                }
+            }
+
+            TermKind::PrimCall(_prim, args) => {
+                for arg in args.iter() {
+                    arg.count_refs();
+                }
+            }
+
+            TermKind::Fix(fix) => {
+                for proc in fix.rhs.iter() {
+                    proc.args.iter().for_each(|arg| {
+                        arg.set_count.set(0);
+                        arg.ref_count.set(0);
+                    });
+                    proc.body.count_refs();
+                }
+                fix.body.count_refs();
+            }
+
+            TermKind::If(test, cons, alt) => {
+                test.count_refs();
+                cons.count_refs();
+                alt.count_refs();
+            }
+
+            TermKind::Let(l) => {
+                for var in l.lhs.iter() {
+                    var.set_count.set(0);
+                    var.ref_count.set(0);
+                }
+                for val in l.rhs.iter() {
+                    val.count_refs();
+                }
+                l.body.count_refs();
+            }
+
+            TermKind::Proc(proc) => {
+                for arg in proc.args.iter() {
+                    arg.set_count.set(0);
+                    arg.ref_count.set(0);
+                }
+                proc.body.count_refs();
+            }
+
+            TermKind::CaseLambda(clauses) => {
+                for proc in clauses.iter() {
+                    for arg in proc.args.iter() {
+                        arg.set_count.set(0);
+                        arg.ref_count.set(0);
+                    }
+                    if let Some(arg) = proc.variadic {
+                        arg.set_count.set(0);
+                        arg.ref_count.set(0);
+                    }
+                    proc.body.count_refs();
+                }
+            }
+
+            TermKind::Receive(vars, variadic, producer, consumer) => {
+                for var in vars.iter() {
+                    var.set_count.set(0);
+                    var.ref_count.set(0);
+                }
+                if let Some(var) = variadic {
+                    var.set_count.set(0);
+                    var.ref_count.set(0);
+                }
+                producer.count_refs();
+                consumer.count_refs();
+            }
+
+            TermKind::WithContinuationMark(key, mark, result) => {
+                key.count_refs();
+                mark.count_refs();
+                result.count_refs();
+            }
+
+            TermKind::Seq(head, tail) => {
+                head.count_refs();
+                tail.count_refs();
+            }
+
+            TermKind::Values(values) => {
+                for val in values.iter() {
+                    val.count_refs();
+                }
+            }
+        }
+    }
+}
+
 impl<'gc> Clone for Term<'gc> {
     fn clone(&self) -> Self {
         Term {
@@ -119,10 +245,6 @@ impl<'gc> LVar<'gc> {
         })
     }
 
-    pub fn is_mutated(&self) -> bool {
-        self.set_count.get() > 0
-    }
-
     pub fn mutate(&self) {
         self.set_count.set(self.set_count.get() + 1);
     }
@@ -146,7 +268,7 @@ impl<'gc> Eq for LVar<'gc> {}
 
 impl<'gc> Hash for LVar<'gc> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        // SAFETY: The pointer references a valid GC-managed object of the expected type
+        // SAFETY: `self` is a GC-managed object.
         let hashcode = Gc::ptr_hash(unsafe { Gc::from_ptr(self) });
         state.write_u64(hashcode);
     }
@@ -165,19 +287,6 @@ pub struct Proc<'gc> {
     pub meta: Value<'gc>,
 }
 
-impl<'gc> Proc<'gc> {
-    pub fn with_body(&self, mc: MutationContext<'gc>, body: TermRef<'gc>) -> ProcRef<'gc> {
-        mc.allocate(Proc {
-            name: self.name,
-            source: self.source,
-            args: self.args,
-            variadic: self.variadic,
-            body,
-            meta: self.meta,
-        })
-    }
-}
-
 pub type ProcRef<'gc> = Gc<'gc, Proc<'gc>>;
 
 #[derive(Trace, Debug, Clone, Copy)]
@@ -187,17 +296,6 @@ pub struct Let<'gc> {
     pub lhs: ArrayRef<'gc, LVarRef<'gc>>,
     pub rhs: ArrayRef<'gc, TermRef<'gc>>,
     pub body: TermRef<'gc>,
-}
-
-impl<'gc> Let<'gc> {
-    pub fn with_body(&self, _mc: MutationContext<'gc>, body: TermRef<'gc>) -> Let<'gc> {
-        Let {
-            style: self.style,
-            lhs: self.lhs,
-            rhs: self.rhs,
-            body,
-        }
-    }
 }
 
 #[derive(Trace, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -214,16 +312,6 @@ pub struct Fix<'gc> {
     pub lhs: ArrayRef<'gc, LVarRef<'gc>>,
     pub rhs: ArrayRef<'gc, ProcRef<'gc>>,
     pub body: TermRef<'gc>,
-}
-
-impl<'gc> Fix<'gc> {
-    pub fn with_body(&self, _mc: MutationContext<'gc>, body: TermRef<'gc>) -> Fix<'gc> {
-        Fix {
-            lhs: self.lhs,
-            rhs: self.rhs,
-            body,
-        }
-    }
 }
 
 pub fn constant<'gc>(ctx: MutationContext<'gc>, value: Value<'gc>) -> TermRef<'gc> {

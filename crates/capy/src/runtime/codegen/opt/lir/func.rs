@@ -2,7 +2,6 @@ use super::*;
 use crate::runtime::codegen::opt::ir::func::Block;
 use std::fmt::{self, Display, Formatter};
 
-/// A function in LIR.
 pub struct LirFunc {
     pub entry: LBlock,
     pub blocks: PrimaryMap<LBlock, LirBlock>,
@@ -10,10 +9,8 @@ pub struct LirFunc {
     pub exits: PrimaryMap<DeoptExit, DeoptExitData>,
     pub safepoints: PrimaryMap<SafePoint, SafePointData>,
     pub remats: PrimaryMap<RematId, LirRematDesc>,
-    /// The frame word `fp[reg]` each entry parameter arrives in, in parameter
-    /// order, when the entry glue loads it from there and nothing else writes
-    /// that word during the body. The allocator may use the word as the
-    /// parameter's spill slot (its home). Empty when no parameter qualifies.
+    /// The frame word `fp[reg]` of each entry parameter loaded from there and never
+    /// overwritten, usable as its spill slot. Empty when none qualifies.
     pub param_homes: Vec<Option<u32>>,
 }
 
@@ -59,17 +56,6 @@ impl LirFunc {
             imm: None,
             remat: None,
         })
-    }
-
-    pub fn is_imm(&self, vreg: VReg) -> bool {
-        self.vregs[vreg].imm.is_some()
-    }
-
-    pub fn live_frame_values<'a>(
-        &'a self,
-        values: &'a [FrameValue],
-    ) -> impl Iterator<Item = &'a FrameValue> {
-        values.iter().filter(|fv| !self.is_imm(fv.vreg))
     }
 
     pub fn frame_regs(&self, values: &[FrameValue]) -> Vec<VReg> {
@@ -596,7 +582,6 @@ impl LirFunc {
         Ok(())
     }
 
-    /// Arguments of a call.
     fn verify_args(&self, target: &CallTarget, args: &[VReg]) -> Result<(), String> {
         for &arg in args {
             match target {
@@ -643,7 +628,6 @@ impl LirFunc {
         Ok(())
     }
 
-    /// Each argument of an edge has the representation of its parameter.
     fn verify_edge(&self, edge: &LEdge) -> Result<(), String> {
         let params = &self.blocks[edge.block].params;
         if params.len() != edge.args.len() {
@@ -660,7 +644,6 @@ impl LirFunc {
         Ok(())
     }
 
-    /// Every frame value is in the representation of its IR type.
     fn verify_frame(&self, values: &[FrameValue]) -> Result<(), String> {
         for fv in values {
             if fv.ty == Type::Int128 {

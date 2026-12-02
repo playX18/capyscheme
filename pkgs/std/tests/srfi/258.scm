@@ -1,4 +1,3 @@
-;;; Cases from the SRFI 258 text and the old smoke test, in SRFI 64 form.
 (import (rnrs) (srfi 64) (srfi 258))
 
 (test-begin "srfi 258")

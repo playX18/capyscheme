@@ -1,8 +1,6 @@
-;; SHA-256 (FIPS 180-4, section 6.2).
-;;
-;; One-shot: (sha256 bv) -> 32-byte bytevector.
-;; Streaming: (make-sha256-state), (sha256-update! st bv start end), (sha256-finish st).
-;; sha256-finish consumes the state.
+;; SHA-256 (FIPS 180-4, 6.2). (sha256 bv) -> 32-byte bytevector.
+;; Streaming: (make-sha256-state), (sha256-update! st bv start end), (sha256-finish st), which
+;; consumes the state.
 
 (library (capy crypto sha256)
   (export sha256
@@ -84,11 +82,6 @@
                  [maj (fxxor (fxand a b) (fxxor (fxand a c) (fxand b c)))]
                  [t2 (u32+ s0 maj)])
             (loop (fx+ t 1) (u32+ t1 t2) a b c (u32+ d t1) e f g))))))
-
-  (define (zero-fill! bv start end)
-    (do ([i start (fx+ i 1)])
-        ((fx>=? i end))
-      (bytevector-u8-set! bv i 0)))
 
   (define (sha256-update! st bv start end)
     (let ([buf (sha256-state-buf st)])

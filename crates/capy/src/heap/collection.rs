@@ -170,12 +170,9 @@ impl<'a> SlotVisitor<ObjectSlot> for Visitor<'a> {
 }
 
 impl<'a> Visitor<'a> {
-    /// Create a new visitor for tracing objects.
-    ///
+    /// Creates a visitor for tracing objects.
     /// # Safety
-    ///
-    /// Must be only created by GC or at GC time. Otherwise, it might access
-    /// some data which is valid only during GC.
+    /// Only the GC, at GC time, may create one: it may reach data that is valid only then.
     pub unsafe fn new(
         tracer: impl Into<VisitorKind<'a>>,
         current_object: Option<ObjectReference>,
@@ -191,10 +188,8 @@ impl<'a> Visitor<'a> {
         self.has_weak_refs
     }
 
-    /// Registers currently scanned object for weak processing.
-    ///
-    /// After this function is called, [`process_weak_refs`](Trace::process_weak_refs) will be
-    /// invoked on corresponding object after marking closure.
+    /// Registers the scanned object for weak processing:
+    /// [`process_weak_refs`](Trace::process_weak_refs) is invoked on it after the marking closure.
     pub fn register_for_weak_processing(&mut self) {
         self.has_weak_refs |= true;
         if let Some(object_reference) = self.current_object {

@@ -1,5 +1,4 @@
 ;;; (capy compress) throughput, and the system gzip on the same file for comparison.
-;;;
 ;;;   stage-2/capy benchmarks/compress.scm [FILE] [RUNS]
 
 (import (rnrs)
@@ -33,8 +32,7 @@
 (define data (read-file corpus-path))
 (define n (bytevector-length data))
 
-;; The best CPU time of THUNK in microseconds, after at least RUNS runs and one second, so that
-;; Tier 2 has compiled the kernel.
+;; At least RUNS runs and one second, so that Tier 2 has compiled the kernel.
 (define (best-time thunk)
   (let loop ([k 0] [best #f] [result #f] [start (cpu-time)])
     (if (and (>= k runs) (> (- (cpu-time) start) 1000))
@@ -70,8 +68,7 @@
   '(1 6 9))
 
 (define (shell-time command)
-  ;; Best user + system time of COMMAND, in microseconds: ten runs per measurement, since
-  ;; `time -p` counts in hundredths of a second.
+     ;; Ten runs per measurement, since `time -p` counts in hundredths of a second.
   (let loop ([k 0] [best #f])
     (if (= k runs)
       best
@@ -81,7 +78,6 @@
              [t (div (cpu-seconds (process-stderr-string p)) 10)])
         (loop (+ k 1) (if (or (not best) (< t best)) t best))))))
 
-;; The user + sys seconds of `time -p` output, in microseconds.
 (define (cpu-seconds text)
   (let ([port (open-string-input-port text)])
     (let loop ([total 0])

@@ -548,8 +548,8 @@
                       (line-editor-add-history! editor (line-state-result next))
                       (line-state-result next)]
                     [(eq? status 'abort)
-                      ;; Ctrl-C: cancel the current line and continue with a
-                      ;; fresh prompt ("" evaluates to nothing in the REPL).
+                      ;; Ctrl-C: cancel the line and prompt afresh ("" evaluates to nothing in the
+                      ;; REPL).
                       (clear-completion-line-if-visible port state)
                       (move-to-input-end port next)
                       (finish-input-line port)

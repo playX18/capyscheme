@@ -1,20 +1,12 @@
-;;; SRFI 156: Syntactic combiners for binary predicates.
-;;;
-;;; `is` and `isnt` are macros that rewrite the infix form into a call of the predicate. A
-;;; chain such as `(is a < b <= c)` binds each interior operand to a temporary, so it is
-;;; evaluated once. `_` is recognised by name: it is not exported, because exporting a binding
-;;; for it would break programs that use `_` as an ordinary variable.
-;;;
-;;; Deviations from the specification:
-;;; - `_` is not exported, so programs that expect `_` to be importable from this library
-;;;   will not find it there.
+;;; SRFI 156: `is` and `isnt` rewrite infix predicate calls; in a chain such as
+;;; `(is a < b <= c)` each interior operand is evaluated once.
+;;; Deviations: `_` is recognised by name and not exported (exporting it would break programs that
+;;; use `_` as a variable), so it cannot be imported from this library.
 (library (srfi 156)
   (export is isnt)
   (import (rnrs))
     (define (%uscore? s)
       (and (identifier? s) (eq? (syntax->datum s) '_)))
-
-    (define (gentemp) (car (generate-temporaries '(t))))
 
     (define (stx-list->list s)
       (syntax-case s ()
@@ -28,7 +20,7 @@
         (cond ((null? as)
                (values (reverse out) (reverse vars)))
               ((%uscore? (car as))
-               (let ((g (gentemp)))
+               (let ((g (car (generate-temporaries '(t)))))
                  (loop (cdr as) (cons g vars) (cons g out))))
               (else
                (loop (cdr as) vars (cons (car as) out))))))
@@ -44,7 +36,6 @@
       (let ((m (length operands))
             (k (length preds)))
         (if (= k 1)
-            ;; single predicate: (P O0 [O1])
             (if (= m 2)
                 (with-syntax ((p (car preds))
                               (o0 (car operands))
@@ -65,7 +56,6 @@
                                (ts tseq)
                                (acc '()))
                       (cond ((null? (cdr ps))
-                             ;; last predicate
                              (reverse
                               (cons (if (null? rest-operand)
                                         (with-syntax ((p (car ps))

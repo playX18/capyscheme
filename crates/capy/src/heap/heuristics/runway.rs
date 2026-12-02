@@ -1,14 +1,7 @@
-//! `runway` GC trigger.
-//!
-//! Port of the ZGC director's allocation-rate rule. Allocation volume is
-//! sampled on a fixed period, and a collection starts when the free space
-//! would be exhausted, at a 1-in-1000 rate spike (mean + 3.29 sigma, scaled by
-//! a spike tolerance), before a GC of the slowest plausible duration (mean +
-//! 3.29 sigma of recent cycles) plus one sample period could finish.
-//!
-//! The first cycles only exist to learn how long a GC takes, so they fire at
-//! 10 / 20 / 30 percent of the heap allocated since the previous GC. Allocation since
-//! the last GC is used instead so a large boot heap does not cause back-to-back warmup collections.
+//! `runway` GC trigger, after the ZGC director: collect when free space would run out at a
+//! rate spike (mean + 3.29 sigma, times a spike tolerance) before a slowest plausible GC
+//! plus one sample period could finish. Warmup cycles fire at 10/20/30% of the heap
+//! allocated since the last GC, so a large boot heap does not cause back-to-back ones.
 
 use std::{collections::VecDeque, time::Duration, time::Instant};
 
@@ -22,7 +15,6 @@ pub(super) const DEFAULT_SAMPLE_PERIOD: Duration = Duration::from_millis(100);
 const SAMPLE_WINDOW: usize = 10;
 const MIN_SAMPLES: usize = 3;
 
-/// Allocation-rate sampler for the `runway` rule.
 #[derive(Clone, Debug)]
 pub(super) struct RunwayState {
     samples: VecDeque<f64>,
@@ -41,7 +33,6 @@ impl RunwayState {
         self.last = None;
     }
 
-    /// Adds a rate sample when `period` has elapsed since the previous one.
     pub(super) fn observe(&mut self, now: Instant, allocated_since_gc: usize, period: Duration) {
         let Some((last_time, last_allocated)) = self.last else {
             self.last = Some((now, allocated_since_gc));
@@ -60,7 +51,6 @@ impl RunwayState {
         self.last = Some((now, allocated_since_gc));
     }
 
-    /// Mean and population standard deviation of the sampled rates.
     pub(super) fn mean_and_sd(&self) -> Option<(f64, f64)> {
         if self.samples.len() < MIN_SAMPLES {
             return None;
@@ -72,12 +62,10 @@ impl RunwayState {
     }
 }
 
-/// Percent of the heap that must be allocated to start warmup cycle `learned`.
 pub(super) fn warmup_threshold_percent(learned: usize) -> Option<usize> {
     (learned < 3).then(|| 10 * (learned + 1))
 }
 
-/// Whether the free space runs out before a worst-case GC can finish.
 pub(super) fn exhaustion_before_gc_completes(
     free_bytes: usize,
     mean_rate: f64,

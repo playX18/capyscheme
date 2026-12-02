@@ -1,5 +1,3 @@
-//! Typed memory primitives
-
 use super::calls::PrimResult;
 use crate::runtime::MutationContext;
 use crate::runtime::objectmodel::{ByteVector, IntoValue, Str, Symbol, Value};
@@ -31,7 +29,7 @@ impl Elem {
         }
     }
 
-    /// Required alignment of a bytevector index. Only floats insist on one.
+    /// Only floats require an aligned index.
     const fn index_alignment(self) -> usize {
         match self {
             Elem::F32 | Elem::F64 => self.size(),
@@ -39,7 +37,7 @@ impl Elem {
         }
     }
 
-    /// Inclusive range of the integers the element holds, or `None` for floats.
+    /// Inclusive; `None` for floats.
     const fn range(self) -> Option<(i128, i128)> {
         match self {
             Elem::U8 => Some((0, u8::MAX as i128)),
@@ -67,7 +65,7 @@ fn raise<'gc>(ctx: MutationContext<'gc>, who: &str, message: &str, irritants: &[
     )
 }
 
-/// Address of the element at `index` of `bv`, after checking type, bounds and alignment.
+/// Checks type, bounds and alignment.
 fn bytevector_address<'gc>(
     ctx: MutationContext<'gc>,
     who: &str,
@@ -92,8 +90,7 @@ fn bytevector_address<'gc>(
     unsafe { bytes.contents().to_mut_ptr::<u8>().add(i) }
 }
 
-/// Address of `pointer + offset`, after checking for NULL and wraparound. The caller vouches that the
-/// address is valid memory, as with `pointer-ref`.
+/// Checks NULL and wraparound only; the caller vouches the address is valid memory.
 fn pointer_address<'gc>(
     ctx: MutationContext<'gc>,
     who: &str,
@@ -122,12 +119,9 @@ fn pointer_address<'gc>(
     }
 }
 
-/// Reads one element at `at`.
-///
 /// # Safety
 /// `at` must address `elem.size()` readable bytes.
 unsafe fn load<'gc>(ctx: MutationContext<'gc>, elem: Elem, at: *const u8) -> Value<'gc> {
-    // SAFETY: the caller guarantees the bytes are readable
     unsafe {
         match elem {
             Elem::U8 => Value::new(at.read() as i32),
@@ -144,8 +138,7 @@ unsafe fn load<'gc>(ctx: MutationContext<'gc>, elem: Elem, at: *const u8) -> Val
     }
 }
 
-/// Writes `value` as one element at `at`, raising when it does not fit.
-///
+/// Raises when `value` does not fit.
 /// # Safety
 /// `at` must address `elem.size()` writable bytes.
 unsafe fn store<'gc>(
@@ -176,7 +169,7 @@ unsafe fn store<'gc>(
         let Some(x) = real_argument(ctx, value) else {
             raise(ctx, who, "expected a real number", &[value]);
         };
-        // SAFETY: as above.
+        // SAFETY: the caller guarantees `at` is writable.
         unsafe {
             if elem == Elem::F32 {
                 (at as *mut f32).write_unaligned(x as f32);
@@ -234,7 +227,7 @@ pub(crate) fn pointer_set<'gc>(
     value: Value<'gc>,
 ) -> Value<'gc> {
     let at = pointer_address(ctx, who, pointer, offset);
-    // SAFETY: see `pointer_ref`.
+    // SAFETY: the Scheme caller vouches for the address, as with `pointer-ref`.
     unsafe { store(ctx, who, elem, at, value) };
     Value::undefined()
 }

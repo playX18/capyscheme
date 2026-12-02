@@ -168,7 +168,6 @@ pub unsafe extern "C" fn sni_is_record(_env: *mut SniEnv<'static>, obj: ScmRef) 
     if obj.is_null() {
         return false;
     }
-    // Need a context for is_record, use a dummy via trying tuple tag.
     let v = unsafe { ref_value::<'_>(obj) };
     v.is::<Tuple>()
         && !v.downcast::<Tuple>().is_empty()
@@ -236,7 +235,6 @@ pub unsafe extern "C" fn sni_make_abstract_class(
         ls = ls.cdr();
     }
     if super_ids.is_empty() {
-        // Default to <object>.
         use crate::heap::object::ClassId;
         super_ids.push(ClassId::new(builtin_class_ids::OBJECT).expect("object class id"));
     }

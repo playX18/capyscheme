@@ -885,28 +885,12 @@ fn render_mnemonic_and_operands(ins: &Instruction, suffix: &str, pc: usize, out:
 
 /// Render `code` one instruction per line, with pool entries expanded.
 pub fn disassemble(code: &[u8], pool: &[u32]) -> String {
-    let mut out = String::new();
-    let mut pc = 0usize;
-    while pc < code.len() {
-        let Some((ins, width, len)) = Instruction::decode_slice(code, pc) else {
-            let _ = writeln!(out, "{pc:6}  .byte {:#04x}", code[pc]);
-            pc += 1;
-            continue;
-        };
-        out.push_str(&disassemble_insn(&ins, width, pc, pool));
-        out.push('\n');
-        pc += len;
-    }
-    out
+    disassemble_with_spans(code, pool, &|_| None, &|_| "")
 }
 
-/// Render one decoded instruction: the listing row [`disassemble`] emits
-/// for it, without the trailing newline. The JIT listing reuses it to
-/// interleave bytecode with native code.
-/// Render `code` one instruction per line like [`disassemble`], with a
-/// trailing `; file:line:col` (or `; <generated>`) comment wherever
-/// `span_at` reports a run covering the instruction's pc. Gaps print
-/// no comment. Each line starts with what `margin` gives for its pc.
+/// Like [`disassemble`], with a trailing `; file:line:col` (or `; <generated>`) comment wherever
+/// `span_at` reports a run covering the instruction's pc. Gaps print no comment. Each line starts with what
+/// `margin` gives for its pc.
 pub fn disassemble_with_spans<'gc>(
     code: &[u8],
     pool: &[u32],
@@ -938,6 +922,8 @@ pub fn disassemble_with_spans<'gc>(
     out
 }
 
+/// One instruction as its [`disassemble`] listing row, without the newline. The JIT listing
+/// reuses it to interleave bytecode with native code.
 pub fn disassemble_insn(ins: &Instruction, width: OperandWidth, pc: usize, pool: &[u32]) -> String {
     let suffix = match width {
         OperandWidth::Narrow => "",

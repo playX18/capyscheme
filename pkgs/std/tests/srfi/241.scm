@@ -1,12 +1,10 @@
-;;; SRFI 241 tests: the old smoke-test cases, every example of the specification, the tests of
-;;; the reference implementation, and extra cases for ellipses, catamorphisms and quasiquote.
 (import (rnrs) (rnrs mutable-pairs) (srfi 64) (srfi 241)
         (prefix (only (srfi 241 match quasiquote) quasiquote) ext:)
         (prefix (srfi 241 match) m:))
 
 (test-begin "srfi 241")
 
-;; Each old check (name actual expected) is a test-equal with the same arguments.
+;; (check name actual expected) is a test-equal with the same arguments.
 (define-syntax check
   (syntax-rules ()
     ((_ name actual expected) (test-equal name expected actual))))
@@ -91,7 +89,6 @@
 (check "no match raises"
        (guard (c (else 'raised)) (match 1 [2 'two]))
        'raised)
-;;; Examples from the specification.
 
 (test-equal "spec: clause selection" 3
   (match '(a 17 37)
@@ -176,8 +173,6 @@
   '((lambda (x y) (list x y)) (begin (write 'one) 3) (begin (write 'two) 4))
   (let->lambda '(let ((x (write 'one) 3) (y (write 'two) 4)) (list x y))))
 
-;;; Ellipsis-aware quasiquote examples from the specification, through the library export.
-
 (test-equal "qq: plain" '(list 3 4) (ext:quasiquote (list ,(+ 1 2) 4)))
 (test-equal "qq: splicing" '(a 3 4 5 6 b)
   (ext:quasiquote (a ,(+ 1 2) ,@(map abs '(4 -5 6)) b)))
@@ -214,8 +209,6 @@
   (guard (c [(assertion-violation? c) 'av])
     (ext:quasiquote (,5 ...))))
 
-;;; Quasiquote inside match bodies and guards.
-
 (test-equal "body qq: nested quasiquote"
   '(a `(b ,(list 1 2) ... ,(foo 1 3 d) e) f)
   (match 0 [,_ `(a `(b ,(list 1 2) ... ,(foo ,(list 1 3) ... d) e) f)]))
@@ -234,8 +227,6 @@
   (match '(1 2) [(,x ...) (guard (equal? `(0 ,x ...) '(0 1 2))) 'yes] [,_ 'no]))
 (test-equal "body with definitions" 3
   (match '(1 2) [(,a ,b) (define s (+ a b)) s]))
-
-;;; Ellipses.
 
 (test-equal "ellipsis over compound subpattern" '((1 3 5) (2 4 6))
   (match '((1 2) (3 4) (5 6)) [((,x ,y) ...) (list x y)]))
@@ -274,8 +265,6 @@
 (test-equal "wildcard under ellipsis" '(1 2)
   (match '((1 a) (2 b)) [((,x ,_) ...) x]))
 
-;;; Vectors.
-
 (test-equal "vector exact" '(1 2 3) (match '#(1 2 3) [#(,a ,b ,c) (list a b c)]))
 (test-equal "vector length mismatch" 'no (match '#(1 2) [#(,a ,b ,c) 'yes] [,_ 'no]))
 (test-equal "vector vs list" 'no (match '(1 2) [#(,a ,b) 'yes] [,_ 'no]))
@@ -287,8 +276,6 @@
   (match '#(0 3) [#(,a ,b ... ,c) (list a b c)]))
 (test-equal "vector nested" '(1 (2 3))
   (match '(#(1 #(2 3))) [(#(,a #(,b ...))) (list a b)]))
-
-;;; Catamorphisms.
 
 (define (sum-tree t)
   (match t
@@ -344,8 +331,6 @@
                [(,[(lambda (x) (set! count (+ count 1)) x) -> y]) y])])
       (list (if (= r 5) 1 0) count))))
 
-;;; Guards.
-
 (test-equal "guard with several expressions" 'small-odd
   (match 3 [,n (guard (odd? n) (< n 10)) 'small-odd] [,_ 'other]))
 (test-equal "guard with several expressions, second false" 'other
@@ -353,8 +338,6 @@
 (test-equal "empty guard" 'yes (match 1 [,_ (guard) 'yes]))
 (test-equal "guard falls through to later clauses" '(b 2)
   (match '(2) [(,x) (guard (odd? x)) (list 'a x)] [(,x) (list 'b x)]))
-
-;;; Literals and errors.
 
 (test-assert "atom vs singleton" (match 'a [(,x) #f] [,_ #t]))
 (test-assert "else is a symbol" (match 'else [else #t]))

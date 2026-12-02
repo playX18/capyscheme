@@ -1,13 +1,7 @@
-;;; SRFI 120: Timer APIs.
-;;;
-;;; Each timer runs a scheduler goroutine (from `(capy concurrency)`) that keeps its tasks in a
-;;; list, guarded by a read-write lock, and runs the due ones. The timer checks the list about
-;;; every 5 ms. Times are in milliseconds for integer `when` and `period` arguments.
-;;;
-;;; Deviations from the specification:
-;;; - Tasks run in a fresh dynamic environment, since Capy's goroutines do not inherit parameters.
-;;; - Scheduling is polled rather than event-driven, so a task can run up to about 5 ms late.
-;;; - A `when` value is an offset from the time of the call, not an absolute time.
+;;; SRFI 120: Timers. Each timer runs a scheduler goroutine over its task list; times are in ms.
+;;; Deviations: tasks run in a fresh dynamic environment (goroutines do not inherit parameters);
+;;; scheduling polls about every 5 ms, so tasks can run that late; `when` is an offset from the
+;;; time of the call, not an absolute time.
 (define-library (srfi 120)
   (export make-timer timer? timer-cancel! timer-schedule!
           timer-reschedule! timer-task-remove! timer-task-exists?
@@ -75,7 +69,6 @@
                          ((<= (car (cdr (car es))) now)
                           (let ((e (car es)))
                             (if (car (cdr (cdr (cdr e))))
-                                ;; periodic: next = when + period
                                 (collect (cdr es) (cons e due)
                                          (cons (list (car e)
                                                      (+ (car (cdr e))

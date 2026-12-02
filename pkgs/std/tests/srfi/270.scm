@@ -1,4 +1,3 @@
-;;; Cases for SRFI 270: hex float literals, radix-16 string->number, and the printer.
 (import (rnrs) (only (scheme base) open-output-string get-output-string) (srfi 64) (srfi 270))
 
 (test-begin "srfi 270")

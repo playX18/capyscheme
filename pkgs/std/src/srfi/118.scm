@@ -1,18 +1,8 @@
-;;; SRFI 118: Simple adjustable-size strings.
-;;;
-;;; Capy strings have a fixed size, so a variable-size string is a separate record type that
-;;; holds a vector of characters and a length. `make-string` returns one of these. The record is
-;;; disjoint from R7RS strings, so the standard string procedures do not accept it; use
-;;; `adjustable-string->string` to get a fixed-size copy. Each update rebuilds the vector, so
-;;; appending n characters one at a time costs O(n^2) overall.
-;;;
-;;; Deviations from the specification:
-;;; - `make-string` is the only constructor. `string-copy` and the other string constructors still
-;;;   return fixed-size strings.
-;;; - R7RS string procedures (`string-length`, `string-ref`, `string=?`, ...) do not accept
-;;;   variable-size strings.
-;;; - `string-append!` and `string-replace!` also accept variable-size strings as sources.
-;;; - `adjustable-string?` and `adjustable-string->string` are extensions.
+;;; SRFI 118: Adjustable-size strings: a record over a character vector, since Capy strings are
+;;; fixed-size. Updates rebuild the vector, so appending n characters one by one is O(n^2).
+;;; Deviations: only `make-string` constructs one; R7RS string procedures do not accept it (convert
+;;; with `adjustable-string->string`); `string-append!` and `string-replace!` also take such strings
+;;; as sources; `adjustable-string?` and `adjustable-string->string` are extensions.
 (library (srfi 118)
   (export make-string string-append! string-replace!
           adjustable-string? adjustable-string->string)
@@ -26,12 +16,10 @@
     (let ([ch (if (null? maybe-char) #\space (car maybe-char))])
       (make-adjstr (make-vector k ch) k)))
 
-  ;; The first N elements of vector V, as a list.
   (define (buf->list v n)
     (let loop ([i (- n 1)] [acc '()])
       (if (< i 0) acc (loop (- i 1) (cons (vector-ref v i) acc)))))
 
-  ;; Copies the elements of SRC from START (inclusive) to END (exclusive) into DST at AT.
   (define (copy-vector! src start dst at count)
     (let loop ([i 0])
       (when (< i count)
@@ -42,14 +30,12 @@
     (unless (adjustable-string? x)
       (assertion-violation who "not a variable-size string" x)))
 
-  ;; The characters of a value (char, string or variable-size string) as a list.
   (define (value->chars who v)
     (cond [(char? v) (list v)]
           [(string? v) (string->list v)]
           [(adjustable-string? v) (buf->list (adj-buf v) (adj-len v))]
           [else (assertion-violation who "expected a character, string or variable-size string" v)]))
 
-  ;; Replaces the characters from START to END of DST by CHARS (a list).
   (define (replace-range! dst start end chars)
     (let* ([buf (adj-buf dst)]
            [n (adj-len dst)]
@@ -91,7 +77,6 @@
         (assertion-violation 'string-replace! "destination range out of bounds" dst-start dst-end))
       (replace-range! dst dst-start dst-end picked)))
 
-  ;; Elements from START (inclusive) to END (exclusive) of LST.
   (define (list-head-range lst start end)
     (let loop ([l (list-tail lst start)] [i start] [acc '()])
       (if (>= i end)

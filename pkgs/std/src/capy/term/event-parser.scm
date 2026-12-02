@@ -1,6 +1,6 @@
 (library (capy term event-parser)
-  (export parse-event)
-  (import (rnrs) (rnrs arithmetic bitwise))
+  (export parse-event focus-gained-event focus-lost-event key-event mouse-event paste-event)
+  (import (rnrs) (rnrs arithmetic bitwise) (only (capy) string-split))
 
   (define (focus-gained-event)
     '(focus-gained))
@@ -72,15 +72,6 @@
 
   (define (ascii-slice bytes start end)
     (utf8->string (sub-bytevector bytes start end)))
-
-  (define (string-split s delimiter)
-    (let ([n (string-length s)])
-      (let loop ([i 0] [start 0] [parts '()])
-        (cond
-          [(= i n) (reverse (cons (substring s start i) parts))]
-          [(char=? (string-ref s i) delimiter)
-            (loop (+ i 1) (+ i 1) (cons (substring s start i) parts))]
-          [else (loop (+ i 1) start parts)]))))
 
   (define (string-empty? s) (= (string-length s) 0))
 

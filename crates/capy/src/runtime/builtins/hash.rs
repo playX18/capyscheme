@@ -84,29 +84,21 @@ pub mod hash_ops {
 
     #[scheme(name = "make-core-hash-eq")]
     pub fn make_hash_eq() -> Value<'gc> {
-        let ht = HashTable::new(ctx, HashTableType::Eq, 8, 0.75);
-
-        ht.into()
+        HashTable::new(ctx, HashTableType::Eq, 8, 0.75).into()
     }
 
     #[scheme(name = "make-core-hash-eqv")]
     pub fn make_hash_eqv() -> Value<'gc> {
-        let ht = HashTable::new(ctx, HashTableType::Eqv, 8, 0.75);
-
-        ht.into()
+        HashTable::new(ctx, HashTableType::Eqv, 8, 0.75).into()
     }
     #[scheme(name = "make-core-hash-equal")]
     pub fn make_hash_equal() -> Value<'gc> {
-        let ht = HashTable::new(ctx, HashTableType::Equal, 8, 0.75);
-
-        ht.into()
+        HashTable::new(ctx, HashTableType::Equal, 8, 0.75).into()
     }
 
     #[scheme(name = "make-core-hash-string")]
     pub fn make_hash_string() -> Value<'gc> {
-        let ht = HashTable::new(ctx, HashTableType::String, 8, 0.75);
-
-        ht.into()
+        HashTable::new(ctx, HashTableType::String, 8, 0.75).into()
     }
 
     #[scheme(name = "core-hash-ref")]
@@ -196,10 +188,8 @@ pub mod hash_ops {
         hash.into_value(ctx)
     }
 
-    /// Computes the `eq?` hash of the value. If `bound` is provided, the result is taken modulo `bound`.
-    ///
-    /// The main difference between `hash` and `hash-eq` is that `hash` never hashes by object identity,
-    /// while this function does.
+    /// The `eq?` hash of the value, modulo `bound` if given. Unlike `hash`, it hashes
+    /// objects by identity.
     #[scheme(name = "hash-eq")]
     pub fn hash_eq(value: Value<'gc>, bound: Option<u64>) -> Value<'gc> {
         let mut hasher = simplehash::CityHasher64::new();
@@ -311,7 +301,7 @@ pub mod hash_ops {
                 }
                 _ => (ht.is_mutable()).into(),
             },
-            Either::Right(_) => (true).into(),
+            Either::Right(_) => true.into(),
         }
     }
 
@@ -321,7 +311,6 @@ pub mod hash_ops {
     ) -> Value<'gc> {
         match ht {
             Either::Left(ht) => match ht.typ() {
-                /* if these lookups fail something is seriously messed up */
                 HashTableType::Eq => capy_primitive(ctx, sym_eq(ctx).into()),
                 HashTableType::Eqv => capy_primitive(ctx, sym_eqv(ctx).into()),
                 HashTableType::Equal => capy_primitive(ctx, sym_equal(ctx).into()),
@@ -553,7 +542,7 @@ pub mod hash_ops {
         match ht {
             Either::Right(ht) => {
                 let size = ht.len();
-                return (size).into_value(ctx);
+                return size.into_value(ctx);
             }
             Either::Left(ht) => {
                 if let HashTableType::Generic(v) = ht.typ() {
@@ -561,7 +550,7 @@ pub mod hash_ops {
                     return call.tail(handler, &[ht.into()]);
                 }
                 let size = ht.len();
-                (size).into_value(ctx)
+                size.into_value(ctx)
             }
         }
     }

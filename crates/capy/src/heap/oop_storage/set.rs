@@ -1,5 +1,3 @@
-//! OopStorageSet, registry of strong and weak storages.
-
 use std::sync::OnceLock;
 
 use mmtk::vm::RootsWorkFactory;
@@ -14,7 +12,6 @@ use super::storage::OopStorage;
 pub struct OopStorageSet {
     strong: Mutex<Vec<&'static OopStorage>>,
     weak: Mutex<Vec<&'static OopStorage>>,
-    /// Convenience strong storage for VM / FFI handles.
     pub vm_global: &'static OopStorage,
     /// SNI-style local references for nested Scheme calls.
     pub sni_locals: &'static OopStorage,
@@ -85,7 +82,6 @@ impl OopStorageSet {
         }
     }
 
-    /// Run empty-block cleanup across all storages, returns true if more work may remain.
     pub fn delete_empty_blocks(&self) -> bool {
         let mut more = false;
         for storage in self.strong_storages() {

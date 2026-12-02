@@ -1,9 +1,6 @@
-//! Spill weights: how much a piece costs to keep in a slot.
-//!
-//! The weight of a vreg is the weighted cost of its reads and writes divided by
-//! the length of the piece, so a value that is read once in a hot loop outranks
-//! a value that lives a long time for a single cold use.
-//!
+//! Spill weights: a vreg's weighted read/write cost divided by piece length,
+//! so a value read once in a hot loop outranks a long-lived value with one
+//! cold use.
 use cranelift_entity::SecondaryMap;
 
 use super::liveness::Numbering;
@@ -20,10 +17,8 @@ pub(crate) struct Weights {
     /// Every read and write of a vreg, frame reads included, with the weight
     /// of its block, sorted by position.
     accesses: SecondaryMap<VReg, Vec<(u32, u64)>>,
-    /// The accesses a register helps: those whose operand is not pinned to a
-    /// fixed register. A pinned operand costs one move whether the value
-    /// sits in a slot or in a register, so keeping the value in a register
-    /// does not pay for it.
+    /// Accesses a register helps: operands not pinned to a fixed register, which
+    /// costs one move whether the value sits in a slot or a register.
     free_accesses: SecondaryMap<VReg, Vec<(u32, u64)>>,
     /// The first position and weight of each block, sorted by position.
     blocks: Vec<(u32, u64)>,
@@ -109,11 +104,6 @@ impl Weights {
         total
     }
 
-    /// The access cost of `vreg` in `[lo, hi)`.
-    pub(crate) fn cost_in(&self, vreg: VReg, lo: u32, hi: u32) -> u64 {
-        self.cost_between(&self.accesses[vreg], lo, hi)
-    }
-
     fn cost_between(&self, list: &[(u32, u64)], lo: u32, hi: u32) -> u64 {
         let start = list.partition_point(|&(p, _)| p < lo);
         list[start..]
@@ -122,7 +112,6 @@ impl Weights {
             .fold(0u64, |acc, &(_, w)| acc.saturating_add(w))
     }
 
-    /// The accesses of `vreg` in `[lo, hi)`, as `(position, block weight)`.
     /// The accesses inside `[lo, hi)` that a register helps.
     pub(crate) fn free_accesses_in(&self, vreg: VReg, lo: u32, hi: u32) -> &[(u32, u64)] {
         let list = &self.free_accesses[vreg];
@@ -131,20 +120,12 @@ impl Weights {
         &list[start..end]
     }
 
+    /// The accesses of `vreg` in `[lo, hi)`, as `(position, block weight)`.
     pub(crate) fn accesses_in(&self, vreg: VReg, lo: u32, hi: u32) -> &[(u32, u64)] {
         let list = &self.accesses[vreg];
         let start = list.partition_point(|&(p, _)| p < lo);
         let end = list.partition_point(|&(p, _)| p < hi);
         &list[start..end]
-    }
-
-    /// The first and last access of `vreg` inside `[lo, hi)`.
-    pub(crate) fn access_span(&self, vreg: VReg, lo: u32, hi: u32) -> Option<(u32, u32)> {
-        let list = &self.accesses[vreg];
-        let start = list.partition_point(|&(p, _)| p < lo);
-        let first = list.get(start).filter(|&&(p, _)| p < hi)?.0;
-        let end = list.partition_point(|&(p, _)| p < hi);
-        Some((first, list[end - 1].0))
     }
 
     /// The cost of one move at position `p`: the weight of its block.

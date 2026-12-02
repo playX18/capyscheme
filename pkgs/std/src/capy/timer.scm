@@ -18,14 +18,9 @@
     (capy channel)
     (only (core primitives) current-second))
 
-  ;; Timers and tickers send the current time, in seconds as a flonum, on their
-  ;; channel, which has room for one value. A value that nobody picks up is
-  ;; dropped, so a slow reader never stalls a ticker.
-  ;;
-  ;; A timer's thread sleeps for the full duration. Stopping or resetting
-  ;; a timer bumps its generation, so a sleeper that is woken late does
-  ;; nothing, and cancels the thread so that it does not linger. Timer threads
-  ;; are detached: a scope neither waits for them nor cancels them.
+  ;; Timers send the time, in flonum seconds, on a one-slot channel; an untaken value is dropped, so
+  ;; a slow reader never stalls a ticker. Stop and reset bump the generation (a late sleeper does
+  ;; nothing) and cancel the thread. Timer threads are detached: no scope waits for or cancels them.
 
   (define-condition-type &timeout-expired &violation
     make-timeout-expired

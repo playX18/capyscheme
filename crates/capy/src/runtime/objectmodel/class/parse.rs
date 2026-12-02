@@ -183,9 +183,8 @@ pub(crate) fn parse_class_list<'gc>(
     Ok(ids)
 }
 
-/// One element of a method's specializer list: the class part (the class,
-/// or the class of an eql object) and the eql object, `Value::empty()` for
-/// a class specializer.
+/// One specializer: the class part (a class, or an eql object's class) and the eql object,
+/// `Value::empty()` for a class specializer.
 pub(crate) struct ParsedSpecializer<'gc> {
     pub(crate) class: ClassId,
     pub(crate) eql: Value<'gc>,

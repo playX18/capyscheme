@@ -9,10 +9,6 @@
   (define (display->string x)
     (->string-with (lambda (p) (display x p))))
 
-  (define (write->string x)
-    (->string-with (lambda (p) (write x p))))
-
-  ;; pretty.rs render_value.
   (define (render-value value)
     (cond
       [(eq? value #f) "#f"]
@@ -33,8 +29,7 @@
 
   (define (nstr n) (number->string n))
 
-  ;; Every maximal run of ASCII digits in S as a number, in order
-  ;; (successor_blocks: runs that overflow usize are skipped).
+  ;; Every maximal run of ASCII digits in S as a number, in order.
   (define (successor-blocks s)
     (let ([n (string-length s)])
       (let loop ([i 0] [acc '()])
@@ -56,10 +51,10 @@
   (define-record-type (renderer make-renderer renderer?)
     (fields
       graph
-      values                       ; eqv-hashtable BoundVar -> value number (lookup only)
+      values                       ; eqv-hashtable BoundVar -> value number
       (mutable next-value renderer-next-value renderer-next-value-set!)
       (mutable blocks renderer-blocks renderer-blocks-set!)   ; reversed push order
-      local-blocks                 ; eqv-hashtable BoundVar -> block id (lookup only)
+      local-blocks                 ; eqv-hashtable BoundVar -> block id
       (mutable next-block renderer-next-block renderer-next-block-set!)
       (mutable is-toplevel renderer-is-toplevel renderer-is-toplevel-set!)))
 
@@ -76,7 +71,6 @@
 
   (define (value r var) (string-append "v@" (nstr (value-id r var))))
 
-  ;; Left to right, like the Rust iterator.
   (define (values* r vars)
     (let loop ([vars vars] [acc '()])
       (if (null? vars)
@@ -105,8 +99,7 @@
   (define (push-block! r block)
     (renderer-blocks-set! r (cons block (renderer-blocks r))))
 
-  ;; Rust threads `lines: &mut Vec<String>`; here LINES is a box holding the
-  ;; reversed list.
+  ;; LINES is a box holding the reversed list.
   (define (lines-push! lines line) (set-box! lines (cons line (unbox lines))))
 
   (define (convert-block r id params variadic link)
@@ -241,7 +234,6 @@
                  [args (join (free-vars r (k-prim-call-vars kind)) ", ")])
             (string-append prim "(" args ")"))])))
 
-  ;; Insert-sorted unique list of numbers.
   (define (sort-unique ids)
     (let loop ([sorted (list-sort < ids)] [acc '()])
       (cond
@@ -284,7 +276,7 @@
 
 
   (define (collect-functions g term seen order)
-    ;; SEEN: eqv-hashtable (lookup only); ORDER: box holding the reversed list.
+    ;; SEEN: eqv-hashtable; ORDER: box holding the reversed list.
     (let ([kind (term-kind (graph-term g term))])
       (cond
         [(k-let-val? kind)

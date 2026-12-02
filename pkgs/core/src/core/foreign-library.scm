@@ -32,18 +32,6 @@
         (or (string-contains head ext)
           (has-extension? head exts)))))
 
-  (define (is-integer-string? str)
-    (and
-      (not (string-null? str))
-      (let ((n (string-length str)))
-        (let lp ((i 0))
-
-          (let ((c (string-ref str i)))
-            (if (or (char<? c #\0) (char>? c #\9))
-              #f
-              (if (= i (- n 1))
-                #t
-                (lp (+ i 1)))))))))
   (define (file-exists-with-extension head extensions)
     (if (has-extension? head extensions)
       (and (file-exists? head) head)
@@ -63,20 +51,6 @@
         (or (file-exists-with-extension (in-vicinity dir basename) exts)
           (file-exists-in-path-with-extension basename path exts)))))
 
-  (define path-separator #\:)
-
-  (define (parse-path var)
-    (define e (getenv var))
-
-    (cond
-      [(not e) #f]
-      [(= (string-length e) 0) '()]
-      [else (string-split e path-separator)]))
-
-  (define system-dynlib-path (make-parameter (or (parse-path "DYLD_LIBRARY_PATH")
-                                              (parse-path "LD_LIBRARY_PATH")
-                                              (parse-path "PATH")
-                                              '())))
   (define (default-search-path)
     '("./"))
 

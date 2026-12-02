@@ -785,7 +785,6 @@ impl<E: Emit> Ser<'_, E> {
         out
     }
 
-    /// The wrapper definition for one function.
     fn shim_fn(&self, f: &FuncDecl) -> Result<String, String> {
         if f.variadic {
             return Err("variadic".into());

@@ -1,4 +1,3 @@
-;;; SRFI 149 tests: syntax-rules, plus the template extensions from the specification.
 (import (rnrs) (srfi 64) (srfi 149))
 
 (test-begin "srfi 149")

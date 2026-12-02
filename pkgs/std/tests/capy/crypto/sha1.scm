@@ -9,7 +9,6 @@
 
 (define (hex-of bv) (bytevector->hex-string bv))
 
-;; Pattern used for the multi-block vectors: byte i is (i*7) mod 256.
 (define (pattern n)
   (let ([bv (make-bytevector n 0)])
     (do ([i 0 (+ i 1)]) ((= i n) bv)

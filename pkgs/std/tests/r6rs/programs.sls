@@ -9,7 +9,5 @@
 
     (test (list? (command-line)) #t)
     (test (string? (car (command-line))) #t)
-      
-    ;;
     ))
 

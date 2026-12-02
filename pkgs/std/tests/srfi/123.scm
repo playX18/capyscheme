@@ -1,4 +1,4 @@
-;;; Tests for SRFI 123 (generic accessors), adapted from the SRFI 123 test suite.
+;;; Adapted from the SRFI 123 test suite.
 (import (rnrs) (srfi 64) (srfi 123))
 
 (test-begin "srfi 123")

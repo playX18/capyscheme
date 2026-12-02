@@ -1,17 +1,7 @@
-;;; Diagnostics as JSON, the form the compiler hands them to the driver in
-;;; (`capy-rt --compile --error-format json`) and `capy build --message-format json` prints them:
-;;; one object per diagnostic, on one line.
-;;;
-;;;   {"kind":"diagnostic","severity":"error","code":"unbound-variable",
-;;;    "message":"unbound variable `lenght`",
-;;;    "primary":{"file":"src/app.scm","line":12,"column":5,"end_line":12,"end_column":11,
-;;;               "start_byte":240,"end_byte":246},
-;;;    "labels":[{"span":{...},"style":"primary","text":"not bound in this scope"}],
-;;;    "notes":[],"helps":[],"suggestions":[],"related":[]}
-;;;
-;;; Lines and columns are 1-based (columns count code points), byte offsets are 0-based offsets
-;;; into the UTF-8 text, and ends are exclusive. `json->diagnostic` is the inverse of
-;;; `diagnostic->json`, so a diagnostic survives the trip through a pipe.
+;;; Diagnostics as JSON, one object per line, as printed by `capy-rt --compile --error-format
+;;; json` and `capy build --message-format json`. Lines and columns are 1-based (columns in code
+;;; points), byte offsets 0-based into the UTF-8 text, ends exclusive. `json->diagnostic` inverts
+;;; `diagnostic->json`.
 
 (library (capy diagnostics json)
   (export diagnostic->json
@@ -68,10 +58,6 @@
     (call-with-string-output-port
       (lambda (port) (json-write (diagnostic->json d) port))))
 
-  ;; ---------------------------------------------------------------------------------------
-  ;; Reading
-  ;; ---------------------------------------------------------------------------------------
-
   (define (field obj name)
     (let ([p (assq name obj)])
       (and p (not (eq? (cdr p) 'null)) (cdr p))))
@@ -114,7 +100,7 @@
         (field-list obj 'suggestions))
       (map json->diagnostic (field-list obj 'related))))
 
-  ;; The diagnostic written in the line TEXT, or #f when TEXT is not a diagnostic object.
+  ;; #f when TEXT is not a diagnostic object.
   (define (json-string->diagnostic text)
     (guard (e [#t #f])
       (let ([obj (call-with-port (open-string-input-port text) json-read)])

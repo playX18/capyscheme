@@ -1,5 +1,3 @@
-;;; Workspaces
-
 (library (capy pkg workspace)
   (export find-project
     find-project-or-false
@@ -17,9 +15,8 @@
     (capy pkg manifest)
     (capy pkg ui))
 
-  ;; ROOT is the directory of target/ and the lock, WORKSPACE the workspace or #f, MEMBERS the
-  ;; canonical directories of the members (the package alone outside a workspace), CURRENT the
-  ;; member the command was started in, or #f at the root of a virtual workspace.
+    ;; ROOT holds target/ and the lock; MEMBERS are canonical; CURRENT is #f at the root of a
+    ;; virtual workspace.
   (define-record-type project
     (fields root workspace members current))
 
@@ -49,7 +46,6 @@
     (or (find-project-or-false start)
       (fail "could not find package.scm in the current directory or any parent")))
 
-  ;; (directory . manifest) of every member.
   (define (project-member-manifests project)
     (map (lambda (dir) (cons dir (read-manifest (path-join dir "package.scm"))))
       (project-members project)))
@@ -61,8 +57,7 @@
         (loop (cdr ms)
           (string-append out (if (string=? out "") "" ", ") (symbol->string (manifest-name (cdr (car ms)))))))))
 
-  ;; The directories of the members to work on. NAMES are the names given with -p, ALL? is
-  ;; --workspace.
+    ;; NAMES come from -p, ALL? is --workspace.
   (define (select-members project names all?)
     (cond
       [all? (project-members project)]
@@ -79,8 +74,7 @@
       [(project-current project) => list]
       [else (project-members project)]))
 
-  ;; The one member to work on, for the commands that take one (repl, add, remove). WHAT names
-  ;; the command in the error.
+    ;; WHAT names the command in the error.
   (define (single-member project names all? what)
     (let ([dirs (select-members project names all?)])
       (unless (and (pair? dirs) (null? (cdr dirs)))

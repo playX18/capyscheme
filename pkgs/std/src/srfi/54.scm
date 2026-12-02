@@ -1,15 +1,7 @@
-;;; SRFI 54: Formatting (CAT).
-;;;
-;;; cat takes the object followed by its formatting options in any order, classifies each
-;;; option by its shape, and applies them in a fixed order: number formatting or writer,
-;;; take/pipe, padding, then the optional port. The number code does its own decimal
-;;; rounding on exact expansions; it is not built on the host's number->string formatting.
-;;;
-;;; Deviations from the specification:
-;;; - Errors are raised as a list whose car is the symbol srfi-54-error.
-;;; - Rounding of inexact numbers uses the exact decimal expansion with a half-to-even tie
-;;;   rule, which the SRFI examples require. Other details of the number formats follow the
-;;;   reference examples and may differ in corner cases.
+;;; SRFI 54: Formatting (CAT). Options may come in any order, are classified by shape and applied
+;;; in a fixed order. Decimal rounding is done on exact expansions, not via number->string.
+;;; Deviations: errors are lists headed by srfi-54-error; inexact rounding is half-to-even on the
+;;; exact expansion, as the examples require; other number details may differ in corner cases.
 (library (srfi 54)
   (export cat)
   (import (rnrs) (only (scheme base) open-output-string get-output-string))
@@ -21,7 +13,6 @@
             (separator #f) (writer #f) (pipe '()) (take #f)
             (converter #f) (width 0) (padchar #\space)
             (port #f) (strings '()))
-        ;; classify
         (for-each
          (lambda (a)
            (cond ((and (symbol? a) (memq a '(exact inexact)))
@@ -75,7 +66,6 @@
                        result)
                       (else result))))))))
 
-    ;; Default (non-number or converter-miss) path.
     (define (%format-default obj writer pipe take)
       (let ((s (let ((out (open-output-string)))
                  ((or writer
@@ -138,8 +128,6 @@
               (substring s 0 i)
               (loop (+ i 1))))))
 
-    ;; ---- number formatting ----
-
     ;; Pipe/take/writer apply only to non-numbers: the number path
     ;; formats and returns directly.
     (define (%format-number obj precision radix exactness sign? separator)
@@ -154,11 +142,8 @@
             ((eq? radix 'hexadecimal) "#x")
             (else "")))
 
-    ;; exactness marker rules, derived from the SRFI examples:
-    ;; negative precision suppresses the marker; otherwise a marker
-    ;; appears for non-decimal inexact input, and for exact input
-    ;; when a (non-negative) precision is given.  Explicit 'exact /
-    ;; 'inexact override the input's exactness.
+    ;; Exactness marker, per the SRFI examples: none for negative precision, else for non-decimal
+    ;; inexact input or exact input with a precision. 'exact / 'inexact override exactness.
     (define (%exact-marker obj precision exactness radix)
       (let ((inex? (cond ((eq? exactness 'exact) #f)
                          ((eq? exactness 'inexact) #t)
@@ -218,10 +203,8 @@
                                   (and (inexact? mag) (not (caddr parts))))
                 (%canon-decimal parts)))))
 
-    ;; Round parts to p fractional digits (half to even), switching
-    ;; to scientific notation for long inexact integers when SCI? is
-    ;; set.  With NOSEP? (separator present) digits are kept as-is,
-    ;; padding a short fraction out to p digits.
+    ;; Round to p fractional digits (half to even), in scientific notation for long inexact
+    ;; integers when SCI?. With NOSEP? digits are kept, a short fraction padded to p.
     (define (%decimal-rounded parts p nosep? sci?)
       (let ((intp (car parts)) (frac (cadr parts)) (exp (caddr parts)))
         (if nosep?
@@ -343,7 +326,6 @@
                 ((char=? (string-ref s i) ch) i)
                 (else (loop (+ i 1)))))))
 
-    ;; Reassemble canonical (unrounded) decimal from parts.
     (define (%canon-decimal parts)
       (let ((intp (car parts)) (frac (cadr parts)) (exp (caddr parts)))
         (if exp
@@ -368,7 +350,7 @@
         (if (%round-up? keep guard tail)
             (let ((inc (%str-add1-n keep)))
               (if (= (string-length inc) (+ p 1))
-                  ;; overflow like 999 -> 1000: carry
+
                   (list #t (and (> p 0) (make-string p #\0)))
                   (list #f inc)))
             (list #f (and (> p 0) keep)))))
@@ -394,7 +376,6 @@
                 (list #f inc)))
           (list #f keep)))
 
-    ;; Add one to a digit string; the result may grow by one digit.
     (define (%str-add1-n s)
       (list->string
        (let ((len (string-length s)))

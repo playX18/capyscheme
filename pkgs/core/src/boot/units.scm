@@ -1,52 +1,11 @@
 (|#%require| (boot prim) (boot control) (boot records) (boot conditions) (boot violations) (boot raise) (boot exceptions) (boot expand) (boot interpreter) (boot enums) (boot sys) (boot osdep) (boot ports-core) (boot transcoder) (boot binary-ports) (boot textual-ports) (boot custom-ports) (boot file-ports) (boot console-ports) (boot port-api) (boot print) (boot format) (boot log) (boot match-syntax) (boot environments))
 (|#%provide| all-defined)
 
-;;; Compilation units: the builder psyntax uses to make linklet terms.
-;;;
-;;; An opening form of a file (a `library`, the `|#%require|` header of a boot file, the
-;;; first form of a script) opens a unit, psyntax expands the forms of the unit with it
-;;; current, and closing the unit wraps the expanded body in a linklet term. A unit holds
-;;;
-;;;   kind     library | boot | program | namespace | scratch
-;;;   key      what the unit defines: the library name, `(boot <file>)`, or the key of the
-;;;            namespace
-;;;   env      the expansion environment the unit expands in
-;;;   parent   for a scratch unit, the unit whose counter it uses
-;;;   slots    the slot variable (lvar) of every variable the body refers to, by the
-;;;            linklet that owns the variable: an import slot of the group of its key,
-;;;            or a slot of the unit when the unit itself owns it
-;;;   assigned the own names that are assigned (`set!`)
-;;;   provide  the names of the `|#%provide|` form of a boot file, and whether it said
-;;;            `all-defined`
-;;;   body     the expansions of the forms of the unit so far a file driver has seen, newest first
-;;;
-;;; The expander asks the unit for a slot when it builds a global reference, assignment or
-;;; definition (`unit-binding-slot`, `unit-definition-slot!`), from the `(key . sym)` the
-;;; environment binding says its variable is owned by (see `env-origin`). The terms it
-;;; builds are `global-ref` and `global-set` on those slots. Nothing is resolved after the
-;;; fact, except by `unit-close!`, which can use what the whole body shows:
-;;;
-;;; - A unit of kind `library` exports what the export spec of the library says, by the
-;;;   internal names (a renamed export is the internal name of the definition). A unit of
-;;;   kind `boot` exports what its `|#%provide|` form lists, or every definition for
-;;;   `all-defined`. The definitions that are not exported have a variable of the body
-;;;   alone (a `let` around the body), which the compiler removes when it does not escape.
-;;;   There is one exception, as in Racket: a library that defines syntax also exports its
-;;;   other definitions from the linklet, because a macro can expand into references to
-;;;   them in other units, and those references are made on the variables of the instance.
-;;;   What importers see is the export table of the decl in the meta of the linklet, which is
-;;;   exactly the export spec. A `program` keeps exporting all its definitions.
-;;;
-;;; - A procedure that a library defines, that is not exported, defined once, and never
-;;;   assigned does not need its variable inside the body. It is bound by a `fix` around
-;;;   the body, references to it in the body are references to the binding (so the
-;;;   compiler calls known procedures directly), and its value is also stored in the
-;;;   variable of the instance where the definition stands.
-;;; - A unit of kind `program` or `namespace` runs in a namespace. It has no exports.
-;;; - A unit of kind `scratch` is opened to expand code that is run right away while
-;;;   expanding (the right-hand side of a `define-syntax`, `eval-when` code). It is never
-;;;   closed, its slots only make the terms well formed: code run while expanding finds
-;;;   variables by the key and name of the term (`unit-variable`).
+;;; Compilation units: psyntax expands the forms of a file or library with a unit current,
+;;; asks it for a slot for each global variable it defines, refers to or assigns
+;;; (`unit-binding-slot`, `unit-definition-slot!`), and `unit-close!` wraps the body in a
+;;; linklet term. The kinds are library, boot, program, namespace and scratch. A scratch unit
+;;; expands code run while expanding and is never closed.
 
 (define current-unit (make-parameter #f))
 
@@ -54,19 +13,9 @@
 ;; library form closes its unit into it, the unit of the file takes the rest.
 (define current-unit-sink (make-parameter #f))
 
-;;; The record
-;;;
-;;; The fields are `kind`, `key`, `env`, `parent` (see above), `groups` (the import groups, newest
-;;; first, each a vector of the key of the linklet, the `(sym . slot)` pairs newest first, and the eq
-;;; table sym -> slot), `own` (eq table, sym -> export slot), `own-order` (the own names in the
-;;; order their slot was made, newest first), `assigned`, `counter` (for the unique names),
-;;; `provide` (the names a `|#%provide|` form lists), `provide-all?` (whether a `|#%provide|`
-;;; form says `all-defined`), `body` and `forward-refs` (`(sym . source)` for each reference or
-;;; assignment to a name that nothing binds when it is expanded, newest first. A name that is
-;;; defined later in the unit is fine, and the others are reported when the unit is closed) and
-;;; `unresolved` (`(interface . name)` for each import of a library that does not exist, newest
-;;; first. The interface is the empty one the import stands for, and NAME is how people write the
-;;; library. The unbound names of the unit may come from it, see `unbound-entries`).
+;; groups is newest first, each #(linklet-key ((sym . slot) ...) sym->slot). own maps sym to
+;; export slot. forward-refs holds (sym . source) of names unbound when referenced, checked at
+;; close; unresolved holds (interface . name) of imports of libraries that do not exist.
 
 (define &unit
   (let* ([rtd (make-record-type-descriptor '&unit #f #f #f #f
@@ -113,7 +62,6 @@
 (define (unit-unresolved-interface? u iface)
   (->bool (assq iface (unit-unresolved u))))
 
-;; Whether U runs in a namespace.
 (define (unit-namespace? u) (namespace? (unit-env u)))
 
 ;; A new unit. Scratch units take a PARENT, whose counter they use.
@@ -132,7 +80,6 @@
     [(namespace? env) (make-unit (if (eq? mode 'e) 'namespace 'program) (env-key env) env)]
     [else (make-unit 'boot (or key (env-key env)) env)]))
 
-;; Records the names a `|#%provide|` form lists
 (define (unit-provide! u specs)
   (%unit-set-provide! u
     (append (unit-provide u)
@@ -146,8 +93,6 @@
                 (loop (cdr specs)))
               (cons (car specs) (loop (cdr specs))))]
           [else (loop (cdr specs))])))))
-
-;;; Names created while expanding
 
 (define (unit-next-id! u)
   (cond
@@ -166,13 +111,10 @@
       (string-append id "-" (number->string (equal-hash key)) "-"
         (number->string (unit-next-id! u))))))
 
-;; The unique name `#(key n)` of a mark or label
 (define (unit-unique u)
   (if u
     (vector (unit-key u) (unit-next-id! u))
     (vector '(capy) (gensym "id"))))
-
-;;; Slots
 
 (define (unit-group! u key)
   (let loop ([groups (%unit-groups u)])
@@ -184,7 +126,6 @@
       [(equal? (vector-ref (car groups) 0) key) (car groups)]
       [else (loop (cdr groups))])))
 
-;; The slot of the variable SYM of the linklet KEY, an import of U.
 (define (unit-import-slot! u key sym)
   (let* ([group (unit-group! u key)]
          [table (vector-ref group 2)])
@@ -194,7 +135,6 @@
         (vector-set! group 1 (cons (cons sym slot) (vector-ref group 1)))
         slot))))
 
-;; The export slot of the variable SYM that U defines.
 (define (unit-own-slot! u sym)
   (let ([own (%unit-own u)])
     (or (core-hash-ref own sym #f)
@@ -203,17 +143,9 @@
         (%unit-set-own-order! u (cons sym (%unit-own-order u)))
         slot))))
 
-;; The slot a term needs to refer to SYM as seen from KEY (the key of the environment
-;; the identifier is bound in) or from its public
-;; interface when PUBLIC? is true. The result is a list
-;;
-;;   (key sym slot)
-;;
-;; where `(key . sym)` names the variable in the linklet that owns it. The owner is in
-;; the environment binding: its origin. A name that
-;; nothing binds is a forward reference to a definition of U (it is checked when U is
-;; closed), or a variable of the namespace of U. SRC, the source of the reference when it is
-;; known, is what the report of an unbound name points at.
+;; The slot a term needs for SYM as seen from KEY, as `(key sym slot)`, the owner `(key . sym)`
+;; coming from the binding's origin. An unbound name is a forward reference to a definition of
+;; U, checked at close, or a namespace variable. SRC is for the unbound report.
 (define (unit-binding-slot u key sym public? . src)
   (let* ([env (unit-env u)]
          [base (if (or (not key) (equal? key (env-key env))) env (global-environment key))]
@@ -242,11 +174,9 @@
       (%unit-set-assigned! u (cons (cadr found) (%unit-assigned u))))
     found))
 
-;; The variable SYM that U defines. A boot file that defines a name of `(#%capy)` assigns the
-;; variable of the primitive instead of defining its own. That is how `boot/prim.scm` and the
-;; files after it supply the procedures the runtime has only a variable for (`memq`, ...), and
-;; how references to the name, from any file, reach the definition. Such a definition is not
-;; exported and does not rebind the name, which stays the `(#%capy)` one.
+;; The variable SYM that U defines. A boot file defining a `(#%capy)` name assigns the
+;; primitive's variable (how `boot/prim.scm` supplies `memq`, ...), so references from any
+;; file reach it; the definition is not exported and does not rebind the name.
 (define (unit-definition-slot! u sym)
   (cond
     [(boot-primitive-definition? u sym)
@@ -257,22 +187,18 @@
         (list (unit-key u) sym (unit-import-slot! u (unit-key u) sym))
         (list (unit-key u) sym (unit-own-slot! u sym)))]))
 
-;; Whether a definition of SYM in U assigns the `(#%capy)` variable SYM. That is so when U is a boot unit, SYM
-;; is a name of `(#%capy)`, and the `|#%provide|` form of U does not list it (a listed name is
-;; exported, as `call/cc` by `boot/control.scm`).
+;; Whether a definition of SYM in U assigns the `(#%capy)` variable SYM: U is a boot unit and
+;; `|#%provide|` does not list SYM (a listed name, like `call/cc`, is exported).
 (define (boot-primitive-definition? u sym)
   (and (eq? (unit-kind u) 'boot)
     (not (memq sym (unit-provide u)))
     (capy-primitive-variable sym)
     #t))
 
-;; The variable SYM of the `(#%capy)` instance, or #f.
 (define (capy-primitive-variable sym)
   (let ([prims (library-instance (current-library-registry) '(|#%capy|))])
     (and prims (instance-variable prims sym))))
 
-
-;;; Variables of code run while expanding
 
 (define (unit-variable key sym)
   (let ([u (current-unit)])
@@ -287,9 +213,6 @@
           (or (env-local-variable env sym)
             (env-ensure-local-variable! env sym)))])))
 
-;;; Running the expander in a unit
-
-;; Calls THUNK with U current, and the environment of U the expansion environment.
 (define (call-with-unit u thunk)
   (call-with-expansion-env (unit-env u)
     (lambda ()
@@ -302,16 +225,13 @@
           (lambda ()
             (current-unit saved)))))))
 
-;; Calls THUNK with a scratch unit current, see above. Terms built by THUNK are not
-;; part of any linklet.
+;; Calls THUNK with a scratch unit current. Terms it builds are not part of any linklet.
 (define (call-with-scratch-unit thunk)
   (let* ([parent (current-unit)]
          [env (if parent (unit-env parent) (expansion-env))])
     (call-with-unit
       (make-unit 'scratch (if parent (unit-key parent) (env-key env)) env parent)
       thunk)))
-
-;;; Closing
 
 ;; The forms of the term T that are not void: the forms of nested sequences, in order.
 (define (top-level-forms t)
@@ -321,7 +241,6 @@
     [(void? t) '()]
     [else (list t)]))
 
-;; Rebuilds `t` with `f` applied to each of its child terms, in order.
 (define (term-map-children t f)
   (define src (term-src t))
   (cond
@@ -388,15 +307,9 @@
            [rest (map-in-order f (cdr ls))])
       (cons x rest))))
 
-;;; Terms as data
-;;;
-;;; A term is a record, which does not survive a FASL round trip. `term->datum` turns it into
-;;; plain data and `datum->term` back into the term, so the machine-independent form of a
-;;; compiled library can be kept in a `.wpo` file (see `write-wpo!` in eval.scm). The datum of
-;;; a term is a vector `#(tag src field ...)`, with the fields in the order of the shapes
-;;; below: a `t` field is a term, an `l` field a list of terms and a `v` field is kept as it
-;;; is. The names of variables are symbols; the uninterned ones keep their identity inside one
-;;; image.
+;;; `term->datum` and `datum->term` convert terms to plain data for `.wpo` files (`write-wpo!`
+;;; in eval.scm). A datum is `#(tag src field ...)`: in the shapes below a `t` field is a term,
+;;; `l` a list of terms and `v` is kept as is. Uninterned names keep identity within an image.
 
 (define term-shapes
   (list
@@ -466,13 +379,9 @@
             [else field]))
         (cddr (vector->list d)) (list-ref shape 4)))))
 
-;;; Private variables
-
-;; A unit whose definitions are not all exported binds the private ones with a `let` of fresh
-;; variables around its body (`bind-private-variables`). A bundle that links the unit has no
-;; instance to hold them, so `hoist-private-variables` is the inverse: it makes them extra
-;; exports of the linklet, named by their variable, so the bundle binds them like any other
-;; definition.
+;; A unit binds its private definitions with a `let` of fresh variables. A bundle that links
+;; the unit has no instance to hold them, so `hoist-private-variables` undoes this, making
+;; them extra exports of the linklet.
 (define (make-variable-term? t)
   (or (and (primcall? t) (eq? (primcall-prim t) 'make-variable))
     ;; expand-primitives turns the primcall into the application of the primitive
@@ -516,12 +425,9 @@
         (loop (cdr forms)
           (if (and slot (eq? slot (global-set-slot t))) (cons t out) out))))))
 
-;; The definitions of DEFS that `bind-local-definitions` can turn into local `fix` bindings:
-;; procedures defined once and never assigned. An exported one is still stored into its
-;; variable, so importers see the same value; only references from inside U become local,
-;; which lets the optimizer inline them. EXPORTED are the names that must stay global: the
-;; exports of a unit that defines syntax, since its macros can expand into assignments of
-;; them in other units (the same rule as `unit-knowns`), else '().
+;; The definitions of DEFS that can become local `fix` bindings, which the optimizer inlines:
+;; procedures defined once and never assigned. EXPORTED names stay global (for a unit that
+;; defines syntax, whose macros can assign them from other units).
 (define (localizable-definitions u defs exported)
   (let ([counts (make-core-hash-eq)]
         [exported (symbol-set exported)]
@@ -584,7 +490,6 @@
       (lambda (group) (map-in-order cdr (reverse (vector-ref group 1))))
       (reverse (%unit-groups u)))))
 
-;; Wraps BODY, the expansion of the forms of U, in a linklet term.
 (define (unit-close! u body)
   (case (unit-kind u)
     [(library boot) (close-linking-unit u body)]
@@ -610,19 +515,17 @@
           (core-hash-put! seen (car syms) #t)
           (loop (cdr syms) (cons (car syms) out))]))))
 
-;; Whether SYM names a variable that `define-record-type` made for the inline bodies of its
-;; procedures (the record type, the tuple index of a field). The name starts with "%rec " (a
-;; space, so a program cannot write it without `|...|`). A library exports such a variable
-;; from its linklet although the export spec does not list it, and an inline body may refer to
-;; it. This is how an accessor of a record type that another library defined inlines there.
-;; The decl does not list it (a program cannot import it), and the interface hash covers it
-;; through the bodies of the knowns that mention it.
+;; Whether SYM is a "%rec " variable of `define-record-type` (unwritable without `|...|`).
+;; Libraries export these outside the export spec, so that record accessors can inline in
+;; other libraries; the interface hash covers them through the knowns that mention them.
 (define (inline-exposed-name? sym)
   (let ([s (symbol->string sym)])
     (and (> (string-length s) 5)
       (string=? (substring s 0 5) "%rec "))))
 
-;; The names of DEFINED (the definitions of U) that its linklet exports, see above.
+;; The names of DEFINED that the linklet of U exports: all for a program key, or a library
+;; that is tracked or defines syntax (macros can refer to any of them from other units);
+;; else the export spec of a library, or the `|#%provide|` list.
 (define (unit-exported-names u defined)
   (define (only names)
     (let ([names (symbol-set names)])
@@ -641,7 +544,6 @@
     [(or (unit-provide-all? u) (null? (unit-provide u))) defined]
     [else (only (unit-provide u))]))
 
-;; Wraps BODY in a `let` that binds the slots of the definitions PRIVATE to fresh variables.
 (define (bind-private-variables u body private)
   (if (null? private)
     body
@@ -650,25 +552,12 @@
       (map-in-order (lambda (sym) (make-primcall #f 'make-variable '())) private)
       body)))
 
-;;; Knowns
-;;;
-;;; What the compiler knows about a variable that a library exports, from its definition.
-;;; The knowns of a library are in its decl (`library-decl-knowns`), so the importers of the
-;;; library, compiled in other processes or other times, can use them without running it.
-;;;
-;;;   (constant datum)         the variable is defined once, to an immediate literal, and is
-;;;                            never assigned. An importer replaces the reference with DATUM
-;;;   (procedure arity-mask)   the variable is defined once, to a `lambda`, and is never
-;;;                            assigned. A call of it from an importer is checked against the
-;;;                            mask
-;;;
-;;; A variable is never known when it is assigned or defined twice, and a library that defines
-;;; syntax has no knowns: its macros can expand into references to any of its variables, and
-;;; assign them. Whether an export is a replacement does not matter to its known.
-;;;
-;;; Knowns are sound because the knowns are part of the interface hash of the library
-;;; (environments.scm): an importer that folded one is compiled again when the library
-;;; changes it.
+;;; Knowns: facts about an exported variable, kept in the library's decl for importers.
+;;;   (constant datum)         defined once to an immediate literal, never assigned
+;;;   (procedure arity-mask)   defined once to a `lambda`, never assigned
+
+;;; A library that defines syntax has none, since its macros can assign any variable. They are
+;;; sound because they are in the interface hash, so importers are recompiled on change.
 
 ;; Whether the datum X is a literal that can be copied into the code of an importer. Such a
 ;; literal has no identity.
@@ -679,7 +568,6 @@
     (symbol? x)
     (and (exact-integer? x) (<= -1073741824 x) (<= x 1073741823))))
 
-;; The arity mask of the formals FORMALS of a `lambda`.
 (define (formals-arity-mask formals)
   (let loop ([formals formals] [n 0] [bit 1])
     (cond
@@ -687,7 +575,6 @@
       [(null? formals) bit]
       [else (- bit)])))
 
-;; Whether a procedure with the arity mask MASK takes N arguments.
 (define (arity-mask-accepts? mask n)
   (let loop ([mask mask] [n n])
     (cond
@@ -744,46 +631,25 @@
           (loop (cdr exports)
             (if known (cons (cons sym known) out) out)))))))
 
-;; A set of the symbols SYMS, for `core-hash-ref`.
 (define (symbol-set syms)
   (let ([table (make-core-hash-eq)])
     (for-each (lambda (sym) (core-hash-put! table sym #t)) syms)
     table))
 
-;;; Inline bodies
-;;;
-;;; A `procedure` known can carry a third element, the body of the procedure as a datum, when
-;;; the procedure is small enough to be copied into its callers: `(procedure mask body)`. An
-;;; importer replaces a call of the procedure by a `let` of its formals around a copy of the
-;;; body (`splice-inline-call`), which the optimizer then simplifies like any local code. This is
-;;; how a small accessor or predicate of one file (`%port-in-ptr`) costs nothing in another.
-;;;
-;;; The body is kept only when copying it cannot change what it means:
-;;;
-;;;   - it is a `lambda` with a fixed number of arguments
-;;;   - it refers to no variable but its own formals, variables bound inside it, and global
-;;;     variables (by key and name, so the importer refers to the same variable)
-;;;   - it makes no closure and assigns nothing, so copies of it share no state, the way calls of
-;;;     the procedure would not
-;;;   - its constants have no identity (`known-literal?`), so a copy is `eq?` to the original
-;;;   - it does not call itself
-;;;
-;;; The datum, a vector per term:
-;;;
+;;; A small `procedure` known may be `(procedure mask body)`, spliced into callers. A body is
+;;; kept only if a copy means the same: fixed arity, no closures or assignments, no free
+;;; variables but globals, constants without identity, no self call. Its datum is `#(arity t)`:
 ;;;   #(c datum)        constant              #(v)              void
 ;;;   #(l n)            local reference       #(g key name)     global reference
 ;;;   #(p prim)         primitive reference   #(pc prim t ...)  primitive call
 ;;;   #(a t t ...)      application           #(i t t t)        if
 ;;;   #(s t t)          sequence              #(let t ... t)    let, the right-hand sides first
-;;;
-;;; and the whole body is `#(arity t)`. A variable is the number of its binding, in the order of
-;;; the formals first and then of the `let`s, and has no name. Neither the gensym nor the name of
-;;; a variable is part of the datum. So the datum is a function of the procedure alone (not of
-;;; how many gensyms its unit made before it), and the Rust boot expander, whose variables are
-;;; named differently from those of psyntax, makes the same datum from the same source.
 
-;; The largest body, in terms, that is kept as an inline known, and the most formals it can
-;; have (so its arity mask is a fixnum). crates/capy/src/expander/boot_knowns.rs has the same.
+;;; Variables are numbered by binding order (formals, then `let`s), so the datum depends on the
+;;; procedure alone, and psyntax and the boot expander make the same one.
+
+;; Limits on an inline body in terms, and on formals (so the arity mask is a fixnum).
+;; crates/capy/src/expander/boot_knowns.rs has the same.
 (define inline-known-max-terms 32)
 (define inline-known-max-formals 16)
 
@@ -855,10 +721,8 @@
                  [body (walk (proc-body value) formals)])
             (vector (length formals) body)))))))
 
-;; The term of the call of the inline body BODY (see `inline-known-body`) with the argument
-;; terms ARGS, at the source SRC, in the unit U, or #f when U cannot refer to a global the body
-;; refers to. GLOBAL-SLOT gives the slot of U for a global `(key name)`, or #f. The variables of
-;; the body get fresh names, so a unit can splice one body any number of times.
+;; The term calling the inline BODY with ARGS at SRC in U, or #f when GLOBAL-SLOT gives no slot
+;; for a global of the body. The body's variables get fresh names, so it can be spliced often.
 (define (splice-inline-call u body args src global-slot)
   (call/cc
     (lambda (fail)
@@ -911,13 +775,9 @@
                 built
                 (make-let src 'let (map-in-order (lambda (s) 't) syms) syms args built)))))))))
 
-;; The knowns of the boot unit U, the third element of its `(#%boot key knowns)` meta: the
-;; inline bodies of the exported procedures of LOCALS (see `close-linking-unit`), from DEFS, the
-;; definitions of U before `fold-imported-knowns` copied the bodies of other units into them.
-;; Unlike a library, a boot unit can be loaded three ways: expanded by the Rust boot expander
-;; (crates/capy/src/expander/boot_linklet.rs, which makes the same knowns), by psyntax in
-;; memory, or from its compiled file. The knowns are those of its source alone, so every way
-;; gives the same ones, and so do the stages of the bootstrap.
+;; The knowns of the boot unit U for its `(#%boot key knowns)` meta, taken from DEFS before
+;; `fold-imported-knowns`. They depend on the source alone, so the boot expander
+;; (crates/capy/src/expander/boot_linklet.rs), psyntax and compiled files give the same ones.
 (define (boot-unit-knowns u defs locals exports)
   (define exported (symbol-set exports))
   (define local (symbol-set (map-in-order (lambda (entry) (global-set-name (car entry))) locals)))
@@ -933,7 +793,6 @@
               (cons (cons sym (list 'procedure (formals-arity-mask (proc-args value)) body)) out)
               out)))))))
 
-;; The knowns of the imported library KEY, an alist, or '().
 (define (imported-knowns key)
   (let ([decl (library-decl-of key)])
     (if decl (library-decl-knowns decl) (env-boot-knowns key))))
@@ -974,10 +833,8 @@
       (string-append (%compiler-id) "+reload")
       (%compiler-id))))
 
-;; Whether the body of U must have no copy of what a library that can be reloaded defines,
-;; because it does not run again when one is, or keeps running after it did: U is a tracked
-;; library, or it is a program or a namespace unit, and reloads are tracked or it imports
-;; one of the libraries that reload.
+;; Whether U must not copy anything from a reloadable library, which would not be redone: U is
+;; tracked, or a program or namespace unit while reloads are tracked or it imports one.
 (define (reloading-unit? u)
   (cond
     [(program-key? (unit-key u))
@@ -1006,23 +863,15 @@
             (loop (cdr groups)
               (if (null? knowns) out (cons (cons (car (car groups)) knowns) out))))]))))
 
-;; The known of the variable the `global-ref` term T refers to, in TABLES, or #f.
 (define (known-in-tables tables t)
   (let ([table (assoc (global-ref-key t) tables)])
     (and table
       (let ([found (assq (global-ref-name t) (cdr table))])
         (and found (cdr found))))))
 
-;; BODY, the expansion of the forms of U, with the references to variables that an imported
-;; library knows to be constants replaced by the constants. A call of an imported procedure
-;; that does not match the arity it is known to have is noted in the log, and left as it is
-;; (it raises when it runs).
-;;
-;; A call of an imported procedure that has an inline body is replaced by a copy of the body
-;; (`splice-inline-call`), when every global the body refers to belongs to a library U imports
-;; already: inlining never adds a dependency, so it cannot change the order libraries are
-;; instantiated in. The copy is rewritten in turn, so the bodies it calls are inlined too, up to
-;; `inline-known-depth` levels.
+;; BODY with imported constants substituted and inline bodies spliced (to `inline-known-depth`
+;; levels). A splice needs all its globals' libraries to be imported by U already, so it never
+;; changes instantiation order. A call with a wrong arity is logged and left to raise.
 (define inline-known-depth 4)
 
 (define (fold-imported-knowns u body)
@@ -1066,24 +915,13 @@
       body
       (rewrite body inline-known-depth))))
 
-;;; Collecting errors
-;;;
-;;; `expansion-error-mode` says what the expander does with an error it can recover from:
-;;;
-;;;   raise     raises it at once. This is the mode of `eval`, the REPL and `environment`
-;;;   collect   records a diagnostic in the sink and goes on, so that one compilation reports every
-;;;             error it can find. `compile-tree-il` (the file compiler, which `load` of a script
-;;;             goes through) runs the expander in this mode and raises one condition at its end,
-;;;             see `raise-collected-errors`
-;;;
-;;; The sink is a box (a list of one element) of entries `(diagnostic . condition)`, newest
-;;; first. Each entry has the diagnostic (see (core diagnostics)) and the condition `raise` mode raises for the
-;;; same error, or #f.
+;;; `expansion-error-mode`: `raise` raises a recoverable error at once (`eval`, the REPL),
+;;; `collect` records `(diagnostic . condition)` in the sink and goes on (the file compiler),
+;;; see `raise-collected-errors`.
 
 (define expansion-error-mode (make-parameter 'raise))
 (define current-diagnostic-sink (make-parameter #f))
 
-;; Calls THUNK with the mode MODE and the sink SINK (a new one is made by `make-diagnostic-sink`).
 (define (call-with-expansion-errors mode sink thunk)
   (let ([saved-mode #f] [saved-sink #f])
     (dynamic-wind
@@ -1097,15 +935,10 @@
         (expansion-error-mode saved-mode)
         (current-diagnostic-sink saved-sink)))))
 
-;;; The state of one expansion
-;;;
-;;; What the expander keeps beside the terms it builds is in a vector, the value of the parameter
-;;; `current-expansion-state`: the fuel and the facts about the definition that is being expanded.
-;;; An expansion that nobody opened a state for (`eval`, the compiler) gets one for its thread
-;;; when it first needs it.
+;;; The fuel and facts about the definition being expanded, in `current-expansion-state`. An
+;;; expansion that nobody opened a state for gets one per thread when first needed.
 
-;; The macro uses one top-level form may have, and the macro uses that expand into a macro use,
-;; one after the other. They keep a macro that does not end from running forever.
+;; Limit on the macro uses of a top-level form, so that a macro that does not end stops.
 (define expansion-fuel-limit 100000)
 (define macro-chain-limit 1000)
 
@@ -1131,7 +964,6 @@
 ;; diagnostics were left out for the limit.
 (define (make-diagnostic-sink) (list '() 0 0))
 
-;; The most diagnostics a compilation keeps
 (define diagnostic-limit 200)
 
 ;; Whether errors are being collected. The result is the sink when they are, otherwise #f.
@@ -1169,9 +1001,8 @@
         (set-car! (cdr sink) (+ (cadr sink) 1)))
       (set-car! (cddr sink) (+ (car (cddr sink)) 1)))))
 
-;; The diagnostic of a condition (or any raised object) comes from `condition->diagnostic` of
-;; `(core diagnostics)`, which core code cannot import and is loaded when there is an error to
-;; explain; `set-condition-diagnostician!` installs the procedure that calls it.
+;; (core diagnostics) cannot be imported by core code, so `set-condition-diagnostician!`
+;; installs the `condition->diagnostic` caller once it is loaded.
 (define condition-diagnostician #f)
 (define (set-condition-diagnostician! proc) (set! condition-diagnostician proc))
 
@@ -1250,14 +1081,11 @@
 (define (diagnostic-vector severity code message primary labels notes helps)
   (vector '|#%diagnostic| severity code message primary labels notes helps '() '()))
 
-;; Suggestions for an unbound name come from `(core suggest)`, which core code cannot import
-;; and is loaded when there is an error to explain. The procedure installed with
-;; `set-unbound-suggester!` is called with the symbol and the symbols visible in the unit, and
-;; returns a list of help strings.
+;; (core suggest) cannot be imported by core code. The installed procedure takes a symbol and
+;; the symbols visible in the unit and returns help strings.
 (define unbound-suggester #f)
 (define (set-unbound-suggester! proc) (set! unbound-suggester proc))
 
-;; The symbols the environment ENV binds, its own and the ones of the libraries it imports.
 (define (env-visible-symbols env)
   (let ([seen (make-core-hash-eq)] [out '()])
     (for-each
@@ -1272,7 +1100,6 @@
       (env-and-imports env))
     out))
 
-;; The condition that raising the error `(error WHO MSG irritant ...)` would raise.
 (define (error-condition who msg . irritants)
   (call/cc
     (lambda (k)
@@ -1354,7 +1181,6 @@
             (rewrite (global-set-value t)))]
         [else (term-map-children t rewrite)]))))
 
-;; Whether the term T has an error term.
 (define (term-contains-errors? t)
   (let walk ([t t])
     (cond
@@ -1383,12 +1209,9 @@
     (application-operands il)
     (list il)))
 
-;; Called when the compilation of a file is done, with the terms IL. It raises the errors the sink
-;; collected. The condition has the simple conditions of the first error, the ones it would have
-;; raised on its own, so that handlers for them work as they do in `raise` mode, and a
-;; `&compilation-errors` with the diagnostics of all of them, warnings and hints included.
-;; Warnings and hints alone do not fail the compilation: see `sink-warnings`. IL is checked
-;; for error terms that have no diagnostic.
+;; Raises the errors collected for the terms IL: a condition with the simple conditions of the
+;; first error, so its handlers still work, and `&compilation-errors` with all diagnostics.
+;; Warnings alone do not fail. IL is checked for error terms without a diagnostic.
 (define (raise-collected-errors sink il)
   (let* ([entries (sink-entries sink)]
          [errors (filter (lambda (e) (eq? (vector-ref (car e) 1) 'error)) entries)])
@@ -1409,15 +1232,9 @@
     (sort-diagnostic-entries
       (filter (lambda (e) (not (eq? (vector-ref (car e) 1) 'error))) (sink-entries sink)))))
 
-;;; Lints
-;;;
-;;; Checks for code that compiles and is probably wrong, reported as warnings. They run when
-;;; `lint-calls?` is on (`capy-rt --compile --lint`, which `capy check` passes).
-;;;
-;;; A call of a procedure the compiler knows the arity of (see "Knowns": one that an imported
-;;; library defines once and never assigns, or the unit defines itself that way) with a number of
-;;; arguments it does not take is a `call/arity` warning on the call. The call still raises when
-;;; it runs, so this is a warning and not an error. The code may be unreachable.
+;;; Lints: warnings for code that compiles and is probably wrong, when `lint-calls?` is on. A
+;;; call with the wrong number of arguments to a known procedure is `call/arity`, a warning
+;;; because the code may be unreachable.
 
 (define lint-calls? (make-parameter #f))
 
@@ -1590,8 +1407,6 @@
             (if boot?
               (boot-unit-knowns u (own-definitions u (top-level-forms body0)) locals exports)
               '())))))))
-
-;;; Files
 
 (define (call-with-unit-sink sink thunk)
   (let ([saved #f])

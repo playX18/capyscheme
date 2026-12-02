@@ -1,6 +1,4 @@
 ;;; SRFI 146 hash mappings: the hashmapping half of the SRFI, backed by (srfi 146 core).
-;;;
-;;; Deviations from the specification: none known.
 (library (srfi 146 hash)
   (export hashmapping hashmapping-unfold alist->hashmapping alist->hashmapping! hashmapping? hashmapping-contains? hashmapping-empty? hashmapping-disjoint?
           hashmapping-ref hashmapping-ref/default hashmapping-key-comparator hashmapping-adjoin hashmapping-adjoin! hashmapping-set hashmapping-set! hashmapping-replace
@@ -13,8 +11,6 @@
           comparator? make-hashmap-comparator)
   (import (scheme base) (srfi 128) (srfi 146 core))
 
-    (define (%who-string who)
-      (if (symbol? who) (symbol->string who) who))
     (define (chk who m)
       (when (not (%hashmapping-rec? m)) (error (%who-string who) "not a hashmapping" m))
       m)

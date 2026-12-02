@@ -215,20 +215,6 @@
       (error "Illegal substring spec." proc s start end)))
 
 
-;;; Defined by R5RS, so commented out here.
-;(define (string . chars)
-;  (let* ((len (length chars))
-;         (ans (make-string len)))
-;    (do ((i 0 (+ i 1))
-;	 (chars chars (cdr chars)))
-;	((>= i len))
-;      (string-set! ans i (car chars)))
-;    ans))
-;
-;(define (string . chars) (string-unfold null? car cdr chars))
-
-
-
 ;;; substring/cursors S START [END]
 ;;; string-copy/cursors      S [START END]
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -254,17 +240,6 @@
 (define (string-copy/cursors s . maybe-start+end)
   (let-string-start+end (start end) string-copy/cursors s maybe-start+end
     (substring s start end)))
-
-;This library uses the R5RS SUBSTRING, but doesn't export it.
-;Here is a definition, just for completeness.
-;(define (substring s start end)
-;  (check-substring-spec substring s start end)
-;  (let* ((slen (- end start))
-;         (ans (make-string slen)))
-;    (do ((i 0 (+ i 1))
-;         (j start (+ j 1)))
-;        ((>= i slen) ans)
-;      (string-set! ans i (string-ref s j)))))
 
 ;;; Basic iterators and other higher-order abstractions
 ;;; (string-map proc s [start end])
@@ -343,27 +318,6 @@
 ;;; (list->string lis) = (string-unfold null? car cdr lis)
 ;;;
 ;;; (tabulate-string f size) = (string-unfold (lambda (i) (= i size)) f add1 0)
-
-;;; A problem with the following simple formulation is that it pushes one
-;;; stack frame for every char in the result string -- an issue if you are
-;;; using it to read a 100kchar string. So we don't use it -- but I include
-;;; it to give a clear, straightforward description of what the function
-;;; does.
-
-;(define (string-unfold p f g seed base make-final)
-;  (let ((ans (let recur ((seed seed) (i (string-length base)))
-;               (if (p seed)
-;                   (let* ((final (make-final seed))
-;                          (ans (make-string (+ i (string-length final)))))
-;                     (string-copy/cursors! ans i final)
-;                     ans)
-;
-;                   (let* ((c (f seed))
-;                          (s (recur (g seed) (+ i 1))))
-;                     (string-set! s i c)
-;                     s)))))
-;    (string-copy/cursors! ans 0 base)
-;    ans))
 
 ;;; The strategy is to allocate a series of chunks into which we stash the
 ;;; chars as we generate them. Chunk size goes up in powers of two starting
@@ -869,25 +823,6 @@
 	  ((< i fstart))
 	(string-set! to j (string-ref from i)))))
 
-
-
-;;; Returns starting-position in STRING or #f if not true.
-;;; This implementation is slow & simple. It is useful as a "spec" or for
-;;; comparison testing with fancier implementations.
-;;; See below for fast KMP version.
-
-;(define (string-contains string substring . maybe-starts+ends)
-;  (let-string-start+end2 (start1 end1 start2 end2)
-;                         string-contains string substring maybe-starts+ends
-;    (let* ((len (- end2 start2))
-;	   (i-bound (- end1 len)))
-;      (let lp ((i start1))
-;	(and (< i i-bound)
-;	     (if (string= string substring i (+ i len) start2 end2)
-;		 i
-;		 (lp (+ i 1))))))))
-
-
 ;;; Searching for an occurrence of a substring
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
@@ -979,42 +914,6 @@
 ;;;    a b d  a b x
 ;;; #(-1 0 0 -1 1 2)
 
-#;(define (make-kmp-restart-vector pattern . maybe-c=+start+end)
-  (let-optionals* maybe-c=+start+end
-                  ((c= char=? (procedure? c=))
-		   ((start end) (lambda (args)
-				  (string-parse-start+end make-kmp-restart-vector
-							  pattern args))))
-    (let* ((rvlen (- end start))
-	   (rv (make-vector rvlen -1)))
-      (if (> rvlen 0)
-	  (let ((rvlen-1 (- rvlen 1))
-		(c0 (string-ref pattern start)))
-
-	    ;; Here's the main loop. We have set rv[0] ... rv[i].
-	    ;; K = I + START -- it is the corresponding index into PATTERN.
-	    (let lp1 ((i 0) (j -1) (k start))
-	      (if (< i rvlen-1)
-		  ;; lp2 invariant:
-		  ;;   pat[(k-j) .. k-1] matches pat[start .. start+j-1]
-		  ;;   or j = -1.
-		  (let lp2 ((j j))
-		    (cond ((= j -1)
-			   (let ((i1 (+ 1 i)))
-			     (if (not (c= (string-ref pattern (+ k 1)) c0))
-				 (vector-set! rv i1 0))
-			     (lp1 i1 0 (+ k 1))))
-			  ;; pat[(k-j) .. k] matches pat[start..start+j].
-			  ((c= (string-ref pattern k) (string-ref pattern (+ j start)))
-			   (let* ((i1 (+ 1 i))
-				  (j1 (+ 1 j)))
-			     (vector-set! rv i1 j1)
-			     (lp1 i1 j1 (+ k 1))))
-
-			  (else (lp2 (vector-ref rv j)))))))))
-      rv)))
-
-
 (define (make-kmp-restart-vector pattern . maybe-c=+start+end)
   (let-optionals* maybe-c=+start+end
                   ((c= char=?) rest) ; (procedure? c=))
@@ -1085,7 +984,6 @@
 ;;; for speed.
 
 (define (string-kmp-partial-search pat rv s i . c=+p-start+s-start+s-end)
-;  (check-arg vector? rv string-kmp-partial-search)
   (let-optionals* c=+p-start+s-start+s-end
       ((c=      char=?) ; (procedure? c=))
        (p-start 0) rest) ; (and (integer? p-start) (exact? p-start) (<= 0 p-start)))
@@ -1134,10 +1032,6 @@
       (string-set! s i (car clist)))
     s))
 
-
-;(define (string->list/cursors s . maybe-start+end)
-;  (apply string-fold-right cons '() s maybe-start+end))
-
 (define (string->list/cursors s . maybe-start+end)
   (let-string-start+end (start end) string->list/cursors s maybe-start+end
     (do ((i (- end 1) (- i 1))
@@ -1151,14 +1045,8 @@
 	((< i start) ans)
       (vector-set! ans (- i start) (string-ref s i)))))
 
-;;; Defined by R5RS, so commented out here.
-;(define (list->string lis) (string-unfold null? car cdr lis))
-
-
 ;;; string-concatenate        string-list -> string
 ;;; string-concatenate/shared string-list -> string
-; Alas, Scheme 48's APPLY blows up if you have many, many arguments.
-;(define (string-concatenate strings) (apply string-append strings))
 
 ;;; Here it is written out. I avoid using REDUCE to add up string lengths
 ;;; to avoid non-R5RS dependencies.
@@ -1174,10 +1062,6 @@
 	    (%string-copy/cursors! ans i s 0 slen)
 	    (lp (+ i slen) (cdr strings)))))
     ans))
-
-
-;;; Defined by R5RS, so commented out here.
-;(define (string-append . strings) (string-concatenate strings))
 
 ;;; string-concatenate-reverse        string-list [final-string end] -> string
 ;;; string-concatenate-reverse/shared string-list [final-string end] -> string

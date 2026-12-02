@@ -16,8 +16,7 @@
 (define-class fwc-parent () ((p #:init-value 1)))
 
 (test-group "CLISP semantics: after the parent is defined"
-  ;; The variable names the descriptor from before the resolution (see
-  ;; mop-forward-refs.scm); instances carry the current one.
+  ;; The variable names the descriptor from before the resolution; instances carry the current one.
   (test-assert "the current subclass has the real parent in its CPL"
     (and (memq fwc-parent (class-precedence-list (class-of (make fwc-child)))) #t))
   (test-equal "instances see the resolved superclass slots"

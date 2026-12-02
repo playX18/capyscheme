@@ -8,9 +8,8 @@
   (define-record-type (graph-clone %make-graph-clone graph-clone?)
     (fields graph (immutable binders clone-binders)))
 
-  ;; The binders map: old binder -> new binder. The ids are the graph's, up to its
-  ;; size, while a clone maps the few binders of the subterm, so a table (a vector
-  ;; indexed by id cost the size of the graph for every inlined call).
+  ;; The binders map (old -> new) is a hashtable: a clone maps only the few binders of its
+  ;; subterm, and a vector indexed by id would cost the graph's size.
   (define (make-graph-clone graph)
     (%make-graph-clone graph (make-eqv-hashtable)))
 

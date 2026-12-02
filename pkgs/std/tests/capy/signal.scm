@@ -1,4 +1,4 @@
-;; Tests for (capy signal). Signals are sent to this process with libc kill(2).
+;; Signals are sent to this process with libc kill(2).
 
 (import (rnrs)
         (srfi 64)
@@ -19,7 +19,6 @@
 (define (raise-signal! sig)
   (c-kill (c-getpid) (signal-number sig)))
 
-;; The next value on CH, or 'timeout.
 (define (next ch)
   (select
     [(recv ch) => (lambda (v ok?) v)]

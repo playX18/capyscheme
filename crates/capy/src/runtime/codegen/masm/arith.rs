@@ -1,10 +1,8 @@
 use super::*;
 
 impl Masm {
-    /// Divide guarded fixnums: the quotient (low 32 bits) lands in `quot`,
-    /// the remainder (low 32) in `x`, `y` is preserved. Only after
-    /// [`Masm::check_divisor`]: the divisor is nonzero and the pair is
-    /// not `MIN/-1`, so neither target faults.
+    /// Divide guarded fixnums into quotient `quot` and remainder `x`, preserving `y`.
+    /// Only after [`Masm::check_divisor`], so neither target faults.
     pub fn fixnum_divmod(&mut self, quot: VReg, x: VReg, y: VReg, save: VReg) {
         let (rv, ac) = (regs::RV, regs::AC);
         onlineasm!(self.asm;
@@ -89,7 +87,6 @@ impl Masm {
         self.bind(done);
     }
 
-    /// `dst` = boxed `x / y`.
     pub fn fixnum_div_exact(&mut self, dst: VReg, x: VReg, y: VReg, tmp: VReg, slow: Label) {
         self.fixnum_divmod(dst, x, y, tmp);
         // The remainder's upper half is garbage on x86: extend before the
@@ -145,7 +142,6 @@ impl Masm {
         );
     }
 
-    /// A 32-bit signed comparison of boxed fixnums.
     pub fn fixnum_cmp_bool(&mut self, dst: VReg, x: VReg, y: VReg, cond: Cmp) {
         let no = Value::VALUE_FALSE;
         match cond {
@@ -201,7 +197,6 @@ impl Masm {
         self.box_double_fpr(dst, tmp);
     }
 
-    /// `dst = box(|x|)` for unboxed double `x`.
     pub fn flonum_abs(&mut self, dst: VReg, x: VReg, tmp: VReg) {
         onlineasm!(self.asm;
             absd {tmp}, {x};
@@ -209,7 +204,6 @@ impl Masm {
         self.box_double_fpr(dst, tmp);
     }
 
-    /// `dst = box(sqrt(x))`
     pub fn flonum_sqrt(&mut self, dst: VReg, x: VReg, tmp: VReg) {
         onlineasm!(self.asm;
             sqrtd {tmp}, {x};
@@ -217,7 +211,6 @@ impl Masm {
         self.box_double_fpr(dst, tmp);
     }
 
-    /// `dst = box(floor(x))`
     pub fn flonum_floor(&mut self, dst: VReg, x: VReg, tmp: VReg) {
         onlineasm!(self.asm;
             floord {tmp}, {x};
@@ -225,7 +218,6 @@ impl Masm {
         self.box_double_fpr(dst, tmp);
     }
 
-    /// `dst = box(ceiling(x))`
     pub fn flonum_ceiling(&mut self, dst: VReg, x: VReg, tmp: VReg) {
         onlineasm!(self.asm;
             ceild {tmp}, {x};
@@ -233,7 +225,6 @@ impl Masm {
         self.box_double_fpr(dst, tmp);
     }
 
-    /// `dst = box(truncate(x))`
     pub fn flonum_truncate(&mut self, dst: VReg, x: VReg, tmp: VReg) {
         onlineasm!(self.asm;
             truncated {tmp}, {x};
@@ -241,7 +232,6 @@ impl Masm {
         self.box_double_fpr(dst, tmp);
     }
 
-    /// `dst = box(round(x))`
     pub fn flonum_round(&mut self, dst: VReg, x: VReg, tmp: VReg) {
         onlineasm!(self.asm;
             roundd {tmp}, {x};
@@ -249,7 +239,6 @@ impl Masm {
         self.box_double_fpr(dst, tmp);
     }
 
-    /// `dst = box(trunc(val))`
     pub fn checked_flonum_to_fixnum(
         &mut self,
         dst: VReg,
@@ -270,10 +259,8 @@ impl Masm {
         self.box_int32(dst, dst);
     }
 
-    /// Jump to `target` when the boxed fixnum `val` is zero (boxed zero is
-    /// exactly `NUMBER_TAG`). For the `quotient` leaves, whose zero cases
-    /// need the thunk (fixnum zero divides to a fixnum, flonum zeros to
-    /// a canonical `+0.0`).
+    /// Jump to `target` when the boxed fixnum `val` is zero (`NUMBER_TAG`). `quotient`
+    /// zero cases need the thunk: fixnums divide to a fixnum, flonums to `+0.0`.
     pub fn branch_if_zero_fixnum(&mut self, val: VReg, target: Label) {
         let number_tag = regs::NUMBER_TAG;
         onlineasm!(self.asm;

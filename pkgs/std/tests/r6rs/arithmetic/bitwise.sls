@@ -250,8 +250,6 @@
     (test (bitwise-not #x-1000000000000000000000000)
           79228162514264337593543950335)
 
-    ;; ----------------------------------------
-
     (test (bitwise-and (expt 2 100) 17) 0)
     (test (bitwise-and (- (expt 2 100) 1) 17) 17)
     (test (bitwise-and (- (expt 2 100) 1) (expt 2 90)) (expt 2 90))
@@ -305,8 +303,6 @@
     (test (bitwise-rotate-bit-field (expt 2 300) 299 304 4) (expt 2 299))
 
     (test (bitwise-reverse-bit-field (expt 2 300) 299 304) (expt 2 302))
-
-    ;;
     ))
     
 

@@ -1,40 +1,16 @@
 ;;; -*- mode: scheme; coding: utf-8; -*-
-;;; The linker
-;;;
-;;; A compilation unit is a thunk returning a linklet, a namespace linklet, a linklet
-;;; directory of several of them, or any other values. Running a unit instantiates its
-;;; linklets in the current library registry: the imports of a linklet are required first (a
-;;; library that is not instantiated yet is loaded), then the instance of the linklet is made,
-;;; its body runs, and the instance is registered under the name of the linklet.
-;;;
-;;; The linker runs very early. It is the first boot file, it needs nothing but the native
-;;; primitives (so its header is empty), and it loads every other boot file, from FASL or from
-;;; source, through `linker-require!`. Two things it cannot have yet are installed later:
-;;;
-;;; - The environments. Until `boot/environments.scm` is instantiated, linklets are
-;;;   instantiated without environments and their exports are kept in `linker-early-exports`;
-;;;   `linker-install-environments!` (called by the environments) puts them into the core
-;;;   environment, and from then on the exports of every linklet are mirrored into the
-;;;   environments, see `linker-instantiate!`.
-;;; - The expander. Until `linker-use-psyntax!`, the source of a boot file is expanded by the
-;;;   Rust boot expander.
-;;;
-;;; `boot/main.scm` instantiates this file by hand, since there is no linker to do it, and then
-;;; requires `(boot init)`.
-;;;
-;;; The libraries being required are tracked in a continuation mark, so they are forgotten when
-;;; a load fails by an exception or an escape, and loading the library again later works.
-
+;;; The linker: runs compilation units (linklets and linklet directories), requiring the
+;;; imports of a linklet before its body runs, and loads libraries.
+;;; It is the first boot file, needs only the native primitives, and `boot/main.scm`
+;;; instantiates it by hand. Environments and the psyntax expander are installed later; until
+;;; then exports wait in `linker-early-exports` and boot sources use the native boot expander.
 (|#%require|)
 (|#%provide| all-defined)
 
-;; `append` of two proper lists. `append` is a Scheme procedure of `(boot prim)`, which this file
-;; cannot import, so it has its own.
+;; `(boot prim)`, which has `append`, cannot be imported here.
 (define (linker-append a b)
   (let loop ([rev (reverse a)] [out b])
     (if (null? rev) out (loop (cdr rev) (cons (car rev) out)))))
-
-;;; Library keys
 
 ;; Whether KEY names a boot library, `(boot ...)`.
 (define (linker-boot-key? key)
@@ -62,24 +38,9 @@
   (let ([n (string-length s)] [m (string-length suffix)])
     (and (>= n m) (string=? (substring s (- n m) n) suffix))))
 
-;;; Names and files
-;;;
-;;; The one policy that turns a library name into a file. A library name is a list of symbols
-;;; and non-negative integers, and its file is searched in the load path under the name
-;;; `a/b/c`, with each of the load extensions.
-;;;
-;;; - A boot library `(boot x)` is the file `boot/x.scm`.
-;;; - A few libraries are defined by the boot file of another name (`linker-virtual-keys`).
-;;; - A SRFI has several spellings: `(srfi 1)`, `(srfi :1)` (the R6RS spelling, SRFI 97) and
-;;;   `(srfi :1 lists)` (with a descriptive name). All of them name one library, found by
-;;;   `linker-canonical-key`: the key is normalized to the candidates
-;;;
-;;;     (srfi :N rest ...)  (srfi N rest ...)  and, when REST is only a descriptive name,
-;;;     (srfi :N)  (srfi N)
-;;;
-;;;   and the canonical key is the first candidate that has a file. Every spelling therefore
-;;;   resolves to the same key, the same file and the same instance. The key as written stands
-;;;   when no candidate has a file, or when the registry has an instance of it already.
+;; A library name maps to the file `a/b/c` plus a load extension; boot libraries are in
+;; `boot/`. The spellings `(srfi 1)`, `(srfi :1)` and `(srfi :1 lists)` share one canonical
+;; key: the first candidate that has a file (the key as written if none, or if registered).
 
 ;; The boot libraries that are defined by the file of another name.
 (define linker-virtual-keys
@@ -131,13 +92,9 @@
       (string-append "boot/" (symbol->string (car (cdr key))) ".scm")]
     [else (linker-name->path key)]))
 
-;;; Libraries defined in more than one language
-;;
-;; Capy reads R6RS and R7RS, so one directory can hold both `foo.sls` and `foo.sld` for the
-;; library (foo). `%load-extensions` puts the extensions of the current mode first, so the
-;; mode picks the file. A file that loses only to a host or `capy` variant of its own
-;; family (`foo.macos.sld` over `foo.sld`) is a deliberate override. A file of the other
-;; family is not, so the linker reports it and names the file it chose.
+;; One directory can hold `foo.sls` and `foo.sld` for one library: the mode picks by the order
+;; of `%load-extensions`, and the other-family file is reported. A host or `capy` variant
+;; (`foo.macos.sld` over `foo.sld`) is a deliberate override.
 
 ;; The family of a load extension: r7rs, r6rs, or common (`scm` and the like, written in the
 ;; mode's language).
@@ -213,11 +170,9 @@
     (linker-search-library-file key)
     (linker-output-file key)))
 
-;; The directory libraries that code generated while a library was compiled (`c-include`) are in,
-;; or #f: set by `(boot environments)` to `(compile-output-directory)`. It is a source root of
-;; the load, like the load path: a program or library compiled earlier that imports a generated
-;; library finds it there when it is loaded again without being expanded, so nothing has to
-;; register the library again.
+;; The directory of the libraries generated while compiling (`c-include`), or #f; set by
+;; `(boot environments)`. It is a source root, so a program compiled earlier that imports a
+;; generated library finds it again without anything registering it anew.
 (define linker-output-directory-hook (lambda () #f))
 (define (linker-set-output-directory-hook! hook) (set! linker-output-directory-hook hook))
 
@@ -289,28 +244,9 @@
                 (car candidates)]
               [else (loop (cdr candidates))])))))))
 
-;;; Library keys of packages, and views
-;;;
-;;; A library of the packages `core` and `std` (everything in `lib/`) has a plain key, its
-;;; name: `(rnrs base)`. A library of any other package has the key
-;;;
-;;;   (#%pkg <package-id> . <name>)       e.g. (#%pkg |github.com/x/json@1| json)
-;;;
-;;; where the package id names a package and one major version of it. Decls, linklet
-;;; imports, the registry, interface hashes and `.wpo` files only ever hold such keys. The
-;;; names a package writes in its sources are not keys: they are mapped to keys by the view of
-;;; the package, `linker-view-key`, when the expander resolves an import (see `current-library-view`
-;;; in environments.scm).
-;;;
-;;; A view is `#(#%view <package-id> <entries>)`, and an entry is `(<visible> <package-id> .
-;;; <real>)`: a library name (a list of symbols and integers) the package can write, the package
-;;; that provides the library and the name the library has there. The package of a view
-;;; always appears in its own entries. A name that ends in `*` stands for every longer name
-;;; with the same beginning (and not for the beginning itself): the entry
-;;; `((z json *) |github.com/y/json@2| json *)` maps `(z json parser)` to `(json parser)`
-;;; in that package, and the entry `((capy) core capy)` only `(capy)`. When several entries
-;;; match a name an exact one wins, then the longest beginning. A name no entry matches is not
-;;; visible, and a name that already is a key stands for itself.
+;; Libraries of the packages `core` and `std` have their name as key, `(rnrs base)`; others
+;; have `(#%pkg <package-id> . <name>)`, the id naming a package and one major version.
+;; Decls, linklet imports, the registry, interface hashes and `.wpo` files hold only keys.
 
 (define (linker-package-key package name)
   (if (or (eq? package 'core) (eq? package 'std))
@@ -326,9 +262,6 @@
 (define (linker-key-name key) (cdr (cdr key)))
 
 (define (linker-make-view package entries) (vector '|#%view| package entries))
-
-(define (linker-view? x)
-  (and (vector? x) (= (vector-length x) 3) (eq? (vector-ref x 0) '|#%view|)))
 
 (define (linker-view-package view) (vector-ref view 1))
 (define (linker-view-entries view) (vector-ref view 2))
@@ -350,8 +283,8 @@
       (linker-name-tail (cdr base) (cdr name))]
     [else #f]))
 
-;; The match of the entry ENTRY with NAME as (score . name-in-package), or #f. An exact match has
-;; the highest score, then the longest beginning.
+;; The match of ENTRY with NAME as (score . name-in-package), or #f. An exact match has the
+;; highest score, then the longest beginning.
 (define (linker-entry-match entry name)
   (let ([visible (car entry)] [real (cdr (cdr entry))])
     (if (linker-pattern-prefix? visible)
@@ -361,8 +294,9 @@
             (linker-append (linker-pattern-base real) tail))))
       (and (equal? visible name) (cons 1000000 real)))))
 
-;; The key of the library the view VIEW sees under the name NAME, or #f when the view has no
-;; such name. No view (#f) is the identity.
+;; The key VIEW sees under NAME, or #f. A view is `#(#%view <package-id> <entries>)`, an entry
+;; `(<visible> <package-id> . <real>)`; a final `*` stands for every longer name (not the
+;; prefix itself). No view (#f) is the identity, and a key stands for itself.
 (define (linker-view-key view name)
   (cond
     [(not view) name]
@@ -401,38 +335,14 @@
                        (if (linker-pattern-prefix? visible) #f visible))))])
           (loop (cdr entries) (if (and seen (equal? (linker-view-key view seen) key)) (cons seen out) out)))))))
 
-;;; The libmap
-;;;
-;;; The libmap is the one policy that says where the compiled form of a library is, besides the
-;;; load path (which is for libraries nobody mapped: the user's own, found by `-L`). It is a
-;;; FASL data file, so that the linker can read it with a native primitive before any other
-;;; boot file is loaded (it names the boot files too), written by the tool that compiled the
-;;; libraries it lists (`(capy libmap)`):
+;;; The libmap, a FASL data file written by `(capy libmap)`, says where libraries are:
 ;;;
 ;;;   #(#%libmap 2 compiler-id libraries views native)
-;;;
-;;;   libraries   ((key source fasl index interface-hash wpo) ...) for every library of every
-;;;               package, compiled or not. SOURCE is the source file that defines the library.
-;;;               FASL is the compiled file, INDEX the place of the library in the directory of
-;;;               the file, INTERFACE-HASH the interface hash of its decl and WPO the `.wpo`
-;;;               file of the compiled file; all four are #f for a library that was not
-;;;               compiled (and the hash for a boot file). The paths are relative to the
-;;;               directory of the libmap file, or absolute.
-;;;   views       ((package-id . view) ...) the view of each package, see above
-;;;   native      ((key path identity) ...) the native extensions of the packages: KEY is
-;;;               `(#%native <package-id> <name>)`, PATH the shared library (relative to the
-;;;               directory of the libmap file, or absolute) and IDENTITY the hash of what it
-;;;               was built from (its sources, its Cargo.lock and its flags). See "Native
-;;;               extensions" below.
-;;;
-;;; A libmap is trusted: the tool that wrote it checked the files it lists, so a library it
-;;; lists with a compiled file is loaded from that file without searching the load path, hashing
-;;; the source or looking at the libraries it imports. The compiler id of the libmap is checked,
-;;; so one of another build of the compiler is not installed. A library it lists without a
-;;; compiled file is "this key is that source file": it is loaded from the source the way a
-;;; file of the load path is, through the compile cache and the checks of
-;;; `fasl-needs-recompile?`, but without searching anything. The same source file is what
-;;; the static linker expands.
+;;;   libraries  ((key source fasl index interface-hash wpo) ...); the last four are #f for a
+;;;              library that is not compiled (and the hash for a boot file)
+;;;   views      ((package-id . view) ...)
+;;;   native     ((key path identity) ...), KEY being `(#%native <package-id> <name>)`
+;;; Paths are relative to the directory of the libmap, or absolute.
 
 (define linker-libmap #f)
 (define linker-libmap-table (make-core-hash-equal))
@@ -441,7 +351,6 @@
 (define linker-libmap-failure #f)
 (define (linker-libmap-problem) linker-libmap-failure)
 
-;; The directory part of PATH, with its trailing slash.
 (define (linker-path-directory path)
   (let loop ([i (- (string-length path) 1)])
     (cond
@@ -449,9 +358,9 @@
       [(char=? (string-ref path i) #\/) (substring path 0 (+ i 1))]
       [else (loop (- i 1))])))
 
-;; Installs the libmap file PATH, the way libraries are found from now on. Returns whether
-;; it is installed: it is not when it was made by another compiler, see
-;; `linker-libmap-failure`.
+;; Installs the libmap file PATH; returns #f for one of another compiler build. A libmap is
+;; trusted: its compiled files are loaded without checking sources or imports. A library
+;; without one is loaded from its listed source through the compile cache.
 (define (linker-install-libmap! path)
   (let ([data (fasl-read path)])
     (cond
@@ -485,13 +394,10 @@
   (if (not (core-hash-ref linker-libmap-table key #f))
     (core-hash-put! linker-libmap-table key (list path #f #f #f #f))))
 
-;; PATH with its `x/..` segments removed, so that a file of the libmap is the same string whatever
-;; directory the libmap is in: `stage-1/../pkgs/core/src/x.scm` is `pkgs/core/src/x.scm`. The
-;; compiled files record the source paths the libmap gives them, and these have to be the same
-;; for a toolchain built in `stage-1` and one built in `stage-2`. Leading `..` segments stay.
+;; PATH without its `x/..` segments (leading `..` stay), so that stage-1 and stage-2
+;; toolchains, whose libmaps are in different directories, record the same source paths.
 (define (linker-normalize-path path)
   (let ([n (string-length path)])
-    ;; segments, last first, of the path
     (define (split)
       (let loop ([i 0] [start 0] [out '()])
         (cond
@@ -515,17 +421,14 @@
     path
     (linker-normalize-path (string-append linker-libmap-directory path))))
 
-;; The source file of the library KEY the libmap lists, or #f.
 (define (linker-libmap-source key)
   (let ([entry (linker-libmap-entry key)])
     (and entry (car entry) (linker-libmap-file (car entry)))))
 
-;; The compiled file of the library KEY the libmap lists, or #f when it lists none.
 (define (linker-libmap-fasl key)
   (let ([entry (linker-libmap-entry key)])
     (and entry (car (cdr entry)) (linker-libmap-file (car (cdr entry))))))
 
-;; The `.wpo` file of the library KEY the libmap lists, or #f.
 (define (linker-libmap-wpo key)
   (let ([entry (linker-libmap-entry key)])
     (and entry (car (cdr (cdr (cdr (cdr entry)))))
@@ -549,7 +452,6 @@
     (if (and entry (car entry) (car (cdr entry)))
       (core-hash-put! linker-libmap-table key (list (car entry) #f #f #f #f)))))
 
-;; The keys of the libraries of the libmap.
 (define (linker-libmap-keys)
   (if linker-libmap
     (let loop ([entries (vector-ref linker-libmap 3)])
@@ -565,25 +467,10 @@
         [(eq? (car (car views)) package) (cdr (car views))]
         [else (loop (cdr views))]))))
 
-;;; Native extensions
-;;;
-;;; A package can have native extensions (`native` in its manifest): shared libraries built from
-;;; Rust (`capy-sni`) or C sources that Scheme code loads with `(load-native-extension SPEC)`.
-;;; SPEC is
-;;;
-;;;   "path/to/lib.dylib"         a file, as it is
+;;; Native extensions: `(load-native-extension SPEC)`, where SPEC is
+;;;   "path/to/lib.dylib"              a file, as it is
 ;;;   (#%native <package-id> <name>)   the key of an extension of the libmap
-;;;   <name>                      a symbol: the one extension of that name, whatever its package
-;;;
-;;; A key is looked up in the native section of the libmap. A program that was linked
-;;; with `capyc --static --exe` has no libmap: its extensions are in `lib/<package-id>/<name>.<dll>`
-;;; beside the executable, where the static linker put them. One that was linked with
-;;; `--static-native` has them in the executable: the key is looked up in the table of the
-;;; extensions linked into it, under the text <package-id>/<name>, before any file is opened.
-;;;
-;;; While a library is being compiled, the extensions it loads by key are compile-time
-;;; dependencies of it: the hook `linker-native-hook`, set by the environments, notes the key and
-;;; the identity of the extension, so that the library is compiled again when the extension changes.
+;;;   <name>                           a symbol: the one extension of that name
 
 (define linker-native-hook #f)
 (define (linker-set-native-hook! hook) (set! linker-native-hook hook))
@@ -596,7 +483,6 @@
   (and (pair? x) (eq? (car x) '|#%native|) (pair? (cdr x)) (symbol? (car (cdr x)))
     (pair? (cdr (cdr x))) (symbol? (car (cdr (cdr x)))) (null? (cdr (cdr (cdr x))))))
 
-;; The keys of the entries ENTRIES.
 (define (linker-native-keys entries)
   (if (null? entries) '() (cons (car (car entries)) (linker-native-keys (cdr entries)))))
 
@@ -608,7 +494,6 @@
       [(equal? (car (car entries)) key) (car entries)]
       [else (loop (cdr entries))])))
 
-;; The absolute path of the shared library of the entry ENTRY.
 (define (linker-native-file entry) (linker-libmap-file (car (cdr entry))))
 
 ;; The entry that SPEC, a key or a symbol, names; #f when there is none.
@@ -701,8 +586,6 @@
           (linker-run-values vals #f))
         #t))))
 
-;;; Errors
-
 (define linker-error-procedure #f)
 
 ;; Raises an error. Before the environments install `error` there is nothing to build a
@@ -711,8 +594,6 @@
   (if linker-error-procedure
     (apply linker-error-procedure who message irritants)
     (%raise (cons who (cons message irritants)))))
-
-;;; Environment services
 
 ;; Procedures of the environments, installed by `linker-install-environments!`. While they
 ;; are not installed (`linker-environments?` is #f) there is no environment: linklets are
@@ -772,11 +653,10 @@
     (linker-current-registry)
     (root-library-registry)))
 
-;;; Libraries being required
-
 (define linker-requiring-key (list 'linker-requiring))
 
-;; The keys of the libraries being required, the latest first.
+;; The keys of the libraries being required, latest first. They are in a continuation mark, so
+;; a load that fails by an exception or escape forgets them.
 (define (linker-requiring)
   (continuation-mark-set-first (current-continuation-marks) linker-requiring-key '()))
 
@@ -797,10 +677,7 @@
         (with-continuation-mark linker-requiring-key (cons key keys)
           (thunk))])))
 
-;;; Requiring libraries
-
-;; The procedure that runs the source of a boot file, or #f for the Rust boot expander (see
-;; `linker-use-psyntax!`).
+;; The procedure that runs the source of a boot file, or #f for the native boot expander.
 (define linker-source-loader #f)
 
 ;; Switches the source of boot files to LOADER, a procedure of a file name that expands it
@@ -845,11 +722,8 @@
       (resolver key)
       (linker-error 'linker-require! "library not available" key))))
 
-;;; The loader lock
-;;;
-;;; Requiring, compiling and reloading libraries change state every thread shares. A program
-;;; that watches its sources does these from a second thread, and gives the lock with
-;;; `linker-set-locker!`; until then there is none to take.
+;;; The loader lock: loading changes state all threads share. A program that loads from a
+;;; second thread (watching sources) supplies the lock with `linker-set-locker!`.
 
 ;; A procedure that calls a thunk with the lock held, or #f.
 (define linker-locker #f)
@@ -859,12 +733,9 @@
 (define (linker-call-locked thunk)
   (if linker-locker (linker-locker thunk) (thunk)))
 
-;; Instantiates the library KEY unless it is, and returns its instance. KEY is canonicalized
-;; first (see `linker-canonical-key`). A boot library is found by its name in the load path or
-;; the libmap, any other with the resolver of the current registry. It is an error when KEY is
-;; being required already (a cycle), when the file of the library does not register an instance
-;; under the key that was required, and the libraries that were being required are forgotten
-;; when the load fails.
+;; Instantiates the library of the canonical key of KEY unless it is, and returns its
+;; instance. It is an error on a require cycle, or when the library's file does not register
+;; an instance under that key.
 (define (linker-require! requested)
   (let ([reg (linker-registry)]
         [key (linker-canonical-key requested)])
@@ -886,11 +757,8 @@
                   "the file of the library registered no instance of it"
                   key (linker-library-file key))))))))))
 
-;;; Boot trace
-;;;
-;;; With `CAPY_BOOT_TRACE` set, the time every library takes to require is kept as
-;;; `(key total-us own-us)`, newest first, and boot/init.scm prints where the time went at the
-;;; end of the boot.
+;;; With `CAPY_BOOT_TRACE` set, the time to require each library is kept as
+;;; `(key total-us own-us)`, newest first; boot/init.scm prints it.
 
 (define linker-trace?
   (let ([flag (getenv "CAPY_BOOT_TRACE")])
@@ -913,8 +781,6 @@
 
 (define (linker-trace-entries) linker-trace-log)
 
-;;; Instantiating linklets
-
 ;; The import instances of a linklet in the registry REG, one per import group. The libraries
 ;; the linklet imports are required first.
 (define (linker-import-instances reg imports)
@@ -935,10 +801,8 @@
     (apply body slots)
     (linker-current-expansion-env saved-env)))
 
-;; Runs the body of a library linklet. The library gets no expansion environment here: when
-;; psyntax built one while compiling the library in this process, it is given the instance
-;; variables, and otherwise it is built from the meta when something expands against the
-;; library.
+;; A library gets no expansion environment here: one psyntax built while compiling it in this
+;; process is given the instance variables, else it is built from the meta on demand.
 (define (linker-run-library-body meta exports inst body slots)
   (let ([env (linker-env-library-instantiated! meta inst exports)])
     (if env
@@ -972,10 +836,9 @@
               (apply body slots)))
           (register-library-instance! reg name inst))))))
 
-;; Runs the library linklet LK again in the instance its name has: the variables the instance
-;; has are the ones the new body assigns, so importers see them. PREPARE is called with the
-;; instance, the exports and the meta of LK before the body runs, and returns the expansion
-;; environment of the body.
+;; Runs the library linklet LK again in the instance its name has, assigning the same variables
+;; so importers see them. PREPARE gets the instance, exports and meta of LK before the body
+;; runs and returns the body's expansion environment.
 (define (linker-reinstantiate! lk prepare)
   (let* ([reg (linker-registry)]
          [name (linklet-name lk)]
@@ -1017,8 +880,6 @@
     ; something (`eval`, the REPL), not now.
     (linker-env-add-pending-imports! ns (cdr (cdr meta)))
     (apply body slots)))
-
-;;; Running units
 
 ;; Runs the linklet LK in the namespace NS (or #f for the current one).
 (define (linker-run-linklet lk ns)

@@ -8,23 +8,6 @@
     let-keywords*
     keyword-ref
     keyword-ref*)
-  ;; (cond-expand
-  ;;  (chibi
-  ;;   (import (chibi))
-  ;;   (begin
-  ;;     (define-syntax symbol->keyword*
-  ;;       (er-macro-transformer
-  ;;        (lambda (expr rename compare)
-  ;;          (if (and (pair? (cdr expr)) (pair? (cadr expr))
-  ;;                   (compare 'quote (car (cadr expr))))
-  ;;              `(,(rename 'quote)
-  ;;                ,(string->symbol
-  ;;                  (string-append
-  ;;                   (symbol->string
-  ;;                    (identifier->symbol (cadr (cadr expr)))) ":")))
-  ;;              `(string->symbol
-  ;;                (string-append (symbol->string ,(cadr expr)) ":"))))))))
-  ;;  (else
   (import (scheme base))
   (begin
     (define-syntax let-optionals*

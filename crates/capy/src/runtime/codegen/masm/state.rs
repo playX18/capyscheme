@@ -11,13 +11,9 @@ pub enum ValuesError {
 }
 
 impl Masm {
-    /// Jumps to the multiple-values target of the return address in `ra`.
-    /// Every return address carries a header with a usable target, the
-    /// runtime's own markers included (their full headers name themselves),
-    /// so there is no slow arm: a full header jumps to its mv return address,
-    /// a compact one to `ra` itself, or to `values_error` when its
-    /// values-error bit is set. Terminal: every arm jumps.
-    /// Clobbers `tmp0`/`tmp1`.
+    /// Jumps to the mv target of the return address in `ra`: every one carries a header
+    /// with a usable target (`values_error` if the compact bit is set), so there is no
+    /// slow arm. Terminal; clobbers `tmp0`/`tmp1`.
     pub fn emit_mv_jump(&mut self, ra: VReg, tmp0: VReg, tmp1: VReg, values_error: ValuesError) {
         // The mode word at `ra - 8` in both headers: bit 0 set means a
         // compact header, and then bit 1 is the values-error bit
@@ -55,10 +51,8 @@ impl Masm {
         }
     }
 
-    /// [`Masm::emit_mv_jump`] split in two: leaves the multiple-values target
-    /// of the return address in `ra` in `target` and falls through, so the
-    /// caller can write the values first. A values-error header yields the
-    /// `values_error` stub as the target. Clobbers `tmp`.
+    /// [`Masm::emit_mv_jump`] split in two: leaves the target in `target` and falls
+    /// through so the caller can write the values first. Clobbers `tmp`.
     pub fn emit_mv_target(&mut self, ra: VReg, target: VReg, tmp: VReg, values_error: ValuesError) {
         let mode_at = self
             .asm
@@ -158,10 +152,8 @@ impl Masm {
         }
     }
 
-    /// Save Scheme state, `call` a Rust `extern "C"` function declared with
-    /// [`Masm::declare_rust_fn`] (arguments already in C argument registers),
-    /// restore state. The call clobbers caller-saved registers, on AArch64 it
-    /// also clobbers `lr`, which frame-owning entries spill in their prologue.
+    /// Save Scheme state, `call` a [`Masm::declare_rust_fn`] function, restore. The call
+    /// clobbers caller-saved registers, on AArch64 also `lr`.
     pub fn call_rust(&mut self, target: Extern) {
         self.save_scheme_state();
         onlineasm!(self.asm;
@@ -170,10 +162,8 @@ impl Masm {
         self.restore_scheme_state();
     }
 
-    /// As [`Masm::call_rust`], but the target address is in `target`: for
-    /// table-indexed calls (the template interpreter's cold prims), where
-    /// each call site reaches a different function without a link-time
-    /// reloc. Arguments already in C argument registers.
+    /// As [`Masm::call_rust`] with the address in `target`, for table-indexed calls.
+    /// Arguments are already in C argument registers.
     pub fn call_rust_indirect(&mut self, target: VReg) {
         self.save_scheme_state();
         onlineasm!(self.asm;
@@ -313,7 +303,6 @@ impl Masm {
         is_char: bool,
     ) {
         if is_char {
-            //let is_char = self.label();
             let char_mask = Value::CHAR_MASK;
             let char_tag = Value::CHAR_TAG;
             onlineasm!(self.asm;

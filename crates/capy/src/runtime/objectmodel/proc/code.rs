@@ -1,5 +1,3 @@
-//! Code blocks: the compiled form of one procedure.
-
 use super::*;
 use crate::bytecode::def;
 use crate::heap::Space;
@@ -15,56 +13,36 @@ use std::cell::UnsafeCell;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 
-/// The heap owner of one piece of native code. The machine code itself lives in executable memory
-/// outside the heap (`CodeMemory`). This object holds everything native that
-/// belongs to it ([`PublishedCode`]) and ties its lifetime to the collector: whatever
-/// refers to the code (a `CodeBlock`, a call site, a frame running it) refers
-/// to the image, and the collector finds the code dead when the image is
-/// unreachable. The image is not resurrected for that. The collector takes
-/// the native part out of the dead image
-/// ([`reclaim`](crate::runtime::codegen::reclaim)) and a mutator drops it, so
-/// dead code keeps none of its references alive.
+/// GC owner of one piece of native code: ties the [`PublishedCode`] to reachability.
+/// An unreachable image is not resurrected; the collector takes the native part
+/// ([`reclaim`](crate::runtime::codegen::reclaim)) and a mutator drops it.
 #[repr(C)]
 pub struct CodeImage<'gc> {
-    /// The image itself, as a value. It sits at offset 0 so the address of the
-    /// image is also the address of this slot. The stack walker visits it to
-    /// keep the image alive while a frame runs its code (the image start word
-    /// of generated code holds that address).
+    /// The image as a value, at offset 0 so the image address names this slot. The stack
+    /// walker visits it to keep the image alive while a frame runs its code.
     owner: UnsafeCell<Value<'gc>>,
-    /// Number of trailing references.
     nrefs: u32,
-    /// The native part, in a `Box` so it has an address of its own, because the
-    /// unit's cells point into it ([`ResumeTable::bind`]), and it outlives
-    /// the image by the time between the collection that finds the image
-    /// dead and the drain that drops it. Null once the collector took it.
-    ///
-    /// [`ResumeTable::bind`]: crate::runtime::codegen::jit::registry::ResumeTable::bind
+    /// Boxed for a stable address: unit cells point into it (`ResumeTable::bind`) and it
+    /// outlives the image until drained. Null once the collector took it.
     native: AtomicPtr<PublishedCode>,
-    /// The references this image keeps alive, inline after the fixed part:
-    /// index 0 is the baseline image of an optimized unit, the last one the
-    /// previous optimized image, the ones between are its constants. Generated
-    /// code reads them through the image, never through a copy of their
-    /// address.
+    /// Inline references: [0] is an optimized unit's baseline image, the last the previous
+    /// optimized image, the rest constants. Generated code reads them through the image.
     refs: [UnsafeCell<Value<'gc>>; 0],
 }
 
-// SAFETY: the native part is written once before the image is published and is
-// only read afterwards, apart from the single `detach` by the collector that
-// found the image dead. This is the one place the native code types
-// (`CodeUnit`, `CallIcStub`, ...) are asserted thread-safe.
+// SAFETY: the native part is written before publication, then only read, except the
+// single `detach` by the collector. This is where native code types are asserted Send.
 unsafe impl Send for CodeImage<'_> {}
 unsafe impl Sync for CodeImage<'_> {}
 
 extern "C" fn trace_code_image(obj: GcObject, visitor: &mut Visitor) {
-    // SAFETY: `obj` is a `CodeImage` allocated by `CodeImage::alloc`, whose
-    // `nrefs` references are initialized before it is reachable.
+    // SAFETY: `obj` is a `CodeImage` whose references were initialized by `alloc`.
     unsafe {
         obj.to_address().as_mut_ref::<CodeImage>().trace(visitor);
     }
 }
 
-// SAFETY: visits the owner slot and every inline reference, and nothing else
-// holds a heap reference.
+// SAFETY: the owner slot and inline references are the only heap references.
 unsafe impl<'gc> Trace for CodeImage<'gc> {
     unsafe fn trace(&mut self, visitor: &mut Visitor) {
         // SAFETY: the owner and the first `nrefs` trailing words are initialized.
@@ -80,7 +58,7 @@ unsafe impl<'gc> Trace for CodeImage<'gc> {
 extern "C" fn process_weak_code_image(_obj: GcObject, _weak_processor: &mut WeakProcessor) {}
 
 extern "C" fn compute_code_image_size(obj: GcObject) -> usize {
-    // SAFETY: `obj` is a `CodeImage`, `nrefs` is written before it is reachable.
+    // SAFETY: `obj` is a `CodeImage`; `nrefs` is written before it is reachable.
     unsafe { CodeImage::size_for(obj.to_address().as_ref::<CodeImage>().nrefs as usize) }
 }
 
@@ -95,12 +73,6 @@ impl<'gc> CodeImage<'gc> {
         type_name: "code-image",
     };
 
-    pub(crate) fn header_word() -> u64 {
-        class_header_word(
-            ClassId::new(builtin_class_ids::CODE_IMAGE).expect("builtin class id is nonzero"),
-        )
-    }
-
     fn size_for(nrefs: usize) -> usize {
         size_of::<Self>() + nrefs * size_of::<Value>()
     }
@@ -109,25 +81,26 @@ impl<'gc> CodeImage<'gc> {
         self.refs.as_ptr().cast::<Value<'gc>>().cast_mut()
     }
 
-    /// The byte offset of reference `index` from the image's address, for
-    /// code that loads it through the image.
+    /// Byte offset of reference `index` from the image address.
     pub(crate) const fn ref_offset(index: usize) -> usize {
         std::mem::offset_of!(CodeImage<'static>, refs) + index * size_of::<Value>()
     }
 
-    /// Allocate an image holding `native` and keeping `refs` alive.
     pub(crate) fn alloc(
         ctx: MutationContext<'gc>,
         native: PublishedCode,
         refs: &[Value<'gc>],
     ) -> Gc<'gc, Self> {
         let size = Self::size_for(refs.len());
-        // SAFETY: the allocation is `size` bytes in the non-moving large
-        // object space; every field and reference is initialized before the
-        // image is used, and the collector cannot trace it before the
-        // mutator's next safepoint.
+        // SAFETY: `size` bytes in the non-moving large object space, fully initialized
+        // before use; no trace can happen before the next safepoint.
         let image = unsafe {
-            let object = ctx.allocate_raw(size, 8, Self::header_word(), Space::Los);
+            let object = ctx.allocate_raw(
+                size,
+                8,
+                builtin_header_word(builtin_class_ids::CODE_IMAGE),
+                Space::Los,
+            );
             let this = object.to_address().as_mut_ref::<Self>();
             std::ptr::addr_of_mut!(this.nrefs)
                 .write(u32::try_from(refs.len()).expect("too many references in a code image"));
@@ -139,8 +112,7 @@ impl<'gc> CodeImage<'gc> {
             }
             let image: Gc<'gc, Self> = Gc::from_gc_object(object);
             std::ptr::addr_of_mut!(this.owner).write(UnsafeCell::new(Value::from(image)));
-            // The image is not a nursery object, so the references just
-            // stored have to be remembered.
+            // Not a nursery object, so the stored references must be remembered.
             ctx.remember_new_object(object);
             image
         };
@@ -149,34 +121,24 @@ impl<'gc> CodeImage<'gc> {
         image
     }
 
-    /// The address of the image, which generated code keeps in its owner
-    /// word and loads constants through ([`Self::ref_offset`]). Images never
-    /// move.
+    /// Generated code keeps this in its owner word. Images never move.
     pub(crate) fn address(&self) -> Address {
         Address::from_ref(self)
     }
 
-    /// Reference `index`, as the collector last left it.
     pub(crate) fn ref_value(&self, index: usize) -> Option<Value<'gc>> {
         // SAFETY: in bounds by the check, initialized by `alloc`.
         (index < self.nrefs as usize).then(|| unsafe { *self.refs_base().add(index) })
     }
 
-    /// The native part.
-    ///
-    /// A reference to the image proves the native part is there. The
-    /// collector takes it only out of an image it found unreachable, which
-    /// it does not resurrect. The same collection clears every weak
-    /// reference to the image and frees it, so no reference to an image
-    /// without its native part exists. `None` is for the collector's own
-    /// view of a dead image.
+    /// Always `Some` for a reachable image: the collector detaches only unreachable ones,
+    /// which are not resurrected. `None` is for the collector's view of a dead image.
     fn native(&self) -> Option<&PublishedCode> {
-        // SAFETY: a `Box` leaked by `alloc`, or null. It is freed only
-        // after `detach`, which a reachable image never sees.
+        // SAFETY: a `Box` leaked by `alloc`, or null; freed only after `detach`,
+        // which a reachable image never sees.
         unsafe { self.native.load(Ordering::Acquire).as_ref() }
     }
 
-    /// The compiled procedure this image owns, if it is one.
     pub(crate) fn unit(&self) -> Option<&CodeUnit> {
         match self.native()? {
             PublishedCode::Unit(unit) => Some(unit),
@@ -184,7 +146,6 @@ impl<'gc> CodeImage<'gc> {
         }
     }
 
-    /// The call IC stub this image owns, if it is one.
     pub(crate) fn stub(&self) -> Option<&CallIcStub> {
         match self.native()? {
             PublishedCode::Stub(stub) => Some(stub),
@@ -192,17 +153,13 @@ impl<'gc> CodeImage<'gc> {
         }
     }
 
-    /// Number of references this image keeps alive.
     pub(crate) fn nrefs(&self) -> usize {
         self.nrefs as usize
     }
 
-    /// Takes the native part out of a dead image, once.
-    ///
     /// # Safety
     ///
-    /// The collector found the image unreachable in the collection that is
-    /// running, and does not resurrect it.
+    /// The running collection found the image unreachable and does not resurrect it.
     pub(crate) unsafe fn detach(&self) -> Option<Box<PublishedCode>> {
         let native = self.native.swap(std::ptr::null_mut(), Ordering::AcqRel);
         // SAFETY: leaked by `alloc`, and taken once by the swap above.
@@ -216,61 +173,35 @@ unsafe impl<'gc> ClassTagged for CodeImage<'gc> {
     const TYPE_NAME: &'static str = "code-image";
 }
 
-/// Instruction stream and constant pool of one code block.
-///
-/// Layout, low to high addresses:
-///
+/// Instructions and constants of one code block, low to high addresses:
 /// ```text
-/// +-------------------------------+
-/// | header: nconsts:u32           |
-/// |         ncode:u32   (bytes)   |
-/// |         npool:u32   (words)   |
-/// |         mdsize:u32  (bytes)   |
-/// +-------------------------------+  data[0]  <- md_ptr (null if mdsize == 0)
-/// | metadata area (mdsize bytes)  |
-/// +-------------------------------+
-/// | const[nconsts-1]              |
-/// | ...                           |
-/// | const[0]                      |  entry - 24
-/// | pool_ptr: *const u32          |  entry - 16   (raw address, NOT traced)
-/// | md_ptr:   *mut u8             |  entry - 8    (raw address, NOT traced; null if mdsize == 0)
-/// +-------------------------------+
-/// | code bytes                    |  <- entry == constant_pointer
-/// | pad to 4                      |
-/// | aux pool (npool u32 words)    |  <- pool_ptr
-/// +-------------------------------+
+/// | header: nconsts:u32, ncode:u32 (bytes), npool:u32 (words), mdsize:u32 (bytes) |
+/// | metadata area (mdsize bytes)   |  data[0] <- md_ptr (null if mdsize == 0)
+/// | const[nconsts-1] ... const[0]  |  const[0] at entry - 24
+/// | pool_ptr: *const u32           |  entry - 16 (raw, NOT traced)
+/// | md_ptr: *mut u8                |  entry - 8  (raw, NOT traced)
+/// | code bytes                     |  entry == constant_pointer
+/// | pad to 4, aux pool (npool u32) |  <- pool_ptr
 /// ```
-///
-/// `constant_pointer` (the interpreter register) is `entry` typed as `*const Value`.
-/// Constant `i` is `constant_pointer.sub(3 + i)`. The pool pointer is
-/// `*(constant_pointer.sub(2) as *const *const u32)`. The metadata pointer is
-/// `*(constant_pointer.sub(1) as *const *mut u8)`. Both pointers point into the same
-/// non-moving object, so they never need updating. The metadata area starts at `data[0]`,
-/// so the buffer owning a metadata pointer is at a constant offset below it
-/// ([`CodeBuffer::md_buffer`]).
+/// Constant `i` is `constant_pointer.sub(3 + i)`. Both raw pointers point into this
+/// non-moving object, so they never need updating.
 #[repr(C)]
 pub struct CodeBuffer<'gc> {
     pub nconsts: u32,
-    /// Code bytes.
     pub ncode: u32,
-    /// Aux pool words.
     pub npool: u32,
-    /// Metadata area bytes.
     pub mdsize: u32,
-    /// Whether the background compile of this code failed. The block is
-    /// then never compiled. Set by the worker, read by the installer.
+    /// A failed background compile; never retried. Set by the worker, read by the installer.
     pub build_failed: AtomicBool,
-    /// The machine code a compile built for this code and no code block
-    /// has installed yet, or the installed one.
+    /// Compiled code not yet installed by any code block, or the installed one.
     pub built: GcCell<CodeImage<'static>>,
     _marker: std::marker::PhantomData<&'gc ()>,
     data: [u64; 0],
 }
 
 extern "C" fn trace_code_buffer(obj: GcObject, visitor: &mut Visitor) {
-    // SAFETY: `obj` is a `CodeBuffer` allocated by `CodeBuffer::new`, its
-    // first `nconsts` data words are initialized values, and its metadata
-    // area (if any) was initialized by `MetadataLayout::init`.
+    // SAFETY: `new` initialized the first `nconsts` data words and, via
+    // `MetadataLayout::init`, the metadata area.
     unsafe {
         let buffer = obj.to_address().as_mut_ref::<CodeBuffer>();
         buffer.built.trace(visitor);
@@ -299,8 +230,7 @@ extern "C" fn trace_code_buffer(obj: GcObject, visitor: &mut Visitor) {
 extern "C" fn process_weak_code_buffer(_obj: GcObject, _weak_processor: &mut WeakProcessor) {}
 
 extern "C" fn compute_code_buffer_size(obj: GcObject) -> usize {
-    // SAFETY: `obj` is a `CodeBuffer`, the counts are written before the
-    // object is reachable.
+    // SAFETY: `obj` is a `CodeBuffer`; counts are written before it is reachable.
     unsafe {
         let buffer = obj.to_address().as_ref::<CodeBuffer>();
         CodeBuffer::payload_size(
@@ -310,12 +240,6 @@ extern "C" fn compute_code_buffer_size(obj: GcObject) -> usize {
             buffer.mdsize as usize,
         )
     }
-}
-
-fn code_buffer_header_word() -> u64 {
-    class_header_word(
-        ClassId::new(builtin_class_ids::CODE_BUFFER).expect("builtin class id is nonzero"),
-    )
 }
 
 impl<'gc> CodeBuffer<'gc> {
@@ -333,8 +257,6 @@ impl<'gc> CodeBuffer<'gc> {
         8 * nconsts + 16 + (ncode.next_multiple_of(4) + 4 * npool).next_multiple_of(8) + mdsize
     }
 
-    /// Allocate a buffer holding `code`, `pool`, `consts` and a metadata area
-    /// described by `md`.
     pub fn new(
         ctx: MutationContext<'gc>,
         code: &[u8],
@@ -350,11 +272,15 @@ impl<'gc> CodeBuffer<'gc> {
         let npool = u32::try_from(pool.len()).expect("aux pool is too large");
         let size =
             size_of::<Self>() + Self::payload_size(consts.len(), code.len(), pool.len(), mdsize);
-        // SAFETY: the allocation is `size` bytes, the counts are written
-        // before anything can trace the object, and every data word is
-        // initialized below.
+        // SAFETY: `size` bytes; counts are written before anything can trace the object
+        // and every data word is initialized below.
         unsafe {
-            let object = ctx.allocate_raw(size, 8, code_buffer_header_word(), Space::NonMoving);
+            let object = ctx.allocate_raw(
+                size,
+                8,
+                builtin_header_word(builtin_class_ids::CODE_BUFFER),
+                Space::NonMoving,
+            );
             let this = object.to_address().as_mut_ref::<Self>();
             this.nconsts = nconsts;
             this.ncode = ncode;
@@ -390,18 +316,15 @@ impl<'gc> CodeBuffer<'gc> {
                 std::ptr::write_bytes(md_ptr.add(md.size), 0, mdsize - md.size);
             }
             let buffer: Gc<'gc, Self> = Gc::from_gc_object(object);
-            // The buffer is not a nursery object, so the constants just
-            // stored have to be remembered.
+            // Not a nursery object, so the stored constants must be remembered.
             ctx.remember_new_object(object);
             buffer
         }
     }
 
-    /// Tells every call link in the area at `md` how far it sits from the
-    /// buffer start, `md_offset` being the area's own offset.
+    /// Tells each call link its offset from the buffer start.
     ///
-    /// # Safety
-    /// `md` was just initialized by `MetadataLayout::init`.
+    /// # Safety: `md` was just initialized by `MetadataLayout::init`.
     unsafe fn bind_call_links(md: *mut u8, md_offset: usize) {
         macro_rules! bind {
             ($($Op:ident),*) => {$(
@@ -424,10 +347,8 @@ impl<'gc> CodeBuffer<'gc> {
         }
     }
 
-    /// Address of the first instruction.
     pub fn entry(&self) -> *const u8 {
-        // SAFETY: the data area holds `nconsts` values, two pointers, then
-        // the code.
+        // SAFETY: the data area holds `nconsts` values, two pointers, then the code.
         unsafe {
             self.consts_base()
                 .add(self.nconsts as usize + 2)
@@ -435,7 +356,6 @@ impl<'gc> CodeBuffer<'gc> {
         }
     }
 
-    /// Start of the constant words, just past the metadata area.
     fn consts_base(&self) -> *mut Value<'gc> {
         // SAFETY: the metadata area (`mdsize` bytes) precedes the constants.
         unsafe {
@@ -462,20 +382,14 @@ impl<'gc> CodeBuffer<'gc> {
         }
     }
 
-    /// The metadata area, or null when the code block has no metadata.
     pub fn metadata(&self) -> *mut u8 {
         // SAFETY: the pointer below the entry was written by `new`.
         unsafe { *(self.entry().sub(8) as *const *mut u8) }
     }
 
-    /// The code buffer holding the metadata area at `md`, for the write
-    /// barrier on cache fills. The area starts at the buffer's first data
-    /// word and the buffer never moves, so this is a constant offset.
-    ///
+    /// The buffer holding the metadata area at `md` (a constant offset; it never moves).
     /// # Safety
-    ///
-    /// `md` is a non-null area initialized by `MetadataLayout::init`
-    /// inside a live `CodeBuffer` created by `new`, which outlives `'gc`.
+    /// `md` is a non-null initialized metadata area of a `CodeBuffer` that outlives `'gc`.
     pub unsafe fn md_buffer(md: *const u8) -> Gc<'gc, Self> {
         // SAFETY: by the contract above the area is `data[0]` of a live buffer.
         unsafe {
@@ -484,15 +398,12 @@ impl<'gc> CodeBuffer<'gc> {
         }
     }
 
-    /// The metadata area of this buffer (the inverse of
-    /// [`Self::md_buffer`]): its first data word.
+    /// Inverse of [`Self::md_buffer`].
     pub fn metadata_area(&self) -> *mut u8 {
-        // SAFETY: `data` is the buffer's first data word, in bounds of the
-        // allocation by construction.
+        // SAFETY: `data` is in bounds of the allocation.
         unsafe { (self as *const Self as *mut u8).add(std::mem::offset_of!(Self, data)) }
     }
 
-    /// Slot of constant `index`.
     pub fn constant_slot(&self, index: usize) -> *mut Value<'gc> {
         debug_assert!(index < self.nconsts as usize, "constant index out of range");
         // SAFETY: bounds checked above, constants are stored in reverse.
@@ -504,7 +415,6 @@ impl<'gc> CodeBuffer<'gc> {
         unsafe { *self.constant_slot(index) }
     }
 
-    /// Whether `ip` points at an instruction of this buffer.
     pub fn contains(&self, ip: *const u8) -> bool {
         let start = self.entry();
         // SAFETY: one-past-the-end pointer of the same allocation.
@@ -513,19 +423,16 @@ impl<'gc> CodeBuffer<'gc> {
     }
 }
 
-// SAFETY: CodeBuffer stores its class ID in the heap header selected at construction time.
 unsafe impl<'gc> ClassTagged for CodeBuffer<'gc> {
     const CLASS_IDS: &'static [u32] = &[builtin_class_ids::CODE_BUFFER];
 
     const TYPE_NAME: &'static str = "code-buffer";
 }
 
-/// Root holder for the shared empty buffer behind native code blocks.
 struct NativeBufferRoot<'gc> {
     buffer: Gc<'gc, CodeBuffer<'gc>>,
 }
 
-// SAFETY: the field is traced.
 unsafe impl<'gc> Trace for NativeBufferRoot<'gc> {
     unsafe fn trace(&mut self, visitor: &mut Visitor) {
         visitor.trace(&mut self.buffer);
@@ -539,76 +446,52 @@ static NATIVE_BUFFER: std::sync::OnceLock<crate::heap::Global<RootedNativeBuffer
     std::sync::OnceLock::new();
 
 pub struct CodeBlock<'gc> {
-    /// Address of the entry instruction, the bytecode entry (`Closure::code`
-    /// is the machine entry under the template interpreter).
+    /// Bytecode entry; under the template interpreter `Closure::code` is the machine entry.
     pub entrypoint: Address,
     pub kind: CodeBlockKind,
     pub arity: CodeArity,
     pub flags: CodeBlockFlags,
-    /// Largest extent of a frame of this procedure, in slots: its registers
-    /// plus the header and arguments of the largest call it makes.
+    /// In slots: registers plus the header and arguments of the largest call made.
     pub frame_size: u32,
     pub metadata: Lock<Value<'gc>>,
     pub buffer: Gc<'gc, CodeBuffer<'gc>>,
-    /// Source locations: `#(#spans #(runs...))` (see [`pack_srcmap`]), or
-    /// `#f` when stripped or absent. `spans` holds deduplicated span
-    /// values (ids count from 1, id 0 means no span), `runs` holds
-    /// `(start len flags id)` fixnum quadruples with disjoint,
-    /// increasing byte-offset ranges.
+    /// `#(#spans #(runs...))` (see [`pack_srcmap`]) or `#f`. Span ids count from 1 (0 = none);
+    /// runs are `(start len flags id)` fixnum quadruples, disjoint and increasing.
     pub srcmap: Lock<Value<'gc>>,
-    /// The single dispatch entry: the current best compiled entry, or none.
-    /// Published with Release after the owner and the resume table are set,
-    /// and CASed back to the baseline entry when an optimized unit retires.
+    /// Current best compiled entry. Published with Release after the owner and resume table
+    /// are set; CASed back to baseline when an optimized unit retires.
     pub entry: CodeEntry,
-    /// The baseline unit's entry, published once and never changed. With
-    /// `CAPY_JIT_STABLE_ENTRY`, `closure.code` is healed to this redirect
-    /// instead of an optimized entry, so a cached closure can never name a
-    /// retirable unit.
+    /// Set once. With `CAPY_JIT_STABLE_ENTRY`, `closure.code` is healed to this redirect so a
+    /// cached closure never names a retirable unit.
     pub baseline_entry: CodeEntry,
-    /// The owner of that code (`codegen/jit.rs`), if any: it keeps the code
-    /// alive.
+    /// Keeps the baseline code alive.
     pub machine: Lock<Option<Gc<'gc, CodeImage<'gc>>>>,
-    /// Heat counted by the `enter`/`loop_hint` fast paths: one counter fed
-    /// by entries and back-edges (HotSpot's summed semantics). The
-    /// generated-code bump is a plain load/add/store, so lost updates
-    /// under threads only delay tier-up.
+    /// Entry and back-edge heat. Bumped by a plain load/add/store: lost updates only delay tier-up.
     pub hot_count: AtomicU32,
-    /// Retirements of this block's optimized code because a generic call
-    /// stayed cold (see `MAX_COLD_RETRIES`). Each one doubles the heat the
-    /// next optimizing compile waits for.
+    /// Retirements for cold generic calls (see `MAX_COLD_RETRIES`); each doubles the heat needed.
     pub cold_retries: AtomicU32,
-    /// Which tier owns the current code, the install generation and the
-    /// recompile count. Every commit and retire is generation-checked, so a
-    /// late transition from an old unit is a no-op instead of a state
-    /// overwrite.
+    /// Tier, install generation and recompile count. Commit and retire are generation-checked,
+    /// so a late transition from an old unit is a no-op.
     pub(crate) install: InstallState,
-    /// The owner of the optimized code, if any: it keeps the code alive.
-    /// Traced like [`machine`](Self::machine).
+    /// Keeps the optimized code alive; traced like [`machine`](Self::machine).
     pub optimized: Lock<Option<Gc<'gc, CodeImage<'gc>>>>,
-    /// Deopt counts per pc, and the speculation bits the next compile reads.
-    /// It holds no GC references, so the collector does not trace it.
+    /// Deopt counts per pc and speculation bits; holds no GC references, so untraced.
     pub(crate) exits: Mutex<ExitProfile>,
-    /// Times a watchpoint on a folded variable invalidated this block's
-    /// optimized code. A block whose fold keeps firing (a per-call cell
-    /// folded through a free slot, mutated by every call) is rebuilt
-    /// without free-variable folds instead of recompiling on every call.
+    /// Watchpoint invalidations. A block whose fold keeps firing is rebuilt without
+    /// free-variable folds instead of recompiling on every call.
     pub watch_invalidations: AtomicU32,
-    /// Whether a reload replaced this code. Old closures still run it.
+    /// Replaced by a reload; old closures still run it.
     retired: AtomicBool,
-    /// The reload epoch the penalties above belong to, see
-    /// [`refresh_for_reload`](Self::refresh_for_reload).
+    /// Epoch of the penalties above, see [`refresh_for_reload`](Self::refresh_for_reload).
     reload_epoch: AtomicU32,
-    /// The reload epoch the last Tier 2 compile was claimed under.
+    /// Epoch under which the last Tier 2 compile was claimed.
     opt_epoch: AtomicU32,
 }
 
 fn code_block_header_word() -> u64 {
-    class_header_word(
-        ClassId::new(builtin_class_ids::CODE_BLOCK).expect("builtin class id is nonzero"),
-    )
+    builtin_header_word(builtin_class_ids::CODE_BLOCK)
 }
 
-/// Everything needed to build a bytecode [`CodeBlock`].
 pub struct CodeBlockInit<'a, 'gc> {
     pub code: &'a [u8],
     pub pool: &'a [u32],
@@ -629,7 +512,6 @@ impl<'gc> CodeBlock<'gc> {
         }
     }
 
-    /// Build a code block for compiled bytecode.
     pub fn new_bytecode(ctx: MutationContext<'gc>, init: CodeBlockInit<'_, 'gc>) -> Gc<'gc, Self> {
         let buffer = CodeBuffer::new(ctx, init.code, init.pool, init.constants, &init.metadata);
         if crate::runtime::profile::armed() {
@@ -669,11 +551,8 @@ impl<'gc> CodeBlock<'gc> {
         code_block
     }
 
-    /// The shared buffer behind every native code block. Natives run on a Rust
-    /// path chosen by closure kind, so the Rust engine never executes the entry
-    /// address. The template interpreter's `interpreter_enter` still dispatches
-    /// through it on its way to the bail handler, so the buffer holds one `nop`
-    /// rather than no bytes at all.
+    /// Shared by natives. The Rust engine never runs it, but the template interpreter's
+    /// `interpreter_enter` dispatches through it to the bail handler, so it holds one `nop`.
     fn native_buffer(ctx: MutationContext<'gc>) -> Gc<'gc, CodeBuffer<'gc>> {
         NATIVE_BUFFER
             .get_or_init(|| {
@@ -686,7 +565,6 @@ impl<'gc> CodeBlock<'gc> {
             .buffer
     }
 
-    /// Build the code block of a native procedure or continuation.
     pub fn new_native(
         ctx: MutationContext<'gc>,
         arity: CodeArity,
@@ -756,8 +634,7 @@ impl<'gc> CodeBlock<'gc> {
         self.kind == CodeBlockKind::NativeProc
     }
 
-    /// The Tier 2 state derived from the install word. Kept for readers that
-    /// still match on `OptState`; `install.phase()` is authoritative.
+    /// Derived from the install word; `install.phase()` is authoritative.
     pub(crate) fn opt_state(&self) -> OptState {
         match self.install.phase() {
             Phase::NoCode | Phase::BaselineQueued | Phase::Baseline => OptState::None,
@@ -768,19 +645,15 @@ impl<'gc> CodeBlock<'gc> {
         }
     }
 
-    /// Claim the one baseline compile of this block.
     pub(crate) fn claim_baseline_compile(&self) -> Option<Generation> {
         self.install.claim_baseline()
     }
 
-    /// Publish a completed baseline install.
     pub(crate) fn commit_baseline(&self, generation: Generation) -> bool {
         self.install.commit(generation)
     }
 
-    /// Move a block with baseline code, or with invalidated code, to the
-    /// queued phase. Returns the install generation the caller owns, so the
-    /// finished unit can only commit its own generation.
+    /// Queues a baseline or invalidated block, returning the generation the caller owns.
     pub(crate) fn claim_opt_compile(&self) -> Option<Generation> {
         let generation = self.install.claim_opt()?;
         self.opt_epoch
@@ -788,7 +661,6 @@ impl<'gc> CodeBlock<'gc> {
         Some(generation)
     }
 
-    /// Whether a reload replaced this code.
     pub(crate) fn is_retired(&self) -> bool {
         self.retired.load(Ordering::Relaxed)
     }
@@ -814,14 +686,12 @@ impl<'gc> CodeBlock<'gc> {
         *self.exits.lock().unwrap_or_else(|err| err.into_inner()) = ExitProfile::default();
     }
 
-    /// Publish a completed Tier 2 install. False when the generation was
-    /// retired while the install ran.
+    /// False when the generation was retired while the install ran.
     pub(crate) fn commit_opt(&self, generation: Generation) -> bool {
         self.install.commit(generation)
     }
 
-    /// Retire the installed Tier 2 unit of `generation`. A late retire of an
-    /// older generation is a no-op.
+    /// Retiring an older generation is a no-op.
     pub(crate) fn retire_opt(&self, generation: Generation) -> bool {
         let retired = self.install.retire(generation);
         if retired {
@@ -830,13 +700,12 @@ impl<'gc> CodeBlock<'gc> {
         retired
     }
 
-    /// Release the claim of `generation` that will not run. A stale
-    /// generation is a no-op, so an evicted job cannot release a newer claim.
+    /// A stale generation is a no-op, so an evicted job cannot release a newer claim.
     pub(crate) fn abort_opt(&self, generation: Generation) -> bool {
         self.install.abort(generation)
     }
 
-    /// Count a failed build against the block's recompile budget.
+    /// Counts against the recompile budget.
     pub(crate) fn fail_opt(&self, generation: Generation) -> OptState {
         match self.install.fail(generation) {
             Phase::Failed => OptState::Failed,
@@ -844,11 +713,8 @@ impl<'gc> CodeBlock<'gc> {
         }
     }
 
-    /// Record one recompile of `generation`. The block goes back to
-    /// `Invalidated`, to warm up for a recompile. Once `MAX_RECOMPILES` have
-    /// been counted, the block is `Failed` and runs baseline only. A stale
-    /// generation is a no-op, so an old unit's deopt cannot charge a newer
-    /// install.
+    /// Returns the block to `Invalidated`, or `Failed` after `MAX_RECOMPILES`. A stale
+    /// generation is a no-op, so an old unit's deopt cannot charge a newer install.
     pub(crate) fn note_recompile(&self, generation: Generation) -> OptState {
         match self.install.note_recompile(generation) {
             Phase::Failed => OptState::Failed,
@@ -856,7 +722,6 @@ impl<'gc> CodeBlock<'gc> {
         }
     }
 
-    /// Every bytecode pc where the next compile must not speculate.
     pub(crate) fn blocked_pcs(&self) -> Vec<u32> {
         self.exits
             .lock()
@@ -864,7 +729,6 @@ impl<'gc> CodeBlock<'gc> {
             .blocked_pcs()
     }
 
-    /// Whether the next compile must not speculate at bytecode `pc`.
     pub(crate) fn speculation_blocked(&self, pc: u32) -> bool {
         self.exits
             .lock()
@@ -872,8 +736,6 @@ impl<'gc> CodeBlock<'gc> {
             .speculation_blocked(pc)
     }
 
-    /// Whether the baseline code of this block is installed, as opposed to
-    /// no code yet or marked never to compile.
     pub(crate) fn has_baseline_entry(&self) -> bool {
         matches!(
             self.baseline_entry.load(Ordering::Acquire),
@@ -885,7 +747,6 @@ impl<'gc> CodeBlock<'gc> {
         self.buffer.code()
     }
 
-    /// Byte offset of `ip` from the entry, if it points into this code block.
     pub fn pc_of(&self, ip: *const u8) -> Option<usize> {
         if !self.buffer.contains(ip) {
             return None;
@@ -893,16 +754,13 @@ impl<'gc> CodeBlock<'gc> {
         Some(ip as usize - self.buffer.entry() as usize)
     }
 
-    /// Source location recorded for the instruction containing `pc`: an
-    /// exact containment hit, never the left neighbor. `None` means no
-    /// run covers `pc` (a gap, or a stripped/absent map).
+    /// Exact containment only, never the left neighbor; `None` for a gap or an absent map.
     pub fn source_at_exact(&self, pc: usize) -> Option<SpanHit<'gc>> {
         lookup_srcmap(self.srcmap.get(), pc)
     }
 }
 
-/// Look up `pc` in a packed [`CodeBlock::srcmap`] value without a code
-/// block (shared by [`CodeBlock::source_at_exact`] and the disassembler).
+/// [`CodeBlock::source_at_exact`] on a raw srcmap value.
 pub fn lookup_srcmap(map: Value<'_>, pc: usize) -> Option<SpanHit<'_>> {
     if !map.is::<Vector>() {
         return None;
@@ -959,10 +817,8 @@ pub fn lookup_srcmap(map: Value<'_>, pc: usize) -> Option<SpanHit<'_>> {
     })
 }
 
-/// Pack deduplicated `spans` and `(start, len, flags, id)` `runs`
-/// into the [`CodeBlock::srcmap`] shape. Span ids count from 1,
-/// id 0 with [`SRC_FLAG_SYNTHETIC`] marks generated code that
-/// carries no span.
+/// Builds the [`CodeBlock::srcmap`] shape. Span ids count from 1; id 0 with
+/// [`SRC_FLAG_SYNTHETIC`] marks generated code that has no span.
 pub fn pack_srcmap<'gc>(
     ctx: MutationContext<'gc>,
     spans: &[Value<'gc>],
@@ -985,23 +841,18 @@ pub fn pack_srcmap<'gc>(
     .into()
 }
 
-/// Run flags in [`CodeBlock::srcmap`] rows (shared with the FASL wire
-/// format and bytecode lowering).
-/// Generated code with no span (span id 0): attributed to nothing,
-/// never to a neighbor.
+/// Srcmap run flag, shared with the FASL format and bytecode lowering: generated code
+/// with no span, attributed to nothing.
 pub const SRC_FLAG_SYNTHETIC: u8 = 0x01;
-/// Present but hidden from debugger stepping (reserved for P3b, never
-/// set by lowering).
+/// Hidden from debugger stepping; reserved, never set by lowering.
 pub const SRC_FLAG_HIDDEN: u8 = 0x02;
 
-/// An exact [`CodeBlock::source_at_exact`] hit: the recorded span (or
-/// `#f` for synthetic runs) plus the run's flags.
+/// The span (`#f` for synthetic runs) and the run's flags.
 pub struct SpanHit<'gc> {
     pub span: Value<'gc>,
     pub flags: u8,
 }
 
-/// The metadata field named `field` of `code_block`, when present.
 pub(crate) fn procedure_field<'gc>(
     code_block: Gc<'gc, CodeBlock<'gc>>,
     field: &str,
@@ -1009,8 +860,7 @@ pub(crate) fn procedure_field<'gc>(
     metadata_field(code_block.metadata.get(), field)
 }
 
-/// The field named `field` of a procedure's metadata. Entries that are not
-/// pairs are skipped.
+/// Entries that are not pairs are skipped.
 pub(crate) fn metadata_field<'gc>(metadata: Value<'gc>, field: &str) -> Option<Value<'gc>> {
     let mut rest = metadata;
     while rest.is_pair() {
@@ -1026,14 +876,12 @@ pub(crate) fn metadata_field<'gc>(metadata: Value<'gc>, field: &str) -> Option<V
     None
 }
 
-/// The debug information of a code block compiled with `-g`, from its `debug`
-/// metadata: `#(level stop-points)`, see `(core compiler bytecode lower)`.
+/// The `-g` `debug` metadata `#(level stop-points)`, see `(core compiler bytecode lower)`.
 #[derive(Clone, Copy)]
 pub(crate) struct DebugInfo<'gc> {
     pub level: i32,
-    /// `#((pc . #(variables mask)) ...)` in increasing pc order. `variables` is
-    /// `#(#(name register boxed?) ...)`. `mask` is the pool index of the live
-    /// registers where a breakpoint may be set, else `#f`.
+    /// `#((pc . #(variables mask)) ...)` by increasing pc; variables are `#(name register boxed?)`.
+    /// `mask` is the pool index of the live registers where a breakpoint may be set, else `#f`.
     stops: Gc<'gc, Vector<'gc>>,
 }
 
@@ -1049,19 +897,16 @@ impl<'gc> DebugInfo<'gc> {
         })
     }
 
-    /// Whether the code is compiled to be debugged: it keeps its frame and its
-    /// variables, so no tier may reshape it.
+    /// Debuggable code keeps its frame and variables, so no tier may reshape it.
     pub(crate) fn keeps_frames(code_block: Gc<'gc, CodeBlock<'gc>>) -> bool {
         Self::of(code_block).is_some_and(|info| info.level < 2)
     }
 
-    /// The variables that can be read at the stop point `pc`, each
-    /// `#(name register boxed?)`, or `None` when `pc` is not a stop point.
+    /// `None` when `pc` is not a stop point.
     pub(crate) fn variables_at(&self, pc: u32) -> Option<Gc<'gc, Vector<'gc>>> {
         self.stop_at(pc).map(|(variables, _)| variables)
     }
 
-    /// The variables and the live mask of the stop point `pc`.
     pub(crate) fn stop_at(&self, pc: u32) -> Option<(Gc<'gc, Vector<'gc>>, Option<u32>)> {
         let (mut low, mut high) = (0, self.stops.len());
         while low < high {
@@ -1076,13 +921,11 @@ impl<'gc> DebugInfo<'gc> {
         None
     }
 
-    /// The number of stop points.
     pub(crate) fn stop_count(&self) -> usize {
         self.stops.len()
     }
 
-    /// The pc of the stop point `index`, its variables, and the pool index of
-    /// its live mask when a breakpoint may be set there.
+    /// The mask index is present only where a breakpoint may be set.
     pub(crate) fn stop(&self, index: usize) -> Option<(u32, Gc<'gc, Vector<'gc>>, Option<u32>)> {
         let entry = self.stops[index].get();
         if !entry.is_pair() {
@@ -1102,7 +945,6 @@ impl<'gc> DebugInfo<'gc> {
     }
 }
 
-/// The procedure's name from its `name` metadata, when present.
 pub(crate) fn procedure_name<'gc>(code_block: Gc<'gc, CodeBlock<'gc>>) -> Option<String> {
     let value = procedure_field(code_block, "name")?;
     if value.is::<Symbol>() {
@@ -1114,18 +956,13 @@ pub(crate) fn procedure_name<'gc>(code_block: Gc<'gc, CodeBlock<'gc>>) -> Option
     }
 }
 
-/// `file:line:col` of a code block's own `source` metadata (the
-/// procedure's span, as stored by `procedure_metadata`). `None` when absent
-/// or malformed.
+/// `file:line:col` from the `source` metadata.
 pub(crate) fn procedure_span<'gc>(code_block: Gc<'gc, CodeBlock<'gc>>) -> Option<String> {
     span_short(procedure_field(code_block, "source")?)
 }
 
-/// The human-readable identity of a procedure for JIT logs and dump names:
-/// `name at file:line:col` when both are known, whichever half exists
-/// otherwise, and a fixed placeholder when neither does. Never a raw
-/// address, because the address of a procedure changes between runs and says
-/// nothing about which procedure it is.
+/// `name at file:line:col`, or whichever half exists, else a placeholder. Never an
+/// address, which changes between runs.
 pub(crate) fn procedure_label<'gc>(code_block: Gc<'gc, CodeBlock<'gc>>) -> String {
     match (procedure_name(code_block), procedure_span(code_block)) {
         (Some(name), Some(span)) => format!("{name} at {span}"),
@@ -1138,8 +975,7 @@ pub(crate) fn procedure_label<'gc>(code_block: Gc<'gc, CodeBlock<'gc>>) -> Strin
     }
 }
 
-/// `file:line:col` for a 9-vector span, or `None` when the value is not
-/// one. Lines print as stored (1-based by the reader convention).
+/// `file:line:col` of a 9-vector span; lines print as stored (1-based).
 pub fn span_short(span: Value<'_>) -> Option<String> {
     if !span.is::<Vector>() {
         return None;
@@ -1160,16 +996,13 @@ pub fn span_short(span: Value<'_>) -> Option<String> {
     ))
 }
 
-// SAFETY: `gc` for `CodeBlock` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for CodeBlock<'gc> {
     const CLASS_IDS: &'static [u32] = &[crate::heap::object::builtin_class_ids::CODE_BLOCK];
 
     const TYPE_NAME: &'static str = "code-block";
 }
 
-// SAFETY: `gc` for `CodeBlock` upholds all trait invariants
 unsafe impl<'gc> Trace for CodeBlock<'gc> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, visitor: &mut Visitor) {
         visitor.trace(&mut self.metadata);
         visitor.trace(&mut self.buffer);
@@ -1178,7 +1011,6 @@ unsafe impl<'gc> Trace for CodeBlock<'gc> {
         visitor.trace(&mut self.optimized);
     }
 
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, _weak_processor: &mut crate::heap::WeakProcessor) {}
 }
 
@@ -1186,7 +1018,7 @@ unsafe impl<'gc> Trace for CodeBlock<'gc> {
 pub struct CodeArity(i32);
 
 impl CodeArity {
-    /// A multi-entry `case-lambda`. Its arities come from the clause table.
+    /// `case-lambda`: arities come from the clause table.
     pub const MULTI: i32 = i32::MIN;
 
     pub fn new(arity: i32) -> Self {
@@ -1229,25 +1061,22 @@ bitflags::bitflags! {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CodeBlockKind {
-    /// Compiled bytecode.
     Bytecode,
-    /// Native procedure or continuation, the code is a shared stub.
+    /// The code is a shared stub.
     NativeProc,
 }
 
-/// Tier 2 state of a code block, derived from [`InstallState`] for readers
-/// that still match on a single discriminant.
+/// Derived from [`InstallState`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum OptState {
-    /// No Tier 2 compile has been requested, or the last one was released.
+    /// Never requested, or released.
     None = 0,
-    /// A Tier 2 compile is queued or running.
+    /// Queued or running.
     Submitted = 1,
-    /// Optimized code is published in the block's `entry`.
     Installed = 2,
-    /// The optimized code was invalidated and waits for a recompile.
+    /// Waits for a recompile.
     Invalidated = 3,
-    /// Tier 2 gave up on this block. It runs baseline code only.
+    /// Tier 2 gave up.
     Failed = 4,
 }

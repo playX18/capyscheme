@@ -1,4 +1,4 @@
-;;; Adapted from the SRFI 152 test suite, with extra cases.
+;;; Adapted from the SRFI 152 test suite.
 (import (except (rnrs) string->list string-copy string-for-each)
   (srfi 64)
   (srfi 152))

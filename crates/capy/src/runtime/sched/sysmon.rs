@@ -1,13 +1,6 @@
-//! The sysmon thread: enforces the thread time quantum and runs the
-//! priority boost.
-//!
-//! Every [`TICK`] it looks at each worker's current slice. A slice seen
-//! running for a whole quantum (counted in ticks, so the quantum is rounded up
-//! to a tick), while some other thread is queued, gets its preempt flag set
-//! and a yieldpoint requested (see `Thread::preempt_running`). A slice is also
-//! preempted early when a thread more urgent than it is queued on the
-//! global queue or on its worker, and no worker is free to take that one.
-//! Every [`BOOST_TICKS`] all queued threads return to their base level.
+//! The sysmon thread. Every [`TICK`] it preempts a slice that has run a whole quantum
+//! while others are queued, or early when a more urgent thread waits and no worker
+//! is free. Every [`BOOST_TICKS`] queued threads return to their base level.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -29,7 +22,6 @@ pub(crate) fn spawn(shared: Arc<Shared>) {
 }
 
 fn sysmon_main(shared: Arc<Shared>) {
-    // Ticks a slice has been seen running, per worker, keyed by its epoch.
     let mut seen = vec![(0u64, 0u64); shared.slots.len()];
     let quantum_ticks = shared.quantum.as_nanos().div_ceil(TICK.as_nanos()) as u64;
     let mut ticks = 0u64;
@@ -53,13 +45,10 @@ fn sysmon_main(shared: Arc<Shared>) {
             }
             seen.1 += 1;
 
-            // Nothing waiting means preemption would only add overhead.
             if shared.queued() == 0 {
                 continue;
             }
 
-            // A more urgent thread waiting is worth a preemption now, but
-            // only when no worker is free to take it.
             let running = slot.running_level.load(Ordering::SeqCst);
             let urgent = !shared.worker_free() && shared.outranked(index, running);
             if seen.1 < quantum_ticks && !urgent {

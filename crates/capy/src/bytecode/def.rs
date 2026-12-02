@@ -270,10 +270,9 @@ bytecode_list! {
         /// Loop header: poll the yield flag and increase hot counter.
         OpLoopHint { args { mask: PoolReference } }
 
-        /// Non-tail call of `r[base+1]` with `argc` arguments in `r[base+2..]`.
-        /// Always followed by a `return-point` or `return-point-forward` with `frame == base`.
-        /// `r[base-1]` is reserved and raw across the call: it holds no live
-        /// value and is in no return-point mask.
+        /// Non-tail call of `r[base+1]` with `argc` arguments in `r[base+2..]`, then `return-point`
+        /// or `return-point-forward` with `frame == base`. `r[base-1]` is reserved and raw across
+        /// the call: it holds no live value and is in no return-point mask.
         OpCall {
             args {
                 argc: Count,
@@ -535,13 +534,9 @@ bytecode_list! {
             metadata { cache: SlotSite }
         }
 
-        // The bytecode compiler emits fused pairs (superinstructions) for
-        // adjacent pairs. Every engine executes them as the sequence. New
-        // opcodes append here so existing ids stay stable.
-        // (`call` + `return-point` is deliberately not fused: the return point is
-        // a resume target every return path addresses by bytecode pc, so a
-        // fused op would need resume-offset dispatch in the return glue,
-        // underflow, reinstatement, and the JIT resume table.)
+        // Superinstructions for adjacent pairs, executed as the sequence; append opcodes to keep ids
+        // stable. `call` + `return-point` is not fused: every return path addresses the return point by
+        // bytecode pc, so a fused op would need resume-offset dispatch.
 
         /// Two moves in order: `r[dst1] = r[src1]`, then `r[dst2] = r[src2]`.
         OpMoveTwo {
@@ -552,7 +547,7 @@ bytecode_list! {
             args { tmp: Register, src: Register, value: Immediate, dst: Register }
             metadata { profile: ArithProfile }
         }
-        /// `vdst = vector[vector][index]`, then `mdst = lhs * rhs`: a
+        /// `vdst = vector[vector][index]`, then `mdst = lhs * rhs`.
         OpVectorRefMul {
             args { vdst: Register, vector: Register, index: Register, mdst: Register, lhs: Register, rhs: Register }
             metadata { array: ArrayProfile, profile: ValueProfile, arith: ArithProfile }
@@ -571,10 +566,7 @@ bytecode_list! {
             }
         }
 
-        /// Multi-entry entry of a `case-lambda`: select the clause whose
-        /// `[min, max]` arity range contains `argc` and jump to its bytecode
-        /// entry.
-        ///
+        /// Entry of a `case-lambda`: jump to the clause whose `[min, max]` arity range contains `argc`.
         /// ```text
         ///   [count, (min, max, target, frame, rest_base, rest_cnt) * count]
         /// ```
@@ -582,13 +574,9 @@ bytecode_list! {
             args { table: PoolReference, frame: Count }
         }
 
-        /// `(apply f a ... lst)`, non-tail: `call` of `r[base+1]` whose last
-        /// argument, `r[base+1+argc]`, is a list spread onto the argument
-        /// area. `argc` counts that list, so it is at least 1, and the callee
-        /// receives `argc - 1 + length(lst)` arguments. Followed by a
-        /// `return-point` like `call`. A callee that is not a procedure, or a
-        /// last argument that is not a proper list, raises what the
-        /// procedure `apply` raises.
+        /// Non-tail `(apply f a ... lst)`: like `call`, but `r[base+1+argc]` is a list spread onto the
+        /// arguments, so `argc >= 1` and the callee gets `argc - 1 + length(lst)`. A non-procedure
+        /// callee or improper list raises what the procedure `apply` raises.
         OpApply {
             args {
                 argc: Count,
@@ -609,10 +597,8 @@ bytecode_list! {
             }
         }
 
-        /// A debugger's breakpoint. The compiler never emits it: the debugger
-        /// writes its opcode over the first byte of the instruction at a stop
-        /// point and keeps that byte, see `runtime::debugger`. Only the Rust
-        /// engine runs it.
+        /// A debugger's breakpoint, never emitted: the debugger writes its opcode over the first byte
+        /// at a stop point and keeps that byte (`runtime::debugger`). Only the Rust engine runs it.
         OpTrap {}
     }
 }
@@ -630,9 +616,7 @@ pub const fn header_size<const W: u8>() -> usize {
     }
 }
 
-/// The first byte of the instruction at `ip`: the one a debugger's trap
-/// replaced, when there is one.
-///
+/// The first byte of the instruction at `ip`, or the one a debugger's trap replaced.
 /// # Safety
 /// `ip` points at the first byte of a valid instruction.
 #[inline(always)]
@@ -645,9 +629,7 @@ unsafe fn first_byte(ip: *const u8) -> u8 {
     }
 }
 
-/// The length of the instruction at `ip` in running code, which may be under a
-/// trap.
-///
+/// Length of the instruction at `ip` in running code, which may be under a trap.
 /// # Safety
 /// `ip` points at the first byte of a valid instruction.
 #[inline(always)]
@@ -669,9 +651,7 @@ pub unsafe fn instruction_size(ip: *const u8) -> usize {
     }
 }
 
-/// Decode the width and opcode of the instruction at `ip`, return the
-/// pointer to its first operand. A trap reads as the instruction under it.
-///
+/// Decode width and opcode (a trap reads as the one under it), returning the operand pointer.
 /// # Safety
 /// `ip` points at the first byte of a valid instruction.
 #[inline(always)]
@@ -740,12 +720,9 @@ pub(crate) trait OpcodeWithMetadata {
     /// This opcode's metadata entry type (`OpCarMetadata`, ...).
     type Metadata;
 
-    /// Entry `id` of this opcode's metadata array in `base`.
-    ///
+    /// Entry `id` of this opcode's metadata array.
     /// # Safety
-    ///
-    /// `base` is an initialized flat metadata area with more than `id`
-    /// entries of this opcode's kind.
+    /// `base` is an initialized flat metadata area with more than `id` entries of this kind.
     unsafe fn metadata_entry(base: *mut u8, id: MetadataId) -> *mut Self::Metadata;
 }
 

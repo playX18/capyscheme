@@ -1,18 +1,7 @@
-//! Moving records to a redefined type.
-//!
-//! A reload that changes the fields of a record type replaces its live records,
-//! in four steps:
-//!
-//! 1. [`census`](migrate_ops::record_migration_census) fires the watchpoints of
-//!    the old descriptors, so that no optimized code goes on trusting their
-//!    layout, and finds their records
-//! 2. [`allocate`](migrate_ops::record_migration_allocate) makes a replacement
-//!    of the new type for each, with the same identity hash
-//! 3. [`set`](migrate_ops::record_migration_set) gives values to the fields the
-//!    old type did not have
-//! 4. [`commit`](migrate_ops::record_migration_commit) copies the fields both
-//!    types have and makes every reference to a record one to its replacement,
-//!    in one pause, so that no write is lost
+//! Moving the live records of a redefined type, in four steps: census (fire watchpoints,
+//! find records), allocate (replacements with the same identity hash), set (fields new
+//! to the type), and commit (copy shared fields and redirect every reference in one
+//! pause, so no write is lost). See [`migrate_ops`].
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -25,14 +14,12 @@ use crate::runtime::root::RootScope;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// Whether record types may be migrated in this process, which optimized code
-/// compiled from now on has to allow for.
+/// If true, newly compiled optimized code must allow for record migration.
 pub(crate) fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
-/// The record that `value` is, with its type. A tuple of ancestors starts with a
-/// descriptor too and is not one.
+/// A tuple of ancestors also starts with a descriptor but is not a record.
 fn record<'gc>(value: Value<'gc>) -> Option<(Gc<'gc, Tuple<'gc>>, Gc<'gc, Rtd<'gc>>)> {
     if !value.is::<Tuple>() {
         return None;
@@ -111,7 +98,7 @@ fn for_each_descriptor<'gc>(
     let scope = RootScope::new(ctx);
     let rtds = scope.root(rtds);
     for index in 0..count {
-        // read again each time, because the previous call may have moved it
+        // Reread each time: the previous call may have moved it.
         if let Some(rtd) = descriptors(rtds.get()).and_then(|all| all.get(index).copied()) {
             f(rtd, ctx);
         }
@@ -127,22 +114,20 @@ use crate::prelude::*;
 
 #[scheme(path=capy)]
 pub mod migrate_ops {
-    /// Prepares optimized code for record migration from now on.
+    /// Makes optimized code compiled from now on allow for record migration.
     #[scheme(name = "%record-migration-enable!")]
     pub fn record_migration_enable() -> Value<'gc> {
         super::ENABLED.store(true, Ordering::Relaxed);
         Value::undefined()
     }
 
-    /// Whether the records of `rtd` can be migrated: optimized code that was
-    /// compiled before migration was enabled never relied on their layout.
+    /// `#f` if optimized code compiled before migration was enabled relied on the layout.
     #[scheme(name = "%record-migratable?")]
     pub fn record_migratable(rtd: Value<'gc>) -> bool {
         rtd.is::<Rtd>() && !rtd.downcast::<Rtd>().has_unwatched_speculation()
     }
 
-    /// Makes `rtd` the type that the nongenerative uid `uid` names, or frees the
-    /// uid when `rtd` is `#f`, so that it can be declared with another layout.
+    /// Makes `rtd` the owner of `uid`, or frees the uid when `rtd` is `#f`.
     #[scheme(name = "%record-type-set-uid-owner!")]
     pub fn record_type_set_uid_owner(uid: Value<'gc>, rtd: Value<'gc>) -> Value<'gc> {
         let table = ctx
@@ -158,12 +143,8 @@ pub mod migrate_ops {
         Value::undefined()
     }
 
-    /// The live records of exactly the types in the vector `rtds`, as a vector,
-    /// or `#f` when the heap could not be searched.
-    ///
-    /// Optimized code that relies on one of the types is invalidated first, and
-    /// none that does can be installed until the migration is committed or
-    /// aborted.
+    /// Live records of exactly the types in `rtds`, or `#f` if the heap cannot be searched.
+    /// Dependent optimized code is invalidated and none can install until commit or abort.
     #[scheme(name = "%record-migration-census")]
     pub fn record_migration_census(rtds: Value<'gc>) -> Value<'gc> {
         if descriptors(rtds).is_none() {
@@ -175,7 +156,7 @@ pub mod migrate_ops {
             return Value::new(false);
         };
         let targets = old.iter().map(|&rtd| rooted(rtd.into())).collect();
-        // Nothing unrooted is used past this point, because the call collects.
+        // The call collects: nothing unrooted may be used past this point.
         if !migrate::census(targets) {
             return Value::new(false);
         }
@@ -183,9 +164,9 @@ pub mod migrate_ops {
             .filter(|&index| migrate::found(index).and_then(record).is_some())
             .count();
         let result = Vector::new::<false>(ctx, count, Value::new(false));
-        // The allocation may have moved what was found, so read it again.
+        // The allocation may have moved them, so read again.
         let records = (0..migrate::found_count())
-            .filter_map(|index| migrate::found(index))
+            .filter_map(migrate::found)
             .filter(|&value| record(value).is_some());
         for (index, value) in records.enumerate() {
             let slots = Gc::write(ctx, result);
@@ -195,8 +176,7 @@ pub mod migrate_ops {
         result.into()
     }
 
-    /// A replacement of type `rtd` for the record `old`: the same identity hash,
-    /// the values of the fields both types have, `#f` in the others.
+    /// A replacement of type `rtd` for `old`: same identity hash and shared fields, `#f` elsewhere.
     #[scheme(name = "%record-migration-allocate")]
     pub fn record_migration_allocate(old: Value<'gc>, rtd: Value<'gc>) -> Value<'gc> {
         if record(old).is_none() || !rtd.is::<Rtd>() {
@@ -220,9 +200,8 @@ pub mod migrate_ops {
         new.into()
     }
 
-    /// Stores `value` in the field `name` of the replacement `new` of the record
-    /// `old`. Returns `#f` when there is no such field, or the field is one `old`
-    /// has, whose value the commit takes from `old`.
+    /// Sets field `name` of the replacement `new`. `#f` if there is no such field or `old`
+    /// has it (the commit copies it).
     #[scheme(name = "%record-migration-set!")]
     pub fn record_migration_set(
         old: Value<'gc>,
@@ -234,7 +213,7 @@ pub mod migrate_ops {
             return false;
         };
         let (old_fields, new_fields) = (fields(old_rtd), fields(new_rtd));
-        // the last field of that name is the one the type itself declares
+        // The last field of that name is the type's own.
         let Some(index) = new_fields.iter().rposition(|&(_, n)| n == name) else {
             return false;
         };
@@ -245,9 +224,8 @@ pub mod migrate_ops {
         true
     }
 
-    /// Replaces each record of the vector `old` by the one at the same index of
-    /// `new`, and lets optimized code rely on the types in `rtds` again. Returns
-    /// `#f` and changes nothing when that could not be done.
+    /// Replaces each record in `old` by `new`'s at the same index and re-enables reliance
+    /// on `rtds`. `#f`, changing nothing, on failure.
     #[scheme(name = "%record-migration-commit")]
     pub fn record_migration_commit(old: Value<'gc>, new: Value<'gc>, rtds: Value<'gc>) -> bool {
         if !old.is::<Vector>() || !new.is::<Vector>() || descriptors(rtds).is_none() {
@@ -273,13 +251,13 @@ pub mod migrate_ops {
         }
         let scope = RootScope::new(ctx);
         let rtds = scope.root(rtds);
-        // Nothing unrooted is used past this point, because the call collects.
+        // The call collects: nothing unrooted may be used past this point.
         let done = sources.is_empty() || migrate::rewrite(sources, targets, plans);
         renew(ctx, rtds.get());
         done
     }
 
-    /// Gives up a migration after its census, with the records as they are.
+    /// Abandons a migration after its census.
     #[scheme(name = "%record-migration-abort!")]
     pub fn record_migration_abort(rtds: Value<'gc>) -> Value<'gc> {
         renew(ctx, rtds);

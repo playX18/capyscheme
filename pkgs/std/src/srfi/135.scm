@@ -1,12 +1,6 @@
-;;; SRFI 135: Immutable texts.
-;;;
-;;; A text is an ordinary Scheme string. Nothing stops the string procedures from mutating
-;;; a text, so the immutability the SRFI promises is by convention only. The operations are
-;;; the SRFI's, written over the string procedures of R7RS.
-;;;
-;;; Deviations from the specification:
-;;; - Texts are not a separate type from strings; `text?` and `textual?` accept strings.
-;;; - Mutation of a string that was passed in is visible through the text.
+;;; SRFI 135: Immutable texts, as ordinary strings, over the R7RS string procedures.
+;;; Deviations: `text?` and `textual?` accept strings; immutability is by convention only, so
+;;; mutation of a string that was passed in shows through the text.
 
 (define-library (srfi 135)
   (export text? textual?

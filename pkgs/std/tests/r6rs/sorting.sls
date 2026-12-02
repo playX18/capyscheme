@@ -13,7 +13,5 @@
     (let ([v (vector 3 5 2 1)])
       (test/unspec (vector-sort! < v))
       (test v '#(1 2 3 5)))
-
-    ;;
     ))
 

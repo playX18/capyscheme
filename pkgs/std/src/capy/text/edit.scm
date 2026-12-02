@@ -1,17 +1,9 @@
-;;; Text documents that change by LSP text edits: the text, its version and its line index.
-;;;
+;;; Text documents changed by LSP edits, with version and line index. A range is (start-line
+;;; start-char end-line end-char) in the position encoding (default 'utf-32), clamped as in
+;;; (capy text line-index). `document-apply-edits!` applies edits in sequence (didChange);
+;;; `document-apply-text-edits!` applies non-overlapping edits against the current text.
 ;;;   (define doc (make-document "let x = 1\n" 1))
-;;;   (document-apply-edit! doc (make-text-edit 0 4 0 5 "y"))   ; replace `x` (line 0, chars 4..5)
-;;;   (document-text doc)    => "let y = 1\n"
-;;;   (document-apply-edit! doc (make-full-text-edit "new text"))  ; a change without a range
-;;;
-;;; A range is (start-line start-character end-line end-character); characters count in the
-;;; document's position encoding ('utf-32 unless told otherwise), see (capy text line-index)
-;;; for how out-of-range positions are clamped. `document-apply-edits!` applies the edits of a
-;;; `textDocument/didChange` one after the other, each against the text the one before left, as
-;;; the protocol says; `document-apply-text-edits!` applies a `TextEdit[]` whose ranges all refer
-;;; to the document as it is now (they must not overlap). The line index is updated by each edit
-;;; without scanning the rest of the file.
+;;;   (document-apply-edit! doc (make-text-edit 0 4 0 5 "y"))
 
 (library (capy text edit)
   (export make-text-edit
@@ -32,7 +24,7 @@
   (import (rnrs)
     (capy text line-index))
 
-  ;; RANGE is #f (the whole document) or a list (start-line start-char end-line end-char).
+  ;; RANGE is #f (the whole document) or (start-line start-char end-line end-char).
   (define-record-type (<text-edit> %make-text-edit text-edit?)
     (fields
       (immutable range text-edit-range)
@@ -62,7 +54,7 @@
 
   (define (document-text doc) (line-index-text (%index doc)))
 
-  ;; The character offsets [start, end) of RANGE in DOC, the end never before the start.
+  ;; [start, end) in characters, end never before start.
   (define (document-range->offsets doc range)
     (let* ([idx (%index doc)]
            [enc (document-encoding doc)]
@@ -77,19 +69,19 @@
           (%set-index! doc (line-index-update idx start end (text-edit-new-text edit))))
         (%set-index! doc (make-line-index (text-edit-new-text edit))))))
 
-  ;; Applies EDIT to DOC; with VERSION (an integer) the document gets that version.
+  ;; VERSION, if given, becomes the document's version.
   (define document-apply-edit!
     (case-lambda
       [(doc edit) (apply-one! doc edit)]
       [(doc edit version) (apply-one! doc edit) (%set-version! doc version)]))
 
-  ;; Applies the list EDITS in order, each to the result of the one before.
+  ;; Each edit applies to the result of the one before.
   (define document-apply-edits!
     (case-lambda
       [(doc edits) (for-each (lambda (e) (apply-one! doc e)) edits)]
       [(doc edits version) (document-apply-edits! doc edits) (%set-version! doc version)]))
 
-  ;; Applies a list of edits that all use the positions of the document as it is now.
+  ;; All edits use positions in the document as it is now.
   (define document-apply-text-edits!
     (case-lambda
       [(doc edits)
@@ -101,8 +93,8 @@
                             (list s t (text-edit-new-text e)))
                           (list 0 (line-index-length (%index doc)) (text-edit-new-text e)))))
                   edits)]
-               ;; From the end of the text to the start, so that offsets stay valid; edits at the
-               ;; same place go last-first, so that the result keeps their order.
+               ;; Apply from the end so offsets stay valid; edits at one place go last-first to keep
+               ;; order.
                [sorted (list-sort (lambda (a b) (> (car a) (car b))) (reverse located))])
           (for-each
             (lambda (l) (%set-index! doc (line-index-update (%index doc) (car l) (cadr l) (caddr l))))

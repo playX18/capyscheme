@@ -9,17 +9,13 @@ use super::frame_state::FrameState;
 use super::func::{Block, Value};
 use super::types::{ClassRef, CodeRef, Type};
 
-/// An instruction.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Inst(u32);
 entity_impl!(Inst, "inst");
 
-/// The object a [`Op::Remat`] marker rebuilds at a deopt.
-///
-/// A marker stands in for an allocation that escape analysis removed from the
-/// code. It has no runtime definition. The value only exists in frame states,
-/// and the deopt runtime reconstructs the object from the marker's operands
-/// (the object's fields).
+/// An allocation escape analysis removed. The marker has no runtime definition:
+/// the object exists only in frame states, and deopt rebuilds it from the
+/// marker's operands (its fields).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RematKind {
     /// `[car, cdr] -> pair`
@@ -33,23 +29,18 @@ pub enum RematKind {
     /// `[data...] -> tuple`. `len` counts the operands. Records use this
     /// layout (`[length][rtd, field...]`).
     Tuple { len: u32 },
-    /// `[slot...] -> class instance`. `class` is the instance's class id and
-    /// `slots` counts the operands. The deopt runtime looks the class
-    /// descriptor up in the class table and rebuilds its slot storage.
+    /// `[slot...] -> class instance` of class id `class`. Deopt looks the descriptor
+    /// up in the class table and rebuilds the slot storage.
     Instance { class: u32, slots: u32 },
-    /// `[value] -> variable`. A fresh `VARIABLE` cell holding `value`, with no
-    /// watchpoint set. Used by the cell-elimination pass. A locally boxed
-    /// mutable variable that no code can observe needs to exist again only
-    /// when baseline resumes a deoptimized frame.
+    /// `[value] -> variable`: a fresh `VARIABLE` cell with no watchpoint set, for a
+    /// boxed local that only needs to exist again when baseline resumes.
     Variable,
-    /// `[bits: Int64] -> exact integer`. The unsigned integer whose bit
-    /// pattern the raw word holds, for a sunk [`Op::BoxU64`]: a fixnum when
-    /// it fits, otherwise a one-limb bignum.
+    /// `[bits: Int64] -> exact integer`: the word as unsigned, for a sunk
+    /// [`Op::BoxU64`]: a fixnum if it fits, otherwise a one-limb bignum.
     U64,
 }
 
 impl RematKind {
-    /// The number of field operands the marker takes.
     pub const fn field_count(self) -> usize {
         match self {
             RematKind::Pair => 2,
@@ -63,7 +54,6 @@ impl RematKind {
     }
 }
 
-/// A primitive, named by its index in the primitive table.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PrimRef(u32);
 entity_impl!(PrimRef, "prim");
@@ -74,15 +64,13 @@ impl PrimRef {
     }
 }
 
-/// A returning runtime helper, named by its index in the operation table.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct HelperRef(u32);
 entity_impl!(HelperRef, "helper");
 
-/// The returning helpers Tier 2 calls through [`Op::CallHelper`]. Each returns a
-/// value and a status (glue.rs `OptReturn`). A nonzero status deopts before
-/// the instruction, so baseline runs it from its own pc. The emitter's helper
-/// table (emit/mod.rs `HELPERS`) is in this order.
+/// Helpers called through [`Op::CallHelper`], returning value and status
+/// (`OptReturn` in glue.rs); nonzero status deopts before the instruction.
+/// Order matches `HELPERS` in emit/mod.rs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Helper {
     /// `[id] -> Any`: the runtime procedure at index `id`.
@@ -110,32 +98,23 @@ pub enum Helper {
     Length = 8,
     /// `[num_lo, num_hi, den_lo, den_hi] -> Any`
     ReduceRational128 = 9,
-    /// `[generic, obj] -> Any`: a plain instance slot resolved by the generic's
-    /// slot cache, guarded by the argument's class, the entry's writer bit and
-    /// the instance storage's layout stamp. The cache is read at run time and
-    /// the descriptor's epoch is read before and after, so a cleared cache, a
-    /// re-fill or an odd/racing epoch is a deopt. A miss or an odd epoch is
-    /// the status.
+    /// `[generic, obj] -> Any`: a plain slot resolved by the generic's slot cache,
+    /// guarded by class, writer bit and layout stamp; epoch is read before and
+    /// after. A miss or an odd or changed epoch is the status.
     GenericSlotGet = 10,
-    /// `[generic, obj, src] -> Any`: the writer counterpart; the result is
-    /// `src`. The store runs through the instance's checked slot setter, whose
-    /// barrier names the storage. Never allocates, so no root is needed.
+    /// `[generic, obj, src] -> src`: the writer counterpart, through the checked
+    /// slot setter. Never allocates, so no root is needed.
     GenericSlotPut = 11,
-    /// `[generic, arg0, arg1, argc] -> Any`: the cached `NO_NEXT` method body
-    /// for arguments of the given classes. `arg1` is ignored when `argc` is
-    /// one, and `argc` is a raw integer. The lookup reads the method cache at
-    /// run time under the epoch seqlock (read, match, re-read); a non-cell
-    /// argument, no matching entry, or a changed epoch is the status.
+    /// `[generic, arg0, arg1, argc] -> Any`: cached `NO_NEXT` method body, read
+    /// under the epoch seqlock. `argc` is raw; `arg1` is ignored when it is one.
+    /// A non-cell argument, miss or changed epoch is the status.
     GenericMethod = 12,
-    /// `[string, index, char] -> none`: `string-set!` after the inline
-    /// string-class and index checks. A mutable buffer with a character that
-    /// fits its encoding is stored directly; an immutable or shared string
-    /// and a wide character in a narrow buffer deopt, so baseline raises or
-    /// detaches exactly as before.
+    /// `[string, index, char] -> none`: `string-set!` after inline class and index
+    /// checks. Immutable or shared strings, and wide characters in narrow buffers,
+    /// deopt so baseline raises or detaches.
     StringSet = 13,
-    /// `[ptr, count] -> Any`: the list of the `count` values at `ptr`, the
-    /// extras of a `return_point_values_rest` entry. It allocates without
-    /// collecting, so the unrooted callee frame it reads stays valid.
+    /// `[ptr, count] -> Any`: list of `count` values at `ptr` (rest extras). Must
+    /// not collect, so the unrooted callee frame it reads stays valid.
     ValuesRest = 14,
     /// `[list, index] -> Any`: `(list-ref list index)` for a fixnum index and
     /// a list with a pair at that position. Anything else is the status.
@@ -161,11 +140,8 @@ pub enum Helper {
     CharWhitespace = 22,
 }
 
-/// The effects of a call to `helper`. The list and string helpers are leaves
-/// of the runtime: they never run Scheme code, write no variable, and a
-/// failing check deopts before the instruction. Those that read only heap
-/// memory say so; those that allocate also write the heap region. Every other
-/// helper keeps the effects of a call.
+/// Effects of a helper call. List and string helpers never run Scheme code or
+/// write variables, and failing checks deopt first; the rest are calls.
 fn helper_effects(helper: HelperRef) -> Effects {
     let is = |h: Helper| helper == h.helper_ref();
     let reads = SemanticEffects::CAR
@@ -191,21 +167,19 @@ fn helper_effects(helper: HelperRef) -> Effects {
 }
 
 impl Helper {
-    /// The helper's index in the emitter's table.
     pub fn helper_ref(self) -> HelperRef {
         HelperRef::from_u32(self as u32)
     }
 }
 
-/// An immediate or a constant-table slot. A constant never holds a movable
-/// heap pointer, so code can embed it directly.
+/// An immediate or a constant-table slot. Never a movable heap pointer, so code
+/// can embed it directly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Constant {
     Int32(i32),
     /// A raw 64-bit integer immediate. Like a raw int32 it is not a Scheme
     /// value and can be embedded in code.
     Int64(i64),
-    /// IEEE bits of a double.
     Double(u64),
     /// A tagged immediate such as a boolean, null or character, as raw bits.
     Bits(u64),
@@ -217,9 +191,8 @@ pub enum Constant {
         code: CodeRef,
         index: u32,
     },
-    /// The address of a section of code block `code`'s buffer, plus
-    /// `offset` bytes. It is a raw pointer into the non-moving buffer. Code loads
-    /// it through the unit's import table, never as an immediate.
+    /// Address `offset` bytes into a section of `code`'s non-moving buffer. Code
+    /// loads it through the import table, never as an immediate.
     Block {
         code: CodeRef,
         section: crate::runtime::codegen::import::Section,
@@ -227,14 +200,12 @@ pub enum Constant {
     },
 }
 
-/// The unboxed representations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Repr {
     Int32,
     Int64,
-    /// An unboxed two-limb integer. Only `Box(Repr::Int128)` is defined for
-    /// it, which gives a fixnum when the value fits `i32`, otherwise a one- or two-limb
-    /// sign-magnitude `BIGINT`.
+    /// An unboxed two-limb integer. Only `Box(Repr::Int128)` is defined for it:
+    /// a fixnum if it fits `i32`, else a one- or two-limb `BIGINT`.
     Int128,
     Double,
 }
@@ -251,21 +222,14 @@ pub enum ReturnValues {
     /// (`return_point_forward`). One value continues; any other count leaves
     /// for a deopt exit at the entry, which baseline resumes.
     Forward,
-    /// A return point that forwards to a `return_point_values` entry taking
-    /// exactly this many values (never one). A callee that returns that many
-    /// continues in Tier 2 code with the values left in the callee frame
-    /// (`Op::ReturnedValue`). Any other count, including one, leaves for a
-    /// deopt exit at the entry, as `Forward` does.
+    /// Forwards to a `return_point_values` entry taking exactly this many values
+    /// (never one), read by `Op::ReturnedValue`. Other counts deopt at the entry.
     Take(u32),
-    /// A return point that forwards to a `return_point_values_rest` entry
-    /// taking this many values or more. The callee's values stay in the
-    /// callee frame. The fixed ones are read with `Op::ReturnedValue`, the
-    /// extras with `Op::ReturnedCount` and `Op::ReturnedAddr`. A count below
-    /// this leaves for a deopt exit at the entry, as `Forward` does.
+    /// Like `Take` for `return_point_values_rest`: this many values or more; extras
+    /// use `Op::ReturnedCount`/`ReturnedAddr`. Fewer deopts at the entry.
     TakeRest(u32),
 }
 
-/// The operation of [`Op::BitI32`] and [`Op::BitI64`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BitOp {
     And,
@@ -320,7 +284,31 @@ pub enum Cmp {
     Ge,
 }
 
-/// The memory regions of the effect model.
+impl Cmp {
+    /// The relation that holds exactly when this one does not.
+    pub fn negated(self) -> Cmp {
+        match self {
+            Cmp::Eq => Cmp::Ne,
+            Cmp::Ne => Cmp::Eq,
+            Cmp::Lt => Cmp::Ge,
+            Cmp::Le => Cmp::Gt,
+            Cmp::Gt => Cmp::Le,
+            Cmp::Ge => Cmp::Lt,
+        }
+    }
+
+    /// The relation with its operands exchanged.
+    pub fn swapped(self) -> Cmp {
+        match self {
+            Cmp::Lt => Cmp::Gt,
+            Cmp::Le => Cmp::Ge,
+            Cmp::Gt => Cmp::Lt,
+            Cmp::Ge => Cmp::Le,
+            other => other,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum MemoryRegion {
@@ -333,9 +321,7 @@ pub enum MemoryRegion {
     Fixed = 6,
 }
 
-/// The operation an instruction performs, without its operands.
-///
-/// The operand list of each variant is given in its comment as `[args]`.
+/// An instruction's operation, without operands; `[args]` lists them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Op {
     /// `[] -> ty`
@@ -343,31 +329,19 @@ pub enum Op {
 
     /// `[v] -> Int32`. Deopts unless `v` is a fixnum.
     CheckInt32,
-    /// `[v] -> Int64`. Deopts unless `v` is a fixnum, and sign-extends its
-    /// payload. Runtime fixnums stay 32-bit, so the guard is the same one as
-    /// `CheckInt32`; only the widened result differs.
+    /// `[v] -> Int64`. Deopts unless `v` is a fixnum (still 32-bit at runtime, so
+    /// the guard matches `CheckInt32`); sign-extends the payload.
     CheckInt64,
-    /// `[v: Int64] -> Int64`. Deopts unless the raw value is in the fixnum
-    /// range, that is, equals the sign extension of its low 32 bits; the
-    /// result is the operand. It is what remains of [`Op::CheckInt64`] once
-    /// representation selection has made the operand a raw int64.
+    /// `[v: Int64] -> Int64`. Deopts unless in fixnum range. Left from
+    /// [`Op::CheckInt64`] after representation selection.
     CheckFitsI32,
-    /// `[v] -> Int64`. A fixnum gives its sign-extended payload. Otherwise
-    /// deopts unless `v` is a `BIGINT` whose magnitude fits an i64. Reads the
-    /// sign-magnitude payload exactly as `BigInt::try_as_i64` does: `count`
-    /// at payload offset 0, `negative` at offset 4 and `words[0]` at offset
-    /// 8. A count above one, or a magnitude above the representable range for
-    /// the sign, deopts before the instruction so baseline runs it. A zero
-    /// count is zero; `i64::MIN` is accepted (negative magnitude `2^63`).
-    /// Accepting a fixnum lets one guard type an `Int64` loop parameter that
-    /// may hold either representation (an accumulator that outgrows `i32`).
+    /// `[v] -> Int64`: a fixnum or a `BIGINT` fitting i64 (`i64::MIN` included),
+    /// else deopt; reads it as `BigInt::try_as_i64` does. Accepting fixnums lets
+    /// one guard type an `Int64` loop parameter that may hold either.
     CheckBigIntFits64,
-    /// `[v] -> Int64`. The unsigned 64-bit lane: deopts unless `v` is an
-    /// exact integer in `0..2^64` (a non-negative fixnum, or a non-negative
-    /// `BIGINT` of at most one limb), and yields its bit pattern. Values at or
-    /// above `2^63` read as negative i64s; only the u64 operations
-    /// ([`Op::BitI64`], the shifts, the total i64 arithmetic) and
-    /// [`Op::BoxU64`] may consume the result.
+    /// `[v] -> Int64`: bits of an exact integer in `0..2^64`, else deopt. Values
+    /// `>= 2^63` read negative, so only [`Op::BitI64`], shifts, total i64
+    /// arithmetic and [`Op::BoxU64`] may consume the result.
     CheckU64,
     /// `[v] -> Double`. Deopts unless `v` is a flonum.
     CheckDouble,
@@ -384,30 +358,19 @@ pub enum Op {
     /// `[] -> none`. Deopts once the unit has been invalidated.
     CheckNotInvalid,
 
-    /// `[v] -> Any`
-    ///
-    /// `Box(Repr::Int64)` tags a fixnum when the value fits `i32` and
-    /// otherwise allocates a one-limb sign-magnitude `BIGINT` (class 22,
-    /// 8-byte header plus a 16-byte `{count, negative, pad, word}` payload) in
-    /// a deferred allocation block. It therefore allocates; see
-    /// [`Op::effects`]. The object holds no GC-visible fields, so the
-    /// allocator does not trace it, and the payload is written before any
-    /// safepoint. Values always fit i64 here; results past i64 are prevented
-    /// by the checked arithmetic that feeds this box.
+    /// `[v] -> Any`. `Box(Repr::Int64)` gives a fixnum or allocates a one-limb
+    /// `BIGINT`, which has no GC fields and is written before any safepoint (see
+    /// [`Op::effects`]).
     Box(Repr),
     /// `[v] -> Int32 | Int64 | Double`. Assumes `v` was checked.
     Unbox(Repr),
-    /// `[v: Int64] -> Int32`. The low 32 bits of a raw i64. Representation
-    /// selection emits it when a raw i64 loop parameter feeds the int32 lane
-    /// (an index or a fixnum conversion), instead of boxing it and untagging
-    /// it again.
+    /// `[v: Int64] -> Int32`: the low 32 bits, for a raw i64 loop parameter feeding
+    /// the int32 lane without boxing.
     Int64ToInt32,
     /// `[v: Int32] -> Int64`. The sign extension of an int32.
     Int32ToInt64,
-    /// `[v: Int64] -> Any`. Boxes the bit pattern `v` as an unsigned
-    /// integer: a fixnum below `2^31`, otherwise a one-limb `BIGINT`. It
-    /// allocates, as `Box(Repr::Int64)` does. When only frame states name it,
-    /// representation selection turns it into a `Remat(RematKind::U64)`.
+    /// `[v: Int64] -> Any`: the bits boxed as unsigned (allocates). When only frame
+    /// states name it, representation selection makes it `Remat(RematKind::U64)`.
     BoxU64,
 
     /// `[a, b] -> Int32`. Deopts on overflow.
@@ -451,12 +414,9 @@ pub enum Op {
     /// `[a, n] -> Int32`. `a << n` for an int32 `n`. Deopts unless `n` is in
     /// `0..32` and the exact product fits int32.
     ShlI32OvfVar,
-    /// `[a, b] -> Int64`. Total. A two's-complement wrap cannot happen for
-    /// two fixnum operands, and the wide lane treats it as the machine add.
+    /// `[a, b] -> Int64`. Total.
     AddI64,
-    /// `[a, b] -> Int64`. Total.
     SubI64,
-    /// `[a, b] -> Int64`. Total.
     MulI64,
     /// `[a, b] -> Int64`. Deopts on overflow.
     AddI64Ovf,
@@ -470,8 +430,6 @@ pub enum Op {
     /// `[a, b] -> Int64`, remainder with the sign of `a`. Deopts when `b` is
     /// zero.
     RemI64,
-    /// `[a, b] -> Int64`, modulo with the sign of `b`. Deopts when `b` is
-    /// zero.
     ModI64,
     /// `[a, b] -> Bool`
     CmpI64(Cmp),
@@ -483,13 +441,8 @@ pub enum Op {
     MulF64,
     /// `[a, b] -> Double`
     DivF64,
-    /// `[a, b] -> Double`. `flmin`: NaN if either operand is NaN, and
-    /// -0.0 below +0.0, as AArch64 `fmin` computes it.
     MinF64,
-    /// `[a, b] -> Double`. `flmax`, the counterpart of [`Op::MinF64`].
     MaxF64,
-    /// `[v: Double] -> Double`. The largest integral value not greater than
-    /// `v`, as the baseline's `floor` flonum fast path computes it.
     FloorF64,
     /// `[v: Double] -> Double`. The smallest integral value not less than `v`.
     CeilingF64,
@@ -547,25 +500,22 @@ pub enum Op {
     /// pass through this first. Pure.
     BoolToValue,
 
-    /// `[rational] -> Int64`. Loads component `index` (0 is the numerator, 1
-    /// the denominator) of a checked `RATIONAL` as a sign-extended `i64`.
-    /// The `Number` layout is the stable one from `value/number/mod.rs`:
-    /// component `index` occupies payload bytes `16 * index .. 16 * index +
-    /// 16`, with the `u64` tag at offset 0 and the payload at offset 8. The
-    /// guard requires the tag to be `TAG_FIXNUM` (0); a `BIGINT`, `FLONUM`,
-    /// `RATIONAL` or `COMPLEX` component deopts to baseline (Stage A handles
-    /// fixnum components only).
-    LoadRationalComponent { index: u32 },
+    /// `[rational] -> Int64`: component `index` (0 numerator, 1 denominator) of a
+    /// checked `RATIONAL`; deopts unless that `Number` is tagged `TAG_FIXNUM`.
+    /// See objectmodel/number/layout.rs.
+    LoadRationalComponent {
+        index: u32,
+    },
     /// `[rational] -> Int64`
-    LoadRationalComponentWide { index: u32 },
+    LoadRationalComponentWide {
+        index: u32,
+    },
 
     /// `[a: Int64, b: Int64] -> Int128`. The signed 64x64 widening product:
     /// the low limb is the truncating product and the high limb its signed
     /// high half. Total (every i64 pair has an exact i128 product).
     Mul64x64To128,
-    /// `[a: Int128, b: Int128] -> Int128`. Two's-complement addition; deopts
-    /// when the exact sum leaves the i128 range (the 129-bit carry case the
-    /// rational plan must send back to baseline).
+    /// `[a: Int128, b: Int128] -> Int128`. Deopts when the exact sum leaves i128.
     Add128Ovf,
     /// `[a: Int128, b: Int128] -> Int128`. Deopts on i128 overflow.
     Sub128Ovf,
@@ -587,17 +537,27 @@ pub enum Op {
     /// `[a: Int128] -> Int64`. The high limb.
     Int128High,
     /// `[obj] -> ty`. Reads word `field` of `obj`.
-    Load { field: u32, region: MemoryRegion },
+    Load {
+        field: u32,
+        region: MemoryRegion,
+    },
     /// `[obj, v] -> none`. Writes word `field` of `obj`.
-    Store { field: u32, region: MemoryRegion },
+    Store {
+        field: u32,
+        region: MemoryRegion,
+    },
     /// `[closure] -> Any`. Reads free variable `index`.
-    LoadFree { index: u32 },
+    LoadFree {
+        index: u32,
+    },
     /// `[cell] -> Any`
     LoadCell,
     /// `[cell, v] -> none`
     StoreCell,
     /// `[closure, v] -> none`. Writes free variable `index`.
-    StoreFree { index: u32 },
+    StoreFree {
+        index: u32,
+    },
     /// `[obj, v] -> none`. Records that `obj` now refers to `v`.
     WriteBarrier,
 
@@ -615,17 +575,16 @@ pub enum Op {
     /// `[vector, index] -> Int32`. Checks that `index` is a fixnum below the
     /// length of a checked vector, and yields it as an int32. Deopts otherwise.
     CheckIndex,
-    /// `[vector, index: Int64] -> Int32`. The raw-index form of
-    /// [`Op::CheckIndex`]: one unsigned 64-bit `index < length` compare (a
-    /// negative i64 is a huge word, so it fails too), then the low 32 bits.
-    /// The vector is already class-checked. A counted loop can therefore keep
-    /// its counter unboxed while indexing.
+    /// `[vector, index: Int64] -> Int32`: [`Op::CheckIndex`] on a raw index of a
+    /// class-checked vector (negatives fail the unsigned compare), so a counted
+    /// loop can keep its counter unboxed.
     CheckIndexRaw,
-    /// `[index] -> Int32`, or `[index: Int64] -> Int32` when `raw`. The
-    /// bounds check of [`Op::CheckIndex`] (or [`Op::CheckIndexRaw`]) against
-    /// a length known when compiling, with no vector: partial escape
-    /// analysis leaves it for an access to a virtual vector or tuple.
-    CheckBound { len: u32, raw: bool },
+    /// `[index] -> Int32` (`Int64` input when `raw`): bounds check against a
+    /// constant length, left by partial escape analysis for a virtual aggregate.
+    CheckBound {
+        len: u32,
+        raw: bool,
+    },
     /// `[vector, index: Int32] -> Any`. Reads element `index`. The index was
     /// checked by [`Op::CheckIndex`].
     LoadElement,
@@ -636,35 +595,30 @@ pub enum Op {
     /// `index`. The object is a class-checked bytevector and the index was
     /// checked by [`Op::CheckIndex`].
     LoadBytevectorU8,
-    /// `[bytevector, index: Int32] -> Int32 | Int64`. Reads the integer
-    /// element at byte offset `index`. The object is a class-checked
-    /// bytevector and `index..index + bytes` was bounds checked. See
+    /// `[bytevector, index: Int32] -> Int32 | Int64`: integer at byte offset
+    /// `index`; class and `index..index + bytes` already checked. See
     /// [`BvElem::result_type`].
     LoadBytevector(BvElem),
-    /// `[bytevector, index: Int32] -> Double`. Reads the native-endian IEEE
-    /// element at byte offset `index`: a binary64, or with `single` a
-    /// binary32 widened to a double. The object is a class-checked
-    /// bytevector and `index..index + size` was bounds checked; the access
-    /// needs no alignment.
-    LoadBytevectorFloat { single: bool },
+    /// `[bytevector, index: Int32] -> Double`: native-endian binary64, or binary32
+    /// widened if `single`. Class and bounds checked; no alignment required.
+    LoadBytevectorFloat {
+        single: bool,
+    },
     /// `[code: Int32] -> Any`. The character with code point `code`, which
     /// was checked to be a Unicode scalar value.
     CharFromCode,
-    /// `[bytevector, index: Int32, v: Int32] -> none`. Writes the unsigned
-    /// byte `v` at `index`. The object is a class-checked bytevector, the
-    /// index was checked by [`Op::CheckIndex`], and `v` is a fixnum in
-    /// `0..=255`.
+    /// `[bytevector, index: Int32, v: Int32] -> none`: writes byte `v` of a
+    /// class-checked bytevector; the index passed [`Op::CheckIndex`] and `v` is a
+    /// fixnum in `0..=255`.
     StoreBytevectorU8,
-    /// `[bytevector, index: Int32, v: Int32 | Int64] -> none`. Writes the low
-    /// `elem.bytes` bytes of `v` at byte offset `index`, in `elem`'s byte
-    /// order. The object is a class-checked bytevector, `index..index +
-    /// bytes` was bounds checked, and `v` was range checked.
+    /// `[bytevector, index: Int32, v: Int32 | Int64] -> none`: low `elem.bytes`
+    /// bytes in `elem`'s order. Class, bounds and range of `v` already checked.
     StoreBytevector(BvElem),
-    /// `[bytevector, index: Int32, v: Double] -> none`. Writes `v` at byte
-    /// offset `index` as a native-endian binary64, or with `single` rounded
-    /// to a binary32. The object is a class-checked bytevector and `index..
-    /// index + size` was bounds checked; the access needs no alignment.
-    StoreBytevectorFloat { single: bool },
+    /// `[bytevector, index: Int32, v: Double] -> none`: native-endian binary64, or
+    /// binary32 if `single`. Class and bounds checked; no alignment required.
+    StoreBytevectorFloat {
+        single: bool,
+    },
 
     /// `[car, cdr] -> Pair`
     AllocPair,
@@ -674,68 +628,39 @@ pub enum Op {
     AllocEnv,
     /// `[elements...] -> Vector`
     AllocVector,
-    /// `[size, fill] -> Vector`. Allocates a vector whose length is the
-    /// tagged fixnum `size` and fills every element with `fill`. A
-    /// non-fixnum, negative or too-large size deopts to baseline, which runs
-    /// `make-vector` and reports what it reports.
+    /// `[size, fill] -> Vector` with fixnum length `size`. A non-fixnum, negative or
+    /// too-large size deopts, so baseline runs `make-vector` and reports.
     AllocVectorFill,
-    /// `[element...] -> Tuple`. Allocates a fixed-length internal tuple
-    /// (class `TUPLE`): payload word 0 is the number of elements, then one
-    /// word per element. Records use the same layout, with the record type
-    /// descriptor as the first element. The length is the operand count.
+    /// `[element...] -> Tuple` (class `TUPLE`): payload is the element count, then
+    /// the elements. Records use it with the rtd first.
     AllocTuple,
-    /// `[class, header, stamp_len, slot...] -> Any`. Allocates a Scheme class
-    /// instance of `class`, made of a `SchemeInstance` payload `[descriptor, storage]`
-    /// and a `SlotStorage` with the layout stamp and one value per slot.
-    /// `header` and `stamp_len` are raw `Int64` operands (the slot storage's
-    /// type-class header word, and `(slots << 32) | stamp`); the descriptor is
-    /// a tagged value the builder interned in the constant table. `slots`
-    /// counts the trailing slot values, so the operand count is `slots + 3`.
-    /// The builder emits it only for `make-instance` with no initargs on a
-    /// class with the stock allocation hook and no init thunks.
-    AllocInstance { class: u32, slots: u32 },
-    /// `[num, den] -> Rational`. Allocates a `RATIONAL` (class 23) whose
-    /// payload is two inline `Number`s: the numerator at payload offset 0 and
-    /// the denominator at offset 16. Each operand is a tagged Scheme value
-    /// that is a fixnum or a single-limb `BIGINT` (as `Box(Repr::Int64)`
-    /// produces); the tag is written as `TAG_FIXNUM` (0) with an `i32`
-    /// payload, or `TAG_BIGINT` (2) with the `Gc` pointer. Any other operand
-    /// deopts before the instruction. The object is fresh, so no field needs a
-    /// write barrier, and no safepoint runs between the allocation and the
-    /// stores.
+    /// `[class, header, stamp_len, slot...] -> Any`: a class instance and its slot
+    /// storage. `header` and `stamp_len` (`slots << 32 | stamp`) are raw `Int64`;
+    /// `class` is a constant-table descriptor. For initarg-less `make-instance`.
+    AllocInstance {
+        class: u32,
+        slots: u32,
+    },
+    /// `[num, den] -> Rational` from fixnums or single-limb `BIGINT`s, else deopt.
+    /// Fresh and without a safepoint before its stores, so no write barrier.
     AllocRational,
 
-    /// `[fields...] -> Any`. A rematerialization marker. It stands in for a
-    /// removed allocation whose object is only needed to rebuild a frame at a
-    /// deopt. It has no runtime effect and emits no code; an exit whose frame
-    /// state names it gets a [`RematKind`] descriptor in its deopt metadata,
-    /// and the deopt runtime reconstructs the object from the operands.
-    ///
-    /// The contract a pass must uphold when replacing an allocation with a
-    /// marker:
-    ///
-    /// - the marker's operands are the object's fields, so the verifier,
-    ///   liveness and DCE keep them alive through every exit that names the
-    ///   marker (they are ordinary operands of a producer);
-    /// - the marker value may appear only in frame states and as a field of
-    ///   another marker. It may not be returned, passed to a call, stored
-    ///   into a live object, put on a control-flow edge, or read by another
-    ///   instruction, since it has no location in the optimized frame;
-    /// - field values are the values at every exit that names the marker, so
-    ///   a pass that mutates the object must not remove its stores.
+    /// Marker for a removed allocation, rebuilt only at deopt; emits no code. It may
+    /// appear only in frame states and as another marker's field, and a pass that
+    /// mutates the object must not remove its stores.
     Remat(RematKind),
 
-    /// `[obj] -> Any`. Reads the instance slot that the `get_slot` site at
-    /// `meta` has cached, when `obj` is in the cached class and layout. The
-    /// address is of the site's `OpGetSlotMetadata` in the non-moving buffer.
-    /// Deopts unless the site's inline entry matches and the slot is bound
-    /// (see `build/object.rs`).
-    SlotGet { meta: u64 },
-    /// `[obj, v] -> none`. Stores `v` in the slot that the `put_slot` site at
-    /// `meta` has cached. It deopts before any store under the same
-    /// conditions, and its write barrier is part of the instruction, since
-    /// the barrier must name the slot storage rather than `obj`.
-    SlotPut { meta: u64 },
+    /// `[obj] -> Any`: the slot cached by the `get_slot` site whose
+    /// `OpGetSlotMetadata` is at `meta`. Deopts unless class and layout match and
+    /// the slot is bound (see `build/object.rs`).
+    SlotGet {
+        meta: u64,
+    },
+    /// `[obj, v] -> none`: the `put_slot` counterpart; deopts before any store. The
+    /// write barrier is built in, since it must name the slot storage, not `obj`.
+    SlotPut {
+        meta: u64,
+    },
 
     /// `[callee, args...] -> Any`. A call to a known code block.
     CallKnown(CodeRef, ReturnValues),
@@ -755,7 +680,10 @@ pub enum Op {
     /// `[args...] -> Any`. A returning runtime helper.
     CallHelper(HelperRef),
     /// `[args...] -> Any`
-    CallPrim { prim: PrimRef, effects: Effects },
+    CallPrim {
+        prim: PrimRef,
+        effects: Effects,
+    },
     /// `[] -> none`. A yieldpoint, where GC may run.
     Safepoint,
 }
@@ -955,6 +883,20 @@ impl Op {
 
     /// Whether the instruction is a call or a safepoint. Such an instruction
     /// needs a frame state for its livemask.
+    /// Whether this is one of the dedicated allocation operations.
+    pub fn is_alloc(self) -> bool {
+        matches!(
+            self,
+            Op::AllocPair
+                | Op::AllocClosure(_)
+                | Op::AllocEnv
+                | Op::AllocVector
+                | Op::AllocVectorFill
+                | Op::AllocTuple
+                | Op::AllocInstance { .. }
+        )
+    }
+
     pub fn is_call(self) -> bool {
         matches!(
             self,
@@ -991,7 +933,6 @@ impl Op {
     }
 
     pub fn effects(self) -> Effects {
-        // A failed check deopts, so it is observable and cannot be dropped.
         let guard = Effects::pure().checked();
         match self {
             Op::Const(_)
@@ -1069,9 +1010,8 @@ impl Op {
             Op::Unbox(Repr::Double) | Op::StringRef => {
                 Effects::read(MemoryRegion::Heap, SemanticEffects::NONE)
             }
-            // Every other check deopts on failure, so it is observable and
-            // cannot be dropped. `CheckBigIntFits64` also reads the
-            // object's class and limbs.
+            // A failed check deopts, so it cannot be dropped. `CheckBigIntFits64` also
+            // reads the object's class and limbs.
             Op::CheckInt32
             | Op::CheckInt64
             | Op::CheckFitsI32
@@ -1153,19 +1093,14 @@ impl Op {
             Op::WriteBarrier => Effects::write(MemoryRegion::Heap, SemanticEffects::NONE),
             Op::CallHelper(helper) => helper_effects(helper),
             Op::CallKnown(..) | Op::CallGeneric(_) => Effects::for_call(),
-            // A safepoint can run interrupt thunks and switch tasks, so
-            // Scheme data may change across it. The language does not
-            // promise that unsynchronized writes are seen (see "Visibility
-            // of writes" in docs/CONCURRENCY.md), so the poll writes nothing
-            // here and loads may move across it. It keeps its call shape
-            // for liveness and frame-state purposes.
+            // A safepoint can switch tasks, but unsynchronized writes need not be seen
+            // ("Visibility of writes", docs/CONCURRENCY.md), so loads may move across it.
             Op::Safepoint => Effects::pure(),
             Op::CallPrim { effects, .. } => effects,
         }
     }
 }
 
-/// An instruction: its operation, operands, result and frame state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InstData {
     pub op: Op,
@@ -1176,23 +1111,15 @@ pub struct InstData {
     pub frame: Option<FrameState>,
 }
 
-/// A control-flow edge: a target block and the values for its parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Edge {
     pub block: Block,
     pub args: EntityList<Value>,
 }
 
-/// The key layout of a [`Terminator::Switch`].
-///
-/// The builder knows whether the bytecode table was dense (indexed by
-/// `key - min`) or sparse (sorted `(key, target)` pairs), and carries that
-/// choice so the emitter can pick a jump table instead of a compare chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SwitchDensity {
-    /// The cases cover `min..min + cases.len()` exactly, in key order: entry
-    /// `i` is the case for key `min + i`. Holes in the bytecode table are
-    /// already filled with the default target.
+    /// Entry `i` is the case for key `min + i`; holes hold the default target.
     Dense { min: i32 },
     /// The cases are sorted by key and need a search.
     Sparse,
@@ -1214,21 +1141,14 @@ pub enum Terminator {
         density: SwitchDensity,
     },
     Return(Value),
-    /// Returns a fixed number of values other than one (`return-values`):
-    /// the values go to `fp[2..]` and the count to `AC`, and the caller's
-    /// `%mv-jump` target is entered. Every return address has one, so it
-    /// never leaves for a deopt exit.
+    /// Returns other than one value: values go to `fp[2..]`, count to `AC`. Every
+    /// return address has a `%mv-jump` target, so this never deopts.
     ReturnMany {
         values: Vec<Value>,
     },
-    /// A call that replaces the current frame. `frame` is the caller's.
-    ///
-    /// `check` is a profile-named code block the callee is expected to run.
-    /// It is not a deopting guard: the emitter compares the closure's block
-    /// with this one and takes the generic tail path on a mismatch. A
-    /// tail-call frame is never rebuilt, so it cannot host a deopt point
-    /// (register 1 already holds the callee while slot 1 is the caller's
-    /// closure).
+    /// A call that replaces the current frame (`frame` is the caller's). `check` is
+    /// not a deopt guard: on a block mismatch the generic tail path is taken, since
+    /// a tail-call frame is never rebuilt.
     TailCall {
         callee: Value,
         args: EntityList<Value>,
@@ -1243,7 +1163,14 @@ pub enum Terminator {
 }
 
 impl Terminator {
-    /// The outgoing edges, in order.
+    /// The frame state of a terminator that leaves through one.
+    pub fn frame(&self) -> Option<FrameState> {
+        match self {
+            Terminator::TailCall { frame, .. } | Terminator::Deopt { frame } => Some(*frame),
+            _ => None,
+        }
+    }
+
     pub fn edges(&self) -> SmallVec<[Edge; 2]> {
         match self {
             Terminator::Jump(edge) => smallvec::smallvec![*edge],
@@ -1279,43 +1206,6 @@ impl Terminator {
             | Terminator::TailCall { .. }
             | Terminator::Deopt { .. }
             | Terminator::Unreachable => smallvec::smallvec![],
-        }
-    }
-
-    /// Iterate each edge of the terminator. Same as [`edges`](Self::edges), but does not allocate a vector.
-    pub fn for_each_edge(&self, f: impl Fn(&Edge) -> bool) {
-        match self {
-            Terminator::Jump(edge) => {
-                f(edge);
-            }
-            Terminator::Branch {
-                cond: _,
-                then,
-                otherwise,
-            } => {
-                if !f(then) {
-                    return;
-                }
-
-                f(otherwise);
-            }
-
-            Terminator::Switch {
-                value: _,
-                cases,
-                default,
-                density: _,
-            } => {
-                for (_, edge) in cases.iter() {
-                    if !f(edge) {
-                        return;
-                    }
-                }
-
-                f(default);
-            }
-
-            _ => (),
         }
     }
 
@@ -1357,12 +1247,8 @@ impl Terminator {
     }
 }
 
-/// The effect of an operation, a port of the bytecode CFG model in
-/// `compiler/cfg/effects.rs` to the JIT's own types.
-///
-/// Memory ranges describe aliasing. The semantic bits describe dependencies
-/// and causes. An operation with a cause must run, even if its result is
-/// unused.
+/// The effect of an operation: memory ranges for aliasing, semantic bits for
+/// dependencies and causes. A cause forces execution even if unused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[repr(transparent)]
 pub struct MemoryRanges(u16);
@@ -1428,7 +1314,6 @@ impl EffectFlags {
     }
 }
 
-/// Semantic dependencies and causes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[repr(transparent)]
 pub struct SemanticEffects(u32);
@@ -1476,9 +1361,7 @@ impl SemanticEffects {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Effects {
     pub flags: EffectFlags,
-    /// Semantic effects this operation reads.
     pub depends_on: SemanticEffects,
-    /// Semantic effects this operation has.
     pub causes: SemanticEffects,
     pub reads: MemoryRanges,
     pub writes: MemoryRanges,
@@ -1513,12 +1396,9 @@ impl Effects {
         }
     }
 
-    /// A primitive call. A primitive may read and write heap and runtime
-    /// state, allocate, and raise (deopting to baseline), but it does not run
-    /// Scheme code and it does not write a variable cell. Its write set
-    /// therefore covers everything except [`MemoryRegion::Variables`], which
-    /// is what lets a loop hoist a `load.cell` across it. The builder routes
-    /// `variable-set!` through [`Effects::for_call`] instead.
+    /// A primitive may touch heap and runtime state, allocate and raise, but runs no
+    /// Scheme code and writes no [`MemoryRegion::Variables`] (so `load.cell` can
+    /// hoist). `variable-set!` uses [`Effects::for_call`] instead.
     pub const fn for_primitive() -> Self {
         Self {
             flags: EffectFlags::CONTROL_DEPENDENT

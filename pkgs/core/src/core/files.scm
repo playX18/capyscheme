@@ -62,4 +62,4 @@
         (if (or (not tail) (file-name-separator? tail))
           ""
           file-name-separator-string)
-        file)))) ;[end]
+        file))))

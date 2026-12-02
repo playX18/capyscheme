@@ -1,25 +1,9 @@
-;;; Hot reloading: redefines loaded libraries whose sources changed, in the running program.
-;;;
-;;; `(reload)` finds the libraries whose source (or a file their expansion read) differs from
-;;; what they were compiled from, and every library that depends on one of them. It then works
-;;; in two steps:
-;;;
-;;;   prepare  compiles all of them in a staging registry, which shares the libraries that
-;;;            stay as they are. An error here leaves the program as it was. The staging
-;;;            registry runs the body of a library only when it exports macros (or a library
-;;;            that does imports it), since expanding its importers needs them.
-;;;   commit   runs the new bodies in dependency order, each in the instance the library has,
-;;;            so that whoever holds a variable of the library sees the new value. When a body
-;;;            raises, the libraries committed so far are put back.
-;;;
-;;; Every definition of a reloaded library is evaluated again, except the ones made with
-;;; `define-persistent`. A record type keeps its identity while its definition is the same.
-;;; When the definition changed, the live records of the old type are replaced by records of
-;;; the new one, with the values of the fields both have (see `set-record-migration!`).
-;;;
-;;; Generics and classes are not state either. A generic keeps its identity, and with it the
-;;; methods that code outside the reload added, while its definition is the same. A class is
-;;; redefined in place. The methods a library added the last time and not this one are removed.
+;;; Hot reloading: `(reload)` redefines the loaded libraries whose sources changed, and their
+;;; dependents. All are first compiled in a staging registry, so an error changes nothing; then
+;;; their bodies run in dependency order in the existing instances, rolled back if one raises.
+;;; Definitions are evaluated again except `define-persistent` ones. Records of changed types
+;;; are migrated. Generics keep their identity and classes are redefined in place, and
+;;; methods a library no longer adds are removed.
 
 (library (core reload)
   (export reload reloading? reload-staging? define-persistent add-reload-hook!
@@ -39,8 +23,6 @@
         (lambda () #f)
         (lambda () (linker-reinstantiate! linklet prepare))
         (lambda () (linker-current-expansion-env env)))))
-
-  ;;; Persistent definitions
 
   ;; (library . name) -> a thunk of the current value of the variable
   (define persistent-values (make-core-hash-equal))
@@ -67,8 +49,6 @@
         (begin
           (define name (%persistent-value 'name (lambda () expr)))
           (define registered (%persistent-register! 'name (lambda () name))))]))
-
-  ;;; What is loaded
 
   ;; The source file of the library KEY, or #f when the library cannot be reloaded because it
   ;; is part of the runtime, comes from the libmap and is not watched, is a program, or has an
@@ -136,8 +116,6 @@
           keys)
         (dedupe keys))))
 
-  ;;; Compiled files
-
   ;; The `(name imports exports meta)` entry of the library KEY in the compiled file PATH.
   (define (fasl-entry path key)
     (or (assoc key (%fasl-directory path))
@@ -156,8 +134,6 @@
                          (list unit))])
         (or (find (lambda (lk) (equal? (linklet-name lk) key)) linklets)
           (assertion-violation 'reload "the library is no longer in its file" key)))))
-
-  ;;; Prepare
 
   (define (exports-macro? decl)
     (exists (lambda (export) (eq? (caddr export) 'macro)) (library-decl-exports decl)))
@@ -185,7 +161,8 @@
               (when (exports-macro? (entry-decl entry))
                 (run! key))
               path))))
-      ;; Runs the body of KEY in the staging registry, after the ones it imports.
+      ;; Runs the body of KEY in the staging registry, after the ones it imports. Bodies run
+      ;; there only for macro exporters and their imports, which expanding importers needs.
       (define (run! key)
         (unless (core-hash-ref ran key #f)
           (core-hash-put! ran key #t)
@@ -216,11 +193,8 @@
                   (for-each stage! keys))))))
         (map (lambda (key) (cons key (core-hash-ref staged key #f))) keys))))
 
-  ;;; Record types
-  ;;;
-  ;;; A type is not state: a definition that did not change keeps the type the library had, so
-  ;;; that the records the program holds stay what they were. A definition that did change
-  ;;; makes a new type, and the records of the old one are migrated to it.
+  ;; A record type whose definition did not change is kept; a changed one makes a new type,
+  ;; to which the records of the old one are migrated.
 
   ;; Optimized code compiled from now on allows for its records being replaced.
   (%record-migration-enable!)
@@ -306,12 +280,9 @@
 
   (%set-record-type-resolver! resolve-record-type)
 
-  ;;; Migration
-
-  ;; owner -> `((name . proc) ...)`, what `set-record-migration!` was given. The owner is the
-  ;; key of the library whose body called it, `(%script)` for the definitions of the script,
-  ;; and `()` for any other caller. What a library or the script registered is forgotten when
-  ;; it is evaluated again.
+  ;; owner -> `((name . proc) ...)` from `set-record-migration!`. The owner is the calling
+  ;; library's key, `(%script)` or `()` for others; a library's or the script's entries are
+  ;; forgotten when it is evaluated again.
   (define migrations (make-core-hash-equal))
 
   (define script-owner '(%script))
@@ -321,12 +292,9 @@
       (let ([state (redefining)])
         (if (and state (not (vector-ref state 0))) script-owner '()))))
 
-  ;; Has PROC give values to the fields a reload adds to the records of the type NAME. PROC is
-  ;; called for each record of the type and of its descendants, with a procedure that returns
-  ;; the value the record had in the field whose name it is given. It returns
-  ;; `((field . value) ...)` for the new fields. The ones it leaves out are #f. A procedure registered by the body of a library or by the
-  ;; script applies to its types; one registered elsewhere applies to those that have none of
-  ;; their own. PROC #f removes it.
+  ;; PROC gives the values of fields a reload adds to records of type NAME: it gets a getter of
+  ;; old field values and returns ((field . value) ...), omitted ones #f. From a library or
+  ;; script it covers their types, else those with no PROC of their own; #f removes it.
   (define (set-record-migration! name proc)
     (unless (symbol? name)
       (assertion-violation 'set-record-migration! "expected the name of a record type" name))
@@ -415,13 +383,9 @@
             (record-type-name new) (car entry))))
       (hook value-of)))
 
-  ;; Replaces the live records of the old types of PAIRS, `((key old . new) ...)`, by records
-  ;; of the new ones. Raises, with the records as they were, when that cannot be done.
-  ;;
-  ;; Code that runs while this does can still make records of an old type. Those made between
-  ;; the two pauses of a round are replaced by a further one. Code that goes on using an old
-  ;; constructor after the last round makes records that keep the old type; a program that
-  ;; reloads at a `reload-point` has none running in the reloading thread.
+  ;; Replaces the live records of the old types of PAIRS, ((key old . new) ...), or raises and
+  ;; leaves them. Old constructors used after the last round still make old records; a
+  ;; program reloading at a `reload-point` has none running in the reloading thread.
   (define (migrate-records! pairs)
     (let ([pairs (filter
                    (lambda (pair)
@@ -492,8 +456,6 @@
             (assertion-violation 'reload "the live records could not be replaced"))
           (vector-length records)))))
 
-  ;;; The types of a script
-
   ;; The types the definitions of the script made.
   (define program-types '())
   ;; The state of the evaluation of the script whose records are not migrated yet, or #f.
@@ -536,13 +498,9 @@
                 old)))
           (linker-call-locked (lambda () (migrate-records! pairs)))))))
 
-  ;;; Generics, classes and methods
-  ;;;
   ;;; An entry says what an evaluation of a definition made:
   ;;;   (generic name signature object)
-  ;;;   (class name object redefine in-place?)
-  ;;;     `(redefine class)` evaluates the definition again on CLASS; IN-PLACE? says that it
-  ;;;     redefined the class there was
+  ;;;   (class name object redefine in-place?)   `(redefine class)` re-evaluates it on CLASS
   ;;;   (method generic object add new? locked?)
 
   ;; owner -> the entries of the last evaluation of a library or the script, the latest first
@@ -749,8 +707,6 @@
       (core-hash-put! superseded script-owner (append current kept))
       (core-hash-put! definitions script-owner '())))
 
-  ;;; Commit
-
   ;; PREPARED, `((key . path) ...)`, with every library after the ones it imports.
   (define (dependency-order prepared)
     (let ([done '()])
@@ -865,8 +821,6 @@
       (settle! committed #t)
       (env-clear-import-caches!)))
 
-  ;;; Watched files
-
   ;; key -> (decl . files), since finding the source of a library searches the load path
   (define source-files (make-core-hash-equal))
 
@@ -900,8 +854,6 @@
                               files))])
               (loop (cdr libraries)
                 (if (null? files) out (cons (cons key files) out)))))))))
-
-  ;;; Reload
 
   ;; Whether a loaded library differs from its sources.
   (define (reload-stale?)

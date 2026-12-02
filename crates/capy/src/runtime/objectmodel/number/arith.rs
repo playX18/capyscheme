@@ -226,10 +226,7 @@ impl<'gc> Number<'gc> {
                 Number::BigInt(rhs) => BigInt::minus(lhs, ctx, rhs).into_number(ctx),
                 Number::Rational(rn) => Self::reduce(
                     ctx,
-                    // `lhs - numerator/denominator` is
-                    // `(lhs*denominator - numerator)/denominator`. The
-                    // operands of the subtraction used to be swapped here,
-                    // which computed `(numerator - lhs*denominator)/d`.
+                    // `lhs - n/d = (lhs*d - n)/d`
                     Self::sub(
                         ctx,
                         Self::mul(ctx, rn.denominator, Self::BigInt(lhs)),
@@ -792,8 +789,7 @@ impl<'gc> Number<'gc> {
                                 panic!("division by zero");
                             }
 
-                            // Single-digit divisor: one pass, no boxed divisor
-                            // or multi-word division, normalized like the other arms.
+                            // Single-digit divisor: one pass, no boxed divisor.
                             let (quotient, _) =
                                 BigInt::div_digit(lhs, ctx, rhs.unsigned_abs() as Digit);
                             let quotient = if rhs < 0 {
@@ -939,8 +935,7 @@ impl<'gc> Number<'gc> {
                                 panic!("division by zero");
                             }
 
-                            // |remainder| < |rhs| always fits a fixnum, it takes
-                            // the dividend's sign.
+                            // |remainder| < |rhs| fits a fixnum and takes the dividend's sign.
                             let rem = lhs.remainder_digit(rhs.unsigned_abs() as Digit) as i32;
                             return Self::Fixnum(if lhs.negative() { -rem } else { rem });
                         }
@@ -1025,8 +1020,6 @@ impl<'gc> Number<'gc> {
                             }
 
                             Number::BigInt(rhs) => {
-                                /*return BigInt::rem(BigInt::from_i64(ctx, lhs as i64), ctx, rhs)
-                                .into_number(ctx);*/
                                 let bi_lhs = BigInt::from_i64(ctx, lhs as i64);
                                 let rem = BigInt::rem(bi_lhs, ctx, rhs);
                                 if rem.is_zero() {
@@ -1140,8 +1133,7 @@ impl<'gc> Number<'gc> {
                                 return Self::Fixnum(0);
                             }
 
-                            // `remainder` takes the dividend's sign, `modulo`
-                            // takes the divisor's, adding it once when they differ.
+                            // `remainder` takes the dividend's sign, `modulo` the divisor's.
                             let rem = if lhs.negative() { -rem } else { rem };
                             if (rhs < 0) != (rem < 0) {
                                 return Self::add(ctx, Self::Fixnum(rem), Self::Fixnum(rhs));
@@ -1250,9 +1242,7 @@ impl<'gc> Number<'gc> {
         }
 
         if let Number::Rational(rn) = lhs {
-            // `(n/d)^k = n^k / d^k`; the reduction takes the numerator first
-            // (the operands used to be swapped here, which inverted every
-            // rational power).
+            // `(n/d)^k = n^k / d^k`
             let nume = Self::expt_impl(ctx, rn.numerator, rhs);
             let deno = Self::expt_impl(ctx, rn.denominator, rhs);
             return Self::reduce(ctx, nume, deno);

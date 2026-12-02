@@ -1,5 +1,3 @@
-//! Inline primitives: pairs, identity, fixnum arithmetic, vectors.
-
 use core::mem::{offset_of, size_of};
 
 use onlineasm::{Label, onlineasm};
@@ -84,11 +82,9 @@ pub fn op_not<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.next(masm);
 }
 
-/// The inline fast paths of one binary arithmetic op: loads `lhs`/`rhs`,
-/// observes `kind`/`field`, and joins every path at `done` with its
-/// result in `T0`. The caller owns the shape check (deferred shapes
-/// leave before emitting anything), the result store, `next`, and the
-/// slow block. Shared by `arith_op!` and the fused multiply below.
+/// Inline fast paths of a binary arithmetic op, joining at `done` with the result in `T0`.
+/// The caller handles deferred shapes (before anything is emitted), the result store, `next`
+/// and the slow block.
 macro_rules! arith_op_fast {
     ($masm:ident, $context:ident, $shape:expr, $lhs:expr, $rhs:expr, $kind:expr, $field:expr, $checked:ident, $flonum:ident, $slow:expr) => {{
         let both = $shape == ArithShape::Full;
@@ -101,9 +97,8 @@ macro_rules! arith_op_fast {
         if $context.profiling() {
             $context.metadata($masm, $kind, $field, tmp::T0, tmp::T3);
         }
-        // The fixnum path sits last so the hot path stays straight-line,
-        // every path joins at `done` with its result in `T0`, keeping
-        // `next` terminal for the JIT fallthrough
+        // The fixnum path is last so the hot path stays straight-line; all paths join at `done`,
+        // keeping `next` terminal for the JIT fallthrough.
         if both {
             $masm.branch_if_fixnums(tmp::T1, tmp::T2, tmp::T3, fixnum);
         } else if $shape.emit_fixnum() {
@@ -111,9 +106,8 @@ macro_rules! arith_op_fast {
         }
         if $shape.emit_flonum() {
             if both {
-                // At least one side is a flonum, or neither side is a
-                // number: test each side, converting fixnums, and record
-                // the exact pair each branch saw.
+                // A flonum or non-number is involved: test each side, converting fixnums,
+                // and record the exact pair each branch saw.
                 $masm.branch_if_not_fixnum(tmp::T1, tmp::T3, lhs_flonum);
                 $masm.branch_if_not_double(tmp::T2, tmp::T3, $slow);
                 $masm.maybe_or_profile_immediate($context.profiling(), tmp::T0, ARITH_FIX_FLON, tmp::T3);
@@ -126,8 +120,7 @@ macro_rules! arith_op_fast {
                 $masm.bind(lhs_flonum);
                 $masm.branch_if_not_double(tmp::T1, tmp::T3, $slow);
                 $masm.branch_if_fixnum(tmp::T2, tmp::T3, rhs_fixnum);
-                // The fallthrough is the both-flonum leaf: the rhs must
-                // be verified a double
+                // Fallthrough is the both-flonum leaf: the rhs must still be verified.
                 $masm.branch_if_not_double(tmp::T2, tmp::T3, $slow);
                 $masm.maybe_or_profile_immediate($context.profiling(), tmp::T0, ARITH_FLON_FLON, tmp::T3);
                 $masm.unbox_double_fpr(ftmp::F0, tmp::T1, tmp::T3);
@@ -145,9 +138,7 @@ macro_rules! arith_op_fast {
                     jmp {done};
                 );
             } else {
-                // Flonum-only: both sides must be doubles, a fixnum
-                // arriving later takes the slow path (and, once
-                // repatching lands, upgrades the site).
+                // Flonum-only: a fixnum arriving later takes the slow path.
                 $masm.branch_if_not_double(tmp::T1, tmp::T3, $slow);
                 $masm.branch_if_not_double(tmp::T2, tmp::T3, $slow);
                 $masm.maybe_or_profile_immediate($context.profiling(), tmp::T0, ARITH_FLON_FLON, tmp::T3);
@@ -178,8 +169,6 @@ macro_rules! arith_op {
             let spec = context.arith_site($Op::METADATA_KIND, $Op::METADATA_PROFILE);
             let shape = spec.shape;
             if shape.is_deferred() {
-                // Nothing inline but a jump to a live site, which the
-                // first miss specializes.
                 context.slow_entry(masm, &spec, SlowPath::NumberArith);
                 return;
             }
@@ -206,15 +195,9 @@ arith_op!(op_add, OpAdd, fixnum_add_checked, flonum_add);
 arith_op!(op_sub, OpSub, fixnum_sub_checked, flonum_sub);
 arith_op!(op_mul, OpMul, fixnum_mul_checked, flonum_mul);
 
-/// Division with fixnum and flonum leaves, mirroring `arith_op!`: the
-/// fixnum path sits last, every path joins at `done` with its result in
-/// `T0`. `$fixleaf` selects the fixnum result (`fixnum_div_exact` keeps
-/// only exact division, `fixnum_quotient` truncates). When `$guard_zeros`,
-/// the flonum leaves send zeros to the thunk: a zero dividend stays a
-/// fixnum there, flonum zeros divide to a canonical `+0.0`, and a zero
-/// fixnum divisor is handled there. When `$flonum_leaves` is false (quotient)
-/// there are no flonum leaves: hardware division does not truncate and the
-/// thunk owns the integral-flonum check, so flonum operands go slow.
+/// Division, laid out like `arith_op!`. With `$guard_zeros`, flonum leaves send zeros to
+/// the thunk (a zero dividend stays a fixnum there). Without `$flonum_leaves` (quotient),
+/// flonums go slow: the thunk owns the integral check.
 macro_rules! div_op {
     ($name:ident, $Op:ident, $fixleaf:ident, $guard_zeros:literal, $flonum_leaves:literal) => {
         pub fn $name<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
@@ -296,7 +279,6 @@ macro_rules! div_op {
                         jmp {done};
                     );
                 } else {
-                    // Flonum-only: both sides must be doubles.
                     masm.branch_if_not_double(tmp::T1, tmp::T3, slow);
                     masm.branch_if_not_double(tmp::T2, tmp::T3, slow);
                     masm.maybe_or_profile_immediate(context.profiling(), tmp::T0, ARITH_FLON_FLON, tmp::T3);
@@ -313,8 +295,7 @@ macro_rules! div_op {
             }
             if shape.emit_fixnum() {
                 masm.maybe_or_profile_immediate(context.profiling(), tmp::T0, ARITH_FIXNUMS, tmp::T3);
-                // The top branch only proved fixnums, the divisor guards
-                // run here, beside the divide they protect.
+                // The top branch only proved fixnums, so check the divisor here.
                 masm.check_divisor(tmp::T1, tmp::T2, slow);
                 masm.$fixleaf(tmp::T0, tmp::T1, tmp::T2, tmp::T3, slow);
             }
@@ -331,7 +312,7 @@ macro_rules! div_op {
 div_op!(op_div, OpDiv, fixnum_div_exact, false, true);
 div_op!(op_quotient, OpQuotient, fixnum_quotient, true, false);
 
-/// Remainder with a fixnum only
+/// Remainder, fixnum only.
 macro_rules! rem_op {
     ($name:ident, $Op:ident, $fixleaf:ident) => {
         pub fn $name<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
@@ -367,7 +348,6 @@ macro_rules! rem_op {
 rem_op!(op_remainder, OpRemainder, fixnum_remainder);
 rem_op!(op_modulo, OpModulo, fixnum_modulo);
 
-/// Unary arithmetic with fixnum and flonum paths.
 macro_rules! unary_op {
     ($name:ident, $Op:ident, $fixleaf:ident, $flonum:ident) => {
         pub fn $name<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
@@ -427,7 +407,6 @@ macro_rules! unary_op {
 unary_op!(op_negate, OpNegate, fixnum_neg_checked, flonum_neg);
 unary_op!(op_abs, OpAbs, fixnum_abs_checked, flonum_abs);
 
-/// Square root
 pub fn op_sqrt<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let slow = masm.label();
     let spec = context.arith_site(OpSqrt::METADATA_KIND, OpSqrt::METADATA_PROFILE);
@@ -607,8 +586,6 @@ macro_rules! compare_op {
                     tmp::T3,
                 );
             }
-            // As in `arith_op`: the fixnum path sits last, every path joins
-            // at `done` with its boolean in `T0`, and `next` stays terminal.
             if both {
                 masm.branch_if_fixnums(tmp::T1, tmp::T2, tmp::T3, fixnum);
             } else if shape.emit_fixnum() {
@@ -628,7 +605,6 @@ macro_rules! compare_op {
                     masm.bind(lhs_flonum);
                     masm.branch_if_not_double(tmp::T1, tmp::T3, slow);
                     masm.branch_if_fixnum(tmp::T2, tmp::T3, rhs_fixnum);
-                    // As in `arith_op`: the rhs must be verified a double.
                     masm.branch_if_not_double(tmp::T2, tmp::T3, slow);
                     masm.maybe_or_profile_immediate(context.profiling(), tmp::T0, ARITH_FLON_FLON, tmp::T3);
                     masm.unbox_double_fpr(ftmp::F0, tmp::T1, tmp::T3);
@@ -677,12 +653,9 @@ compare_op!(op_number_equal, OpNumberEqual, Cmp::Eq);
 compare_op!(op_greater_equal, OpGreaterEqual, Cmp::Ge);
 compare_op!(op_greater, OpGreater, Cmp::Gt);
 
-/// The inline fast path of one vector load: `vector[index]` with its
-/// value in `T3`, observing `kind`'s `array` and `profile` fields. The
-/// caller asserts the value profile immediately follows the array
-/// profile (the address bump below relies on it), owns the result
-/// store, `next`, and the slow block. Shared by `op_vector_ref` and the
-/// fused multiply below.
+/// Inline fast path of `vector[index]`, value in `T3`. The value profile must immediately
+/// follow the array profile (the address bump relies on it). The caller owns the result
+/// store, `next` and the slow block.
 fn emit_vector_ref_fast<C: TemplateContext>(
     masm: &mut Masm,
     context: &mut C,
@@ -698,8 +671,7 @@ fn emit_vector_ref_fast<C: TemplateContext>(
     masm.branch_if_not_fixnum(tmp::T2, tmp::T0, slow);
     masm.unbox_int32(tmp::T2, tmp::T2);
     let len_at = masm.assembler().mem(tmp::T1, sabi::VECTOR_LENGTH as i32);
-    // One unsigned compare: a negative index is huge unsigned, so it fails
-    // against any valid length exactly like an over-long index does.
+    // A negative index is huge unsigned, so one unsigned compare covers both bounds.
     onlineasm!(*masm.assembler();
         loadq {tmp::T0}, {len_at};
         bqaeq {tmp::T2}, {tmp::T0}, {slow};
@@ -749,8 +721,8 @@ pub fn op_vector_ref_mul<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     );
     let slow_vector = masm.label();
     let slow_mul = masm.label();
-    // The shape first: a deferred multiply site leaves before emitting
-    // anything, and its slow path runs the whole pair through the thunks.
+    // Check the shape first: a deferred multiply leaves before emitting anything, and its slow
+    // path runs the whole pair through the thunks.
     let spec = context.arith_site(
         OpVectorRefMul::METADATA_KIND,
         OpVectorRefMul::METADATA_ARITH,

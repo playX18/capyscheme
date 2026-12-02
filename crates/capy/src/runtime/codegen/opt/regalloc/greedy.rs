@@ -1,4 +1,5 @@
-//! Greedy allocation, based on WebKit's `AirAllocateRegistersByGreedy.cpp` and LLVM's Greedy allocator.
+//! Greedy allocation, based on WebKit's `AirAllocateRegistersByGreedy.cpp`
+//! and LLVM's Greedy allocator.
 
 use super::assign::{
     Assignment, Pieces, covers, finish, placed_reg, placed_reg_before, subtract_ranges,
@@ -15,9 +16,8 @@ use super::weights::{Weights, live_len};
 use super::{PhysReg, RegFile};
 use crate::runtime::codegen::opt::lir::{LBlock, LirFunc, RegClass, VReg};
 
-/// The splitting knobs, `(by region, around loops)`. Read once: every
-/// allocation builds a fresh `Greedy`, and the environment does not change
-/// during a run.
+/// The splitting knobs, `(by region, around loops)`, read from the
+/// environment once.
 fn split_knobs() -> (bool, bool) {
     static KNOBS: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
     *KNOBS.get_or_init(|| {
@@ -48,7 +48,6 @@ enum Stage {
     Replaced,
 }
 
-/// Intervals allocated to one register.
 #[derive(Default)]
 struct RegisterRange {
     map: BTreeMap<u32, (u32, usize)>,
@@ -73,8 +72,8 @@ impl RegisterRange {
             .any(|&(lo, hi)| self.overlaps(lo, hi).next().is_some())
     }
 
-    /// Calls `func` with each allocated interval `(lo, hi, owner)` that
-    /// overlaps `ranges`
+    /// Calls `func` with each allocated interval `(lo, hi, owner)` that overlaps
+    /// `ranges`.
     fn for_each_conflict(
         &self,
         ranges: &[(u32, u32)],
@@ -106,16 +105,14 @@ struct TmpData {
     /// The tmp crosses frame-slot holes and splitting around them did not
     /// pay (see [`Greedy::init_unit`]).
     crosses_holes: bool,
-    /// An affinity group: the member units, which share this unit's
-    /// register
+    /// An affinity group's member units, which share this unit's register.
     members: Vec<usize>,
     /// The unit is a group representative, not a piece of any vreg.
     is_group: bool,
-    /// pieces evicted in one chain share
-    /// a number, and a piece can only evict pieces with a smaller one.
+    /// Pieces evicted in one chain share a number; a piece may only evict pieces
+    /// with a smaller one.
     cascade: u32,
-    /// the piece came out of a region split and is not
-    /// region-split again.
+    /// Came out of a region split and is not region-split again.
     region_done: bool,
 }
 
@@ -131,13 +128,12 @@ struct Greedy<'a> {
     map: Vec<TmpData>,
     reg_ranges: HashMap<PhysReg, RegisterRange>,
     next_cascade: u32,
-    /// [`Self::try_region_split`]; `CAPY_GREEDY_REGION=0` turns it off. It
-    /// adds a few allocator moves but removes more slot operands
+    /// [`Self::try_region_split`] (off with `CAPY_GREEDY_REGION=0`) adds a few
+    /// allocator moves but removes more slot operands.
     split_by_region: bool,
     queue: BinaryHeap<(u8, bool, bool, u64, std::cmp::Reverse<usize>)>,
-    /// the gap tmps of each split.
+    /// The gap tmps of each split around clobbers.
     around_clobbers_metadata: Vec<Vec<usize>>,
-    /// Natural loops of LIR, built on first use.
     loops: Option<Loops>,
     /// Split around loops, off by default.
     split_around_loops: bool,
@@ -250,7 +246,6 @@ fn solve(
         mut pieces, map, ..
     } = greedy;
 
-    // The groups that stayed whole.
     let mut groups: Vec<(VReg, VReg)> = Vec::new();
 
     for d in map.iter() {
@@ -354,10 +349,8 @@ impl Greedy<'_> {
         if !holes {
             self.set_stage_and_enqueue(id, Stage::TryAllocate);
         } else if split_cost < self.map[id].use_def_cost / SPLIT_MULTIPLIER {
-            // The frame-slot holes are cheap enough to live with. Nothing is
-            // recorded on the tmp: `split_around_clobbers_metadata_index`
-            // marks a piece the clobber splitter cut, and the other
-            // splitters stay open to this one.
+            // Frame-slot holes are cheap to live with. Nothing is recorded on the tmp, so
+            // the other splitters stay open to it.
             self.stay_in_slots(id, stays);
         } else {
             self.map[id].crosses_holes = true;
@@ -380,7 +373,6 @@ impl Greedy<'_> {
         (cut > hi).then_some((hi, cut))
     }
 
-    /// Places the `stays` of `id` in the slot, and queues what is left.
     fn stay_in_slots(&mut self, id: usize, stays: Vec<(u32, u32)>) {
         if stays.is_empty() {
             self.set_stage_and_enqueue(id, Stage::TryAllocate);
@@ -400,7 +392,7 @@ impl Greedy<'_> {
         }
     }
 
-    /// the block-frequency-weighted count of uses and defs.
+    /// The block-frequency-weighted count of uses and defs.
     fn initial_cost(&self, id: usize) -> f64 {
         let c = &self.pieces.children[id];
         self.weights.piece_cost(c.vreg, &c.ranges) as f64
@@ -449,7 +441,6 @@ impl Greedy<'_> {
             .iter()
             .any(|h| ranges.iter().any(|&(lo, hi)| lo <= h.pos && h.pos < hi));
 
-        // Earlier stages are higher priority.
         let stage_rank = u8::MAX - stage as u8;
         self.queue.push((
             stage_rank,
@@ -486,9 +477,8 @@ impl Greedy<'_> {
             .collect()
     }
 
-    /// Preferred register where the neighbours of the piece already are. A
-    /// piece resumes in the register it had before a split boundary, and
-    /// takes a copy partner's register
+    /// Registers the neighbours of the piece suggest: the one it had before a
+    /// split boundary, or a copy partner's.
     fn preferred(&self, id: usize) -> Vec<PhysReg> {
         if !self.map[id].members.is_empty() {
             let mut out: Vec<PhysReg> = Vec::new();
@@ -552,7 +542,6 @@ impl Greedy<'_> {
                 Stage::TryAllocate => self.do_stage_try_allocate(id),
                 Stage::TrySplit => self.do_stage_try_split(id),
                 Stage::Spill => self.do_stage_spill(id),
-                // A split piece that is no longer needed: skip the stale entry.
                 Stage::Replaced | Stage::Assigned | Stage::Spilled => {}
                 Stage::New => unreachable!("an unstaged piece was queued"),
             }
@@ -568,10 +557,8 @@ impl Greedy<'_> {
             return;
         }
 
-        // If we couldn't allocate, allow it to split next time.
         let mut next_stage = Stage::TrySplit;
 
-        // If we already know splitting won't be profitable, skip it.
         if self.live_size(id) < SPLIT_MIN_RANGE_SIZE {
             next_stage = Stage::Spill;
         }
@@ -644,15 +631,15 @@ impl Greedy<'_> {
         let mut best_evict_reg: Option<PhysReg> = None;
         let mut min_spill_cost = self.spill_cost(id);
         let own_cost = min_spill_cost;
-        // only pieces of an older cascade (or none)
-        // may be evicted, which stops two pieces evicting each other forever.
+        // Only pieces of an older cascade (or none) may be evicted, so two pieces
+        // cannot evict each other forever.
         let cascade = if self.map[id].cascade != 0 {
             self.map[id].cascade
         } else {
             self.next_cascade
         };
-        // should evict with a hint: the hinted registers are tried first and
-        // win a tie, since taking one saves the copy the hint stands for.
+        // Hinted registers are tried first and win ties, saving the copy the hint
+        // stands for.
         let preferred = self.preferred(id);
         let regs = self.registers(id);
         let order: Vec<PhysReg> = preferred
@@ -705,8 +692,6 @@ impl Greedy<'_> {
             return false;
         }
 
-        // It's cheaper to spill all the already-assigned conflicting tmps, so
-        // evict them in favor of assigning this one.
         let mut conflicts: Vec<usize> = Vec::new();
         if let Some(rr) = self.reg_ranges.get(&best) {
             rr.for_each_conflict(&ranges, |_, _, owner| {
@@ -801,8 +786,8 @@ impl Greedy<'_> {
         }
     }
 
-    /// The outermost loop that meaningfully reduces
-    /// the live range when split out, and the non-loop remainder.
+    /// The outermost loop that meaningfully reduces the live range when split out,
+    /// and the non-loop remainder.
     fn choose_loop_for_split(&self, ranges: &[(u32, u32)]) -> Option<(usize, Vec<(u32, u32)>)> {
         let loops = self.loops.as_ref().unwrap();
         let size = live_len(ranges);
@@ -822,14 +807,11 @@ impl Greedy<'_> {
                     nested.push(i);
                     l = loops.loops[i].outer;
                 }
-                // Iterate from outer-most to inner-most
                 for &i in nested.iter().rev() {
                     visited[i] = true;
                     let lp = &loops.loops[i];
                     if lp.boundary.iter().any(|&p| covers(ranges, p)) {
-                        // Skip loops that are too large relative to the live
-                        // range since they are unlikely to improve allocation
-                        // progress.
+                        // Loops large relative to the live range are unlikely to help allocation.
                         if live_len(&lp.range) as f64 > size as f64 * LOOP_SPLIT_MAX_LOOP_FRACTION {
                             continue;
                         }
@@ -846,8 +828,7 @@ impl Greedy<'_> {
         if !self.split_around_loops {
             return false;
         }
-        // Clobber fixup references the tmp which would be stale after loop
-        // splitting.
+        // Clobber fixup references the tmp, which loop splitting would leave stale.
         if self.map[id].split_around_clobbers_metadata_index != 0 {
             return false;
         }
@@ -879,9 +860,8 @@ impl Greedy<'_> {
             return false;
         }
 
-        // Estimate the fixup cost: each loop invocation pays one entry + one
-        // exit move. If the cumulative fixup cost across sibling loop splits of
-        // this tmp exceeds useDefCost, bail.
+        // Each loop invocation pays an entry and an exit move; bail if the fixup cost
+        // summed over sibling loop splits exceeds the use/def cost.
         let entry_freq = entry.map_or(1.0, |b| self.block_frequency(self.num.term_pos(b)));
         let fixup_cost = 2.0 * entry_freq;
         let total_fixup_cost = self.map[id].cumulative_fixup_cost + fixup_cost;
@@ -899,12 +879,10 @@ impl Greedy<'_> {
             self.weights
                 .piece_cost(vreg, &self.pieces.children[loop_tmp].ranges) as f64;
         self.map[loop_tmp].use_def_cost = loop_cost;
-        // The original is no longer live within the loop.
         self.map[id].use_def_cost = (self.map[id].use_def_cost - loop_cost).max(0.0);
 
-        // Spill zero-cost sides directly: a register would just carry a value
-        // nothing reads, while still requiring fixup moves at loop boundaries.
-
+        // A zero-cost side is spilled: a register would carry a value nothing reads
+        // and still need moves at loop boundaries.
         for t in [loop_tmp, id] {
             if self.map[t].use_def_cost < ZERO_COST_EPSILON {
                 self.spill(t);
@@ -956,9 +934,8 @@ impl Greedy<'_> {
                     }
                     let touches = *sites.entry(g).or_insert_with(|| self.uses_or_defs(id, g));
                     if touches {
-                        // If the inst that clobbers regs also use/def the tmp
-                        // trying to be split, then can't split the tmp around
-                        // this clobber.
+                        // An instruction that clobbers and also uses or defines the tmp cannot be
+                        // split around.
                         split_cost = f64::INFINITY;
                         break;
                     }
@@ -993,8 +970,8 @@ impl Greedy<'_> {
         }
         hole_gs.sort_unstable();
         hole_gs.dedup();
-        // Punched hole should always include the instruction's late point so
-        // the split tmp won't be modeled as conflicting with late defs.
+        // The hole includes the instruction's late point, so the split tmp does not
+        // conflict with late defs.
         let holes: Vec<(u32, u32)> = hole_gs
             .iter()
             .map(|&g| (pos::pre(g), pos::post(g)))
@@ -1009,8 +986,6 @@ impl Greedy<'_> {
         self.map[id].split_around_clobbers_metadata_index = self.around_clobbers_metadata.len();
         self.set_stage_and_enqueue(id, Stage::TryAllocate);
 
-        // Create tmps to carry the value across register clobbering
-        // instructions. These tmps might spill or be assigned another register.
         let mut gap_tmps = Vec::with_capacity(new_ids.len());
         for gap in new_ids {
             self.sync_map(gap);
@@ -1023,12 +998,9 @@ impl Greedy<'_> {
         true
     }
 
-    /// LLVM's `tryRegionSplit`. For each candidate register, `SpillPlacement`
-    /// decides block by block whether the value should live in the register:
-    /// a block where the register is taken must spill, a block that uses the
-    /// value wants the register (by its use weight), and the other blocks
-    /// follow their neighbours. The blocks that settle on the register
-    /// become a new piece; the rest stays behind.
+    /// LLVM's `tryRegionSplit`: for each candidate register, `SpillPlacement`
+    /// decides per block whether the value should live in it. The blocks that
+    /// settle on the register become a new piece.
     fn try_region_split(&mut self, id: usize) -> bool {
         if !self.split_by_region || self.map[id].region_done {
             return false;
@@ -1230,15 +1202,14 @@ impl Greedy<'_> {
             return false;
         }
 
-        // Don't split an already intra-block tmp. Otherwise, we might
-        // recursively try to split a cluster tmp that couldn't be allocated.
+        // Do not split an intra-block tmp, or a cluster tmp that failed to allocate
+        // could be split recursively.
         if self.is_live_range_block_local(id) {
             return false;
         }
 
         let ranges = self.pieces.children[id].ranges.clone();
         let vreg = self.pieces.children[id].vreg;
-        // The uses and defs inside the piece, in position order.
         let mut accesses: Vec<u32> = Vec::new();
         for &(lo, hi) in &ranges {
             for &(p, _) in self.weights.accesses_in(vreg, lo, hi) {
@@ -1292,8 +1263,6 @@ impl Greedy<'_> {
             self.init_unit(n);
         }
 
-        // The original is spilled, but the cluster tmps will hopefully carry
-        // the value in registers within the cluster intervals.
         if keeps {
             self.spill(id);
         }
@@ -1306,8 +1275,7 @@ impl Greedy<'_> {
 
         let meta = self.map[id].split_around_clobbers_metadata_index;
         if meta != 0 {
-            // Splitting didn't prevent the tmp from spilling after all, so no
-            // point assigning registers or stack slots to the gap tmps.
+            // The tmp spilled after all, so the gap tmps need no register or slot.
             let gaps = self.around_clobbers_metadata[meta].clone();
             for gap in gaps {
                 if let Some(Assign::Reg(r)) = self.pieces.children[gap].assign {
@@ -1324,8 +1292,8 @@ impl Greedy<'_> {
 type Pair = (usize, usize);
 
 impl Greedy<'_> {
-    /// Builds the affinity groups and gives each group of two
-    /// or more units one representative unit.
+    /// Builds the affinity groups, giving each group of two or more units one
+    /// representative unit.
     fn coalesce_tmps(&mut self) {
         // The live range of each vreg, and the unit that is its unplaced piece.
         let mut live: HashMap<usize, Vec<(u32, u32)>> = HashMap::new();

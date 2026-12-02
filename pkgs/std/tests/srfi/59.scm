@@ -1,4 +1,3 @@
-;;; Ported from the old SRFI 59 smoke test.
 (import (rnrs) (srfi 64) (srfi 59))
 
 (test-begin "srfi 59")

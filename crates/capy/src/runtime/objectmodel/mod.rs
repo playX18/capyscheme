@@ -1,8 +1,4 @@
-//! Runtime representation and helpers for Scheme values.
-//!
-//! The core [`Value`] type stores immediate values and GC object references in a
-//! NaN-boxed word. Submodules provide concrete heap object implementations and
-//! operations for lists, strings, numbers, vectors, hash tables, and weak values.
+//! Scheme values: the NaN-boxed [`Value`] word and the heap object types.
 
 use crate::heap::{
     Gc, ObjectSlot, Trace,
@@ -14,17 +10,9 @@ use crate::runtime::MutationContext;
 use crate::runtime::objectmodel::class::{ClassDescriptor, class_table, hash_primitive_value};
 use std::{fmt, hash::Hash, marker::PhantomData};
 
-/// A Scheme value.
-///
-/// Uses NaN boxing layout based on JavaScriptCore NaN boxing, we formally prove
-/// the correctness of this encoding in tests/z3_value_encoding_proof.py.
-///
-/// Floating-point NaN payloads are canonicalized by [`Value::from_f64`] so NaN
-/// values round-trip through the value encoding as [`pure_nan::PURE_NAN_BITS`].
-///
-/// Heap objects store their tags in the GC header that lives at `OBJECT_REF_OFFSET`
-/// bytes before the payload. Some objects still use their first payload word for
-/// per-instance metadata such as variable lengths.
+/// A Scheme value in JavaScriptCore-style NaN boxing. [`Value::from_f64`] canonicalizes
+/// NaNs to [`pure_nan::PURE_NAN_BITS`]. A heap object's tag is in the GC header
+/// `OBJECT_REF_OFFSET` bytes before the payload.
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct Value<'gc> {
@@ -32,10 +20,7 @@ pub struct Value<'gc> {
     pub(crate) pd: PhantomData<&'gc ()>,
 }
 
-/// Raw storage for a NaN-boxed [`Value`].
-///
-/// The active field depends on the value kind and is interpreted only through
-/// `Value` constructors and accessors.
+/// The active field depends on the value kind; read it only through `Value` methods.
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub union EncodedValueDescriptor {
@@ -46,11 +31,9 @@ pub union EncodedValueDescriptor {
 }
 
 impl EncodedValueDescriptor {
-    // SAFETY: Caller must ensure preconditions are met (see fn docs)
     pub(crate) unsafe fn ptr(self) -> GcObject {
-        // SAFETY: `*mut ()` and `GcObject` have the same layout (both pointer-sized).
-        // Caller must ensure the value is a cell (i.e. `is_cell()` is true) so that `self.ptr`
-        // contains a valid GC-managed pointer, not a NaN-boxed integer/float/tag.
+        // SAFETY: `*mut ()` and `GcObject` are both pointer-sized. The caller ensures
+        // `is_cell()`, so `self.ptr` is a GC pointer and not an immediate.
         unsafe { std::mem::transmute(self.ptr) }
     }
 }
@@ -70,9 +53,8 @@ impl<'gc> Hash for Value<'gc> {
                 return;
             }
 
-            // SAFETY: The value descriptor contains a valid GC object pointer
             unsafe {
-                // SAFETY: `is_cell()` guard above ensures `desc.ptr` is a valid GC object pointer.
+                // SAFETY: `is_cell()` above ensures `desc.ptr` is a GC object pointer.
                 let obj = self.desc.ptr();
                 state.write_u64(obj.hashcode());
             }
@@ -83,7 +65,6 @@ impl<'gc> Hash for Value<'gc> {
 }
 
 impl<'gc> Value<'gc> {
-    /// Constructs a value from its signed raw word.
     pub const fn from_raw_i64(raw: i64) -> Self {
         Self {
             desc: EncodedValueDescriptor { as_i64: raw },
@@ -91,7 +72,6 @@ impl<'gc> Value<'gc> {
         }
     }
 
-    /// Constructs a value from its raw bits.
     pub const fn from_raw(bits: u64) -> Self {
         Self {
             desc: EncodedValueDescriptor { as_u64: bits },
@@ -99,30 +79,23 @@ impl<'gc> Value<'gc> {
         }
     }
 
-    /// Returns the signed raw word backing this value.
     pub const fn raw_i64(self) -> i64 {
-        // SAFETY: NaN-boxed value bits are valid to read as raw i64/u64
+        // SAFETY: both union fields are plain 64-bit words.
         unsafe { self.desc.as_i64 }
     }
 
-    /// Returns the raw bits backing this value.
     pub const fn bits(self) -> u64 {
-        // SAFETY: NaN-boxed value bits are valid to read as raw i64/u64
+        // SAFETY: both union fields are plain 64-bit words.
         unsafe { self.desc.as_u64 }
     }
 }
 
-// SAFETY: Value's Trace impl correctly identifies GC-managed pointers via `is_cell()`.
-// Non-cell values (ints, floats, tags) are ignored, cell values point into the GC heap
-// and `desc.ptr` is at a stable address suitable for `ObjectSlot` construction.
+// SAFETY: only cell values hold GC pointers; `desc.ptr` is then the slot
+// the collector may update.
 unsafe impl<'gc> Trace for Value<'gc> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, visitor: &mut crate::heap::collection::Visitor) {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             if self.is_cell() && !self.is_empty() {
-                // SAFETY: `is_cell() && !is_empty()` ensures `desc.ptr` holds a live GC pointer.
-                // `&mut self.desc.ptr` is a stable reference to the slot the GC may update.
                 visitor.visit_slot(ObjectSlot::from_address(Address::from_mut_ptr(
                     &mut self.desc.ptr,
                 )));
@@ -130,11 +103,9 @@ unsafe impl<'gc> Trace for Value<'gc> {
         }
     }
 
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, _weak_processor: &mut crate::heap::WeakProcessor) {}
 }
 
-/// Constants used by the NaN-boxed floating-point encoding.
 pub mod pure_nan {
     pub const PURE_NAN_BITS: u64 = 0x7ff8000000000000;
     pub const PURE_NAN: f64 = f64::from_bits(PURE_NAN_BITS);
@@ -181,19 +152,17 @@ impl<'gc> Value<'gc> {
     /// The continuation of the native call in progress, see [`Value::current_k`].
     pub const VALUE_CURRENT_K: i64 = Self::MISC_TAG | 0x50;
 
-    /// Constructs a character value.
     pub fn from_char(c: char) -> Self {
         let raw = (c as u32 as i64) << 16 | Self::CHAR_TAG;
         Self::from_raw_i64(raw)
     }
 
-    /// Constructs a 32-bit fixnum value.
     pub fn from_i32(i: i32) -> Self {
         let raw = (i as i64) | Self::NUMBER_TAG;
         Self::from_raw_i64(raw)
     }
 
-    /// Constructs a flonum value, canonicalizing all NaN payloads.
+    /// Canonicalizes NaN payloads.
     pub fn from_f64(f: f64) -> Self {
         let bits = if f.is_nan() {
             pure_nan::PURE_NAN_BITS
@@ -203,7 +172,6 @@ impl<'gc> Value<'gc> {
         Self::from_raw_i64((bits as i64).wrapping_add(Self::DOUBLE_ENCODE_OFFSET as i64))
     }
 
-    /// Constructs a boolean value.
     pub fn from_bool(b: bool) -> Self {
         if b {
             Self::from_raw_i64(Self::VALUE_TRUE)
@@ -212,47 +180,37 @@ impl<'gc> Value<'gc> {
         }
     }
 
-    /// Constructs the internal undefined sentinel.
     pub fn undefined() -> Self {
         Self::from_raw_i64(Self::VALUE_UNDEFINED)
     }
 
-    /// Constructs Scheme's void value.
     pub fn void() -> Self {
         Self::from_raw_i64(Self::VALUE_VOID)
     }
 
-    /// Constructs the unspecified result value.
     pub fn unspecified() -> Self {
         Self::from_raw_i64(Self::VALUE_UNSPECIFIED)
     }
 
-    /// Constructs the end-of-file value.
     pub fn eof() -> Self {
         Self::from_raw_i64(Self::VALUE_EOF)
     }
 
-    /// Constructs the broken weak pointer value.
     pub fn bwp() -> Self {
         Self::from_raw_i64(Self::VALUE_BWP)
     }
 
-    /// Constructs the internal empty slot sentinel.
     pub const fn empty() -> Self {
         Self::from_raw_i64(Self::VALUE_EMPTY)
     }
 
-    /// Constructs the internal deleted slot sentinel.
     pub fn deleted() -> Self {
         Self::from_raw_i64(Self::VALUE_DELETED)
     }
 
-    /// The token a native procedure receives as its return continuation.
-    ///
-    /// It stands for "whatever the frame of this call returns to" and is only
-    /// meaningful while that frame is the top of the stack: passing it back
-    /// as the continuation of a call makes that call a tail call, and
-    /// continuing to it returns values from the frame.
+    /// The token a native procedure receives as its return continuation, valid only while
+    /// that call's frame is on top of the stack. Passing it as a call's continuation makes
+    /// a tail call; continuing to it returns values from the frame.
     pub fn current_k() -> Self {
         Self::from_raw_i64(Self::VALUE_CURRENT_K)
     }
@@ -316,7 +274,6 @@ impl<'gc> Value<'gc> {
         self.raw_i64() == Self::VALUE_NULL
     }
 
-    /// Constructs the empty list.
     pub fn null() -> Self {
         Self::from_raw_i64(Self::VALUE_NULL)
     }
@@ -361,14 +318,12 @@ impl<'gc> Value<'gc> {
     }
 
     pub fn as_cell_raw(self) -> GcObject {
-        // SAFETY: Caller must ensure the value is a cell. The NaN-boxing encoding guarantees
-        // the low bits of a cell value form a valid pointer into the GC heap.
+        // SAFETY: the caller ensures the value is a cell, so `ptr` points into the GC heap.
         unsafe { self.desc.ptr() }
     }
 }
 
 impl<'gc> Value<'gc> {
-    /// Converts any supported Rust value into a Scheme value.
     pub fn new(x: impl Into<Self>) -> Self {
         x.into()
     }
@@ -440,7 +395,6 @@ impl<'gc> Value<'gc> {
         !self.is_cell()
     }
 
-    /// Wraps a GC-managed object pointer as a value.
     pub fn from_gc<T: ClassTagged>(gc: Gc<'gc, T>) -> Self {
         Self {
             desc: EncodedValueDescriptor {
@@ -477,18 +431,15 @@ impl<'gc> Value<'gc> {
             std::any::type_name::<T>(),
             self
         );
-        // SAFETY: The pointer references a valid GC-managed object of the expected type
+        // SAFETY: the checks above establish that the cell has type `T`.
         unsafe { Gc::from_gc_object(self.as_cell_raw()) }
     }
 
-    /// Downcast this value to a GC pointer without checking its type tag.
-    ///
+    /// Downcasts without checking the type tag.
     /// # Safety
-    ///
     /// The value must be a cell whose runtime type is `T`.
-    // SAFETY: Caller must ensure preconditions are met (see fn docs)
     pub unsafe fn downcast_unchecked<T: ClassTagged>(self) -> Gc<'gc, T> {
-        // SAFETY: The pointer references a valid GC-managed object of the expected type
+        // SAFETY: the caller guarantees a cell of type `T`.
         unsafe { Gc::from_gc_object(self.as_cell_raw()) }
     }
 
@@ -583,7 +534,7 @@ impl<'gc, T: ClassTagged> From<Gc<'gc, T>> for Value<'gc> {
     }
 }
 
-// SAFETY: All-zero bit pattern corresponds to VALUE_EMPTY, which is a valid (non-cell) Value.
+// SAFETY: all-zero bits are VALUE_EMPTY, a valid non-cell value.
 unsafe impl<'gc> bytemuck::Zeroable for Value<'gc> {}
 
 impl<'gc> std::fmt::Display for Value<'gc> {
@@ -602,7 +553,6 @@ impl<'gc> fmt::Debug for Value<'gc> {
 
 #[derive(Trace, Copy, Clone)]
 #[collect(no_drop)]
-/// Equality-key wrapper for values that participates in GC tracing.
 pub struct ValueEqual<'gc>(pub Value<'gc>);
 
 impl<'gc> From<ValueEqual<'gc>> for Value<'gc> {
@@ -637,7 +587,6 @@ impl<'gc> std::hash::Hash for ValueEqual<'gc> {
     }
 }
 
-/// Whether the dynamic class `class_id` has the metaobject layout `family`.
 #[cold]
 #[inline(never)]
 fn is_extended_layout(class_id: u32, family: class::LayoutFamily) -> bool {

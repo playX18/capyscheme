@@ -80,14 +80,9 @@
       (assertion-violation 'syntax-violation "expected string as message" message))
     (assertion-violation 'syntax-violation "expected string or symbol or #f as who" who)))
 
-;; The condition `(psyntax-violation CODE WHO MESSAGE FORM [SUB . OPTIONS])` raises: the one
-;; `syntax-violation` raises, so that existing handlers keep working, plus `&diagnostic-info`.
-;; CODE is the symbolic code of the diagnostic (`syntax/if`, `app/operator`, ...), SUB is a
-;; subform or #f, and OPTIONS is a property list with the keys
-;;
-;;   labels        list of (span style text), the extra labels of the diagnostic
-;;   notes, helps  lists of strings
-;;   suggestions   list of (message span replacement applicability)
+;; The condition of `(psyntax-violation CODE WHO MESSAGE FORM [SUB . OPTIONS])`: that of
+;; `syntax-violation` plus `&diagnostic-info`. OPTIONS is a plist: `labels` ((span style text)
+;; ...), `notes`, `helps`, `suggestions` ((message span replacement applicability) ...).
 (define (psyntax-violation-condition code who message form . rest)
   (define sub (if (pair? rest) (car rest) #f))
   (define options (if (pair? rest) (cdr rest) '()))
@@ -324,23 +319,6 @@
       #f)
     #f))
 
-(define (%make-implementation-restriction-violation who message . irritants)
-  (define marks (current-continuation-marks))
-  (if (or (not who) (string? who) (symbol? who))
-    (if (string? message)
-      (apply
-        condition
-        (filter
-          values
-          (list
-            (make-implementation-restriction-violation)
-            (and who (make-who-condition who))
-            (make-message-condition message)
-            (make-irritants-condition irritants)
-            (make-marks-condition marks))))
-      #f)
-    #f))
-
 (define (lexical-violation who . message)
   (raise
     (apply
@@ -365,7 +343,7 @@
             (and (pair? message) (make-message-condition (car message))))))
       #f)))
 
-;; Runtime hooks for Rust, see `install-runtime-hook!`.
+;; Hooks the native runtime calls, see `install-runtime-hook!`.
 (install-runtime-hook! 'assertion-violation assertion-violation)
 (install-runtime-hook! 'undefined-violation undefined-violation)
 (install-runtime-hook! 'implementation-restriction-violation implementation-restriction-violation)
@@ -383,5 +361,4 @@
 (install-runtime-hook! '%make-io-error %make-io-error)
 (install-runtime-hook! '%make-lexical-violation %make-lexical-violation)
 
-;; `error` is a hook of the files that come before this one, see prim.scm.
 ($set-error-hook! error)

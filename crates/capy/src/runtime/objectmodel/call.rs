@@ -6,14 +6,12 @@ use crate::heap::Trace;
 
 use super::Value;
 
-/// A Scheme VM execution result.
+/// The outcome of a Scheme execution.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Trace)]
 #[collect(no_drop)]
 #[repr(C)]
 pub enum ExecutionResult<'gc> {
-    /// VM executed successfully and value was returned.
     Ok(Value<'gc>),
-    /// VM executed, but error was thrown.
     Err(Value<'gc>),
 }
 

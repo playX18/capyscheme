@@ -1,4 +1,3 @@
-;;; Tests for SRFI 168 (generic tuple store), adapted from the old port's smoke tests.
 (import (scheme base) (srfi 64) (srfi 167) (srfi 168) (srfi 173))
 
 (define engine (make-default-engine))
@@ -9,7 +8,6 @@
 (define (txn-do proc)
   (engine-in-transaction engine db proc))
 
-;; All values of a generator, in order.
 (define (collect gen)
   (let loop ((acc '()))
     (let ((v (gen)))

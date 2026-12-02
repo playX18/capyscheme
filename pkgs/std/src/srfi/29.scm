@@ -1,13 +1,7 @@
-;;; SRFI 29: Localization.
-;;;
-;;; Bundles are association lists kept in two tables, the live one and the stored one. A bundle
-;;; specifier is (package language country details ...), all symbols. `localized-template`
-;;; tries the most specific specifier for the current locale first and drops trailing elements
-;;; until it finds a bundle with the template, ending at the package-only default.
-;;;
-;;; Deviations from the specification:
-;;; - `format` (SRFI 28) is not exported. SRFI 28 is not in this library; templates are returned
-;;;   as plain strings for the caller to format.
+;;; SRFI 29: Localization. A bundle specifier is (package language country details ...);
+;;; `localized-template` tries the current locale's most specific one first, then drops trailing
+;;; elements down to the package alone.
+;;; Deviation: `format` (SRFI 28) is not exported; templates are plain strings.
 (library (srfi 29)
   (export current-language current-country current-locale-details
           declare-bundle! store-bundle load-bundle!
@@ -82,7 +76,6 @@
       (and bundle
            (begin (%table-set! %live specifier bundle) #t))))
 
-  ;; The specifiers to try for PACKAGE, most specific first.
   (define (%candidates package)
     (let* ((lang (list package %language))
            (with-country (if (symbol? %country)

@@ -3,32 +3,29 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::ops::{Index, IndexMut};
 use std::rc::Rc;
 
 use cranelift_entity::{EntityList, EntityRef, ListPool, PrimaryMap, SecondaryMap, entity_impl};
 
 use crate::runtime::codegen::opt::ir::inst::Constant;
+use crate::runtime::objectmodel::Value as SchemeValue;
 
 use super::frame_state::{FrameState, FrameStateData};
 use super::inst::{Edge, Inst, InstData, Op, Terminator};
 use super::types::{CodeRef, CodeSource, Type};
 
-/// A basic block.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Block(u32);
 entity_impl!(Block, "block");
 
-/// An SSA value.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Value(u32);
 entity_impl!(Value, "v");
 
-/// Where a value is defined.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValueDef {
-    /// Parameter `index` of `block`.
     Param { block: Block, index: u32 },
-    /// The result of an instruction.
     Inst(Inst),
 }
 
@@ -41,9 +38,7 @@ pub struct ValueData {
 #[derive(Clone, Debug, Default)]
 pub struct BlockData {
     pub params: EntityList<Value>,
-    /// Instructions in execution order.
     pub insts: Vec<Inst>,
-    /// `None` only while the block is being built.
     pub term: Option<Terminator>,
 }
 
@@ -51,11 +46,8 @@ pub struct BlockData {
 /// a running baseline frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OsrEntry {
-    /// The OSR block. Its parameters are the header's parameters.
     pub block: Block,
-    /// The loop header it jumps to.
     pub header: Block,
-    /// The bytecode pc of the loop hint that starts the header.
     pub pc: u32,
     /// The bytecode register of each parameter of `block`, in order.
     pub regs: Vec<u32>,
@@ -64,45 +56,32 @@ pub struct OsrEntry {
     pub selector: u32,
 }
 
-/// The variadic entry of a procedure that starts with `enter_rest`.
-///
-/// The extra arguments are collected into a vector when the function is
-/// entered, and the vector lives in the pseudo register `reg` (one past the
-/// bytecode frame), which every join passes on and every frame state holds.
-/// A deopt copies its elements back to `r[base..]`, where baseline reads them.
+/// The variadic entry of a procedure starting with `enter_rest`: extra arguments
+/// go into a vector in pseudo register `reg`, carried by every join and frame
+/// state. A deopt copies its elements back to `r[base..]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RestInfo {
-    /// The number of required arguments.
     pub required: u32,
-    /// The register that holds the extra argument count.
     pub cnt: u32,
-    /// The first register of the rest area.
     pub base: u32,
     /// The pseudo register of the rest vector. In scalar mode it is the first
     /// of the `scalars` extra-argument registers.
     pub reg: u32,
-    /// Scalar mode: the first `n` extra arguments live in the pseudo registers
-    /// `reg..reg + n` (the word `undefined` past the actual count), and the
-    /// register `reg + n` holds a vector of the rest (extras from index `n`
-    /// on) or the empty-list marker, which only a deopt reads. `None` is the
-    /// vector mode, where `reg` holds every extra.
+    /// Scalar mode: the first `n` extras live in `reg..reg + n` (`undefined` past
+    /// the count); `reg + n` holds the rest vector or empty-list marker, read only
+    /// by deopt. `None`: vector mode, `reg` holds every extra.
     pub scalars: Option<u32>,
 }
 
 impl RestInfo {
-    /// The number of pseudo registers the rest area takes after the frame.
     pub fn width(&self) -> u32 {
         self.scalars.map_or(1, |n| n + 1)
     }
 }
 
-/// One entry of a multi-entry `case-lambda` code block.
-///
-/// The dispatch picks a clause from the argument count and jumps to `block`;
-/// that block's parameters are the registers live at the clause entry plus,
-/// for a variadic clause, the shared rest-vector pseudo register. Control
-/// enters the block from the function's entry `Switch`, never by falling
-/// through.
+/// One entry of a multi-entry `case-lambda`, entered from the function's entry
+/// `Switch`. `block`'s parameters are the registers live at the clause entry,
+/// plus the shared rest-vector pseudo register for a variadic clause.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CaseClause {
     /// The selector the entry sets to enter this clause (the table row).
@@ -111,11 +90,9 @@ pub struct CaseClause {
     /// `u32::MAX` for a variadic one.
     pub min: u32,
     pub max: u32,
-    /// The bytecode pc where the clause starts (its first instruction).
     pub start: u32,
     /// The pc one past the clause: the next clause's start, or the code end.
     pub end: u32,
-    /// The IR block that starts the clause.
     pub block: Block,
     /// The frame registers loaded into the block's parameters, in order.
     /// The rest-vector pseudo register is not part of this list.
@@ -124,7 +101,6 @@ pub struct CaseClause {
     pub rest: Option<RestInfo>,
 }
 
-/// A function in SSA form.
 pub struct Func<'gc> {
     /// `name at file:line:col` of the root procedure, for dumps and logs.
     pub label: String,
@@ -136,7 +112,6 @@ pub struct Func<'gc> {
     /// The code blocks the IR names. `CodeRef(0)` is always the root.
     pub codes: PrimaryMap<CodeRef, CodeSource<'gc>>,
     pub pool: ListPool<Value>,
-    /// The bytecode register of each entry parameter, in parameter order.
     pub entry_regs: Vec<u32>,
     /// The OSR entries, in selector order. Empty when no loop can be
     /// entered from a baseline frame.
@@ -153,15 +128,11 @@ pub struct Func<'gc> {
     pub heap_constants: Vec<crate::runtime::objectmodel::Value<'gc>>,
     /// The globals whose values this function folded.
     pub deps: Vec<GlobalDep<'gc>>,
-    /// The class descriptors whose layout this function assumed when it
-    /// emitted an inline instance allocation. A redefinition of one of them
-    /// invalidates the unit.
+    /// Class descriptors whose layout an inline instance allocation assumed;
+    /// redefining one invalidates the unit.
     pub class_deps: Vec<ClassDep<'gc>>,
-    /// Generic deps.
     pub generic_deps: Vec<GenericDep<'gc>>,
-    /// Cold generic flag.
     pub generic_cold: bool,
-    /// Whether the builder emitted `CheckNotInvalid` guards
     pub checks_invalid: bool,
     pub osr_checks: HashSet<Inst>,
     pub cell_checks: HashMap<Inst, crate::runtime::objectmodel::Value<'gc>>,
@@ -170,10 +141,8 @@ pub struct Func<'gc> {
     pub peeled: HashSet<Block>,
     pub unrolled: HashSet<Block>,
     pub spec_blocked: HashSet<u32>,
-    /// The allocations whose object has no other reference before an OSR
-    /// entry. It is computed on the builder's output, where every bytecode branch
-    /// is still in the graph (`passes::osralias`). Passes never add to it; an
-    /// instruction a pass copies is a new instruction and is not in it.
+    /// Allocations with no other reference before an OSR entry, computed on the
+    /// builder's output (`passes::osralias`). Passes never add to it.
     pub osr_unaliased: HashSet<Inst>,
     /// The builder's cold blocks, the ones that call an error or slow-path
     /// procedure. Read by the inliner to size a callee by its hot path; not
@@ -183,7 +152,6 @@ pub struct Func<'gc> {
     dom_scratch: Cell<Vec<u32>>,
 }
 
-/// A dominator tree and the control-flow signature it was built from
 struct DomCache {
     sig: Vec<u32>,
     tree: Rc<DomTree>,
@@ -192,31 +160,24 @@ struct DomCache {
 /// A variable whose value the function folded into constants
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GlobalDep<'gc> {
-    /// The variable, rooted until the install.
     pub variable: crate::runtime::objectmodel::Value<'gc>,
     /// The value folded, rooted until the install.
     pub value: crate::runtime::objectmodel::Value<'gc>,
 }
 
-/// Generic function dependency.
 #[derive(Clone, Copy, Debug)]
 pub struct GenericDep<'gc> {
-    /// Generic value.
     pub generic: crate::runtime::objectmodel::Value<'gc>,
-    /// Epoch.
     pub epoch: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClassDep<'gc> {
-    /// The descriptor, rooted until the install.
     pub class: crate::runtime::objectmodel::Value<'gc>,
-    /// The class id the descriptor was looked up by.
     pub id: u32,
     /// Its layout stamp at build time, or, for a subtree dependency, its
     /// subclass stamp.
     pub stamp: u32,
-    /// What the unit assumed about the class.
     pub kind: ClassDepKind,
 }
 
@@ -230,23 +191,17 @@ pub enum ClassDepKind {
     /// The unit knows every descendant of the class, so it registers with
     /// the subclass set.
     Subtree,
-    /// The stock method alone answers slot protocol operation `op` (`OP_REF`
-    /// or `OP_SET`) for instances of the class, so a slot access may read or
-    /// write the storage directly. The unit registers with the slot-protocol
-    /// set. The protocol has
-    /// no stamp, so the installer decides the question again under the
-    /// current set before registering on it.
+    /// The stock method alone answers slot operation `op` (`OP_REF`/`OP_SET`) for
+    /// instances. No stamp, so the installer re-decides under the current set.
     Protocol(usize),
-    /// The descriptor is a record type whose records keep their layout. The
-    /// unit registers with its watchpoint set, which a migration fires. `id` and `stamp` are unused.
+    /// A record type whose records keep their layout; a migration fires its
+    /// watchpoint set. `id` and `stamp` are unused.
     Record,
 }
 
 impl<'gc> Func<'gc> {
-    /// Whether the unit depends on an assumption that a watchpoint can break
-    /// while one of its frames is live: a folded global, a class layout or a
-    /// generic's method set. Only then must live frames be evicted when the
-    /// unit is invalidated.
+    /// Whether a watchpoint can break an assumption while a frame is live, so live
+    /// frames must be evicted when the unit is invalidated.
     pub fn may_invalidate(&self) -> bool {
         !self.deps.is_empty() || !self.class_deps.is_empty() || !self.generic_deps.is_empty()
     }
@@ -259,7 +214,6 @@ impl<'gc> Func<'gc> {
             .any(|dep| dep.kind == ClassDepKind::Record)
     }
 
-    /// The table constant of heap `value`, interned.
     pub fn heap_constant(&mut self, value: crate::runtime::objectmodel::Value<'gc>) -> u32 {
         let index = match self.heap_constants.iter().position(|&b| b == value) {
             Some(index) => index,
@@ -271,24 +225,12 @@ impl<'gc> Func<'gc> {
         index as u32 + 1
     }
 
-    /// The `case-lambda` clause whose code contains `pc`, if any.
     pub fn clause_at(&self, pc: u32) -> Option<usize> {
         self.case_clauses
             .iter()
             .position(|clause| pc >= clause.start && pc < clause.end)
     }
 
-    /// The rest area that a frame at `pc` rebuilds. For a case-lambda clause
-    /// it is that clause's; for a single variadic entry it is the entry's.
-    pub fn rest_info(&self, pc: u32) -> Option<RestInfo> {
-        if let Some(rest) = self.rest {
-            return Some(rest);
-        }
-        let clause = self.clause_at(pc)?;
-        self.case_clauses[clause].rest
-    }
-
-    /// A function with one empty entry block.
     pub fn new() -> Self {
         let mut blocks = PrimaryMap::new();
         let entry = blocks.push(BlockData::default());
@@ -333,7 +275,6 @@ impl<'gc> Func<'gc> {
         self.blocks.push(BlockData::default())
     }
 
-    /// Adds a parameter to the end of `block`'s parameter list.
     pub fn append_param(&mut self, block: Block, ty: Type) -> Value {
         let index = self.blocks[block].params.len(&self.pool) as u32;
         let value = self.values.push(ValueData {
@@ -384,11 +325,52 @@ impl<'gc> Func<'gc> {
         .unwrap()
     }
 
+    /// [`push_inst`](Self::push_inst) without a frame, for an operation with a result.
+    pub fn push_value(&mut self, block: Block, op: Op, args: &[Value], ty: Type) -> Value {
+        self.push_inst(block, op, args, Some(ty), None)
+            .expect("the operation has a result")
+    }
+
+    /// A dummy argument for an edge whose value is never read.
+    pub fn push_placeholder(&mut self, block: Block) -> Value {
+        self.push_value(block, Op::Const(Constant::Bits(0)), &[], Type::Any)
+    }
+
+    /// Pushes an instruction in front of `before`, which must be in `block`.
+    pub fn insert_before(
+        &mut self,
+        block: Block,
+        before: Inst,
+        op: Op,
+        args: &[Value],
+        ty: Type,
+    ) -> Value {
+        let value = self.push_value(block, op, args, ty);
+        let insts = &mut self.blocks[block].insts;
+        let new = insts.pop().expect("the instruction was just pushed");
+        let at = insts.iter().position(|&inst| inst == before);
+        insts.insert(at.expect("`before` is in the block"), new);
+        value
+    }
+
+    pub fn block_of(&self, inst: Inst) -> Option<Block> {
+        self.blocks
+            .keys()
+            .find(|&block| self.blocks[block].insts.contains(&inst))
+    }
+
+    /// Runs `f` on `block`'s terminator while the function stays borrowable.
+    pub fn edit_term(&mut self, block: Block, f: impl FnOnce(&mut Self, &mut Terminator)) {
+        if let Some(mut term) = self.blocks[block].term.take() {
+            f(self, &mut term);
+            self.blocks[block].term = Some(term);
+        }
+    }
+
     pub fn set_terminator(&mut self, block: Block, term: Terminator) {
         self.blocks[block].term = Some(term);
     }
 
-    /// Builds an edge to `target` carrying `args`.
     pub fn edge(&mut self, target: Block, args: &[Value]) -> Edge {
         Edge {
             block: target,
@@ -447,7 +429,6 @@ impl<'gc> Func<'gc> {
         }
     }
 
-    /// The predecessor lists. An edge that appears twice is listed twice.
     pub fn predecessors(&self) -> SecondaryMap<Block, Vec<Block>> {
         let mut preds: SecondaryMap<Block, Vec<Block>> = SecondaryMap::new();
         for block in self.blocks.keys() {
@@ -461,30 +442,14 @@ impl<'gc> Func<'gc> {
     /// Blocks reachable from the entry, in reverse postorder.
     pub fn reverse_postorder(&self) -> Vec<Block> {
         let mut visited: SecondaryMap<Block, bool> = SecondaryMap::new();
-        let mut post = Vec::new();
-        let mut stack = vec![(self.entry, self.successors(self.entry))];
-        visited[self.entry] = true;
-        while let Some((block, succs)) = stack.last_mut() {
-            match succs.pop() {
-                Some(next) => {
-                    if !visited[next] {
-                        visited[next] = true;
-                        stack.push((next, self.successors(next)));
-                    }
-                }
-                None => {
-                    post.push(*block);
-                    stack.pop();
-                }
-            }
-        }
-        post.reverse();
-        post
+        reverse_postorder(
+            self.entry,
+            |block| self.successors(block).into_iter().rev(),
+            |block| !std::mem::replace(&mut visited[block], true),
+        )
     }
 
-    /// The control-flow graph as a flat list of ids: the entry, then each
-    /// block with its successor list. Dominators depend on nothing else, so
-    /// two equal signatures mean two equal trees.
+    /// The CFG as a flat list of ids. Dominators depend on nothing else.
     fn cfg_signature(&self, out: &mut Vec<u32>) {
         out.clear();
         out.push(self.entry.index() as u32);
@@ -501,11 +466,8 @@ impl<'gc> Func<'gc> {
         }
     }
 
-    /// The dominator tree of the current control-flow graph. It is cached
-    /// and reused while the graph's signature is unchanged, so passes that
-    /// ask several times per round build it once. Passes may edit the graph
-    /// freely. A changed graph is detected by comparing signatures, never
-    /// trusted from a flag, so a stale tree cannot be returned.
+    /// The dominator tree, cached while the CFG signature is unchanged. Staleness is
+    /// detected by comparing signatures, never by a flag, so passes may edit freely.
     pub fn dom_tree(&self) -> Rc<DomTree> {
         let mut sig = self.dom_scratch.take();
         self.cfg_signature(&mut sig);
@@ -541,30 +503,12 @@ impl<'gc> Func<'gc> {
         let preds = self.predecessors();
         let mut idom: SecondaryMap<Block, Option<Block>> = SecondaryMap::new();
         idom[self.entry] = Some(self.entry);
-
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for &block in rpo.iter().skip(1) {
-                // Only processed predecessors take part. Unreachable ones
-                // never get an `idom`.
-                let mut new_idom = None;
-                for &pred in &preds[block] {
-                    if idom[pred].is_none() {
-                        continue;
-                    }
-                    new_idom = Some(match new_idom {
-                        None => pred,
-                        Some(cur) => intersect(&idom, &rpo_num, pred, cur),
-                    });
-                }
-                if new_idom != idom[block] {
-                    idom[block] = new_idom;
-                    changed = true;
-                }
-            }
-        }
-        // The entry is its own dominator only while the algorithm runs.
+        immediate_dominators(
+            rpo.iter().skip(1).copied(),
+            &preds,
+            |block| rpo_num[block],
+            &mut idom,
+        );
         idom[self.entry] = None;
 
         DomTree { idom, rpo_num, rpo }
@@ -580,19 +524,25 @@ impl<'gc> Func<'gc> {
         }
     }
 
+    pub fn fixnum_constant(&self, value: Value) -> Option<i32> {
+        match self.value_def(value) {
+            ValueDef::Inst(inst) => match self.insts[inst].op {
+                Op::Const(Constant::Bits(bits)) => SchemeValue::from_raw(bits).int32(),
+                Op::Const(Constant::Int32(n)) => Some(n),
+                _ => None,
+            },
+            ValueDef::Param { .. } => None,
+        }
+    }
+
     pub fn retarget(&mut self, block: Block, from: Block, to: Block) {
-        let Some(mut term) = self.blocks[block].term.take() else {
-            return;
-        };
-
-        term.for_each_edge_mut(|edge| {
-            if edge.block == from {
-                edge.block = to;
+        if let Some(term) = &mut self.blocks[block].term {
+            for edge in term.edges_mut() {
+                if edge.block == from {
+                    edge.block = to;
+                }
             }
-            true
-        });
-
-        self.blocks[block].term = Some(term);
+        }
     }
 }
 
@@ -604,24 +554,78 @@ impl Default for Func<'_> {
 
 const UNREACHABLE: u32 = u32::MAX;
 
-fn intersect(
-    idom: &SecondaryMap<Block, Option<Block>>,
-    rpo_num: &SecondaryMap<Block, u32>,
-    mut a: Block,
-    mut b: Block,
-) -> Block {
-    while a != b {
-        while rpo_num[a] > rpo_num[b] {
-            a = idom[a].expect("processed block has an immediate dominator");
-        }
-        while rpo_num[b] > rpo_num[a] {
-            b = idom[b].expect("processed block has an immediate dominator");
+/// The nodes reachable from `entry`, in reverse postorder. `visit` marks a
+/// node and returns whether it was new.
+pub(crate) fn reverse_postorder<N: Copy, I: Iterator<Item = N>>(
+    entry: N,
+    mut succs: impl FnMut(N) -> I,
+    mut visit: impl FnMut(N) -> bool,
+) -> Vec<N> {
+    visit(entry);
+    let mut post = Vec::new();
+    let mut stack = vec![(entry, succs(entry))];
+    while let Some((node, rest)) = stack.last_mut() {
+        match rest.find(|&next| visit(next)) {
+            Some(next) => stack.push((next, succs(next))),
+            None => {
+                post.push(*node);
+                stack.pop();
+            }
         }
     }
-    a
+    post.reverse();
+    post
 }
 
-/// Immediate dominators of the blocks reachable from the entry.
+/// The Cooper–Harvey–Kennedy iteration. `order` is the reverse postorder
+/// without the entry, `num` a node's position in it, and `idom` has the entry
+/// as its own dominator.
+pub(crate) fn immediate_dominators<N, K, P, D>(
+    order: impl Iterator<Item = N> + Clone,
+    preds: &P,
+    num: impl Fn(N) -> K,
+    idom: &mut D,
+) where
+    N: Copy + PartialEq,
+    K: PartialOrd,
+    P: Index<N, Output = Vec<N>>,
+    D: IndexMut<N, Output = Option<N>>,
+{
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for node in order.clone() {
+            // Only processed predecessors take part. Unreachable ones never
+            // get an `idom`.
+            let mut new_idom = None;
+            for &pred in &preds[node] {
+                if idom[pred].is_none() {
+                    continue;
+                }
+                new_idom = Some(match new_idom {
+                    None => pred,
+                    Some(mut b) => {
+                        let mut a = pred;
+                        while a != b {
+                            while num(a) > num(b) {
+                                a = idom[a].expect("processed block has an immediate dominator");
+                            }
+                            while num(b) > num(a) {
+                                b = idom[b].expect("processed block has an immediate dominator");
+                            }
+                        }
+                        a
+                    }
+                });
+            }
+            if new_idom != idom[node] {
+                idom[node] = new_idom;
+                changed = true;
+            }
+        }
+    }
+}
+
 pub struct DomTree {
     /// `None` for the entry and for unreachable blocks.
     idom: SecondaryMap<Block, Option<Block>>,
@@ -639,7 +643,6 @@ impl DomTree {
         self.idom[block]
     }
 
-    /// Reachable blocks in reverse postorder.
     pub fn rpo(&self) -> &[Block] {
         &self.rpo
     }

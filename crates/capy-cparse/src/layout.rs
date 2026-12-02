@@ -92,7 +92,6 @@ impl Unit {
         }
     }
 
-    /// Computes the layout of a completed record.
     pub fn compute_layout(&self, id: RecId) -> Layout {
         let rec = &self.records[id];
         let is_union = rec.kind == RecKind::Union;

@@ -1,4 +1,3 @@
-;;; Tests for SRFI 127 (lazy sequences), with the examples of the SRFI document.
 (import (rnrs) (srfi 64) (srfi 127))
 
 (define (counter)

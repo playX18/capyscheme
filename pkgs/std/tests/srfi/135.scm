@@ -1,4 +1,3 @@
-;;; SRFI 135 tests: the old port's smoke tests in SRFI 64 form.
 (import (scheme base) (scheme char) (srfi 64) (srfi 135))
 
 (test-begin "srfi 135")

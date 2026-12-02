@@ -1,40 +1,6 @@
-;;; The command line of `capy`.
-;;;
-;;;   capy new NAME [--lib]       a new package in the directory NAME
-;;;   capy init [--lib]           a package in the current directory
-;;;   capy build [--release] [--static] [-j N]
-;;;   capy build --toolchain DIR [--packages DIR] [-j N]
-;;;                               builds core, std, the extras and the driver itself into DIR
-;;;                               (the stages of ./bootstrap.sh)
-;;;   capy run [PROGRAM] [-- ARGUMENT ...]
-;;;   capy test [FILTER ...] [-p NAME | --workspace] [--list] [--no-fail-fast] [--test-threads N]
-;;;                               runs the test files of tests/ (see "Tests" below)
-;;;   capy install [--path DIR | URL [--version V | --rev R]] [--prefix P] [--force] [--list]
-;;;                               builds the package for release and installs its executables in
-;;;                               P/bin (P: $CAPY_HOME, or ~/.capy), recording the files
-;;;   capy install --toolchain DIR --prefix P
-;;;                               installs the toolchain of the stage DIR (./bootstrap.sh)
-;;;   capy uninstall NAME [--prefix P]
-;;;   capy dist [--format portable|deb|rpm] [--toolchain DIR] [--out DIR] [--name FILE] [--version V]
-;;;                               a .tar.gz, deb or rpm of the package's executables, or of the toolchain
-;;;   capy check                  compiles into target/check, for the errors and the lints
-;;;   capy clean                  removes target/
-;;;   capy add URL [--name N] [--version V | --rev R]
-;;;   capy add --path DIR [--name N]
-;;;                               adds a dependency to package.scm (the latest version tag of URL
-;;;                               unless --version or --rev says otherwise) and locks it
-;;;   capy remove NAME            removes a dependency
-;;;   capy update [NAME ...]      moves the git dependencies to their latest version tags
-;;;   capy fetch                  resolves the git dependencies, fetches them, writes package.lock
-;;;   capy tree                   the packages the package depends on, as a tree
-;;;   capy repl                   the REPL with the libraries of the package
-;;;   capy [--offline] [--locked] FILE.scm [ARGUMENT ...]
-;;;                               runs a script; the dependencies in its `#|capy ... |#` block are
-;;;                               fetched and built first (see `(capy pkg script)`)
-;;;   capy help [COMMAND] | capy --help | capy COMMAND --help | capy --version
-;;;
-;;; In a workspace (see `(capy pkg workspace)`) the commands work on the member they are run in,
-;;; or on every member at the root of a virtual workspace; `-p NAME` and `--workspace` say otherwise.
+;;; The command line of `capy`; `capy help` lists the commands. In a workspace (see
+;;; `(capy pkg workspace)`) they work on the member they are run in, or on every member at the
+;;; root of a virtual workspace; `-p NAME` and `--workspace` say otherwise.
 
 
 (library (capy pkg cli)
@@ -42,7 +8,7 @@
   (import (rnrs)
     (only (capy) current-directory file-exists? file-directory? directory-list delete-directory*
       create-directory* implementation-name implementation-version getenv home-directory executable-path microsecond
-      canonicalize-path-string)
+      canonicalize-path-string string-prefix? string-contains string-split)
     (only (core thread) go)
     (only (capy channel) make-channel channel-send channel-recv channel-recv/ok channel-close)
     (only (capy timer) call-with-timeout timeout-expired?)
@@ -71,7 +37,6 @@
                      "install" "uninstall" "dist"
                      "add" "remove" "update" "fetch" "tree" "help"))
 
-  ;; What `capy`, `capy --help` and `capy help` print above the list of the commands.
   (define description-text
     (string-append
       "capy: the package manager and runtime of CapyScheme\n"
@@ -83,8 +48,6 @@
       "dependencies fetched and built first; --offline and --locked work as for `capy fetch`.\n"
       "Anything else is run by the runtime: `capy FILE.scm`, `capy -c EXPR`, `capy -L DIR FILE.scm`;\n"
       "`capy-rt --help` lists the options of the runtime, `capy repl` starts the REPL."))
-
-  ;;; Arguments
 
   (define (split-at-dashes args)
     (let loop ([args args] [before '()])
@@ -125,7 +88,6 @@
           (help "The number of files compiled at once")))
       parser))
 
-  ;; `capy build` and `capy check`: the options of every build, and the toolchain.
   (define (build-parser)
     (let ([parser (common-parser #t)])
       (add-option! parser "toolchain" (defaults-to "") (value-help "DIR")
@@ -134,7 +96,6 @@
         (help "With --toolchain, the directory of the packages"))
       parser))
 
-  ;; -p NAME (any number of them) and --workspace: the members of the workspace to work on.
   (define (add-selection-flags! parser)
     (add-multi-option! parser "package" (abbreviation "p") (value-help "NAME")
       (help "Work on the member NAME of the workspace (may be given more than once)"))
@@ -156,8 +117,6 @@
         (fail "-j takes a positive number, not" (arg-results-ref results "jobs")))
       n))
 
-  ;;; The package
-
   (define (project-here) (find-project (current-directory)))
 
   (define (settings-of ui toolchain results profile)
@@ -169,9 +128,7 @@
   (define (profile-of results)
     (if (arg-results-ref results "release") "release" "debug"))
 
-  ;; Builds the package of the current directory, or the members of the workspace that the
-  ;; command line selects (SELECTED, when given, overrides it). Returns the result and the
-  ;; toolchain.
+    ;; SELECTED, when given, overrides the members the command line selects.
   (define build-here
     (case-lambda
       [(ui results profile)
@@ -185,12 +142,10 @@
           (values (build! (project-root project) selected (settings-of ui toolchain results profile))
             toolchain))]))
 
-  ;; The member of the project in DIR (the package the command was run in) that a command of one
-  ;; package works on. WHAT names the command in the error.
+    ;; WHAT names the command in the error.
   (define (package-here what) (single-member (project-here) '() #f what))
 
-  ;; Builds the package in the directory DIR with SETTINGS, as a member of its workspace when it
-  ;; is in one: target/ and package.lock are the ones of the root of the project.
+    ;; As a member of its workspace, target/ and package.lock are those of the project root.
   (define (build-package! dir settings)
     (let ([project (find-project dir)])
       (build! (project-root project) (list (single-member project '() #f "the build")) settings)))
@@ -198,8 +153,6 @@
   (define (root-name result)
     (symbol->string (package-name (build-result-root result))))
 
-  ;; The arguments of the runtime for the libraries of the package PKG of the build (its root by
-  ;; default).
   (define runtime-arguments
     (case-lambda
       [(result) (runtime-arguments result (build-result-root result))]
@@ -210,8 +163,6 @@
   (define (exec! program argv)
     (exec-process program argv)
     (fail "cannot run" program))
-
-  ;;; Commands
 
   (define (new-parser)
     (let ([p (common-parser #f)]) (add-flag! p "lib" not-negatable (help "Make a library package, not a program")) p))
@@ -233,14 +184,12 @@
             (create-package-in-workspace! ui (path-join (current-directory) dir) name lib?))])
       0))
 
-  ;; DIR (absolute) with its part that exists canonical.
   (define (absolute-canonical dir)
     (cond
       [(file-exists? dir) (canonicalize-path-string dir)]
       [(string=? (path-directory dir) dir) dir]
       [else (path-join (absolute-canonical (path-directory dir)) (path-file-name dir))]))
 
-  ;; The workspace above the directory DIR (which need not exist yet), or #f.
   (define (workspace-above dir)
     (let loop ([up (path-directory dir)])
       (cond
@@ -248,9 +197,8 @@
         [(string=? (path-directory up) up) #f]
         [else (loop (path-directory up))])))
 
-  ;; Creates the package NAME in DIR (absolute). Below the root of a workspace, the package is
-  ;; added to its members unless they cover it already or it is excluded; a member has no
-  ;; .gitignore of its own, the target/ is at the root.
+    ;; In a workspace the package is added to the members unless covered or excluded; a member
+    ;; has no .gitignore of its own, since target/ is at the root.
   (define (create-package-in-workspace! ui dir name lib?)
     (let* ([dir (absolute-canonical dir)]
            [ws (workspace-above dir)]
@@ -265,10 +213,8 @@
           (write-text! path (add-member-text text relative))
           (ui-status! ui "Added" (string-append "`" relative "` to the members of the workspace"))))))
 
-;; `capy build --toolchain STAGE [--packages pkgs]` builds the toolchain itself, core, std and
-  ;; the packages that ship with them (the driver among them), from the directory of the tree
-  ;; they are in, into STAGE. The directories are made absolute, because the runtime loads files by
-  ;; absolute paths and the compiled files name the sources they were made from by them.
+  ;; Directories are made absolute: the runtime loads files by absolute paths and the compiled
+  ;; files name their sources by them.
   (define (build-toolchain ui results)
     (let ([stage (path-join (current-directory) (arg-results-ref results "toolchain"))]
           [packages (path-join (current-directory) (arg-results-ref results "packages"))])
@@ -296,14 +242,12 @@
         [else (ui-status! ui "Clean" "nothing to remove")])
       0))
 
-  ;; `member/program` in a workspace, `program` otherwise.
   (define (program-label result p)
     (if (null? (cdr (build-result-roots result)))
       (symbol->string (result-program-name p))
       (string-append (symbol->string (package-name (result-program-package p))) "/"
         (symbol->string (result-program-name p)))))
 
-  ;; The members to build for `capy run NAME` with no -p: the members that have a program NAME.
   (define (members-with-program project name)
     (let ([owners (filter (lambda (m)
                             (exists (lambda (program) (string=? (symbol->string (program-name program)) name))
@@ -362,14 +306,11 @@
               (exec! path (cons path program-arguments))
               (exec! (toolchain-runtime toolchain)
                 (append (list "capy") (runtime-arguments result (result-program-package program))
-                  ;; a watched program runs from its source, and the libraries of the project
-                  ;; are reloaded as they change
+                                     ;; a watched program runs from source; project libraries reload on change
                   (if watch? (list "--watch" "--watch-root" (project-root project)) '())
-                  ;; `--` ends the runtime's own options: everything after it is the program's,
-                  ;; so `capy run -- --backend x` is not mistaken for a runtime flag
+                                     ;; `--` ends the runtime's options: `capy run -- --backend x` is the program's
                   (list "-s" (if watch? source path) "--") program-arguments))))))))
 
-  ;; Outside a package, `capy repl` is the REPL of the runtime, with the standard libraries only.
   (define (command-repl ui results)
     (if (find-project-or-false (current-directory))
       (let-values ([(result toolchain)
@@ -379,7 +320,6 @@
           (cons "capy" (append (runtime-arguments result) (arg-results-rest results)))))
       (passthrough (arg-results-rest results))))
 
-  ;; The number after LABEL in TEXT, or 0.
   (define (count-after text label)
     (let ([n (string-length text)] [m (string-length label)])
       (let find ([i 0])
@@ -405,18 +345,9 @@
                 [else (skip (+ j 1))]))]
           [else (find (+ i 1))]))))
 
-  ;;; Tests
-  ;;
-  ;; `capy test` runs the test files of a package, like `cargo test` runs its test binaries. A
-  ;; test file is a file of tests/ or a directory below it that ends in `.scm` (a script) or
-  ;; `.sps` (an R6RS program, run with --r6rs and with the package directory in the load path,
-  ;; so that tests/x/y.sls is the library (tests x y)). A file or directory whose name starts with
-  ;; `_` or `.` is not a test. It holds helpers. Every file runs in its own runtime, in the
-  ;; directory of the package, and passes when it exits with 0 and its SRFI 64 report counts no
-  ;; unexpected failure and no unexpected success.
-  ;;
-  ;; A package of the toolchain (core, std, ...) is not built: its libraries are the toolchain's,
-  ;; and the tests run with them. Any other package is built first.
+    ;; Test files are `.scm` scripts or `.sps` R6RS programs under tests/; names starting with
+    ;; `_` or `.` are helpers. Each runs in its own runtime and passes on exit 0 with no
+    ;; unexpected SRFI 64 results. Toolchain packages are not built first.
 
   (define (test-parser)
     (let ([parser (common-parser #t)])
@@ -437,58 +368,29 @@
           (arg-results-ref results name)))
       n))
 
-  (define (string-starts? s prefix)
-    (and (>= (string-length s) (string-length prefix))
-      (string=? (substring s 0 (string-length prefix)) prefix)))
-
-  (define (string-ends? s suffix)
-    (let ([n (string-length s)] [m (string-length suffix)])
-      (and (>= n m) (string=? (substring s (- n m) n) suffix))))
-
-  (define (string-contains? s part)
-    (let ([n (string-length s)] [m (string-length part)])
-      (let loop ([i 0])
-        (cond [(> (+ i m) n) #f]
-          [(string=? (substring s i (+ i m)) part) #t]
-          [else (loop (+ i 1))]))))
-
-  ;; The test files of the package in ROOT, relative to ROOT/tests, sorted.
   (define (test-files root)
     (let ([dir (path-join root "tests")])
-      (define (helper? name) (or (string-starts? name "_") (string-starts? name ".")))
-      (if (not (and (file-exists? dir) (file-directory? dir)))
+      (define (helper? name) (or (string-prefix? "_" name) (string-prefix? "." name)))
+      (if (not (directory? dir))
         '()
         (list-sort string<?
-          (let walk ([rel ""])
-            (fold-left
-              (lambda (out name)
-                (let* ([r (if (string=? rel "") name (path-join rel name))]
-                       [full (path-join dir r)])
-                  (cond
-                    [(helper? name) out]
-                    [(file-directory? full) (append out (walk r))]
-                    [(or (string-ends? name ".scm") (string-ends? name ".sps")) (append out (list r))]
-                    [else out])))
-              '()
-              (directory-list (path-join dir rel))))))))
+          (filter (lambda (f) (or (string-suffix? f ".scm") (string-suffix? f ".sps")))
+            (walk-files dir helper? file-directory?))))))
 
   ;; A test file to run: the package it is of, its name (relative to tests/), and how to run it.
   (define-record-type test-job (fields package name program args env cwd))
 
-  ;; The result of running one. STATUS is the exit status, or `timeout`.
+    ;; STATUS is the exit status, or `timeout`.
   (define-record-type test-outcome (fields job status passed failed output microseconds))
 
-  ;; The counts of the SRFI 64 report in OUTPUT, the output of a test file.
   (define (report-counts output)
     (list (cons 'passed (count-after output "# of expected passes"))
       (cons 'failed (count-after output "# of unexpected failures"))
       (cons 'unexpected-successes (count-after output "# of unexpected successes"))
       (cons 'total-fail (count-after output "# of total FAIL"))))
 
-  ;; Why the test file failed, as a string, or #f when it passed. STATUS is the exit status of
-  ;; the runtime (negative: the signal that ended it) or `timeout`; COUNTS is `report-counts`.
-  ;; The counts of the report come first. They say more than an exit status. A file that exits
-  ;; with 0 and reports nothing passes, since a test file need not use SRFI 64.
+    ;; The failure text or #f. Report counts come first, as they say more than the status
+    ;; (negative: a signal); exit 0 with no report passes, since SRFI 64 is optional.
   (define (test-failure status counts)
     (let* ([count (lambda (key) (cdr (assq key counts)))]
            [exit-text (lambda ()
@@ -505,15 +407,10 @@
       (cond
         [(and (null? reported) (eqv? status 0)) #f]
         [(null? reported) (exit-text)]
-        [(eqv? status 0) (join-text reported)]
-        [else (string-append (join-text reported) ", " (exit-text))])))
+        [(eqv? status 0) (string-join reported ", ")]
+        [else (string-append (string-join reported ", ") ", " (exit-text))])))
 
-  (define (join-text parts)
-    (fold-left (lambda (out s) (string-append out ", " s)) (car parts) (cdr parts)))
-
-  ;; The environment of a test file: the settings the test suites need (a deep stack, a heap
-  ;; limit, the collector) unless the caller chose others, and `CAPY`, the driver, for tests that
-  ;; run it.
+    ;; Suite defaults the caller did not override, and `CAPY`, the driver, for tests that run it.
   (define (test-environment extra)
     (append
       (filter (lambda (entry) (not (getenv (car entry))))
@@ -521,13 +418,12 @@
           (cons "CAPY" (executable-path))))
       extra))
 
-  ;; The test jobs of the package in ROOT (those whose name has one of WANTED in it, when
-  ;; WANTED is not empty). A package of the toolchain runs with the toolchain's libraries; any
-  ;; other is one of the roots of RESULT, the build of every package tested.
+    ;; Names must contain one of WANTED (if any). Packages outside the toolchain are roots of
+    ;; RESULT, the build of every package tested.
   (define (package-test-jobs results root wanted toolchain result)
     (let* ([manifest (read-manifest (path-join root "package.scm"))]
            [name (symbol->string (manifest-name manifest))]
-           [files (filter (lambda (f) (or (null? wanted) (exists (lambda (w) (string-contains? f w)) wanted)))
+           [files (filter (lambda (f) (or (null? wanted) (exists (lambda (w) (string-contains f w)) wanted)))
                     (test-files root))]
            [filter-name (arg-results-ref results "filter")]
            [env (if (string=? filter-name "") '() (list (cons "CAPY_TEST_FILTER" filter-name)))])
@@ -546,7 +442,7 @@
             (map (lambda (file)
                    (make-test-job name file (toolchain-runtime toolchain)
                      (append (list "capy") base
-                       (if (string-ends? file ".sps") (list "--r6rs" "-L" root) '())
+                       (if (string-suffix? file ".sps") (list "--r6rs" "-L" root) '())
                        (list "-s" (path-join root "tests" file)))
                      (test-environment env)
                      root))
@@ -566,8 +462,7 @@
       (make-test-outcome job status (cdr (assq 'passed counts))
         (test-failure status counts) output (- (microsecond) start))))
 
-  ;; Runs JOBS, THREADS at once, and calls REPORT! with each outcome as it comes, in the thread of
-  ;; the caller. With FAIL-FAST? no job starts after one failed. Returns the outcomes.
+    ;; REPORT! runs in the caller's thread. With FAIL-FAST? no job starts after a failure.
   (define (run-test-jobs! jobs threads timeout fail-fast? report!)
     (let ([queue (make-channel (max 1 (length jobs)))]
           [done (make-channel (max 1 (length jobs)))]
@@ -580,8 +475,8 @@
                 (let loop ()
                   (let-values ([(job ok?) (channel-recv/ok queue)])
                     (when ok?
-                      ;; the worker stops the run itself, because the collector would see the failure
-                      ;; only after this worker had taken the next job
+                                             ;; stop here: the collector would see the failure only after this worker
+                                             ;; had taken the next job
                       (channel-send done
                         (and (not stop?)
                           (let ([outcome (run-test-job job timeout)])
@@ -598,29 +493,21 @@
               (when (and fail-fast? (test-outcome-failed outcome)) (set! stop? #t)))
             (collect (- n 1) (if outcome (cons outcome out) out)))))))
 
-  (define (seconds-text microseconds)
-    (let ([tenths (div (+ microseconds 50000) 100000)])
-      (string-append (number->string (div tenths 10)) "." (number->string (mod tenths 10)) "s")))
-
-  (define (plural n one many) (string-append (number->string n) " " (if (= n 1) one many)))
-
   (define (command-test ui results)
     (let* ([toolchain (locate-toolchain)]
            [wanted (arg-results-rest results)]
            [threads (positive-option results "test-threads" #f)]
            [timeout (positive-option results "timeout" #t)]
            [selected (select-members (project-here) (selected-names results) (all-members? results))]
-           ;; with several members, the ones that have tests
            [roots (if (null? (cdr selected))
                     selected
-                    (filter (lambda (dir) (let ([t (path-join dir "tests")])
-                                            (and (file-exists? t) (file-directory? t))))
+                    (filter (lambda (dir) (directory? (path-join dir "tests")))
                       selected))]
            [several? (and (pair? roots) (pair? (cdr roots)))]
            [label (lambda (job) (if several? (string-append (test-job-package job) ": " (test-job-name job)) (test-job-name job)))])
       (when (null? roots) (fail "no member of the workspace has a tests/ directory"))
       (let* ([ids (toolchain-package-ids toolchain)]
-             ;; one build of every member tested, because they share target/ and its libmap
+                           ;; one build of every member tested, because they share target/ and its libmap
              [built (filter (lambda (dir) (not (memq (manifest-name (read-manifest (path-join dir "package.scm"))) ids)))
                       roots)]
              [result (and (pair? built)
@@ -640,7 +527,7 @@
                      (run-test-jobs! jobs threads timeout (not (arg-results-ref results "no-fail-fast"))
                        (lambda (o)
                          (let ([reason (test-outcome-failed o)]
-                               [time (seconds-text (test-outcome-microseconds o))])
+                               [time (seconds-text (test-outcome-microseconds o) 1)])
                            (cond
                              [reason
                                (ui-status! ui "Testing" (string-append (label (test-outcome-job o)) " ... FAILED ("
@@ -663,13 +550,10 @@
                   (plural passed "test" "tests") " passed; "
                   (plural (length failed) "file" "files") " failed of " (number->string (length outcomes))
                   (if (> not-run 0) (string-append "; " (plural not-run "file" "files") " not run") "")
-                  "; " (seconds-text (- (microsecond) start)) "\n"))
+                  "; " (seconds-text (- (microsecond) start) 1) "\n"))
               (flush-output-port out)
               (if (null? failed) 0 1))]))))
 
-  ;;; Install and dist
-
-  ;; The prefix of `capy install` of a package: $CAPY_HOME, or ~/.capy.
   (define (default-install-prefix)
     (let ([home (getenv "CAPY_HOME")])
       (if (and home (not (string=? home ""))) home (path-join (home-directory) ".capy"))))
@@ -685,7 +569,6 @@
     (add-option! parser "packages" (defaults-to "pkgs") (value-help "DIR")
       (help "With --toolchain, the directory of the packages")))
 
-  ;; The options of the release build that `capy install` and `capy dist` make of a package.
   (define (add-release-build-options! parser)
     (add-resolve-flags! parser)
     (add-flag! parser "static-native" (defaults-to #t)
@@ -731,8 +614,7 @@
       (add-toolchain-options! parser "Package")
       parser))
 
-  ;; A toolchain stage: its directory, the packages and the tree they are in, and the version of
-  ;; its runtime (the directory under lib/capy where an installed runtime looks).
+    ;; The version is that of the runtime: the directory under lib/capy of an installed one.
   (define (toolchain-of results)
     (let* ([stage (absolute (arg-results-ref results "toolchain"))]
            [pkgs (absolute (arg-results-ref results "packages"))]
@@ -743,8 +625,7 @@
                          #:env (list (cons "XDG_CACHE_HOME" (path-join stage "cache")))))])
         (values stage pkgs (path-directory pkgs) version))))
 
-  ;; The release build of the package in ROOT that installs and distributions are made of: every
-  ;; program linked into an executable. Returns the programs as (NAME . PATH) and the manifest.
+    ;; Every program is linked into an executable. Returns the programs as (NAME . PATH).
   (define (release-build ui results root)
     (let* ([toolchain (locate-toolchain)]
            [settings (make-build-settings "release" (jobs-of results) #t (arg-results-ref results "verbose")
@@ -756,7 +637,6 @@
         (fail "the package has no programs to install; list them in `programs` of package.scm"))
       (values programs (package-manifest (build-result-root result)))))
 
-  ;; The directory of the package `capy install` installs, and what the record says it came from.
   (define (install-source ui results)
     (let ([rest (arg-results-rest results)] [path (option-value results "path")])
       (cond
@@ -778,7 +658,7 @@
                  [commit (or (git-expand-revision url rev) (fail (string-append "no revision " rev " in") url))])
             (ui-status! ui "Fetching" (string-append (git-repository-id url) " " rev))
             (let* ([tree (git-fetch-commit! url commit (list rev))]
-                   ;; the build writes target/, and the fetched tree in the cache stays as it was fetched
+                                       ;; the build writes target/, and the fetched tree in the cache stays as it was fetched
                    [work (path-join (capy-cache-directory) "install" (git-repository-id url) commit)])
               (unless (file-exists? work)
                 (create-directory* (path-directory work))
@@ -812,7 +692,6 @@
             (let-values ([(programs manifest) (release-build ui results root)])
               (let* ([name (symbol->string (manifest-name manifest))]
                      [records (read-install-records prefix)])
-                ;; the executables must not replace files that are not this package's
                 (for-each
                   (lambda (program)
                     (let* ([file (path-join "bin" (car program))]
@@ -830,16 +709,9 @@
                                                " (" (number->string (length programs))
                                                (if (= (length programs) 1) " executable" " executables") ")"))
                   (let ([bin (path-join prefix "bin")] [path (or (getenv "PATH") "")])
-                    (unless (exists (lambda (d) (string=? d bin)) (split-path-list path))
+                    (unless (exists (lambda (d) (string=? d bin)) (string-split path #\:))
                       (ui-note! ui (string-append bin " is not in PATH"))))
                   0)))))]))
-
-  (define (split-path-list text)
-    (let loop ([i 0] [start 0] [out '()])
-      (cond
-        [(= i (string-length text)) (reverse (cons (substring text start i) out))]
-        [(char=? (string-ref text i) #\:) (loop (+ i 1) (+ i 1) (cons (substring text start i) out))]
-        [else (loop (+ i 1) start out)])))
 
   (define (command-uninstall ui results)
     (let ([rest (arg-results-rest results)]
@@ -878,8 +750,6 @@
                 (map (lambda (f) (path-join root f)) '("LICENSE" "README.md" "CHANGELOG.md"))
                 root (path-join root "target" "dist"))))])))
 
-  ;;; Dependencies
-
   (define (resolver-parser)
     (let ([parser (common-parser #f)])
       (add-resolve-flags! parser)
@@ -890,15 +760,12 @@
       (add-selection-flags! parser)
       parser))
 
-  (define (count-text n one many)
-    (string-append (number->string n) " " (if (= n 1) one many)))
-
   (define (command-fetch ui results)
     (let* ([root (project-root (project-here))])
       (unless (null? (arg-results-rest results)) (fail "capy fetch takes no arguments"))
       (let ([resolution (resolve-dependencies root (resolve-options-of results) ui)])
         (ui-status! ui "Fetched"
-          (count-text (length (resolution-nodes resolution)) "git package" "git packages"))
+          (plural (length (resolution-nodes resolution)) "git package" "git packages"))
         0)))
 
   (define (command-tree ui results)
@@ -946,14 +813,11 @@
   (define (write-text! path text)
     (write-file-atomically! path (lambda (port) (put-string port text))))
 
-  ;; Changes the manifest in the directory DIR with TRANSFORM (text to text), then resolves the
-  ;; dependencies (of its workspace, if it is in one), which writes package.lock. The manifest is
-  ;; restored when that fails.
+    ;; TRANSFORM maps manifest text to text; the manifest is restored if resolution then fails.
   (define (edit-manifest! ui dir offline? update? transform)
     (edit-manifests! ui dir offline? update? (list (cons dir transform))))
 
-  ;; The same for several manifests: EDITS are (directory . transform) pairs. The resolution is
-  ;; the one of ROOT.
+    ;; EDITS are (directory . transform) pairs, resolved from ROOT.
   (define (edit-manifests! ui root offline? update? edits)
     (let ([olds (map (lambda (edit) (read-text (path-join (car edit) "package.scm"))) edits)])
       (for-each (lambda (edit old) (write-text! (path-join (car edit) "package.scm") ((cdr edit) old)))
@@ -963,13 +827,12 @@
         (for-each (lambda (edit) (check-root-file (path-join (car edit) "package.scm"))) edits)
         (resolve-dependencies root (make-resolve-options offline? #f update?) ui))))
 
-  ;; Checks the package.scm PATH. It must hold a package, or a workspace without a root package.
   (define (check-root-file path)
     (let ([ws (read-workspace-file path)])
       (unless (and ws (not (workspace-root-package? ws)))
         (read-manifest path))))
 
-  ;; The directory whose package.scm `capy add` and `capy remove` edit, and the scope of the edit.
+    ;; The directory whose package.scm `capy add` and `capy remove` edit, and the scope.
   (define (edit-target results what)
     (let ([project (project-here)])
       (if (arg-results-ref results "workspace-dep")
@@ -994,14 +857,10 @@
       (add-option! parser "path" (defaults-to "") (help "A package in a directory"))
       parser))
 
-  (define (last-component url)
-    (let ([id (git-repository-id url)])
-      (path-file-name id)))
-
   (define (command-add ui results)
     (let*-values ([(rest) (arg-results-rest results)]
                   [(root scope) (edit-target results "capy add")]
-                  [(option) (lambda (name) (let ([v (arg-results-ref results name)]) (and (not (string=? v "")) v)))]
+                  [(option) (lambda (name) (option-value results name))]
                   [(offline?) (arg-results-ref results "offline")])
       (when (and (option "version") (option "rev")) (fail "--version and --rev cannot be given together"))
       (cond
@@ -1019,7 +878,7 @@
           (unless (and (pair? rest) (null? (cdr rest)))
             (fail "usage: capy add URL [--name NAME] [--version V | --rev R], or capy add --path DIR"))
           (let* ([url (car rest)]
-                 [name (or (option "name") (last-component url))]
+                 [name (or (option "name") (path-file-name (git-repository-id url)))]
                  [clause
                    (cond
                      [(option "rev") => (lambda (rev) (list "rev" rev))]
@@ -1051,16 +910,15 @@
         (lambda (text) (remove-dependency-text text (car rest) scope)))
       0))
 
-  ;; Moves the git dependencies with a version (the ones named, or all) to the latest tag of their
-  ;; major version, and looks up the revisions again. In a workspace these are the dependencies
-  ;; of the workspace and the own dependencies of the selected members (not the inherited ones).
+    ;; Moves versioned git dependencies to the latest tag of their major version. In a workspace
+    ;; inherited dependencies of members are not counted as their own.
   (define (command-update ui results)
     (let* ([names (arg-results-rest results)]
            [project (project-here)]
            [root (project-root project)]
            [offline? (arg-results-ref results "offline")]
            [ws (project-workspace project)]
-           ;; (directory scope dependency) of every dependency that could be updated
+                      ;; (directory scope dependency) of every dependency that could be updated
            [candidates
              (append
                (if ws
@@ -1120,9 +978,6 @@
         (when (null? changes) (ui-status! ui "Updating" "nothing to update")))
       0))
 
-  ;;; Scripts
-
-  ;; Removes the leading `--offline` and `--locked` flags of ARGS. Returns the rest, and the two flags.
   (define (split-script-flags args)
     (let loop ([args args] [offline? #f] [locked? #f])
       (cond
@@ -1130,7 +985,6 @@
         [(and (pair? args) (string=? (car args) "--locked")) (loop (cdr args) offline? #t)]
         [else (values args offline? locked?)])))
 
-  ;; `capy [--offline] [--locked] FILE.scm ARGUMENT ...`. 
   (define (command-script mode args)
     (let-values ([(rest offline? locked?) (split-script-flags args)])
       (let ([script (and (pair? rest) (file-exists? (car rest)) (not (file-directory? (car rest))) (car rest))])
@@ -1146,8 +1000,6 @@
                 (exec! (toolchain-runtime toolchain)
                   (append (list "capy") (runtime-arguments result) (list script) (cdr rest))))))))))
 
-  ;;; The runtime
-
   (define (passthrough args)
     (let ([runtime (locate-runtime)])
       (exec! runtime (cons "capy" args))))
@@ -1159,14 +1011,9 @@
         (flush-output-port (current-error-port)))))
 
 
-  (define (mode-of results)
-    (parse-color-argument (arg-results-ref results "color")))
-
   (define (with-ui handler)
-    (lambda (results) (handler (make-ui (mode-of results)) results)))
+    (lambda (results) (handler (make-ui (parse-color-argument (arg-results-ref results "color"))) results)))
 
-  ;; A command of the driver. HANDLER takes the results of the command line, and returns the exit
-  ;; status. DESCRIPTION is what `capy help NAME` says above the options.
   (define (driver-command name summary description invocation grammar handler)
     (command name
       'summary: (lambda (c) summary)
@@ -1246,8 +1093,7 @@
             (with-ui command-tree))))
       runner))
 
-  ;; The arguments after the first `--` of `capy run ...` belong to the program, not to the driver.
-  ;; Returns the arguments before it, and a thunk for the ones after.
+    ;; Arguments after the first `--` of `capy run` are the program's; the second value is a thunk.
   (define (split-run-arguments args)
     (if (and (pair? args) (string=? (car args) "run"))
       (let-values ([(before after) (split-at-dashes (cdr args))])
@@ -1259,7 +1105,6 @@
       (member (car args) commands)
       (member (car args) '("--help" "-h"))))
 
-  ;; Runs the command ARGS, the command line without the program name. Returns the exit status.
   (define (run-cli args)
     (let ([mode (guard (e [#t 'auto]) (color-mode args))])
       (guard (e [(driver-error? e) (report-error mode (driver-error-message e)) 1]
@@ -1275,7 +1120,6 @@
                 (cond
                   [(integer? status) status]
                   [else
-                    ;; The runner printed the help and left the last line unfinished.
                     (newline (current-output-port))
                     (flush-output-port (current-output-port))
                     0])))]

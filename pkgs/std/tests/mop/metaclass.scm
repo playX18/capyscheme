@@ -1,5 +1,3 @@
-;; mop/metaclass: a class's class is its metaclass; user metaclasses are
-;; subclasses of a metaobject class and carry extension slots.
 (import (srfi 64)
         (capy)
         (capy mop))

@@ -1,29 +1,18 @@
-//! The Scheme stack: stacks, frames, and first-class continuations.
-//!
-//! Frames grow upward inside a stack. A frame is
-//!
+//! The Scheme stack and first-class continuations, after Chez Scheme and Hieb, Dybvig and
+//! Bruggeman, "Representing Control in the Presence of First-Class Continuations" (PLDI 1990).
+//! Frames grow upward, with no saved frame pointer:
 //! ```text
+//!   fp[-1]  reserved: bytecode return point of an interpreted caller
 //!   fp[0]   return address: a machine address with an `RpHeader` before it
 //!   fp[1]   the closure being executed
 //!   fp[2..] arguments, then locals
 //! ```
-//!
-//! There is no saved frame pointer. An interpreted caller (`fp[0]` is
-//! `INTERP_RETURN`) keeps its bytecode return point in `fp[-1]`, the reserved
-//! `r[base-1]` slot, which records the size of the frame it returns into and
-//! is also how this module walks the stack.
-//!
-//! Stack management and first-class continuations follow the design of Chez
-//! Scheme. The design follows Hieb, Dybvig and Bruggeman,
-//! "Representing Control in the Presence of First-Class Continuations" (PLDI 1990).
-//!
-//! The thing everything relies on: the live stack, `[scheme_stack,
-//! scheme_stack + scheme_stack_size)`, is never part of a continuation
-//! object. Frames of a multi-shot continuation are never run or written in
-//! place, a one-shot continuation is resumed in place once and is then
-//! shot.
+//! An interpreted caller has `fp[0]` = `INTERP_RETURN`; its `fp[-1]` records the frame size.
+//! The live stack is never part of a continuation object. Multi-shot frames are never run or
+//! written in place; a one-shot continuation is resumed in place once and is then shot.
 
 use crate::heap::Space;
+use crate::runtime::objectmodel::class::builtin::builtin_header_word;
 use std::cell::Cell;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -32,9 +21,7 @@ use super::markers;
 use crate::bytecode::def;
 use crate::heap::barrier;
 use crate::heap::cell::Lock;
-use crate::heap::object::{
-    AllocationHooks, ClassId, GcObject, builtin_class_ids, class_header_word,
-};
+use crate::heap::object::{AllocationHooks, GcObject, builtin_class_ids};
 use crate::heap::{Gc, collection::Visitor};
 use crate::runtime::objectmodel::{ByteVector, ClassTagged, Closure, Value};
 use crate::runtime::sabi::{INTERPRETER_FRAME_SIZE, Ra, entry_frame_size, entry_livemask};
@@ -42,20 +29,14 @@ use crate::runtime::{MutationContext, ThreadContext};
 use crate::{WeakProcessor, Write};
 
 pub const DEFAULT_STACK_SIZE: usize = 64 * 1024;
-/// Slots of the first stack of a spawned thread. Most threads are
-/// shallow, and a full-size stack is a large object that costs a page-zeroing
-/// pass and the large-object space lock. A deeper one grows through
-/// [`overflow`], which allocates at least [`DEFAULT_STACK_SIZE`].
+/// First stack size of a spawned thread: most are shallow, and a full-size stack costs page
+/// zeroing and the large-object space lock. [`overflow`] grows it to [`DEFAULT_STACK_SIZE`] up.
 const THREAD_STACK_SIZE: usize = 4 * 1024;
-/// Slots kept free above `esp`, for native argument staging
-/// and for the frame pushed to run an exception handler.
+/// Slots kept free above `esp`, for native argument staging and the exception handler frame.
 pub const STACK_SLOP: usize = DEFAULT_STACK_SIZE / 64;
 const ONE_SHOT_HEADROOM: usize = STACK_SLOP * 3;
-/// `length` and `clength` of a shot one-shot
-/// continuation.
 const SHOT_1_SHOT_FLAG: isize = -1;
-/// `length` of a one-shot continuation that is resumed in place only when it is contiguous with the
-/// live stack.
+/// `length` of a one-shot continuation resumed in place only if contiguous with the live stack.
 const OPPORTUNISTIC_1_SHOT_FLAG: isize = -2;
 /// Most slots copied by one return into a continuation.
 const UNDERFLOW_LIMIT: usize = 96;
@@ -129,7 +110,6 @@ impl<'gc> StackState<'gc> {
         }
     }
 
-    /// End of the live stack.
     pub fn end(&self) -> Slot<'gc> {
         self.scheme_stack
             .get()
@@ -161,10 +141,8 @@ pub struct Activation<'gc> {
     pub marks: Value<'gc>,
 }
 
-/// Returns the return address stored in slot 0 of the frame at `fp`.
-///
+/// The return address in slot 0 of the frame at `fp`.
 /// # Safety
-///
 /// `fp` points at a live frame, whose slot 0 holds a return address.
 #[inline(always)]
 pub unsafe fn return_address(fp: Slot) -> Ra {
@@ -172,23 +150,16 @@ pub unsafe fn return_address(fp: Slot) -> Ra {
 }
 
 /// Stores `ra` as the return address of the frame at `fp`.
-///
 /// # Safety
-///
-/// `fp` points at a writable frame slot, and `ra` is a marker from
-/// [`markers`].
+/// `fp` points at a writable frame slot, and `ra` is a marker from [`markers`].
 #[inline(always)]
 pub unsafe fn set_return_address(fp: Slot, ra: Ra) {
     unsafe { CallFrame::create(fp).set_return_address(ra) }
 }
 
-/// Replaces the return address of the live frame at `fp` with one atomic
-/// word store, for a walker that may read it concurrently (the profiler).
-///
+/// [`set_return_address`] as one atomic store, for the profiler's concurrent walker.
 /// # Safety
-///
-/// `fp` points at a live frame, whose slot 0 holds a return address, and
-/// `ra` has the same return header as the address it replaces.
+/// `fp` is a live frame, and `ra` has the same return header as the address it replaces.
 #[inline(always)]
 pub unsafe fn set_return_address_atomic(fp: Slot, ra: Ra) {
     // SAFETY: slot 0 of a live frame is an aligned word.
@@ -198,24 +169,17 @@ pub unsafe fn set_return_address_atomic(fp: Slot, ra: Ra) {
     }
 }
 
-/// Returns the bytecode return point of a caller. See
-/// [`CallFrame::resume_ip`].
-///
+/// The bytecode return point of a caller. See [`CallFrame::resume_ip`].
 /// # Safety
-///
-/// `fp` points at a live frame whose slot 0 is `INTERP_RETURN` or a machine
-/// return address into JIT code.
+/// `fp` is a live frame whose slot 0 is `INTERP_RETURN` or a return address into JIT code.
 #[inline(always)]
 pub unsafe fn resume_ip(fp: Slot) -> Ip {
     unsafe { CallFrame::create(fp).resume_ip() }
 }
 
-/// Stores `ip` as the bytecode return point of the frame at `fp`.
-///
+/// Stores `ip`, the first byte of a return point, as the frame's bytecode return point.
 /// # Safety
-///
-/// `fp` points at a writable frame whose slot 0 is (or is about to become)
-/// `INTERP_RETURN`, and `ip` is the first byte of a return point.
+/// `fp` is a writable frame whose slot 0 is, or is about to become, `INTERP_RETURN`.
 #[inline(always)]
 pub unsafe fn set_resume_ip(fp: Slot, ip: Ip) {
     unsafe { CallFrame::create(fp).set_resume_ip(ip) }
@@ -243,7 +207,6 @@ enum Mask {
     ClosureOnly,
 }
 
-/// Frame size and mask index of the return point at `return-point`.
 unsafe fn decode_return_point(retpt: Ip) -> (usize, u32) {
     unsafe {
         let (width, opcode, operands) = def::decode_header(retpt);
@@ -280,8 +243,7 @@ unsafe fn frame_below(fp: Slot, ret: Ra) -> Below {
                     return Below::Bottom;
                 }
                 if ret == markers::raise_ret() {
-                    // The frame an error was raised in. Its size was stored below
-                    // the handler's frame, nothing in it is used again.
+                    // The erroring frame: its size is stored below the handler's frame; nothing in it is reused.
                     let size = (*fp.sub(1)).bits() as usize;
                     return Below::Frame {
                         size,
@@ -298,13 +260,9 @@ unsafe fn frame_below(fp: Slot, ret: Ra) -> Below {
     }
 }
 
-/// Size of the frame the return address `ret` of the frame at `fp` returns
-/// into, or `None` at the bottom of an activation or segment.
-///
+/// Size of the frame `ret` returns into from `fp`; `None` at an activation or segment bottom.
 /// # Safety
-///
-/// `fp` is a live frame whose return address is `ret`, and the frames
-/// below it are intact.
+/// `fp` is a live frame whose return address is `ret`, and the frames below it are intact.
 pub unsafe fn caller_frame_size(fp: Slot, ret: Ra) -> Option<usize> {
     match unsafe { frame_below(fp, ret) } {
         Below::Bottom => None,
@@ -312,13 +270,12 @@ pub unsafe fn caller_frame_size(fp: Slot, ret: Ra) -> Option<usize> {
     }
 }
 
-/// Call `visit` on every live slot of the frame at `fp` named by `mask`.
 unsafe fn visit_masked<'gc>(fp: Slot<'gc>, mask: Mask, visit: &mut dyn FnMut(Slot<'gc>)) {
     unsafe {
         match mask {
             Mask::ClosureOnly => visit(fp.add(1)),
             Mask::Pool(mask) => {
-                let pool = frame_pool(fp); // reads fp[1] before it is visited
+                let pool = frame_pool(fp);
                 visit(fp.add(1));
                 let entry = pool.add(mask as usize);
                 let nwords = *entry as usize;
@@ -377,9 +334,8 @@ unsafe fn visit_code_owner<'gc>(ret: Ra, mask: Mask, visit: &mut dyn FnMut(Slot<
     let _ = (ret, mask, visit);
 }
 
-/// Visit the live slots of every frame below the frame at `fp`, whose return
-/// address is `ret`, down to the bottom of the activation or segment.
-/// Returns the frame pointer of the bottom frame.
+/// Visit the live slots of every frame below `fp` (returning to `ret`) down to the bottom of
+/// the activation or segment. Returns the bottom frame's pointer.
 unsafe fn visit_frames_below<'gc>(
     mut fp: Slot<'gc>,
     mut ret: Ra,
@@ -400,9 +356,7 @@ unsafe fn visit_frames_below<'gc>(
     }
 }
 
-/// Visit the live slots of the frames of a continuation's stack: from the
-/// frame at `stack + clength`, whose return address is `ret`, down to the
-/// frame at `stack`.
+/// Visit the live slots of a continuation's frames, from `stack + clength` down to `stack`.
 unsafe fn sweep_stack<'gc>(
     stack: Slot<'gc>,
     clength: isize,
@@ -424,16 +378,9 @@ unsafe fn sweep_stack<'gc>(
     }
 }
 
-/// Visit every live slot of the Scheme stack of a thread: the running
-/// activation and every outer one. Continuation objects below each
-/// activation are reached through `stack_link`, which the caller traces.
-///
+/// Visit every live stack slot of all activations; the caller traces `stack_link`.
 /// # Safety
-///
-/// The world is stopped, or the caller is the thread that owns `stack`.
-/// The registers of `stack` and of every saved activation describe
-/// intact frames: each return address is a marker with an `RpHeader`, and
-/// each `fp[1]` that a mask is read through holds a closure.
+/// World stopped or owning thread; saved registers describe intact, decodable frames.
 pub unsafe fn visit_stack<'gc>(stack: &StackState<'gc>, visit: &mut dyn FnMut(Slot<'gc>)) {
     unsafe {
         let mut fp = stack.fp.get();
@@ -443,11 +390,8 @@ pub unsafe fn visit_stack<'gc>(stack: &StackState<'gc>, visit: &mut dyn FnMut(Sl
         loop {
             if !fp.is_null() {
                 if top_ip.is_null() {
-                    // Entry or native call: closure and arguments. A compiled
-                    // frame is only scanned here while parked at a poll, where
-                    // the emitter sets `sp = fp + 1` so this range is empty and
-                    // the real frame is walked through the parked return
-                    // address's header (see `Deferred::Poll`).
+                    // Entry or native call: closure and arguments. A compiled frame parked at a poll has
+                    // `sp = fp + 1`, so this is empty and the parked return header covers it (`Deferred::Poll`).
                     let mut slot = fp.add(1);
                     while slot < sp {
                         visit(slot);
@@ -478,10 +422,8 @@ pub unsafe fn visit_stack<'gc>(stack: &StackState<'gc>, visit: &mut dyn FnMut(Sl
     }
 }
 
-/// Call `visit` with every frame pointer of the activation whose top frame
-/// is `fp` whose return address `fp[0]` returns into compiled code, with that
-/// address, down to the bottom of the activation or segment. `visit` may
-/// replace the return address by one with the same header.
+/// Call `visit` on each frame of the activation under `fp` that returns into compiled code.
+/// `visit` may replace the return address only by one with the same header.
 unsafe fn compiled_returns_below<'gc>(mut fp: Slot<'gc>, visit: &mut dyn FnMut(Slot<'gc>, Ra)) {
     unsafe {
         loop {
@@ -501,18 +443,9 @@ unsafe fn compiled_returns_below<'gc>(mut fp: Slot<'gc>, visit: &mut dyn FnMut(S
     }
 }
 
-/// Call `visit` with every frame of the Scheme stack of a thread, in the
-/// running activation and every outer one, whose return address `fp[0]`
-/// returns into compiled code, with that address. Frames inside continuation
-/// objects are not visited: they become live again only through a
-/// reinstatement, which visits them then ([`visit_compiled_returns_in`]).
-///
+/// Visit compiled returns in all activations, not in continuation frames.
 /// # Safety
-///
-/// As [`visit_stack`]: the caller is the thread that owns `stack`, or the
-/// owner cannot run Scheme, and the registers of `stack` describe intact
-/// frames. `visit` replaces a return address only by one whose header is
-/// the same.
+/// As [`visit_stack`], or the owner cannot run Scheme; `visit` keeps return headers.
 pub unsafe fn visit_compiled_returns<'gc>(
     stack: &StackState<'gc>,
     visit: &mut dyn FnMut(Slot<'gc>, Ra),
@@ -534,14 +467,9 @@ pub unsafe fn visit_compiled_returns<'gc>(
     }
 }
 
-/// Call `visit` with the frames from `fp` down to `bottom` (exclusive) whose
-/// return address returns into compiled code: the frames a continuation
-/// reinstatement just made live. `fp`'s return address is `fp[0]`.
-///
+/// Visit compiled returns from `fp` down to `bottom` (exclusive), just reinstated.
 /// # Safety
-///
-/// The frames from `fp` down to `bottom` are intact and live on the
-/// current thread's stack.
+/// The frames from `fp` down to `bottom` are intact and live on the current thread's stack.
 pub unsafe fn visit_compiled_returns_in<'gc>(
     mut fp: Slot<'gc>,
     bottom: Slot<'gc>,
@@ -566,11 +494,8 @@ pub unsafe fn visit_compiled_returns_in<'gc>(
 }
 
 /// Trace the stack roots of a thread.
-///
 /// # Safety
-///
-/// Called by the collector while the world is stopped, with the same
-/// conditions as [`visit_stack`].
+/// Called by the collector with the world stopped, under the conditions of [`visit_stack`].
 pub unsafe fn trace_stack<'gc>(stack: &mut StackState<'gc>, visitor: &mut Visitor) {
     unsafe {
         visit_stack(stack, &mut |slot| {

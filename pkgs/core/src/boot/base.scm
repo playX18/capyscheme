@@ -1,4 +1,4 @@
-(|#%require| (boot prim) (boot control) (boot environments) (boot records) (boot conditions) (boot violations) (boot raise) (boot exceptions) (boot expand) (boot interpreter) (boot enums) (boot sys) (boot osdep) (boot ports-core) (boot transcoder) (boot binary-ports) (boot textual-ports) (boot custom-ports) (boot file-ports) (boot console-ports) (boot port-api) (boot print) (boot format) (boot log) (boot match-syntax) (boot units) (boot psyntax-exp) (boot str2num) (boot num2str) (boot reader) (boot eval) (boot time))
+(|#%require| (boot prim) (boot control) (boot environments) (boot records) (boot conditions) (boot violations) (boot raise) (boot exceptions) (boot expand) (boot interpreter) (boot enums) (boot sys) (boot osdep) (boot ports-core) (boot transcoder) (boot binary-ports) (boot textual-ports) (boot custom-ports) (boot file-ports) (boot console-ports) (boot port-api) (boot print) (boot format) (boot log) (boot match-syntax) (boot units) (boot psyntax-exp) (boot str2num) (boot reader) (boot eval) (boot time))
 (|#%provide| all-defined)
 
 (define-syntax syntax-rules
@@ -6,28 +6,23 @@
     (define (expand-clause clause)
       ;; Convert a 'syntax-rules' clause into a 'syntax-case' clause.
       (syntax-case clause (syntax-error)
-        ;; If the template is a 'syntax-error' form, use the extended
-        ;; internal syntax, which adds the original form as the first
-        ;; operand for improved error reporting.
+        ;; A 'syntax-error' template gets the original form as an extra first operand, for
+                 ;; better error reporting.
         (((keyword . pattern) (syntax-error message arg ...))
           (string? (syntax->datum #'message))
           #'((dummy . pattern) #'(syntax-error (dummy . pattern) message arg ...)))
-        ;; Normal case
         (((keyword . pattern) template)
           #'((dummy . pattern) #'template))
-        ;; An empty pattern () is a legal (degenerate) syntax-rules pattern:
-        ;; keep it as the empty syntax-case pattern.
+        ;; `()` is a legal (degenerate) syntax-rules pattern.
         ((() template)
           #'(() #'template))))
     (define (expand-syntax-rules dots keys docstrings clauses)
-      ;; CLAUSES is a list of raw (pattern template) syntax objects; each is
-      ;; converted individually so that empty patterns are supported.
+            ;; Converted one clause at a time so that empty patterns are supported.
       (with-syntax
         (((k ...) keys)
           ((docstring ...) docstrings)
           ((clause ...) (map expand-clause clauses))
-          ;; Keep the pattern as a syntax object (not a datum) for the
-          ;; procedure metadata: raw symbols in macro output are rejected.
+                    ;; Kept as syntax objects: raw symbols in macro output are rejected.
           ((pattern ...)
             (map (lambda (cl)
                    (syntax-case cl ()
@@ -36,10 +31,10 @@
               clauses)))
         (with-syntax
           ((form #'(lambda (x)
-                    docstring ; optional docstring
+                    docstring
                     ...
                     #((macro-type . syntax-rules)
-                      (patterns pattern ...)) ; embed patterns as procedure metadata
+                      (patterns pattern ...))
                     (syntax-case x (k ...)
                      clause
                      ...))))
@@ -54,8 +49,8 @@
       ((_ (k ...) clause ...)
         (expand-syntax-rules #f #'(k ...) #'() #'(clause ...)))
       ((_ dots (k ...) docstring clause ...)
-        ;; `if', not `and': `and' is defined below, and a reference to it here would be to
-        ;; whatever `and' the expanding process already has.
+                ;; `if`, not `and`: `and` is defined below, so a reference here would be to the
+                ;; expanding process's `and`.
         (if (identifier? #'dots) (string? (syntax->datum #'docstring)) #f)
         (expand-syntax-rules #'dots #'(k ...) #'(docstring) #'(clause ...)))
       ((_ dots (k ...) clause ...)
@@ -133,35 +128,8 @@
                       "Invalid expression"
                       x)))))))))))
 
-;; Andre van Tonder's case macro has been replaced by the R7RS definition.
-;; This is an incompatible change to the R6RS semantics, but it does not
-;; break existing programs and most people prefer the R7RS semantics.
-;; Using the same definition for R6RS and R7RS also keeps code that mixes
-;; the two working.
-
-;  (define-syntax case
-;    (lambda (x)
-;      (syntax-case x ()
-;        ((_ e c1 c2 ...)
-;         (with-syntax ((body
-;                        (let f ((c1 (syntax c1))
-;                                (cmore (syntax (c2 ...))))
-;                          (if (null? cmore)
-;                              (syntax-case c1 (else)
-;                                ((else e1 e2 ...)
-;                                 (syntax (begin e1 e2 ...)))
-;                                (((k ...) e1 e2 ...)
-;                                 (syntax (if (memv t '(k ...))
-;                                             (begin e1 e2 ...)))))
-;                              (with-syntax ((rest (f (car cmore) (cdr cmore))))
-;                                (syntax-case c1 ()
-;                                  (((k ...) e1 e2 ...)
-;                                   (syntax (if (memv t '(k ...))
-;                                               (begin e1 e2 ...)
-;                                               rest)))))))))
-;           (syntax (let ((t e)) body)))))))
-
-;; From R7RS (small) erratum 6, which corrects the defn in R7RS 7.3
+;; R7RS `case` (erratum 6 definition) replaces Andre van Tonder's in R6RS code too: an
+;; incompatible but harmless change that keeps mixed R6RS/R7RS code working.
 
 (define-syntax case
   (syntax-rules (else =>)
@@ -217,20 +185,13 @@
     (syntax-violation 'else "Invalid expression" x)))
 
 ;; From Andre van Tonder's expander
+;; Nested unquote-splicing follows appendix B of Alan Bawden, "Quasiquotation in Lisp"
+;; (http://citeseer.ist.psu.edu/bawden99quasiquotation.html).
 (define-syntax quasisyntax
   (lambda (e)
 
-    ;; Expand returns a list of the form
-    ;;    [template[t/e, ...] (replacement ...)]
-    ;; Here template[t/e ...] denotes the original template
-    ;; with unquoted expressions e replaced by fresh
-    ;; variables t, followed by the appropriate ellipses
-    ;; if e is also spliced.
-    ;; The second part of the return value is the list of
-    ;; replacements, each of the form (t e) if e is just
-    ;; unquoted, or ((t ...) e) if e is also spliced.
-    ;; This will be the list of bindings of the resulting
-    ;; with-syntax expression.
+        ;; Returns [template[t/e, ...] (replacement ...)]: unquoted expressions e become fresh
+        ;; variables t. Replacements are (t e), or ((t ...) e) if spliced, for with-syntax.
 
     (define (expand x level)
       (syntax-case x (quasisyntax unsyntax unsyntax-splicing)
@@ -409,10 +370,6 @@
         (("value" x) (syntax x))))
     (lambda (x)
       (syntax-case x ()
-        ;; convert to intermediate language, combining introduced (but not
-        ;; unquoted source) quote expressions where possible and choosing
-        ;; optimal construction code otherwise, then emit Scheme code
-        ;; corresponding to the intermediate language forms.
         ((_ e) (emit (quasi (syntax e) 0)))))))
 
 (define-syntax unquote
@@ -572,7 +529,6 @@
                     (let* ([var step] ...)
                      (do* var ...))))))]))])))
 
-;; Implements `receive` syntax by translating to `call-with-values`.
 ;; Compiler will later on eliminate `call-with-values` to `receive` IR form.
 (define-syntax receive
   (syntax-rules ()
@@ -620,28 +576,6 @@
 
 (define (generate-temporary-symbol)
   (env-gensym ".L"))
-
-;;;;;;;;;;;;;;
-;; let-values
-;;
-;; Current approach is to translate
-;;
-;;   (let-values (((x y . z) (foo a b))
-;;                ((p q) (bar c)))
-;;     (baz x y z p q))
-;;
-;; into
-;;
-;;   (call-with-values (lambda () (foo a b))
-;;     (lambda (<tmp-x> <tmp-y> . <tmp-z>)
-;;       (call-with-values (lambda () (bar c))
-;;         (lambda (<tmp-p> <tmp-q>)
-;;           (let ((x <tmp-x>)
-;;                 (y <tmp-y>)
-;;                 (z <tmp-z>)
-;;                 (p <tmp-p>)
-;;                 (q <tmp-q>))
-;;             (baz x y z p q))))))
 
 ;; We could really use quasisyntax here...
 (define-syntax let-values
@@ -698,23 +632,6 @@
                     (syntax (call-with-values (lambda () exp)
                              (lambda args inner)))))))))))))
 
-;;;;;;;;;;;;;;
-;; let*-values
-;;
-;; Current approach is to translate
-;;
-;;   (let*-values (((x y z) (foo a b))
-;;                ((p q) (bar c)))
-;;     (baz x y z p q))
-;;
-;; into
-;;
-;;   (call-with-values (lambda () (foo a b))
-;;     (lambda (x y z)
-;;       (call-with-values (lambda (bar c))
-;;         (lambda (p q)
-;;           (baz x y z p q)))))
-
 (define-syntax let*-values
   (syntax-rules ()
     ((let*-values () body ...)
@@ -744,33 +661,8 @@
                      (lambda ex (k #f))
                      (lambda () expr))))])))
 
-;;; {`cond-expand' for SRFI-0 support.}
-;;;
-;;; This syntactic form expands into different commands or
-;;; definitions, depending on the features provided by the Scheme
-;;; implementation.
-;;;
-;;; Syntax:
-;;;
-;;; <cond-expand>
-;;;   --> (cond-expand <cond-expand-clause>+)
-;;;     | (cond-expand <cond-expand-clause>* (else <command-or-definition>))
-;;; <cond-expand-clause>
-;;;   --> (<feature-requirement> <command-or-definition>*)
-;;; <feature-requirement>
-;;;   --> <feature-identifier>
-;;;     | (and <feature-requirement>*)
-;;;     | (or <feature-requirement>*)
-;;;     | (not <feature-requirement>)
-;;; <feature-identifier>
-;;;   --> <a symbol which is the name or alias of a SRFI>
-;;;
-;;; This implementation provides the
-;;; <feature-identifier>s `guile' and `r5rs', so that programs can
-;;; determine the implementation type and the supported standard.
-;;;
-;;; Remember to update the features list when adding more SRFIs.
-;;;
+;;; `cond-expand` (SRFI 0) over feature requirements built from `and`, `or`, `not` and
+;;; `library`. Remember to update the features list when adding more SRFIs.
 
 (define-syntax cond-expand
   (lambda (x)
@@ -921,10 +813,7 @@
 
 (eval-when (expand load eval)
   (define (%let-keywords-rec stx %let)
-    ;; arg is either
-    ;; - identifier
-    ;; - (identifier default-expr)
-    ;; - (identifier keyword default-expr)
+        ;; arg: identifier, (identifier default) or (identifier keyword default)
     (define (triplet var&default)
       (syntax-case var&default ()
         ((id)
@@ -1066,16 +955,9 @@
     (assertion-violation 'set-record-type-printer! "Not an record type"))
   (set-rtd-printer! (record-type-rtd typ) printer))
 
-;; `define-class` accessor options may name a generic an earlier class already
-;; defined (`#:accessor name` on several classes). Reuse a bound generic so the
-;; new class adds a method to it instead of replacing it.
-
-;; #f, or the procedure hot reloading watches definitions with. It is called as
-;;   (observer 'generic name signature make)
-;;   (observer 'class name applicable? metaclass default-old make)
-;;   (observer 'method generic locked? add)
-;; and returns what the definition makes: `(make)`, `(make old-class)` or `(add)`,
-;; or an object made by an earlier evaluation.
+;; #f, or the procedure hot reloading watches definitions with, called as
+;; (obs 'generic name signature make), (obs 'class name applicable? metaclass default-old make)
+;; or (obs 'method generic locked? add); returns what the definition makes, or an earlier object.
 (define %definition-observer #f)
 
 (define (%set-definition-observer! observer)
@@ -1637,7 +1519,6 @@
                 form
                 (caar pairs))]))])))
 
-;; Boolean #:sealed / #:final / #:allow-subclasses options.
 (define-for-syntax (%define-class-boolean-option form options key)
   (let loop ([pairs (%define-class-option-pairs form options)] [value #f])
     (cond
@@ -1675,7 +1556,6 @@
       [(or sealed final) (with-syntax ([name name]) #'((class-seal! name)))]
       [else '()])))
 
-;; #:default-initargs as thunks.
 (define-for-syntax (%define-class-default-initarg-forms form value)
   (let loop ([value value])
     (syntax-case value ()
@@ -1824,17 +1704,14 @@
                 (loop (cdr pairs) forms)]))))]
     [_ '()]))
 
-;; Forward-referenced superclasses.
 (define-for-syntax (%define-class-forward-supers form supers)
   (filter
     (lambda (super)
       (and (identifier? super)
-        ;; Lexical or existing names are not forward refs.
         (not (eq? (identifier-binding super) 'lexical))
         (not (env-variable (expansion-env) (syntax->datum super)))))
     (%define-class-syntax-list->list form supers)))
 
-;; Redefined variable looked up at expansion time.
 (define-for-syntax (%define-class-redefined-variable name)
   (and (identifier? name)
     (not (eq? (identifier-binding name) 'lexical))
@@ -1872,7 +1749,6 @@
                       (map (lambda (slot)
                             (%define-class-slot-accessor-forms form name slot))
                         slot-list))]
-                  ;; Default metaclass for applicable class.
                   [metaclass-value (or metaclass #'#f)]
                   [redefined-value redefined-value]
                   [(seal-form ...) seal-forms]
@@ -1935,7 +1811,6 @@
             "generic options must be keyword/value pairs"
             x
             options)]))
-    ;; Sealing/precompute after other options.
     (define (select pred items)
       (cond
         [(null? items) '()]
@@ -1977,7 +1852,6 @@
                                   [value value])
                       #'((when value (generic-precompute! generic))))
                     forms))]
-              ;; Quote combination/precedence.
               [(method-combination)
                 (loop (cdr pairs)
                   (cons
@@ -1994,7 +1868,6 @@
                                            (list 'quote (syntax->datum value)))])
                       #'((%set-generic-precedence! generic value)))
                     forms))]
-              ;; Generic class option.
               [(generic-function-class) (loop (cdr pairs) forms)]
               [else
                 (syntax-violation 'define-generic
@@ -2119,7 +1992,6 @@
           [_ (syntax-violation 'define-method
               "expected arguments as variables, (variable class), or a rest variable"
               args)])))
-    ;; (eql expr) specializer.
     (define (specializer-expression class)
       (let ([datum (syntax->datum class)])
         (if (and (pair? datum)
@@ -2154,7 +2026,6 @@
       (let ([datum (syntax->datum qualifier)])
         (or (keyword? datum)
           (colon-symbol? datum))))
-    ;; Leading qualifiers.
     (define (leading-qualifiers forms)
       (let loop ([forms forms] [locked? #f] [qualifiers '()])
         (syntax-case forms ()
@@ -2172,10 +2043,8 @@
                   x
                   #'q)])]
           [_ (values locked? (reverse qualifiers) forms)])))
-    ;; Conservative: any mention of the next-method names anywhere in the
-    ;; body (even quoted) keeps the full next-method machinery. A body that
-    ;; never mentions them gets #f in the next slot and skips the
-    ;; NextMethodDescriptor allocation on every call
+        ;; Conservative: even a quoted mention of the next-method names keeps the full machinery;
+        ;; otherwise the NextMethodDescriptor allocation is skipped on every call.
     (define (mentions-next? datum)
       (cond
         [(symbol? datum)
@@ -2189,10 +2058,8 @@
             (and (< i (vector-length datum))
               (or (mentions-next? (vector-ref datum i)) (loop (+ i 1)))))]
         [else #f]))
-    ;; A body that is exactly `(slot-ref v 'name)` / `(slot-set! v 'name w) w`
-    ;; over the method's own arguments is a plain slot accessor: dispatch can
-    ;; serve it without entering the body. Returns (values kind name), kind
-    ;; being 'reader, 'writer or #f.
+        ;; A body that is just a slot-ref or slot-set! over the method's own arguments is a plain
+        ;; accessor that dispatch can serve without entering it. Returns (values kind name).
     (define (slot-access-of vars body rest-var tail-formals)
       (if (or rest-var (not (null? (syntax->datum tail-formals))))
         (values #f #f)
@@ -2214,10 +2081,8 @@
               (bound-identifier=? #'w2 (cadr vars)))
             (values 'writer (syntax->datum #'name))]
           [_ (values #f #f)])))
-    ;; Builds a method procedure `(lambda (next var ... . tail) body ...)`.
-    ;; `tail` holds Racket-style keyword formals (`#:key id`, `#:key [id
-    ;; init]`, optionally ending in a rest identifier), which are parsed from
-    ;; the trailing `kw value ...` arguments generics pass through.
+        ;; `tail` holds Racket-style keyword formals (`#:key id`, `#:key [id init]`, optionally a
+        ;; rest id), parsed from the trailing `kw value ...` arguments generics pass through.
     (define (method-lambda form leading tail body)
       (define (parse-tail xs specs)
         (syntax-case xs ()
@@ -2240,8 +2105,6 @@
             #`(lambda (#,@leading . g)
                 (let-keywords* g #,(if rst (append specs rst) specs)
                   #,@body))))))
-    ;; Next-method binding.
-    ;; Cursor versus full next.
     (define (mentions-lead? datum)
       (cond
         [(symbol? datum)
@@ -2283,7 +2146,6 @@
         [else
           (with-syntax ([(body ...) body])
             #'((let () body ...)))]))
-    ;; declare-slots-inline forms.
     (define (declare-slots-inline-name? id)
       (and (identifier? id) (eq? (syntax->datum id) 'declare-slots-inline)))
     (define (split-slots-inline form body)
@@ -2299,7 +2161,6 @@
               form
               #'(f . bad))]
           [_ (values (reverse declared) body)])))
-    ;; Known slot-ref rewrite.
     (define (rewrite-known-slot-refs forms pairs)
       (define (known-class v)
         (let loop ([pairs pairs])
@@ -2345,8 +2206,7 @@
                                 #'(%check-slots-inline! class (quote var))))
                          declared)]
                [next-id (datum->syntax x 'next)]
-               ;; The binding takes the generic's context, so a body written
-               ;; in a macro that wraps define-method still sees its next-method.
+                               ;; The generic's context, so a body in a macro wrapping define-method sees it.
                [next-method-id (datum->syntax (if (identifier? generic) generic x) 'next-method)]
                [mentions? (mentions-next? (syntax->datum body))]
                [cursor? (and mentions?
@@ -2397,8 +2257,7 @@
                  'slot-name-value
                  'qualifiers-value
                  cursor-value))))))))))
-    ;; `(define-method (name args ...) [qualifier ...] body ...)`, or the
-    ;; same with the name bare and the qualifiers before the arguments.
+        ;; The name may be bare, with the qualifiers before the arguments.
     (syntax-case x ()
       [(_ (generic . args) body ...)
         (let-values ([(locked? qualifiers rest) (leading-qualifiers #'(body ...))])
@@ -2488,8 +2347,6 @@
 (define <standard-effective-slot-definition> (%builtin-class 'standard-effective-slot-definition))
 (define <forward-referenced-class> (%builtin-class 'forward-referenced-class))
 
-;; Method mutators and dependents.
-
 (define (%notify-dependents metaobject reason . args)
   (let ([dependents (%dependents metaobject)])
     (if (null? dependents)
@@ -2517,7 +2374,6 @@
     (if removed (%notify-dependents generic 'remove-method method))
     removed))
 
-;; Generic precomputation.
 (define *max-emf-precompute* (make-parameter 256))
 
 (define (%subclasses-or-self class)
@@ -2540,7 +2396,6 @@
             [(memq (car classes) out) (add (cdr classes) out)]
             [else (add (cdr classes) (cons (car classes) out))]))))))
 
-;; Method dispatch width.
 (define (%method-dispatch-width method)
   (let loop ([specializers (method-specializers method)] [index 0] [width 0])
     (cond
@@ -2598,11 +2453,9 @@
             (car lists))]))
     filled))
 
-;; Known slot read.
 (define (%slot-ref/known obj class name)
   (slot-ref obj name))
 
-;; declare-slots-inline check.
 (define (%check-slots-inline! class var)
   (unless (and (class? class) (class-sealed? class) (class-final? class))
     (error 'declare-slots-inline
@@ -2631,8 +2484,7 @@
         [(eq? (keyword->symbol (car rest)) name) (cadr rest)]
         [else (scan (cddr rest))]))))
 
-;; The class ensure-class-using-class may redefine: the value of NAME in
-;; ENV when it is bound to a class, else #f.
+;; The value of NAME in ENV when it is a class, else #f.
 (define (%environment-class env name)
   (let ([var (env-local-variable env name)])
     (and var
@@ -2640,7 +2492,6 @@
       (let ([value (variable-ref var)])
         (and (class? value) value)))))
 
-;; ensure-class-using-class.
 (define-generic ensure-class-using-class 1)
 
 (define (%class-declaration initargs)
@@ -2669,19 +2520,16 @@
         (redefine-class! class name slots supers metaclass defaults))
       supers)))
 
-;; Old class for ensure-class.
 (define (%ensure-class-old-class name initargs)
   (let ([redefined (%initarg-ref initargs #:redefined 'environment)])
     (cond
       [(eq? redefined 'environment)
         (%environment-class (%initarg-ref initargs #:environment (expansion-env)) name)]
       [(procedure? redefined)
-        ;; Unbound on first definition.
         (let ([value (false-if-exception (redefined))])
           (and (class? value) value))]
       [else #f])))
 
-;; ensure-class entry point.
 (define (ensure-class name . initargs)
   (define (default-old)
     (%ensure-class-old-class name initargs))
@@ -2697,21 +2545,9 @@
       make)
     (make (default-old))))
 
-;; The class-finalization protocol.
-;;
-;; A class is built natively, with the computed precedence list and effective slots.
-;; When a metaclass has a method of its own (not the boot library's stock one) on one of
-;; `compute-class-precedence-list`, `compute-slots`, `finalize-inheritance` or
-;; `validate-superclass`, the protocol runs after that: every direct superclass is checked
-;; with `validate-superclass` and `finalize-inheritance` installs the lists the other two
-;; return. Without such a method nothing is called and class creation costs what it did.
-;; The check reads the methods at the time, so adding or removing one takes effect at once.
-;;
-;; `compute-class-precedence-list` returns a reordering of the class's computed list.
-;; `compute-slots` returns the slot definitions of the class, in any order, each once, and
-;; may add a slot with a spec (a symbol, or a list of a name and slot options); it may not
-;; drop one. A class that is rejected by `validate-superclass` stays registered but is
-;; not bound to its name.
+;; Classes are built natively; the finalization protocol runs after, only for metaclasses with
+;; non-stock methods on it. `compute-slots` may add or reorder slots but not drop them; a
+;; class rejected by `validate-superclass` stays registered but unbound.
 (define-generic compute-class-precedence-list 1)
 (define-method (compute-class-precedence-list (class <class>))
   (class-precedence-list class))
@@ -2762,12 +2598,9 @@
             (slot-definition-name slot))))
       (class-slots class))))
 
-;; Slot definition protocol. The runtime's slot definitions are one native kind, so the
-;; `...-class` generics name the class of the metaobject the runtime makes: a method must
-;; return the standard class (a subclass of it is accepted and the native kind is used).
-;; `compute-effective-slot-definition` may return the slot definition it is given or a spec
-;; (a symbol, or a list of a name and slot options); a spec replaces the slot of that name
-;; with a direct slot of the class being finalized.
+;; Native slot definitions are of one kind: `...-class` methods must return the standard class
+;; or a subclass (still native). A spec from `compute-effective-slot-definition` replaces the
+;; slot with a direct slot of the class being finalized.
 (define-generic direct-slot-definition-class 1)
 (define-method (direct-slot-definition-class (class <class>) . initargs)
   <standard-direct-slot-definition>)
@@ -2813,7 +2646,6 @@
       [(eq? (car rest) key) (cadr rest)]
       [else (scan (cddr rest))])))
 
-;; Consult the `...-class` generics for every slot of CLASS.
 (define (%consult-slot-classes class)
   (for-each
     (lambda (slot)
@@ -2869,7 +2701,7 @@
       (%stock-methods-only? writer-method-class class)
       (%stock-methods-only? compute-effective-slot-definition class))))
 
-;; Run the protocol on CLASS, just built or redefined, when a method of its own applies.
+;; CLASS was just built or redefined.
 (define (%with-class-protocol class supers)
   (if (%class-protocol-custom? class)
     (begin
@@ -2896,7 +2728,6 @@
 (define-method (map-dependents (metaobject <top>) proc)
   (for-each proc (%dependents metaobject)))
 
-;; Default update-dependent.
 (define-method (update-dependent (metaobject <top>) dependent . initargs)
   #f)
 
@@ -2919,7 +2750,6 @@
 (define-method (slot-unbind-using-class! (class <class>) obj slot)
   (%slot-unbind-using-class! class obj slot))
 
-;; Stock slot protocol marks.
 (%mark-boot-slot-protocol! slot-ref-using-class)
 (%mark-boot-slot-protocol! slot-set-using-class!)
 (%mark-boot-slot-protocol! slot-bound-using-class?)
@@ -2950,7 +2780,6 @@
 
 (define-generic make 1)
 
-;; Initarg supplied test.
 (define (%initarg-supplied? key initargs)
   (let ([name (keyword->symbol key)])
     (let scan ([rest initargs])
@@ -2959,7 +2788,6 @@
         [(eq? (keyword->symbol (car rest)) name) #t]
         [else (scan (cddr rest))]))))
 
-;; Initargs with defaults.
 (define (%initargs-with-defaults class initargs)
   (let loop ([defaults (class-default-initargs class)] [extra '()])
     (cond
@@ -2982,9 +2810,8 @@
         initargs)
       obj)))
 
-;; The stock method is a native body. While `initialize` keeps only its
-;; default method, the body allocates straight from the frame (no rest list, no
-;; `apply`, no `initialize` dispatch). Otherwise it runs `%make-slow`.
+;; While `initialize` has only its default method, the native body allocates straight from the
+;; frame (no rest list, `apply` or `initialize` dispatch); otherwise it runs `%make-slow`.
 (add-method! make
   (list <class>)
   1
@@ -2994,14 +2821,9 @@
   #f
   #t)
 
-;; Instance lifecycle (AMOP).
-;;
-;; `make` allocates with `allocate-instance` and then calls `initialize`, whose stock method calls
-;; `initialize-instance`, whose stock method calls `shared-initialize` with slot names `#t`.
-;; Allocation already stores the initargs and initforms natively, so the stock methods do no work
-;; of their own and `make` keeps its native fast path. The first method a program adds to
-;; `allocate-instance`, `initialize-instance` or `shared-initialize` turns that fast path off for
-;; the process and `make` runs the whole chain. `initialize` is kept for compatibility.
+;; AMOP lifecycle. Allocation stores initargs and initforms natively, so the stock methods do
+;; no work; a user method on `allocate-instance`, `initialize-instance` or `shared-initialize`
+;; turns off `make`'s native fast path. `initialize` is kept for compatibility.
 (define-generic allocate-instance 1)
 (define-method (allocate-instance (class <class>) . initargs)
   (%make-instance-list class initargs))
@@ -3257,7 +3079,7 @@
 
 (define ref* ~)
 
-;; Runtime hooks for Rust, see `install-runtime-hook!`.
+;; Hooks the runtime calls, see `install-runtime-hook!`.
 (install-runtime-hook! 'slot-ref-using-class slot-ref-using-class)
 (install-runtime-hook! 'slot-set-using-class! slot-set-using-class!)
 (install-runtime-hook! 'slot-bound-using-class? slot-bound-using-class?)
@@ -3267,13 +3089,10 @@
 (install-runtime-hook! 'slot-ref slot-ref)
 (install-runtime-hook! 'slot-set! slot-set!)
 
-;; Standard combination.
-
 (define-generic no-applicable-method)
 (define-method (no-applicable-method gf . args)
   (assertion-violation 'generic-invoke "no applicable method" gf))
 
-;; Called by the runtime when a generic has no method for a call and no fallback.
 (install-runtime-hook! 'no-applicable-method no-applicable-method)
 
 (define-generic no-primary-method)
@@ -3284,21 +3103,18 @@
 (define-method (no-next-method gf method . args)
   (assertion-violation 'next-method-invoke "no next method" method))
 
-;; Next-method chain.
 (define (%call-chain gf methods args tail)
   (let ([m (car methods)])
     (apply (method-body m)
       (if (%method-no-next? m) #f (%make-next-method gf methods args tail))
       args)))
 
-;; Run before/after methods.
 (define (%run-methods methods args)
   (let loop ([ms methods])
     (when (pair? ms)
       (apply (method-body (car ms)) #f args)
       (loop (cdr ms)))))
 
-;; Combined body without arounds.
 (define (%combined-main gf befores prims afters args)
   (%run-methods befores args)
   (if (null? afters)
@@ -3311,7 +3127,6 @@
           (car results)
           (apply values results))))))
 
-;; Fixed-arity EMF.
 (define-syntax %emf-run
   (syntax-rules ()
     [(_ methods arg ...)
@@ -3347,7 +3162,6 @@
 (%define-emf-main %emf-main-2 (a b))
 (%define-emf-main %emf-main-3 (a b c))
 
-;; Standard EMF.
 (define-syntax %emf-run-bodies
   (syntax-rules ()
     [(_ bodies arg ...)
@@ -3394,7 +3208,6 @@
               (%run-bodies-list afters args)
               (apply values results))))])))
 
-;; One-before/after EMF.
 (define-syntax %emf1-fast
   (syntax-rules ()
     [(_ before prim after arg ...)
@@ -3466,7 +3279,6 @@
              (method-body (car prims))
              (map method-body afters))]
           [(null? arounds)
-           ;; 1-3 arg fast path.
            (lambda (_next . args)
              (cond
                [(and (pair? args) (null? (cdr args)))
@@ -3483,21 +3295,15 @@
              (%call-chain gf arounds args
                (lambda args (%combined-main gf befores prims afters args))))])))))
 
-;; Effective method.
 (define (%effective-method-of combination gf methods)
   (let ([builder (%method-combination-builder combination)])
     (if builder
       (builder gf methods (method-combination-options combination))
       (%standard-emf gf methods))))
 
-;; Combined dispatch.
-;;
-;; Reached on a cache miss with the methods the runtime ranked. When the generic's class has a
-;; method of its own (not the boot library's stock one) on `compute-applicable-methods`,
-;; `compute-applicable-methods-using-classes` or `compute-effective-method`, the protocol
-;; decides instead (see `%dispatch-with-protocol`). The check reads the methods at the time of the
-;; miss. A generic that already holds a cache entry consults the protocol again at its next
-;; refill: when a method of its own is added or removed, or on `generic-flush-cache!`.
+;; Reached on a cache miss. Non-stock protocol methods on the generic's class decide instead
+;; (see `%dispatch-with-protocol`); an already cached generic consults them at its next refill,
+;; after such a method changes or on `generic-flush-cache!`.
 (define (%generic-dispatch-emf gf epoch methods . args)
   (let ([custom-applicable?
           (not
@@ -3510,8 +3316,7 @@
         (%generic-cache-emf! gf epoch emf args)
         (apply emf #f args)))))
 
-;; The methods for ARGS under a user `compute-applicable-methods[-using-classes]`, and whether
-;; the answer may be cached (it depends on the classes of the arguments alone).
+;; Second value: whether the answer may be cached (it depends on argument classes alone).
 (define (%protocol-applicable-methods gf args)
   (define (by-arguments)
     (values
@@ -3538,20 +3343,15 @@
 
 (install-runtime-hook! '%generic-dispatch-emf %generic-dispatch-emf)
 
-;; Values spread.
 (define (%values-spread lst) (apply values lst))
 
 (install-runtime-hook! '%values-spread %values-spread)
 
-;; Invocation generics.
-
-;; Applicable methods.
 (define-generic compute-applicable-methods)
 (define-method (compute-applicable-methods gf args)
   (let ([applicable (generic-applicable-methods gf args)])
     (filter (lambda (m) (memq m applicable)) (generic-methods gf))))
 
-;; Method applicability.
 (define (%method-applicability method classes)
   (and (>= (length classes) (method-required-arg-count method))
     (let loop ([specializers (method-specializers method)]
@@ -3568,7 +3368,6 @@
           (loop (cdr specializers) (cdr classes) kind)]
         [else #f]))))
 
-;; Methods by class.
 (define-generic compute-applicable-methods-using-classes)
 (define-method (compute-applicable-methods-using-classes gf classes)
   (let loop ([ms (generic-methods gf)] [eqls '()] [by-class '()])
@@ -3585,7 +3384,6 @@
           [(eq? kind 'eql) (loop (cdr ms) (cons (car ms) eqls) by-class)]
           [else (loop (cdr ms) eqls (cons (car ms) by-class))])))))
 
-;; Effective method entry.
 (define-generic compute-effective-method)
 (define-method (compute-effective-method gf combination methods)
   (%effective-method-of combination gf methods))
@@ -3598,12 +3396,10 @@
 (%mark-stock-methods! compute-applicable-methods-using-classes)
 (%mark-stock-methods! compute-effective-method)
 
-;; Method lambda.
 (define-generic make-method-lambda)
 (define-method (make-method-lambda gf method lambda-expr env)
   (values lambda-expr '()))
 
-;; Lambda list.
 (define (extract-lambda-list specialized-lambda-list)
   (let loop ([params specialized-lambda-list])
     (if (pair? params)
@@ -3611,7 +3407,6 @@
         (loop (cdr params)))
       params)))
 
-;; Specializer names.
 (define (extract-specializer-names specialized-lambda-list)
   (let loop ([params specialized-lambda-list])
     (if (pair? params)
@@ -3620,8 +3415,6 @@
               't)
         (loop (cdr params)))
       '())))
-
-;; Method combinations.
 
 (define %method-combinations (make-core-hash-eq))
 
@@ -3678,7 +3471,6 @@
                     prims)])
       (%combination-emf gf arounds prims run identity-one?))))
 
-;; Primary values.
 (define (%call-each gf prims args)
   (if (null? prims)
     '()
@@ -3709,8 +3501,6 @@
     (%make-method-combination name
       (%short-combination-builder name (symbol->keyword name) run identity-one?))))
 
-;; Group spec.
-
 (define (%pattern-matches? patterns qualifiers)
   (let loop ([ps patterns])
     (cond
@@ -3725,7 +3515,6 @@
       [(%pattern-matches? (cadr (car specs)) qualifiers) index]
       [else (loop (cdr specs) (+ index 1))])))
 
-;; Grouped methods.
 (define (%partition-methods name methods specs)
   (let ([buckets (make-vector (length specs) '())])
     (for-each
@@ -3752,7 +3541,6 @@
     (%emf-from-description gf
       (apply body (%partition-methods name methods specs)))))
 
-;; Method descriptions.
 (define (call-method m next-methods)
   (unless (method? m)
     (assertion-violation 'call-method "not a method" m))
@@ -3763,7 +3551,6 @@
     (assertion-violation 'make-method "not a procedure" proc))
   (vector '%make-method proc))
 
-;; Description items.
 (define (%call-desc? d)
   (and (vector? d) (= (vector-length d) 3) (eq? (vector-ref d 0) '%call-method)))
 
@@ -3805,7 +3592,6 @@
     (define (keyword-named? datum name)
       (and (keyword? datum) (eq? (keyword->symbol datum) name)))
     (define (parse-group datum)
-      ;; Group datum.
       (let ()
         (define (bad)
           (syntax-violation 'define-method-combination
@@ -3840,7 +3626,6 @@
           (keyword-named? (syntax->datum #'kw2) 'identity-with-one-argument))
         #'(%register-run-combination! 'name (%operator-run op) flag)]
       [(_ name (option ...) (group ...) body1 body ...)
-        ;; Group names.
         (let* ([group-datums (syntax->datum #'(group ...))]
                [specs (map parse-group group-datums)]
                [group-ids (map (lambda (g) (datum->syntax #'name (car g))) group-datums)])
@@ -3855,7 +3640,6 @@
            "expected (define-method-combination name #:operator op #:identity-with-one-argument bool) or (define-method-combination name (option ...) ((group pattern ...) ...) body ...)"
            x)])))
 
-;; Builtin combinations.
 (%register-combination! 'standard (%standard-method-combination))
 (%register-run-combination! '+ (%operator-run +) #t)
 (%register-run-combination! 'list (%operator-run list) #f)
@@ -3867,7 +3651,6 @@
 (%register-run-combination! 'or %or-run #t)
 (%register-run-combination! 'progn %progn-run #t)
 
-;; Custom discriminating functions.
 (define-generic compute-discriminating-function 1)
 
 (define (standard-discriminating-function gf)
@@ -3882,13 +3665,11 @@
       (set-funcallable-instance-function! gf (compute-discriminating-function gf)))
     gf))
 
-;; ensure-generic-function.
 (define (ensure-generic-function name class . required-dispatch-args)
   (%make-generic-of-class name
     (if (pair? required-dispatch-args) (car required-dispatch-args) 1)
     class))
 
-;; Boot fixup.
 (define (%mop-fixup!)
   (%enable-mop-protocol!))
 (%mop-fixup!)

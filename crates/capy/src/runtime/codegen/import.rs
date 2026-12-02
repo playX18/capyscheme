@@ -1,5 +1,4 @@
-//! The import table: every absolute value generated code needs but cannot
-//! know when it is assembled.
+//! The import table: absolute values generated code needs but cannot know at assembly.
 
 use mmtk::util::metadata::side_metadata::global_side_metadata_vm_base_address;
 
@@ -9,28 +8,23 @@ use super::template_image::interpreter_enter_if_loaded;
 /// A named runtime address: stable across runs, resolved by name.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum RuntimeSym {
-    /// The interpreter image's `values_error` stub.
     ValuesError,
-    /// The interpreter image's `interp_enter_cp` entry.
     InterpreterEnter,
-    /// The interpreter image's `interp_return` marker.
     InterpreterReturn,
-    /// The interpreter image's opcode map.
     OpcodeMap,
     /// The table of primitive wrappers, indexed by primitive id.
     PrimWrappers,
-    /// The Tier 2 entry counter.
     OptEntries,
-    /// The fast-path allocation counter.
     FastAllocs,
     /// The collector's global side-metadata base (unlog bits).
     UnlogBase,
-    /// The executed-opcode counter for `[width][byte]`.
-    OpCount { width: u8, byte: u8 },
+    OpCount {
+        width: u8,
+        byte: u8,
+    },
 }
 
 impl RuntimeSym {
-    /// The symbol's stable name, for storing and diagnostics.
     pub fn name(self) -> String {
         match self {
             Self::ValuesError => "values_error".into(),
@@ -45,7 +39,6 @@ impl RuntimeSym {
         }
     }
 
-    /// The symbol's address in this process.
     pub fn address(self) -> u64 {
         match self {
             Self::ValuesError => template_interpreter().values_error as u64,
@@ -65,15 +58,13 @@ impl RuntimeSym {
     }
 }
 
-/// A region of a unit's code block, by offset from a section base. Resolved
-/// against the block the unit was built for, so the unit relocates with its
+/// A region of a code block by offset from a section base, so a unit relocates with its block.
 /// block.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Section {
     /// The bytecode entry: instruction `ip`s are offsets from it, and
     /// constants sit below it.
     Bytecode,
-    /// The metadata area.
     Metadata,
     /// The bytecode's 32-bit operand pool.
     Pool,
@@ -84,7 +75,6 @@ pub enum Section {
 pub enum ImportKey {
     /// The unit's heap owner (its `CodeImage`).
     Owner,
-    /// A named runtime address.
     Runtime(RuntimeSym),
     /// The address of a section of a code block of the unit, plus an offset.
     /// The block is the unit's code block `code` (0 is the root; an inlined
@@ -108,7 +98,6 @@ pub enum ImportKey {
 /// value only exists later (the driver fills those slots after `link`).
 pub type Resolve<'a> = &'a dyn Fn(&ImportKey) -> Option<u64>;
 
-/// Where one import landed in a linked image.
 #[derive(Clone, Copy, Debug)]
 pub struct ImportSlot {
     pub key: ImportKey,
@@ -116,7 +105,6 @@ pub struct ImportSlot {
     pub at: usize,
 }
 
-/// The addresses of one code block's sections.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BlockAddrs {
     pub(crate) bytecode: usize,
@@ -124,9 +112,7 @@ pub(crate) struct BlockAddrs {
     pub(crate) pool: usize,
 }
 
-/// A resolver for the keys that name code blocks (`blocks[code]`), the
-/// unit's invalidation word and its baseline entry. Everything else (`Owner`)
-/// is filled by the driver once it exists.
+/// Resolves block keys, the invalidation word and the baseline entry; the driver fills the rest.
 pub(crate) fn block_resolver(
     blocks: Vec<BlockAddrs>,
     invalid_word: Option<usize>,

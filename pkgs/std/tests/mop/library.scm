@@ -1,5 +1,3 @@
-;; mop/library: (capy mop) binds its names, the feature symbols are listed,
-;; and cond-expand sees the capy-mop feature.
 (import (srfi 64)
         (capy)
         (capy mop))

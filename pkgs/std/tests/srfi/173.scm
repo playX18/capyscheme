@@ -1,4 +1,3 @@
-;;; Adapted from the SRFI 173 smoke tests, with cases for each procedure.
 (import (rnrs) (srfi 64) (srfi 173))
 
 (test-begin "srfi 173")

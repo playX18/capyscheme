@@ -109,7 +109,6 @@
          (let ((tail tmp)) . body))))
 
     ;; ---- small compatibility shims ----
-    (define unspec (if #f #t))
     (define (reverse-list->string ls) (list->string (reverse ls)))
 
 
@@ -395,7 +394,6 @@
 (define (integer-log a base)
   (if (zero? a)
       0
-      ;; (exact (ceiling (/ (log (+ a 1)) (log base))))
       (do ((ndigits 1 (+ ndigits 1))
            (p base (* p base)))
           ((> p a) ndigits))))
@@ -693,7 +691,6 @@
                     (if (integer? n2)
                         (number->string (exact n2))
                         (inexact n2))
-                    ;; (if (zero? k) "" separator)
                     separator
                     (vector-ref names k))))))))
 

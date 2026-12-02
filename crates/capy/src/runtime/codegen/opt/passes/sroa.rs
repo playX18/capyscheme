@@ -4,8 +4,6 @@ use std::collections::{HashMap, HashSet};
 
 use cranelift_entity::{EntityList, SecondaryMap};
 
-use super::simplify::edges_mut;
-
 use super::{PassOutcome, Subst, replace_uses};
 use crate::runtime::codegen::opt::ir::frame_state::FrameState;
 use crate::runtime::codegen::opt::ir::func::{Block, DomTree, Func, Value, ValueDef};
@@ -56,13 +54,10 @@ impl Shape {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FieldPos {
-    /// A data field, indexed from zero.
     Data(usize),
-    /// The vector/tuple length word.
     Length,
 }
 
-/// The escape classification of a candidate.
 // The standard escape-analysis names, kept so they read as the literature does.
 #[allow(clippy::enum_variant_names)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,7 +67,6 @@ enum Escape {
     GlobalEscape,
 }
 
-/// One fresh allocation and what the analysis learned about it.
 struct Candidate {
     alloc: Inst,
     block: Block,
@@ -91,7 +85,6 @@ struct Flow {
     in_state: HashMap<Block, Vec<Option<Value>>>,
 }
 
-/// A planned rewrite of one object's uses.
 #[derive(Default)]
 struct Rewrite {
     forwards: Vec<(Value, Value)>,
@@ -110,7 +103,6 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
     let referenced_by_frame = frame_referenced_values(func);
     let reserved = reserved_blocks(func);
 
-    // 1. Discover candidates.
     let mut candidates: Vec<Candidate> = Vec::new();
     for &block in &rpo {
         let insts = func.blocks[block].insts.clone();
@@ -158,7 +150,6 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
         }
     }
 
-    // 2. Escape analysis: classify every use of every candidate.
     for candidate in &mut candidates {
         analyze_uses(func, &dom, &rpo, &users, &referenced_by_frame, candidate);
         work += func.insts.len();
@@ -173,7 +164,6 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
         }
     }
 
-    // 3. Decide what each candidate becomes.
     let mut rewrite: Vec<usize> = Vec::new();
     let mut remat = vec![false; candidates.len()];
     let mut state_at: Vec<Option<HashMap<Inst, Vec<Option<Value>>>>> = vec![None; candidates.len()];
@@ -255,7 +245,7 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
         consts.extend(plan.consts);
     }
 
-    // 4. Fold reads of an object that no longer exists: `eq?`, type tests and length ops.
+    // Reads of a removed object fold: `eq?`, type tests and length ops.
     let mut sroa_values: HashMap<Value, usize> = HashMap::new();
     for &i in &applied {
         sroa_values.insert(candidates[i].value, i);
@@ -272,7 +262,6 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
         return PassOutcome::default();
     }
 
-    // 5. Apply the const rewrites and one substitution sweep.
     for (inst, constant) in consts {
         if dead.contains(&inst) {
             continue;
@@ -359,7 +348,6 @@ fn frame_referenced_values(func: &Func) -> HashSet<Value> {
     out
 }
 
-/// Every instruction operand, by value.
 fn collect_users(func: &Func) -> HashMap<Value, Vec<Inst>> {
     let mut users: HashMap<Value, Vec<Inst>> = HashMap::new();
     for (_, data) in func.blocks.iter() {
@@ -681,9 +669,7 @@ fn analyze_uses(
                 unsupported(candidate, Escape::GlobalEscape);
             }
         }
-        if let Terminator::TailCall { frame, .. } | Terminator::Deopt { frame } = term
-            && frame_refs(func, Some(*frame), alloc)
-        {
+        if frame_refs(func, term.frame(), alloc) {
             candidate.frame_referenced = true;
             if !dom.dominates(candidate.block, block) {
                 unsupported(candidate, Escape::GlobalEscape);
@@ -917,7 +903,7 @@ fn solve_flow(
             let value = out_state
                 .get(&pred)
                 .and_then(|state| state[field])
-                .or_else(|| Some(placeholder(func, pred)));
+                .or_else(|| Some(func.push_placeholder(pred)));
             if let Some(value) = value {
                 set_edge_arg(func, pred, block, pos, value);
             }
@@ -933,47 +919,24 @@ fn extend_edges(
     pos: usize,
 ) {
     for &pred in &preds[block] {
-        let Some(mut term) = func.blocks[pred].term.take() else {
-            continue;
-        };
-        let mut changed = false;
-        {
-            let edges = edges_mut(&mut term);
-            for edge in edges {
+        func.edit_term(pred, |func, term| {
+            for edge in term.edges_mut() {
                 if edge.block != block {
                     continue;
                 }
                 let mut args: Vec<Value> = edge.args.as_slice(&func.pool).to_vec();
                 while args.len() <= pos {
-                    args.push(placeholder(func, pred));
+                    args.push(func.push_placeholder(pred));
                 }
                 edge.args = EntityList::from_slice(&args, &mut func.pool);
-                changed = true;
             }
-        }
-        func.blocks[pred].term = Some(term);
-        let _ = changed;
+        });
     }
 }
 
-fn placeholder(func: &mut Func, block: Block) -> Value {
-    func.push_inst(
-        block,
-        Op::Const(Constant::Bits(0)),
-        &[],
-        Some(Type::Any),
-        None,
-    )
-    .expect("a constant has a result")
-}
-
 fn set_edge_arg(func: &mut Func, pred: Block, block: Block, pos: usize, value: Value) {
-    let Some(mut term) = func.blocks[pred].term.take() else {
-        return;
-    };
-    {
-        let edges = edges_mut(&mut term);
-        for edge in edges {
+    func.edit_term(pred, |func, term| {
+        for edge in term.edges_mut() {
             if edge.block != block {
                 continue;
             }
@@ -984,8 +947,7 @@ fn set_edge_arg(func: &mut Func, pred: Block, block: Block, pos: usize, value: V
             args[pos] = value;
             edge.args = EntityList::from_slice(&args, &mut func.pool);
         }
-    }
-    func.blocks[pred].term = Some(term);
+    });
 }
 
 fn state_map(
@@ -1209,8 +1171,7 @@ fn fold_reads(
                     } else {
                         SchemeValue::VALUE_FALSE as u64
                     };
-                    let value = insert_before(
-                        func,
+                    let value = func.insert_before(
                         block,
                         inst,
                         Op::Const(Constant::Bits(bits)),
@@ -1306,41 +1267,18 @@ fn cleanup_checks(func: &mut Func, rpo: &[Block], subst: &mut Subst, dead: &mut 
     }
 }
 
-/// A Bool value with the given truth, inserted before `before`.
 fn fold_bool(func: &mut Func, block: Block, before: Inst, truth: bool) -> Value {
     let bits = if truth {
         SchemeValue::from_i32(0).bits()
     } else {
         SchemeValue::VALUE_FALSE as u64
     };
-    let c = insert_before(
-        func,
+    let c = func.insert_before(
         block,
         before,
         Op::Const(Constant::Bits(bits)),
         &[],
         Type::Any,
     );
-    insert_before(func, block, before, Op::TestInt32, &[c], Type::Bool)
-}
-
-fn insert_before(
-    func: &mut Func,
-    block: Block,
-    before: Inst,
-    op: Op,
-    args: &[Value],
-    ty: Type,
-) -> Value {
-    let value = func
-        .push_inst(block, op, args, Some(ty), None)
-        .expect("an operation with a result returns one");
-    let list = &mut func.blocks[block].insts;
-    let new = list.pop().expect("the instruction was just pushed");
-    let at = list
-        .iter()
-        .position(|&inst| inst == before)
-        .expect("the folded instruction is in its block");
-    list.insert(at, new);
-    value
+    func.insert_before(block, before, Op::TestInt32, &[c], Type::Bool)
 }

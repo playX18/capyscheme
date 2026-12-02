@@ -1,12 +1,7 @@
-//! Thread introspection: what every live thread is doing, what it is waiting
-//! for, and which threads are deadlocked.
-//!
-//! A snapshot is cheap and never stops the world. Each task keeps its wait
-//! record in a few atomics (see [`wait`]), written by the thread itself just
-//! before it parks and cleared when it resumes. Who holds a mutex, and which
-//! thread a joiner waits for, is read from the wait queues in `sync.rs`.
-//! Nothing here touches the Scheme heap, so it is safe to call from any
-//! OS thread, including a signal-driven dumper.
+//! Thread introspection: states, waits and deadlocks. Snapshots never stop the world:
+//! each task's wait record is a few atomics (see [`wait`]) written around parking, and
+//! owners come from the wait queues in `sync.rs`. Nothing touches the Scheme heap, so
+//! any OS thread may call this.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -15,25 +10,22 @@ use std::time::Duration;
 use super::scheduler;
 use super::sync::{self, WaitEdge};
 
-/// What a parked thread waits for. Stored in `Task::wait_kind`.
+/// Stored in `Task::wait_kind`.
 pub(crate) mod wait {
-    /// Not waiting.
     pub(crate) const NONE: u8 = 0;
-    /// Waiting to acquire a mutex. The argument is the mutex address.
+    /// Argument: the mutex address.
     pub(crate) const MUTEX: u8 = 1;
-    /// Waiting on a condition variable. The argument is the condition address.
+    /// Argument: the condition address.
     pub(crate) const CONDITION: u8 = 2;
-    /// Waiting for another thread to finish. The argument is its id.
+    /// Argument: the awaited thread's id.
     pub(crate) const JOIN: u8 = 3;
-    /// Sleeping. The argument is the requested duration in nanoseconds
-    /// (zero when the deadline belongs to some other wait).
+    /// Argument: nanoseconds, zero when the deadline belongs to another wait.
     pub(crate) const SLEEP: u8 = 4;
-    /// Waiting for a file descriptor. The argument is the fd.
+    /// Argument: the fd.
     pub(crate) const IO: u8 = 5;
-    /// Parked without a more specific reason.
     pub(crate) const PARK: u8 = 6;
 
-    /// The name Scheme and dumps use for a wait kind.
+    /// Name used by Scheme and dumps.
     pub(crate) fn name(kind: u8) -> &'static str {
         match kind {
             MUTEX => "mutex",
@@ -47,16 +39,13 @@ pub(crate) mod wait {
     }
 }
 
-/// Where a thread is in its life.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum State {
     /// Queued, or about to be.
     Runnable,
-    /// On a worker.
     Running,
-    /// Parked.
     Blocked,
-    /// Finished, but not yet forgotten.
+    /// Finished, not yet forgotten.
     Done,
 }
 
@@ -71,45 +60,40 @@ impl State {
     }
 }
 
-/// One thread, as seen by a snapshot.
 #[derive(Clone, Debug)]
 pub(crate) struct ThreadInfo {
     pub(crate) id: u64,
-    /// The thread that spawned this one, or zero.
+    /// Spawner, or zero.
     pub(crate) parent: u64,
     pub(crate) name: Option<String>,
     pub(crate) state: State,
-    /// Current queue level and base priority.
     pub(crate) level: u8,
     pub(crate) base: u8,
-    /// The worker it last ran on.
+    /// Last ran on.
     pub(crate) worker: usize,
-    /// The worker it is restricted to, if any.
+    /// Restricted to this worker.
     pub(crate) pinned: Option<usize>,
     pub(crate) wait_kind: u8,
     pub(crate) wait_arg: u64,
-    /// How long the current wait has lasted, zero when not waiting.
+    /// Zero when not waiting.
     pub(crate) waiting: Duration,
-    /// Time since the thread was spawned.
     pub(crate) age: Duration,
-    /// A kill is pending or in progress.
+    /// Pending or in progress.
     pub(crate) killed: bool,
 }
 
-/// Every thread that has not finished, ordered by id.
+/// Unfinished threads ordered by id.
 pub(crate) fn threads() -> Vec<ThreadInfo> {
     scheduler::snapshot()
 }
 
-/// Edges "thread A waits for thread B" for every blocked mutex acquire and
-/// join. Condition waits have no edge: any thread may signal them.
+/// Mutex and join waits only: any thread may signal a condition.
 pub(crate) fn edges() -> Vec<WaitEdge> {
     sync::wait_edges(crate::runtime::vm::threading::mutex_owner_at)
 }
 
-/// Cycles in the waits-for graph. Each thread waits for at most one thing, so
-/// the graph has out-degree one and a walk finds every cycle exactly once.
-/// A cycle starts at its smallest id, and cycles are ordered by that id.
+/// Out-degree is one, so a walk finds each cycle once; cycles start at, and are
+/// ordered by, their smallest id.
 pub(crate) fn find_cycles(edges: &[WaitEdge]) -> Vec<Vec<u64>> {
     let next: HashMap<u64, u64> = edges
         .iter()
@@ -174,8 +158,7 @@ fn fmt_duration(d: Duration) -> String {
     }
 }
 
-/// A text report of every thread, in the spirit of a JVM thread dump:
-/// one line per thread, who waits for whom, and any deadlock found.
+/// Like a JVM thread dump.
 pub(crate) fn dump() -> String {
     let threads = threads();
     let edges = edges();

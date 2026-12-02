@@ -1,5 +1,3 @@
-//! Support for interrupting Scheme threads.
-
 use super::ExecutionResult;
 use crate::{prelude::*, runtime::vm::threading::ThreadObject};
 
@@ -43,11 +41,8 @@ pub mod interrupt_ops {
         Value::undefined()
     }
 
-    /// Undo the mask that delivery put on the calling thread. Delivery masks
-    /// interrupts around the thunk and unmasks when it returns, but a thunk
-    /// that escapes (it raises into a `guard`, say) leaves the thread masked
-    /// for good. `thread-interrupt!` wraps its thunk so that an escape calls
-    /// this once.
+    /// Undo delivery's interrupt mask: a thunk that escapes (e.g. raises into a `guard`) would
+    /// leave the thread masked, so `thread-interrupt!` calls this once on escape.
     #[scheme(name = "%interrupts-unmask!")]
     pub fn interrupts_unmask() -> Value<'gc> {
         let thread = ctx.state().thread_object;

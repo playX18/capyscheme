@@ -1,19 +1,9 @@
 use quote::ToTokens;
 use syn::{Meta, punctuated::Punctuated};
 
-/// A procedural macro to convert Rust items into Scheme compatible items.
-///
-/// When applied to a function, it generates a trampoline function that can be
-/// called from the Scheme runtime, handling argument conversion and return value
-/// conversion.
-///
-/// When applied to constants it generates code to register the constant in the Scheme
-/// environment.
-///
-/// When applied on a module it processes all items within the module accordingly.
-///
-/// When applied on struct or enum, it generates code to create corresponding Scheme
-/// record type and set of constructors and accessors.
+/// Exposes a Rust `fn`, `static` or `mod` to Scheme; any other item panics. A function gets a
+/// trampoline with argument and result conversion, a static is registered as a variable,
+/// and a module has all its items processed.
 #[proc_macro_attribute]
 pub fn scheme(
     input: proc_macro::TokenStream,
@@ -40,61 +30,20 @@ pub fn scheme(
     }
 }
 
-/// Pattern-match a Scheme [`Value`] using a small Rust-side pattern DSL.
+/// Matches a Scheme [`Value`]: `scm_match!(ctx, value, { PATTERN [if GUARD] => EXPR, .. })`. Arms run
+/// top to bottom, a guard runs after its pattern binds, and no match panics. Literal symbols and
+/// strings are cached per site; duplicate binding names in a pattern are rejected.
 ///
-/// Syntax:
-///
-/// ```text
-/// scm_match!(ctx, value, {
-///     PATTERN [if GUARD] => EXPR,
-///     ...
-/// })
-/// ```
-///
-/// The macro evaluates `ctx` and `value` once, then checks arms from top to bottom.
-/// The first matching arm is returned. If no arm matches, the expanded code panics at runtime
-/// with `scm_match!: non-exhaustive match`.
-///
-/// Valid patterns:
-///
-/// - `_`: wildcard.
-/// - `name`: bind the current [`Value`] to a Rust identifier.
-/// - `()`: the null value.
-/// - Rust literals `true`, `false`, integer literals, float literals, character literals, and
-///   string literals.
-/// - Symbol literals written as `'name` or `sym("name")`.
-/// - List patterns written as `(p1 p2 ... pn)`.
-/// - Dotted list patterns written as `(p1 p2 ... . tail)`.
-///
-/// List patterns may nest arbitrarily, so forms like `('if test conseq alt)` and
-/// `((head . rest) tail)` are valid.
-///
-/// Guards:
-///
-/// - An arm may include `if <expr>` after the pattern.
-/// - Guards run only after the pattern has matched and all bindings from the pattern are in scope.
-///
-/// Matching semantics:
-///
-/// - Symbol literals compare by interned `Value` equality.
-/// - String literals compare with Scheme `r5rs_equal` semantics.
-/// - Proper list patterns require a null tail.
-/// - Dotted list patterns bind or match the final cdr directly.
-/// - Duplicate binding names within one pattern are rejected at macro expansion time.
-///
-/// Literal symbols and strings are cached lazily in generated code, so repeated matches do not
-/// rebuild the same runtime values on every call.
-///
-/// Example:
-///
-/// ```ignore
-/// let kind = scm_match!(ctx, form, {
-///     ('if test conseq alt) => expand_if(ctx, test, conseq, alt),
-///     ('quote datum) => expand_quote(ctx, datum),
-///     ((head . rest) if head.is::<Symbol>()) => handle_call(ctx, head, rest),
-///     _ => fallback(ctx, form),
-/// });
-/// ```
+/// | Pattern                | Matches                                      |
+/// |------------------------|----------------------------------------------|
+/// | `_`                    | anything                                     |
+/// | `name`                 | anything, bound to a Rust identifier         |
+/// | `()`                   | the null value                               |
+/// | bool, number, char     | that literal                                 |
+/// | string literal         | an `r5rs_equal` string                       |
+/// | `'name`, `sym("name")` | that symbol                                  |
+/// | `(p1 .. pn)`           | a proper list; patterns may nest             |
+/// | `(p1 .. pn . tail)`    | a dotted list, `tail` matching the final cdr |
 #[proc_macro]
 pub fn scm_match(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     scm_match::expand(input)
@@ -348,13 +297,9 @@ fn trace_derive(s: synstructure::Structure) -> proc_macro2::TokenStream {
         Ok(found)
     }
 
-    // Deriving `Collect` must be done with care, because an implementation of `Drop` is not
-    // necessarily safe for `Collect` types. This derive macro has three available modes to ensure
-    // that this is safe:
-    //   1) Require that the type be 'static with `#[collect(require_static)]`.
-    //   2) Prohibit a `Drop` impl on the type with `#[collect(no_drop)]`
-    //   3) Allow a custom `Drop` impl that might be unsafe with `#[collect(unsafe_drop)]`. Such
-    //      `Drop` impls must *not* access garbage collected pointers during `Drop::drop`.
+    // `Drop` is not necessarily safe for `Collect` types, so each derive picks a mode: require
+    // `'static`, forbid a `Drop` impl (`no_drop`), or allow one that must not access GC pointers
+    // during `drop` (`unsafe_drop`).
     #[derive(PartialEq)]
     enum Mode {
         RequireStatic,
@@ -438,11 +383,8 @@ fn trace_derive(s: synstructure::Structure) -> proc_macro2::TokenStream {
 
         let mut static_bindings = vec![];
 
-        // Ignore all bindings that have `#[collect(require_static)]` For each binding with
-        // `#[collect(require_static)]`, we push a bound of the form `FieldType: 'static` to
-        // `static_bindings`, which will be added to the genererated `Collect` impl. The presence of
-        // the bound guarantees that the field cannot hold any `Gc` pointers, so it's safe to ignore
-        // that field in `needs_trace` and `trace`
+        // A field-level `require_static` adds a `FieldType: 'static` bound: the field holds no `Gc`
+        // pointers, so `needs_trace` and `trace` may ignore it.
         impl_struct.filter(|b| match find_collect_meta(&b.ast().attrs) {
             Ok(Some(attr)) => {
                 let mut static_binding = false;
@@ -469,8 +411,7 @@ fn trace_derive(s: synstructure::Structure) -> proc_macro2::TokenStream {
             impl_struct.add_where_predicate(syn::parse_quote! { #static_binding: 'static });
         }
 
-        // `#[collect(require_static)]` only makes sense on fields, not enum variants. Emit an error
-        // if it is used in the wrong place
+        // `#[collect(require_static)]` only makes sense on fields, not enum variants.
         if let syn::Data::Enum(..) = impl_struct.ast().data {
             for v in impl_struct.variants() {
                 for attr in v.ast().attrs {
@@ -486,7 +427,6 @@ fn trace_derive(s: synstructure::Structure) -> proc_macro2::TokenStream {
 
         impl_struct.bind_with(|_| synstructure::BindStyle::RefMut);
 
-        // Likewise, this will skip any fields that have `#[collect(require_static)]`
         let trace_body = impl_struct.each(|bi| {
             let call_span = bi.ast().span().resolved_at(Span::call_site());
             quote_spanned!(call_span=>
@@ -508,8 +448,6 @@ fn trace_derive(s: synstructure::Structure) -> proc_macro2::TokenStream {
             )
         });
 
-        // If we have no configured `'gc` lifetime and the type has a *single* generic lifetime, use
-        // that one.
         if gc_lifetime.is_none() {
             let mut all_lifetimes =
                 impl_struct
@@ -580,43 +518,8 @@ fn trace_derive(s: synstructure::Structure) -> proc_macro2::TokenStream {
 
 decl_derive! {
     [Trace, attributes(collect)] =>
-    /// Derives the `Trace` trait needed to trace a gc type.
-    ///
-    /// To derive `Trace`, an additional attribute is required on the struct/enum called
-    /// `collect`. This has several optional arguments, but the only required argument is the derive
-    /// strategy. This can be one of
-    ///
-    /// - `#[collect(require_static)]` - Adds a `'static` bound, which allows for a no-op trace
-    ///   implementation. This is the ideal choice where possible.
-    /// - `#[collect(no_drop)]` - The typical safe tracing derive strategy which only has to add a
-    ///   requirement that your struct/enum does not have a custom implementation of `Drop`.
-    /// - `#[collect(unsafe_drop)]` - The most versatile tracing derive strategy which allows a
-    ///   custom drop implementation. However, this strategy can lead to unsoundness if care is not
-    ///   taken (see the above explanation of `Drop` interactions).
-    ///
-    /// The `collect` attribute also accepts a number of optional configuration settings:
-    ///
-    /// - `#[collect(bound = "<code>")]` - Replaces the default generated `where` clause with the
-    ///   given code. This can be an empty string to add no `where` clause, or otherwise must start
-    ///   with `"where"`, e.g., `#[collect(bound = "where T: Collect")]`. Note that this option is
-    ///   ignored for `require_static` mode since the only bound it produces is `Self: 'static`.
-    ///   Also note that providing an explicit bound in this way is safe, and only changes the trait
-    ///   bounds used to enable the implementation of `Collect`.
-    ///
-    /// - `#[collect(gc_lifetime = "<lifetime>")]` - the `Collect` trait requires a `'gc` lifetime
-    ///   parameter. If there is no lifetime parameter on the type, then `Collect` will be
-    ///   implemented for all `'gc` lifetimes. If there is one lifetime on the type, this is assumed
-    ///   to be the `'gc` lifetime. In the very unusual case that there are two or more lifetime
-    ///   parameters, you must specify *which* lifetime should be used as the `'gc` lifetime.
-    ///
-    /// Options may be passed to the `collect` attribute together, e.g.,
-    /// `#[collect(no_drop, bound = "")]`.
-    ///
-    /// The `collect` attribute may also be used on any field of an enum or struct, however the
-    /// only allowed usage is to specify the strategy as `require_static` (no other strategies are
-    /// allowed, and no optional settings can be specified). This will add a `'static` bound to the
-    /// type of the field (regardless of an explicit `bound` setting) in exchange for not having
-    /// to trace into the given field (the ideal choice where possible). Note that if the entire
-    /// struct/enum is marked with `require_static` then this is unnecessary.
+    /// Derives `Trace`. `#[collect(..)]` needs `require_static` (no-op trace, `'static` bound),
+    /// `no_drop` or `unsafe_drop` (unsound if `Drop` touches GC pointers); optional `bound` and
+    /// `gc_lifetime = ".."` (for 2+ lifetimes). Fields accept only `require_static`.
     trace_derive
 }

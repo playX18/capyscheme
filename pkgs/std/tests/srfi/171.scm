@@ -1,4 +1,3 @@
-;;; Tests for SRFI 171 (transducers), with the examples from the SRFI document.
 (import (scheme base) (scheme char) (scheme case-lambda) (srfi 64) (srfi 171))
 
 (test-begin "srfi 171")

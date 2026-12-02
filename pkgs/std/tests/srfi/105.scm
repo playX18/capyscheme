@@ -1,4 +1,3 @@
-;;; Tests for SRFI 105 (curly-infix and neoteric expressions). Ported from the old smoke test.
 (import (rnrs) (srfi 64) (srfi 105))
 
 (define (rd s)

@@ -10,46 +10,36 @@ use super::{
     mirror, tmp,
 };
 
-/// Where control goes for one bytecode pc.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Target {
-    /// A label of the image under construction.
     Label(Label),
-    /// The origin image's code for bytecode `pc`, imported by key and
-    /// resolved when the stub loads (the origin is loaded by then).
+    /// The origin image's code for a bytecode pc, imported by key and resolved at stub load.
     Origin(usize),
     /// A label bound to a lazy edge: reaching it may materialize code.
     Edge(Label),
 }
 
-/// Where a context puts its slow and taken blocks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Placement {
-    /// At the end of the code, so fast paths fall through (a procedure
-    /// body).
+    /// At the end of the code, so fast paths fall through (a procedure body).
     Deferred,
-    /// Right where the template emits them (a stub: one straight-line
-    /// region).
+    /// Where the template emits them (a stub).
     Inline,
 }
 
 /// How a compiled context resolves bytecode pcs.
 pub(crate) trait Targets {
-    /// The target of the instruction at `pc` (an offset into the
-    /// procedure's bytecode, always a landing pc).
+    /// The target of the instruction at bytecode offset `pc`, always a landing pc.
     fn target(&mut self, em: &mut Emission, masm: &mut Masm, pc: usize) -> Target;
     /// Whether `next` may emit nothing because the next instruction's
     /// target binds right after this template.
     fn falls_through(&self) -> bool {
         false
     }
-    /// Where slow and taken blocks go.
     fn placement(&self) -> Placement;
 }
 
-/// Jump to `target`. An absolute target goes through `T0`, dead at every
-/// exit: `next` runs after the result is stored, and branches materialize
-/// targets only after their test consumed its operands.
+/// Jumps to `target`. An absolute target goes through `T0`, which is dead at every exit.
 pub(crate) fn emit_jump_to(masm: &mut Masm, target: Target) {
     match target {
         Target::Label(label) | Target::Edge(label) => {
@@ -64,8 +54,6 @@ pub(crate) fn emit_jump_to(masm: &mut Masm, target: Target) {
     }
 }
 
-/// Compare `a` and `b` and branch to `taken` when `cond` holds, else fall
-/// through.
 pub(crate) fn emit_branch_to(
     masm: &mut Masm,
     cond: Condition,

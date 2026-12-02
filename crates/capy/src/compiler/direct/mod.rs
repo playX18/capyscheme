@@ -1,23 +1,9 @@
-//! The seed emitter: Tree IL straight to bytecode.
-//!
-//! This is the compiler stage-0 uses before the Scheme compiler exists. It does no CPS, builds no
-//! CFG and optimizes nothing, and it runs no Tree IL pass: it takes the raw output of the Rust
-//! expander (or of the Scheme front passes) and emits bytecode term by term.
-//!
-//! - Every variable lives in a frame slot. Slots are handed out like a stack, and a slot is in
-//!   the liveness mask of a return point only while it holds a value.
-//! - Closures are flat. A closure copies the value of each free variable, and the callee loads
-//!   them into slots on entry.
-//! - A variable that is `set!` or bound by `letrec` lives in a box (a `Variable`), and the slot
-//!   holds the box.
-//! - A call evaluates the callee and the arguments straight into the callee frame, above all the
-//!   live slots, like `bytecode::lower` lays out a call.
-//! - Primitive calls use the generic `call_primitive*` instructions. A primitive that has no
-//!   direct form, or that is called with the wrong count, becomes a call of its procedure.
-//! - `with-continuation-mark` calls the native `call-with-continuation-mark` with a body thunk.
-//! - `case-lambda` is a variadic procedure that dispatches on the length of its arguments.
-//!
-//! The result is a [`DirectProgram`], written with the FASL writer and a directory header.
+//! The seed emitter used by stage-0: Tree IL straight to bytecode, no CPS, CFG or Tree IL passes.
+//! Variables are stack-allocated frame slots, in return masks only while holding a value; closures
+//! are flat; `set!` and `letrec` variables are boxed (`Variable`). Call arguments evaluate into
+//! the callee frame; primitives without a `call_primitive` form are called as procedures, and
+//! `case-lambda` is a variadic procedure dispatching on argument count. The result is a
+//! [`DirectProgram`], written with the FASL writer and a directory header.
 
 mod analysis;
 mod emit;
@@ -81,11 +67,10 @@ pub(crate) fn lower_term<'gc>(
     let original_il = il;
     // Raw expander output still has primitive calls to resolve and letrec to rewrite.
     let il = {
-        use crate::expander::{primitives, recursive_bindings, well_known_procs};
+        use crate::expander::{primitives, recursive_bindings};
         let il = primitives::resolve_primitive_refs(ctx, il);
         let il = primitives::expand_primitive_calls(ctx, il);
-        let il = recursive_bindings::rewrite_recursive_bindings(ctx, il);
-        well_known_procs::expand_well_known_procs(ctx, il)
+        recursive_bindings::rewrite_recursive_bindings(ctx, il)
     };
     let program = emit::compile_program(ctx, il).map_err(|err| {
         crate::runtime::vm::exceptions::make_assertion_violation(

@@ -161,8 +161,11 @@ pub unsafe extern "C" fn capy_debug_backtrace(
     variables: i32,
 ) -> *const c_char {
     // SAFETY: the caller's contract.
-    let top_source = (!top_source.is_null())
-        .then(|| unsafe { CStr::from_ptr(top_source) }.to_string_lossy().into_owned());
+    let top_source = (!top_source.is_null()).then(|| {
+        unsafe { CStr::from_ptr(top_source) }
+            .to_string_lossy()
+            .into_owned()
+    });
     with_context(|ctx| {
         let mut out = String::new();
         let mut number = 0;
@@ -222,7 +225,9 @@ pub unsafe extern "C" fn capy_debug_variable(
     name: *const c_char,
 ) -> *const c_char {
     // SAFETY: the caller's contract.
-    let wanted = unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned();
+    let wanted = unsafe { CStr::from_ptr(name) }
+        .to_string_lossy()
+        .into_owned();
     with_context(|ctx| {
         // SAFETY: the caller's contract.
         let frames = unsafe { frames(ctx, fp, address, ip) };

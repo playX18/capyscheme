@@ -26,13 +26,11 @@ use super::{
 static TEMP_ARTIFACT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 enum LoadMode {
-    /// Load a precompiled artifact that the file times say is fresh, otherwise describe the
-    /// source (bootstrap).
+    /// Load a fresh (by file times) artifact, else describe the source (bootstrap).
     DescribeIfCompileNeeded,
-    /// Compile with the Rust expander when there is no fresh artifact (bootstrap builds).
     ForceCompile,
-    /// Never decide freshness: describe the source with every artifact that may hold its
-    /// compiled form, and leave the choice to the caller, see [`load_thunk_candidates`].
+    /// Describe the source with every candidate artifact and let the caller choose, see
+    /// [`load_thunk_candidates`].
     Candidates,
 }
 
@@ -79,11 +77,8 @@ pub fn load_thunk_in_vicinity<'gc, const FORCE_COMPILE: bool>(
     load_thunk(ctx, filename, in_vicinity, resolve_relative, arch, mode)
 }
 
-/// Like `load_thunk_in_vicinity::<false>`, but the freshness of the compiled artifacts is not
-/// decided here, by file times: an artifact named by a path is loaded, and a source is
-/// described as the list `(source full-source cache-artifact candidates)` where CANDIDATES
-/// lists the existing artifacts that may hold its compiled form. The caller decides which of
-/// them is fresh (see `fasl-needs-recompile?`) and loads it.
+/// Like `load_thunk_in_vicinity::<false>`, but a source is described as `(source full-source
+/// cache-artifact candidates)` and the caller judges freshness (see `fasl-needs-recompile?`).
 pub fn load_thunk_candidates<'gc>(
     ctx: MutationContext<'gc>,
     filename: impl AsRef<Path>,
@@ -295,7 +290,6 @@ fn describe_with_candidates<'gc>(
     ))
 }
 
-/// Inputs of a seed compile of expanded Scheme (`%compile-seed`).
 #[cfg(feature = "bootstrap")]
 #[derive(Clone)]
 pub(crate) struct ExpandedJob<'gc> {
@@ -305,21 +299,19 @@ pub(crate) struct ExpandedJob<'gc> {
     pub(crate) unsaved: Option<Unsaved>,
 }
 
-/// Inputs of a compile of one source file with the Rust expander.
 #[cfg(feature = "bootstrap")]
 #[derive(Clone)]
 pub(crate) struct SourceJob {
     pub(crate) source: PathBuf,
     pub(crate) destination: LoadArtifact,
-    /// Set for an automatic compile. When the cache cannot take the image, the image is left
-    /// here and the caller loads it from memory instead of failing.
+    /// Set for an automatic compile: if the cache cannot take the image, it is left here
+    /// and the caller loads it from memory instead of failing.
     pub(crate) unsaved: Option<Unsaved>,
 }
 
 /// The image of a compile whose cache write failed, see [`SourceJob::unsaved`].
 pub(crate) type Unsaved = Arc<Mutex<Option<Vec<u8>>>>;
 
-/// Compile one source file on a compile thread. The caller loads the result.
 #[cfg(feature = "bootstrap")]
 pub(crate) fn run_source_job<'gc>(
     ctx: MutationContext<'gc>,
@@ -364,7 +356,6 @@ fn compile_and_load_source<'gc>(
     }
 }
 
-/// The image a compile left in memory, if the cache could not take it.
 pub(crate) fn take_unsaved(unsaved: &Unsaved) -> Option<Vec<u8>> {
     unsaved.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
@@ -402,10 +393,9 @@ pub(super) fn compile_lowered_to_destination<'gc>(
     })
 }
 
-/// Stores the compiled image BYTES (made by the Scheme compiler) at the artifact PATH, as the
-/// Rust compile does for what it makes: the extension of the artifact kind of the execution
-/// policy, the lock for the artifacts of the compile cache, an atomic write. Returns the path
-/// written, or `None` when a cache artifact cannot be stored (the caller loads it from memory).
+/// Stores the Scheme compiler's image at PATH with the policy's extension, a lock for
+/// cache artifacts and an atomic write. `None` when a cache artifact cannot be stored
+/// (the caller loads it from memory).
 pub(crate) fn store_compiled_image<'gc>(
     ctx: MutationContext<'gc>,
     path: &str,
@@ -420,7 +410,7 @@ pub(crate) fn store_compiled_image<'gc>(
     })
 }
 
-/// Whether `path` names an artifact of the compile cache, the only artifacts that get a lock.
+/// Whether `path` is a compile cache artifact, the only kind that gets a lock.
 fn is_cache_artifact<'gc>(ctx: MutationContext<'gc>, path: &Path) -> bool {
     let cache = ctx
         .globals()

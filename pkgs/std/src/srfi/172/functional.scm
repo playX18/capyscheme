@@ -1,11 +1,6 @@
-;;; SRFI 172: Two safer subsets of R7RS, part 2 (functional).
-;;;
-;;; The safe subset without the 33 identifiers the SRFI excludes: the assignment forms
-;;; (set!, the ! procedures), the port operations, and the read/write procedures. As in
-;;; (srfi 172), this is a re-export of R7RS bindings and does no work itself.
-;;;
-;;; Deviations from the specification:
-;;; - The identifiers come from the R7RS libraries of this implementation; see (srfi 172).
+;;; SRFI 172: Functional subset: (srfi 172) without the 33 identifiers the SRFI excludes
+;;; (assignment, port operations, read and write).
+;;; Deviations: identifiers come from this implementation's R7RS libraries; see (srfi 172).
 (define-library (srfi 172 functional)
   (export
     - * / + < <= = => > >= abs acos and angle append apply asin assoc assq

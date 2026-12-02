@@ -7,9 +7,8 @@
     inherited-dependency-names
     add-member-text)
   (import (rnrs)
-    (capy pkg ui))
-
-  ;;; Scanning
+    (capy pkg ui)
+    (only (capy pkg util) written))
 
   (define (scan-error)
     (fail "package.scm: cannot find the (package ...) form to edit"))
@@ -20,7 +19,6 @@
   (define (delimiter? c)
     (or (char-whitespace? c) (memv c '(#\( #\) #\[ #\] #\" #\;))))
 
-  ;; The index of the first thing after INDEX that is not a blank or a comment.
   (define (skip-blank text i)
     (let ([n (string-length text)])
       (let loop ([i i])
@@ -43,7 +41,6 @@
                 [else (block (+ i 1) depth)]))]
           [else i]))))
 
-  ;; The index after the datum that starts at I.
   (define (datum-end text i)
     (let ([n (string-length text)] [c (string-ref text i)])
       (cond
@@ -57,7 +54,7 @@
               [(char=? (string-ref text j) #\") (+ j 1)]
               [else (loop (+ j 1))]))]
         [(and (char=? c #\#) (< (+ i 1) n) (char=? (string-ref text (+ i 1)) #\\))
-          ;; #\x, #\space: the character after the backslash, then the letters that follow
+                     ;; #\x, #\space: the character after the backslash, then the letters that follow
           (let loop ([j (min n (+ i 3))])
             (if (and (< j n) (not (delimiter? (string-ref text j)))) (loop (+ j 1)) j))]
         [(and (char=? c #\#) (< (+ i 1) n) (memv (string-ref text (+ i 1)) '(#\( #\[)))
@@ -68,8 +65,7 @@
           (let loop ([j (+ i 1)])
             (if (and (< j n) (not (delimiter? (string-ref text j)))) (loop (+ j 1)) j))])))
 
-  ;; The data inside the list that starts with a parenthesis at I, as (start . end) pairs, and
-  ;; the index of the closing parenthesis.
+    ;; Returns (start . end) pairs of the data, and the index of the closing parenthesis.
   (define (list-children text i)
     (let ([n (string-length text)])
       (let loop ([j (skip-blank text (+ i 1))] [out '()])
@@ -82,7 +78,6 @@
 
   (define (child-text text child) (substring text (car child) (cdr child)))
 
-  ;; The (start . end) of the (package ...) form.
   (define (package-form text)
     (let ([i (skip-blank text 0)])
       (unless (and (< i (string-length text)) (char=? (string-ref text i) #\()) (scan-error))
@@ -91,14 +86,12 @@
   (define (list-form? text child)
     (char=? (string-ref text (car child)) #\())
 
-  ;; The first element of the list CHILD as text, or #f.
   (define (head-text text child)
     (and (list-form? text child)
       (let-values ([(children close) (list-children text (car child))])
         (and (pair? children) (child-text text (car children))))))
 
-  ;; The (start . end) of the form whose fields an edit of SCOPE changes: the package (the top
-  ;; form), or the workspace.
+    ;; SCOPE selects the package (the top form) or the workspace.
   (define (container text scope)
     (let ([top (package-form text)])
       (cond
@@ -115,14 +108,11 @@
           [(equal? (head-text text (car fields)) key) (car fields)]
           [else (loop (cdr fields))]))))
 
-  ;; The (start . end) of the form `(KEY ...)` among the fields of the package (or of the
-  ;; workspace, for SCOPE `workspace`), or #f.
   (define find-field
     (case-lambda
       [(text key) (find-field text key 'package)]
       [(text key scope) (find-field-in text (container text scope) key)]))
 
-  ;; The dependencies as (name . (start . end)).
   (define dependency-forms
     (case-lambda
       [(text) (dependency-forms text 'package)]
@@ -144,7 +134,6 @@
       [(text) (map car (dependency-forms text))]
       [(text scope) (map car (dependency-forms text scope))]))
 
-  ;; The names of the dependencies of the package that are `(NAME (workspace #t) ...)`.
   (define (inherited-dependency-names text)
     (map car
       (filter (lambda (entry)
@@ -155,13 +144,10 @@
                     (cdr clauses))))
         (dependency-forms text))))
 
-  ;;; Edits
-
   (define (replace text start end new)
     (string-append (substring text 0 start) new (substring text end (string-length text))))
 
-  ;; The number of columns of blanks before the datum at I on its line, or #f when other text
-  ;; comes first.
+    ;; The column of the datum at I, or #f when other text precedes it on its line.
   (define (indentation text i)
     (let loop ([j (- i 1)])
       (cond [(< j 0) i]
@@ -169,19 +155,14 @@
         [(memv (string-ref text j) '(#\space #\tab)) (loop (- j 1))]
         [else #f])))
 
-  (define (write-text datum)
-    (call-with-string-output-port (lambda (port) (write datum port))))
-
-  ;; `(NAME (git "URL") (version "1.2.0"))`, or with the other CLAUSES: strings written as they
-  ;; are, ("git" "URL") ...
+    ;; CLAUSES are written as strings, ("git" "URL") ...
   (define (dependency-text name clauses)
     (string-append "(" name
       (apply string-append
-        (map (lambda (clause) (string-append " (" (car clause) " " (write-text (cadr clause)) ")")) clauses))
+        (map (lambda (clause) (string-append " (" (car clause) " " (written (cadr clause)) ")")) clauses))
       ")"))
 
-  ;; The text of the manifest TEXT with the dependency DEPENDENCY (text of a form, see
-  ;; `dependency-text`) named NAME added.
+    ;; DEPENDENCY is the text of a form, see `dependency-text`.
   (define add-dependency-text
     (case-lambda
       [(text name dependency) (add-dependency-text text name dependency 'package)]
@@ -211,7 +192,6 @@
                 (string-append "\n" (make-string indent #\space) "(dependencies\n"
                   (make-string (+ indent 2) #\space) dependency ")"))))])))
 
-  ;; The manifest TEXT without the dependency NAME.
   (define remove-dependency-text
     (case-lambda
       [(text name) (remove-dependency-text text name 'package)]
@@ -228,7 +208,6 @@
                         [else j]))])
         (replace text start (cdr child) ""))))
 
-  ;; The manifest TEXT with the version of the dependency NAME replaced by VERSION.
   (define set-dependency-version-text
     (case-lambda
       [(text name version) (set-dependency-version-text text name version 'package)]
@@ -240,14 +219,12 @@
       (let-values ([(clauses close) (list-children text (car (cdr found)))])
         (let ([clause (find (lambda (c) (equal? (head-text text c) "version")) clauses)])
           (cond
-            [clause (replace text (car clause) (cdr clause) (string-append "(version " (write-text version) ")"))]
+            [clause (replace text (car clause) (cdr clause) (string-append "(version " (written version) ")"))]
             [else (fail (string-append "the dependency " name " has no version to change"))])))))
 
-  ;; The manifest TEXT with the directory MEMBER (a string) added to the `members` of its
-  ;; workspace.
   (define (add-member-text text member)
     (let ([field (find-field text "members" 'workspace)]
-          [entry (write-text member)])
+          [entry (written member)])
       (cond
         [field
           (let-values ([(children close) (list-children text (car field))])

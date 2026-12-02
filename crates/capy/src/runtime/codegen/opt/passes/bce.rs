@@ -52,7 +52,6 @@ impl Lin {
         }
     }
 
-    /// `self + factor * other`, when both forms share a base.
     fn add(self, other: Lin, factor: i128) -> Option<Lin> {
         let base = match (self.base, other.base) {
             (Some(a), Some(b)) if a != b => return None,
@@ -102,11 +101,9 @@ impl Scaled {
 #[derive(Clone, Copy, Debug)]
 enum Bound {
     Scaled(Scaled),
-    /// Any other value, by identity.
     Opaque(IndexKey),
 }
 
-/// Whether two bounds name the same number.
 fn same_bound(a: &Bound, b: &Bound) -> bool {
     match (a, b) {
         (Bound::Scaled(a), Bound::Scaled(b)) => a.same(b),
@@ -115,7 +112,6 @@ fn same_bound(a: &Bound, b: &Bound) -> bool {
     }
 }
 
-/// A fact that holds in the current block.
 #[derive(Clone, Copy, Debug)]
 enum Fact {
     /// `base + offset < bound`, as integers. Without a base, the constant
@@ -129,15 +125,12 @@ enum Fact {
     Checked { lin: Lin, obj: Value },
 }
 
-/// A step of the walk over the dominator tree.
 #[derive(Clone, Copy)]
 enum Visit {
     Enter(Block),
-    /// Leaves a block, dropping the facts it added.
     Exit(usize),
 }
 
-/// What a walk through block parameters found for one value.
 enum Walk<T> {
     /// Only parameters already being visited: no information either way.
     Skip,
@@ -242,7 +235,6 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
     PassOutcome { changed, work }
 }
 
-/// The analyses one run of the pass reads.
 struct Ctx<'f> {
     func: &'f Func<'f>,
     analysis: &'f range::Analysis<'f>,
@@ -396,7 +388,6 @@ impl<'f> Ctx<'f> {
         result.unwrap_or_else(|| self.leaf(value, depth))
     }
 
-    /// `value` as its own base, or through the relation of a parameter.
     fn leaf(&self, value: Value, depth: usize) -> Lin {
         if depth < DEPTH
             && let Some(&(base, scale, offset)) = self.relations.get(&value)
@@ -434,10 +425,8 @@ impl<'f> Ctx<'f> {
         self.edge_fact_from(*pred, block)
     }
 
-    /// The facts on the parameters of `block` that every edge into it
-    /// supports: `p + c < bound` when each edge passes an argument the
-    /// predecessor's facts (and the edge's own test) bound. A predecessor not
-    /// walked yet, a back edge, makes the block get none.
+    /// Facts `p + c < bound` on `block`'s parameters that every incoming edge
+    /// supports. An unwalked (back-edge) predecessor yields none.
     fn param_facts(
         &self,
         block: Block,
@@ -606,9 +595,8 @@ impl<'f> Ctx<'f> {
         }
     }
 
-    /// Whether the constant index `c` is in bounds of `length(obj)`: a fact
-    /// `c1 < floor(length / 2^k)` gives `length >= 2^k * (c1 + 1)`, and a
-    /// passed check of a constant `c' >= c` gives `length > c'`.
+    /// Whether constant index `c` is in bounds: `c1 < floor(length / 2^k)` gives
+    /// `length >= 2^k * (c1 + 1)`, a passed check of `c' >= c` gives `length > c'`.
     fn proves_constant(&self, facts: &[Fact], obj: Value, c: i128) -> bool {
         if c < 0 {
             return false;
@@ -684,9 +672,8 @@ impl<'f> Ctx<'f> {
                     if s > step || c >= s * (1 + c1) {
                         continue;
                     }
-                    // The fact bounds `base` from above; its range bounds it
-                    // from below. Together they keep `s*base + c` inside
-                    // `i64`, so the machine index is that number.
+                    // The fact bounds `base` from above and its range from below, keeping
+                    // `s*base + c` inside `i64`.
                     let Some((lo, hi)) = base_range else {
                         continue;
                     };
@@ -754,7 +741,6 @@ impl<'f> Ctx<'f> {
         proved.then_some(truth)
     }
 
-    /// The scaled length `value` holds, if it holds one.
     fn scaled(&self, value: Value) -> Option<Scaled> {
         let mut visiting = HashSet::new();
         match self.scaled_at(value, 0, &mut visiting) {
@@ -858,10 +844,8 @@ impl<'f> Ctx<'f> {
         }
     }
 
-    /// A block parameter holds a scaled length when every edge into its
-    /// block passes the same one (or the parameter itself). The object must
-    /// not be redefined while the block runs again, so its definition must
-    /// not be reachable from the block.
+    /// A block parameter holds a scaled length when every edge passes the same one,
+    /// and its object's definition is not reachable from the block (no redefinition).
     fn scaled_param(
         &self,
         value: Value,
@@ -928,7 +912,6 @@ impl<'f> Ctx<'f> {
         }
     }
 
-    /// Whether some path of at least one edge leads from `from` to `to`.
     fn reaches(&self, from: Block, to: Block) -> bool {
         if let Some(&known) = self.reach.borrow().get(&(from, to)) {
             return known;
@@ -957,8 +940,6 @@ impl<'f> Ctx<'f> {
         found
     }
 
-    /// Finds the parameter pairs `q = s*i + d` that every edge into their
-    /// block maintains
     fn solve_relations(&mut self) {
         let func = self.func;
         let numeric = |value: Value| {
@@ -969,10 +950,8 @@ impl<'f> Ctx<'f> {
         };
         let blocks: Vec<Block> = self.analysis.rpo().to_vec();
         let mut work = 0;
-        // Candidates come from one edge whose two arguments share a base,
-        // such as the seed edge strength reduction adds. Reading sources
-        // through the candidates found so far lets a candidate in an
-        // unrolled copy come from its sibling.
+        // Candidates come from one edge whose arguments share a base. Reading through
+        // candidates found so far lets an unrolled copy learn from its sibling.
         for _ in 0..3 {
             let mut added = false;
             for &block in &blocks {
@@ -993,10 +972,8 @@ impl<'f> Ctx<'f> {
                         if ii == qi || !numeric(i) {
                             continue;
                         }
-                        // One edge whose two arguments share a base names the
-                        // pair. So do a constant start on one edge and a step
-                        // of both on another: `q0 = s*i0 + d`, and `q += s*b`
-                        // while `i += b`.
+                        // A pair is named by one edge sharing a base, or by a constant
+                        // start `q0 = s*i0 + d` plus an edge stepping `q += s*b`, `i += b`.
                         let mut start: Option<(i128, i128)> = None;
                         let mut step: Option<(i128, i128)> = None;
                         let mut candidate: Option<(i128, i128)> = None;
@@ -1093,7 +1070,6 @@ impl<'f> Ctx<'f> {
     }
 }
 
-/// `value` through the guards and boxes that keep its number.
 fn canon_value(func: &Func, subst: &Subst, value: Value) -> Value {
     let mut value = subst.resolve(value);
     for _ in 0..DEPTH {
@@ -1180,7 +1156,6 @@ fn class_of(func: &Func, value: Value, depth: usize) -> Option<ClassRef> {
     }
 }
 
-/// A guard planned at a loop's entry.
 enum EntryGuard {
     /// The entry value of header parameter `index` must be in
     /// `[0, i32::MAX)`.
@@ -1194,8 +1169,6 @@ enum EntryGuard {
     },
 }
 
-/// Adds the guards of one loop entry, as the module docs describe. Returns
-/// whether it changed the function.
 fn guard_loop_entry(func: &mut Func, work: &mut usize) -> bool {
     if func.osr.is_empty() {
         return false;
@@ -1203,8 +1176,7 @@ fn guard_loop_entry(func: &mut Func, work: &mut usize) -> bool {
     let dom = func.dom_tree();
     let mut loops = find_loops(func, &dom);
     loops.sort_by_key(|lp| lp.blocks.len());
-    // Only a loop that checks an index or tests one in its body gains
-    // anything.
+    // Only a loop that checks or tests an index in its body gains anything.
     loops.retain(|lp| {
         lp.blocks.iter().any(|&block| {
             func.blocks[block].insts.iter().any(|&inst| {
@@ -1238,7 +1210,6 @@ fn guard_loop_entry(func: &mut Func, work: &mut usize) -> bool {
     apply_entry(func, &loops[position], pre, guards)
 }
 
-/// The guards one loop's entry needs, and its preheader.
 fn plan_entry(
     func: &Func,
     lp: &Loop,
@@ -1373,7 +1344,6 @@ fn checked_object(
     None
 }
 
-/// Emits `guards` in the preheader `pre` of `lp`.
 fn apply_entry(func: &mut Func, lp: &Loop, pre: Block, guards: Vec<EntryGuard>) -> bool {
     let Some(entry) = entry_frame_of(func, lp) else {
         return false;
@@ -1422,25 +1392,23 @@ fn apply_entry(func: &mut Func, lp: &Loop, pre: Block, guards: Vec<EntryGuard>) 
                     func.insts[inst].args = EntityList::from_slice(&args, &mut func.pool);
                 }
             }
-            let Some(mut term) = func.blocks[block].term.take() else {
-                continue;
-            };
-            if let Terminator::Branch { cond, .. } = &mut term
-                && *cond == from
-            {
-                *cond = to;
-            }
-            for edge in term.edges_mut() {
-                let args = func.edge_args(edge).to_vec();
-                if args.contains(&from) {
-                    let args: Vec<Value> = args
-                        .into_iter()
-                        .map(|arg| if arg == from { to } else { arg })
-                        .collect();
-                    edge.args = EntityList::from_slice(&args, &mut func.pool);
+            func.edit_term(block, |func, term| {
+                if let Terminator::Branch { cond, .. } = term
+                    && *cond == from
+                {
+                    *cond = to;
                 }
-            }
-            func.blocks[block].term = Some(term);
+                for edge in term.edges_mut() {
+                    let args = func.edge_args(edge).to_vec();
+                    if args.contains(&from) {
+                        let args: Vec<Value> = args
+                            .into_iter()
+                            .map(|arg| if arg == from { to } else { arg })
+                            .collect();
+                        edge.args = EntityList::from_slice(&args, &mut func.pool);
+                    }
+                }
+            });
         }
     }
     true

@@ -1,10 +1,7 @@
 use super::*;
-use std::fmt::{self, Display, Formatter};
 
-/// What a [`LirInst::LoadReturned`] reads from the call just made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReturnedKind {
-    /// The value itself (a tagged word).
     Value,
     /// The address of the value, as a raw 64-bit integer.
     Addr,
@@ -12,15 +9,12 @@ pub enum ReturnedKind {
     Count,
 }
 
-/// Low-level IR instruction
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LirInst {
-    /// `dst <- src`, within one class.
     Move {
         dst: VReg,
         src: VReg,
     },
-    /// `dst <- constant`.
     Const {
         dst: VReg,
         value: Constant,
@@ -33,17 +27,14 @@ pub enum LirInst {
         index: u32,
         kind: ReturnedKind,
     },
-    /// Tags an int32 as a fixnum.
     TagInt {
         dst: VReg,
         src: VReg,
     },
-    /// `dst <- src ? #t : #f`, where `src` is a 0/1 flag.
     BoolToValue {
         dst: VReg,
         src: VReg,
     },
-    /// Untags a fixnum to an int32.
     UntagInt {
         dst: VReg,
         src: VReg,
@@ -68,9 +59,8 @@ pub enum LirInst {
         rhs: VReg,
         exit: DeoptExit,
     },
-    /// Branches to `exit` unless `index < length` holds unsigned. The index
-    /// is an already-untagged fixnum, so a negative value is a huge unsigned
-    /// word and fails
+    /// Branches to `exit` unless `index < length` holds unsigned, so a negative
+    /// index fails.
     GuardIndex {
         index: VReg,
         length: VReg,
@@ -82,7 +72,6 @@ pub enum LirInst {
         src: VReg,
         test: Test,
     },
-    /// Int32 arithmetic that branches to `exit` on overflow.
     IntArith {
         op: IntOp,
         dst: VReg,
@@ -171,7 +160,6 @@ pub enum LirInst {
         base: VReg,
         index: VReg,
     },
-    /// Total int64 add, subtract or multiply.
     Int64Wrapping {
         op: IntOp,
         dst: VReg,
@@ -179,17 +167,14 @@ pub enum LirInst {
         rhs: VReg,
     },
     /// Tags an int64 as a fixnum when it fits `i32`, else allocates a one-limb
-    /// `BIGINT` with `count = 1`, `negative = src < 0` and the magnitude as
-    /// its limb.
+    /// `BIGINT`.
     BoxInt64 {
         dst: VReg,
         src: VReg,
     },
-    /// Guards that `obj` is a fixnum (whose payload it sign-extends) or a
-    /// `BIGINT` of at most one limb whose signed value fits i64, and produces
-    /// that value. Deopts before the instruction otherwise. With `unsigned`
-    /// the accepted range is `0..2^64` instead, and the result is the bit
-    /// pattern ([`Op::CheckU64`](crate::runtime::codegen::opt::ir::inst::Op::CheckU64)).
+    /// Deopts unless `obj` is a fixnum or a `BIGINT` fitting i64, or with `unsigned`
+    /// `0..2^64`, giving the bits
+    /// ([`Op::CheckU64`](crate::runtime::codegen::opt::ir::inst::Op::CheckU64)).
     UnboxBigInt64 {
         dst: VReg,
         obj: VReg,
@@ -202,12 +187,10 @@ pub enum LirInst {
         dst: VReg,
         src: VReg,
     },
-    /// The low 32 bits of a raw int64.
     TruncateI64ToI32 {
         dst: VReg,
         src: VReg,
     },
-    /// `dst <- src`, an int32 sign-extended to a raw int64.
     SignExtendI32 {
         dst: VReg,
         src: VReg,
@@ -242,27 +225,22 @@ pub enum LirInst {
         dst: VReg,
         src: VReg,
     },
-    /// `dst <- floor(src)`, both unboxed doubles.
     FloorF64 {
         dst: VReg,
         src: VReg,
     },
-    /// `dst <- ceiling(src)`, both unboxed doubles.
     CeilingF64 {
         dst: VReg,
         src: VReg,
     },
-    /// `dst <- truncate(src)`, both unboxed doubles.
     TruncateF64 {
         dst: VReg,
         src: VReg,
     },
-    /// `dst <- sqrt(src)`, both unboxed doubles.
     SqrtF64 {
         dst: VReg,
         src: VReg,
     },
-    /// `dst <- |src|`, both unboxed doubles.
     AbsF64 {
         dst: VReg,
         src: VReg,
@@ -274,22 +252,18 @@ pub enum LirInst {
         lhs: VReg,
         rhs: VReg,
     },
-    /// Reads the payload of a flonum into an FPR.
     LoadFlonum {
         dst: VReg,
         obj: VReg,
     },
-    /// Writes the payload of a freshly allocated flonum.
     StoreFlonum {
         obj: VReg,
         src: VReg,
     },
-    /// Boxes an unboxed double into a Scheme word
     BoxDouble {
         dst: VReg,
         src: VReg,
     },
-    /// Allocates an object from the LAB.
     Alloc {
         dst: VReg,
         layout: AllocLayout,
@@ -302,13 +276,11 @@ pub enum LirInst {
         fill: VReg,
         exit: DeoptExit,
     },
-    /// `dst <- *(base + offset)`, with `offset` in bytes.
     Load {
         dst: VReg,
         base: VReg,
         offset: i32,
     },
-    /// `*(base + offset) <- src`, with `offset` in bytes.
     Store {
         base: VReg,
         offset: i32,
@@ -334,10 +306,8 @@ pub enum LirInst {
         kind: NumberStoreKind,
         exit: DeoptExit,
     },
-    /// Reads one inline `Number` component of a checked rational at `offset`
-    /// bytes (0 numerator, 16 denominator) as a raw `i64`. The tag word must
-    /// be 0 (`TAG_FIXNUM`) and the low 32 bits of the payload are
-    /// sign-extended. Any other tag deopts before the instruction.
+    /// Reads the `Number` at `offset` bytes (0 numerator, 16 denominator) of a
+    /// checked rational as raw `i64`; deopts unless tagged `TAG_FIXNUM`.
     LoadNumberFixnum {
         dst: VReg,
         obj: VReg,
@@ -382,9 +352,8 @@ pub enum LirInst {
         rhs_hi: VReg,
         exit: DeoptExit,
     },
-    /// `dst = lhs cmp rhs`, as 0 or 1 in a GPR. Signed 128-bit comparison:
-    /// the high limbs compare signed and equal high limbs compare the low
-    /// limbs unsigned.
+    /// `dst = lhs cmp rhs` as 0 or 1 in a GPR: high limbs compare signed, low limbs
+    /// unsigned.
     WideCmp {
         cmp: Cmp,
         dst: VReg,
@@ -418,10 +387,8 @@ pub enum LirInst {
         src_hi: VReg,
         high: bool,
     },
-    /// Tags a two-limb value as a fixnum when it fits `i32`, otherwise
-    /// allocates a one-limb `BIGINT` when it fits `i64`, otherwise a two-limb
-    /// sign-magnitude `BIGINT` (`count = 2`, normalized high limb).
-    /// [`LirInst::BoxInt64`].
+    /// Tags a two-limb value as a fixnum if it fits `i32`, else allocates a `BIGINT`
+    /// of one limb if it fits `i64`, otherwise two.
     BoxInt128 {
         dst: VReg,
         src_lo: VReg,
@@ -434,13 +401,11 @@ pub enum LirInst {
         dst: VReg,
         src: VReg,
     },
-    /// Reads free variable `index` of a closure.
     LoadFree {
         dst: VReg,
         closure: VReg,
         index: u32,
     },
-    /// Writes free variable `index` of a closure.
     StoreFree {
         closure: VReg,
         index: u32,
@@ -454,7 +419,6 @@ pub enum LirInst {
         cell: VReg,
         src: VReg,
     },
-    /// Records that `obj` now refers to `value`.
     WriteBarrier {
         obj: VReg,
         value: VReg,
@@ -522,10 +486,9 @@ pub enum LirInst {
         meta: u64,
         exit: DeoptExit,
     },
-    /// `obj.slot <- src`, through the `put_slot` site at `meta`, with the
-    /// write barrier on the slot storage. Branches to `exit` before any store
-    /// unless the entry matches. Its barrier slow path clobbers like
-    /// [`LirInst::WriteBarrier`]'s.
+    /// `obj.slot <- src` through the `put_slot` site at `meta`; exits before any
+    /// store unless the entry matches. The barrier is on the slot storage and its
+    /// slow path clobbers like [`LirInst::WriteBarrier`]'s.
     SlotPut {
         obj: VReg,
         src: VReg,
@@ -539,41 +502,28 @@ pub enum LirInst {
         args: Vec<VReg>,
         rv: Option<VReg>,
         safepoint: SafePoint,
-        /// `Prim` only: the deopt exit taken when the primitive reports an
-        /// error. It runs before the instruction, so baseline re-runs the
-        /// call and raises from there. It has the safepoint's
-        /// frame and values.
+        /// `Prim` only: the deopt exit for a primitive error, taken before the
+        /// instruction so baseline re-runs the call and raises.
         exit: Option<DeoptExit>,
         /// `Known` and `Generic` only: how the return point takes a callee
         /// that returns other than one value.
         values: ReturnValues,
-        /// The lazy deopt exit of the call's return point: where a callee
-        /// returns once the unit has been invalidated and the frame's return
-        /// address points at the call's shadow return address. It has the
-        /// safepoint's frame and values, and resumes baseline at the return
-        /// point with the callee's values in its frame. For a helper call
-        /// that can fire a watchpoint, the exit after the call that the
-        /// helper's lazy status takes.
+        /// Taken when a callee returns after the unit was invalidated, resuming baseline
+        /// at the return point; for a watchpoint-firing helper, the exit after the call.
         lazy: Option<DeoptExit>,
     },
-    /// A yieldpoint, where GC may run.
     Poll {
         safepoint: SafePoint,
-        /// The lazy deopt exit taken after the yield when the unit has been
-        /// invalidated meanwhile. Only the slow path tests it. A thread whose
-        /// unit is invalidated is asked for a yieldpoint by the invalidation's
-        /// handshake. Its values are read at the poll, where the slow path
-        /// restores every register it saved.
+        /// The lazy deopt exit, tested only on the slow path, if the unit was invalidated
+        /// during the yield (invalidation requests a yieldpoint by handshake).
         lazy: Option<DeoptExit>,
     },
 }
 
-/// The last instruction of a block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LirTerm {
     Jump(LEdge),
     Branch {
-        /// A GPR holding 0 or 1.
         cond: VReg,
         then: LEdge,
         otherwise: LEdge,
@@ -589,13 +539,11 @@ pub enum LirTerm {
     Return {
         value: VReg,
     },
-    /// Returns `values.len()` values other than one through the caller's
-    /// multiple-values target. Every return address has one, so it never
-    /// leaves the function.
+    /// Returns other than one value through the caller's multiple-values target,
+    /// which every return address has.
     ReturnMany {
         values: Vec<VReg>,
     },
-    /// Replaces the current frame.
     TailCall {
         target: CallTarget,
         args: Vec<VReg>,
@@ -634,14 +582,11 @@ impl LirInst {
     pub fn operands(&self, func: &LirFunc) -> Vec<Operand> {
         let mut ops = Vec::new();
         match self {
-            LirInst::Move { dst, src } => {
-                ops.push(use_any(*src));
-                ops.push(def_any(*dst));
-            }
             LirInst::Const { dst, .. } | LirInst::LoadReturned { dst, .. } => {
                 ops.push(def_any(*dst))
             }
-            LirInst::TagInt { dst, src }
+            LirInst::Move { dst, src }
+            | LirInst::TagInt { dst, src }
             | LirInst::UntagInt { dst, src }
             | LirInst::UntagChar { dst, src }
             | LirInst::TestTag { dst, src, .. }
@@ -652,7 +597,15 @@ impl LirInst {
             | LirInst::TruncateF64 { dst, src }
             | LirInst::SqrtF64 { dst, src }
             | LirInst::AbsF64 { dst, src }
-            | LirInst::BoolToValue { dst, src } => {
+            | LirInst::BoolToValue { dst, src }
+            | LirInst::ShiftImm { dst, src, .. }
+            | LirInst::TagChar { dst, src }
+            | LirInst::BoxInt64 { dst, src }
+            | LirInst::UntagInt64 { dst, src }
+            | LirInst::TruncateI64ToI32 { dst, src }
+            | LirInst::SignExtendI32 { dst, src }
+            | LirInst::BoxUInt64 { dst, src }
+            | LirInst::BoxDouble { dst, src } => {
                 ops.push(use_any(*src));
                 ops.push(def_any(*dst));
             }
@@ -704,19 +657,13 @@ impl LirInst {
                 ops.push(def_any(*dst));
                 ops.extend(func.frame_ops(&func.exits[*exit].values));
             }
-            LirInst::Int64Wrapping { dst, lhs, rhs, .. } => {
+            LirInst::Int64Wrapping { dst, lhs, rhs, .. }
+            | LirInst::Int32Wrapping { dst, lhs, rhs, .. }
+            | LirInst::Bitwise { dst, lhs, rhs, .. }
+            | LirInst::IntCmp { dst, lhs, rhs, .. }
+            | LirInst::FloatCmp { dst, lhs, rhs, .. } => {
                 ops.push(use_any(*lhs));
                 ops.push(use_any(*rhs));
-                ops.push(def_any(*dst));
-            }
-            LirInst::Int32Wrapping { dst, lhs, rhs, .. }
-            | LirInst::Bitwise { dst, lhs, rhs, .. } => {
-                ops.push(use_any(*lhs));
-                ops.push(use_any(*rhs));
-                ops.push(def_any(*dst));
-            }
-            LirInst::ShiftImm { dst, src, .. } | LirInst::TagChar { dst, src } => {
-                ops.push(use_any(*src));
                 ops.push(def_any(*dst));
             }
             LirInst::ShlOvf { dst, src, exit, .. } => {
@@ -744,33 +691,18 @@ impl LirInst {
             }
             LirInst::LoadBytes {
                 dst, base, index, ..
-            } => {
-                ops.push(use_any(*base));
-                ops.push(use_any(*index));
-                ops.push(def_any(*dst));
             }
-            LirInst::LoadFloat {
+            | LirInst::LoadFloat {
                 dst, base, index, ..
-            } => {
+            }
+            | LirInst::LoadByte { dst, base, index } => {
                 ops.push(use_any(*base));
                 ops.push(use_any(*index));
-                ops.push(def_any(*dst));
-            }
-            LirInst::BoxInt64 { dst, src } => {
-                ops.push(use_any(*src));
                 ops.push(def_any(*dst));
             }
             LirInst::UnboxBigInt64 { dst, obj, exit, .. } => {
                 ops.push(use_any(*obj));
                 ops.extend(func.frame_ops(&func.exits[*exit].values));
-                ops.push(def_any(*dst));
-            }
-            LirInst::UntagInt64 { dst, src } => {
-                ops.push(use_any(*src));
-                ops.push(def_any(*dst));
-            }
-            LirInst::TruncateI64ToI32 { dst, src } | LirInst::SignExtendI32 { dst, src } => {
-                ops.push(use_any(*src));
                 ops.push(def_any(*dst));
             }
             LirInst::FloatArith { dst, lhs, rhs, .. } => {
@@ -782,11 +714,6 @@ impl LirInst {
                 ops.push(use_any(*cond));
                 ops.push(use_any(*a));
                 ops.push(use_any(*b));
-                ops.push(def_any(*dst));
-            }
-            LirInst::IntCmp { dst, lhs, rhs, .. } | LirInst::FloatCmp { dst, lhs, rhs, .. } => {
-                ops.push(use_any(*lhs));
-                ops.push(use_any(*rhs));
                 ops.push(def_any(*dst));
             }
             LirInst::LoadFlonum { dst, obj } | LirInst::LoadField { dst, obj, .. } => {
@@ -890,10 +817,6 @@ impl LirInst {
                 ops.push(use_any(*src_hi));
                 ops.push(def_any(*dst));
             }
-            LirInst::BoxUInt64 { dst, src } => {
-                ops.push(use_any(*src));
-                ops.push(def_any(*dst));
-            }
             LirInst::StoreFlonum { obj, src } | LirInst::StoreField { obj, src, .. } => {
                 ops.push(use_any(*obj));
                 ops.push(use_any(*src));
@@ -902,10 +825,6 @@ impl LirInst {
                 ops.push(use_any(*obj));
                 ops.push(use_any(*src));
                 ops.extend(func.frame_ops(&func.exits[*exit].values));
-            }
-            LirInst::BoxDouble { dst, src } => {
-                ops.push(use_any(*src));
-                ops.push(def_any(*dst));
             }
             LirInst::Alloc { dst, .. } => ops.push(def_any(*dst)),
             LirInst::AllocVectorFill {
@@ -956,11 +875,6 @@ impl LirInst {
                 ops.push(use_any(*vector));
                 ops.push(use_any(*index));
                 ops.push(use_any(*src));
-            }
-            LirInst::LoadByte { dst, base, index } => {
-                ops.push(use_any(*base));
-                ops.push(use_any(*index));
-                ops.push(def_any(*dst));
             }
             LirInst::StringRef {
                 dst,
@@ -1028,13 +942,10 @@ impl LirInst {
         ops
     }
 
-    /// What the instruction destroys.
     pub fn clobbers(&self) -> Clobbers {
         match self {
-            // A compiled Scheme callee is entered directly and does not save
-            // the callee-saved registers (its prologue does not), so a frame
-            // call still clobbers the whole pool. A Rust helper follows the
-            // target C ABI, which preserves them.
+            // A Scheme callee does not save callee-saved registers, so a frame call
+            // clobbers the whole pool; a Rust helper follows the C ABI.
             LirInst::Call { target, .. } => match target {
                 CallTarget::Helper(_) | CallTarget::Prim(_) | CallTarget::PrimN(_) => {
                     Clobbers::RustCall
@@ -1076,7 +987,6 @@ impl LirInst {
         }
     }
 
-    /// The deopt exit this instruction branches to on failure, if any.
     pub fn deopt_exit(&self) -> Option<DeoptExit> {
         match self {
             LirInst::Guard { exit, .. }
@@ -1101,7 +1011,6 @@ impl LirInst {
         }
     }
 
-    /// The lazy deopt exit of a call, if it has one.
     pub fn lazy_exit(&self) -> Option<DeoptExit> {
         match self {
             LirInst::Call { lazy, .. } | LirInst::Poll { lazy, .. } => *lazy,
@@ -1109,7 +1018,6 @@ impl LirInst {
         }
     }
 
-    /// The safepoint of a call or a yieldpoint, if this is one.
     pub fn safepoint(&self) -> Option<SafePoint> {
         match self {
             LirInst::Call { safepoint, .. } | LirInst::Poll { safepoint, .. } => Some(*safepoint),
@@ -1119,7 +1027,6 @@ impl LirInst {
 }
 
 impl LirTerm {
-    /// The outgoing edges, in order.
     pub fn edges(&self) -> Vec<&LEdge> {
         match self {
             LirTerm::Jump(edge) => vec![edge],

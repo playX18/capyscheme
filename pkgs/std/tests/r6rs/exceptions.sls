@@ -94,7 +94,5 @@
               (read (open-string-input-port "\\xDDDD;")))
        'violation
        "Inline hex escape outside valid range")
-      
-    ;;
     ))
 

@@ -101,9 +101,9 @@ impl Parser {
                 }
                 Some(Word::Case) => {
                     self.bump();
-                    let e = self.parse_cond_pub()?;
+                    let e = self.parse_assign()?;
                     if self.eat(Punct::Ellipsis) {
-                        self.parse_cond_pub()?;
+                        self.parse_assign()?;
                     }
                     self.expect(Punct::Colon)?;
                     return Ok(Stmt::Case(e, Box::new(self.stmt()?)));
@@ -177,10 +177,6 @@ impl Parser {
         let e = self.parse_expr()?;
         self.expect(Punct::Semi)?;
         Ok(Stmt::Expr(e))
-    }
-
-    fn parse_cond_pub(&mut self) -> PR<Expr> {
-        self.parse_assign()
     }
 
     fn scoped_stmt(&mut self) -> PR<Stmt> {

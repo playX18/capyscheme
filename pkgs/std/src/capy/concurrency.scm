@@ -1,7 +1,6 @@
 ;; Prelude for concurrent programming
 (library (capy concurrency)
   (export
-    ;; Threads (core thread)
     go
     thread-join
     thread?
@@ -35,7 +34,6 @@
     &terminated-thread-exception
     terminated-thread-exception?
     terminated-thread-exception-thread
-    ;; Mutexes and condition variables (core thread)
     make-mutex
     mutex?
     mutex-reentrant?
@@ -50,7 +48,6 @@
     &abandoned-mutex-exception
     abandoned-mutex-exception?
     abandoned-mutex-exception-mutex
-    ;; Channels (capy channel, capy select)
     make-channel
     channel-send
     channel-recv
@@ -64,7 +61,6 @@
     channel-capacity
     closed-channel-violation?
     select
-    ;; Synchronization (capy sync)
     make-wait-group
     wait-group-add!
     wait-group-done!
@@ -101,7 +97,6 @@
     make-errgroup
     errgroup-go
     errgroup-wait
-    ;; Contexts (capy context)
     background-context
     context?
     with-cancel
@@ -111,7 +106,6 @@
     context-done
     context-err
     context-value
-    ;; Timers (capy timer)
     after
     make-timer
     timer?
@@ -125,7 +119,6 @@
     call-with-timeout
     timeout-expired?
     &timeout-expired
-    ;; Pools and pipelines (capy pool)
     make-worker-pool
     pool?
     pool-submit!

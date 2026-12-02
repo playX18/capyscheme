@@ -12,23 +12,18 @@ pub(crate) fn block(func: &mut Func<'_>) -> Block {
     func.new_block()
 }
 
-/// Pushes an instruction with a result.
 pub(crate) fn push(func: &mut Func<'_>, block: Block, op: Op, args: &[Value], ty: Type) -> Value {
-    func.push_inst(block, op, args, Some(ty), None)
-        .expect("the operation has a result")
+    func.push_value(block, op, args, ty)
 }
 
-/// A tagged immediate constant.
 pub(crate) fn const_any(func: &mut Func<'_>, block: Block, bits: u64) -> Value {
     push(func, block, Op::Const(Constant::Bits(bits)), &[], Type::Any)
 }
 
-/// A raw int32 constant.
 pub(crate) fn const_i32(func: &mut Func<'_>, block: Block, n: i32) -> Value {
     push(func, block, Op::Const(Constant::Int32(n)), &[], Type::Int32)
 }
 
-/// A raw Bool flag.
 pub(crate) fn const_bool(func: &mut Func<'_>, block: Block, value: bool) -> Value {
     push(
         func,
@@ -61,7 +56,6 @@ pub(crate) fn jump(func: &mut Func<'_>, from: Block, to: Block, args: &[Value]) 
     func.set_terminator(from, Terminator::Jump(edge));
 }
 
-/// Terminates `from` with a branch on `cond`.
 pub(crate) fn branch(
     func: &mut Func<'_>,
     from: Block,
@@ -83,7 +77,6 @@ pub(crate) fn branch(
     );
 }
 
-/// Terminates `from` by returning `value`.
 pub(crate) fn ret(func: &mut Func<'_>, from: Block, value: Value) {
     func.set_terminator(from, Terminator::Return(value));
 }

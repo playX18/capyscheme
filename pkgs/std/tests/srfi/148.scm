@@ -1,4 +1,3 @@
-;;; SRFI 148 tests, ported from the old smoke test.
 (import (rnrs) (srfi 64) (srfi 148))
 
 (test-begin "srfi 148")

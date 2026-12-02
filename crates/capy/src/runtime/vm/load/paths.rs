@@ -18,7 +18,6 @@ use super::{
     policy::get_execution_policy,
 };
 
-/// The name of the library map the toolchain installs next to its compiled files.
 const LIBMAP_FILE_NAME: &str = "capy.libmap";
 
 global!(
@@ -71,8 +70,6 @@ impl ResolvedLoadPath {
     }
 }
 
-/// Cons each `:`-separated segment of `raw` onto the front of `tail`,
-/// keeping their order.
 fn prepend_segments<'gc>(ctx: MutationContext<'gc>, raw: &str, tail: Value<'gc>) -> Value<'gc> {
     let segments: Vec<Value<'gc>> = raw
         .split(':')
@@ -118,12 +115,9 @@ pub fn init_load_path<'gc>(ctx: MutationContext<'gc>) {
     let mut default_libmap: Option<PathBuf> = None;
     let mut sources = Vec::new();
 
-    // The toolchain directory: `<package>/{src,fasl}` for every package of the toolchain and the
-    // `capy.libmap` that maps their libraries. A portable build keeps it next to the executable.
-    // The other builds are installed as `<prefix>/bin/capy-rt` with the toolchain in
-    // `<prefix>/lib/capy/<version>`: the prefix is the one the executable is in, so an installed
-    // tree can be moved, and `CAPY_SYSROOT` of the build is used only when the executable is
-    // not in such a tree.
+    // The toolchain directory holds `<package>/{src,fasl}` and `capy.libmap`: next to a
+    // portable executable, else `<prefix>/lib/capy/<version>` for `<prefix>/bin/capy-rt`
+    // (relocatable), falling back to the build's `CAPY_SYSROOT`.
     let exe_dir: Option<PathBuf> = std::env::current_exe().ok().and_then(|exe| {
         let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
         exe.parent().map(|parent| parent.to_owned())
@@ -180,8 +174,7 @@ pub fn init_load_path<'gc>(ctx: MutationContext<'gc>) {
         path = Value::cons(ctx, Str::new(ctx, dir.to_string_lossy(), true).into(), path);
     }
 
-    // The library map: the one named by `--libmap`/`CAPY_LIBMAP` (it has to exist), else the
-    // toolchain's own next to its compiled files, when there is one.
+    // The library map: `--libmap`/`CAPY_LIBMAP` (must exist), else the toolchain's own if any.
     if let Some(libmap) =
         crate::utils::flags::libmap().filter(|libmap| !libmap.as_os_str().is_empty())
     {
@@ -217,8 +210,7 @@ pub fn init_load_path<'gc>(ctx: MutationContext<'gc>) {
         .set(ctx, Str::new(ctx, root.to_string_lossy(), true).into());
 }
 
-/// The names of the packages in the toolchain directory `dir`: its subdirectories that have
-/// a `src` or a `fasl` directory, `core` and `std` first, the rest sorted by name.
+/// Subdirectories with `src` or `fasl`: `core` and `std` first, rest sorted.
 fn toolchain_packages(dir: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -394,9 +386,8 @@ fn fallback_artifact<'gc>(
     LoadArtifact::new(kind, full_path)
 }
 
-/// `path` with `.extension` appended to its file name: `foo.scm` becomes `foo.scm.fasl`, so
-/// the artifacts of `foo.scm` and `foo.sls` do not collide, as they do under
-/// `with_extension`.
+/// Appends `.extension` rather than replacing it, so `foo.scm` and `foo.sls`
+/// artifacts do not collide.
 pub(super) fn append_extension(path: &Path, extension: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(".");
@@ -404,13 +395,9 @@ pub(super) fn append_extension(path: &Path, extension: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Whether the source hash a compiled file records agrees with the source file's current bytes.
-///
-/// The modification time says only that the source is not newer; a source restored from a
-/// backup, or copied with its time kept (`cp -p`), is older than the artifact and different. The
-/// hash is in the library decls of the artifact's directory header, which is read without running
-/// anything. An artifact with no library decl, or no readable directory, says nothing, and
-/// counts as matching, so the time test alone decides for it.
+/// Whether a compiled file's recorded source hash matches the source, catching sources
+/// older than the artifact but different (`cp -p`, restores). Artifacts without a readable
+/// library decl count as matching, leaving the mtime test to decide.
 pub fn compiled_matches_source<'gc>(
     ctx: MutationContext<'gc>,
     source: &Path,
@@ -466,11 +453,8 @@ pub fn compiled_matches_source<'gc>(
     }
 }
 
-/// Whether the auto-compile cache file written at `compiled_time` was written by this runtime
-/// or a later one. A cache file older than the runtime's executable was compiled by an earlier
-/// build of the runtime, whose expanders and compiler may make different code or meta (the
-/// knowns of a boot file, say), so it is compiled again. A rebuilt stage of the bootstrap has
-/// a new executable, an installed runtime keeps its own.
+/// Whether a cache file is at least as new as the runtime executable; an older one came
+/// from an earlier compiler and is recompiled.
 pub fn compiled_after_runtime(compiled_time: SystemTime) -> bool {
     static RUNTIME_TIME: std::sync::OnceLock<Option<SystemTime>> = std::sync::OnceLock::new();
     let runtime_time = RUNTIME_TIME.get_or_init(|| {
@@ -506,8 +490,7 @@ pub fn compiled_is_fresh(
 fn source_candidates<'gc>(ctx: MutationContext<'gc>, filename: &Path) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
 
-    // Always try the exact path first so extensionless scripts (e.g. `./main`)
-    // resolve. Extension-based lookups follow as fallbacks.
+    // Try the exact path first so extensionless scripts (`./main`) resolve.
     candidates.push(filename.to_owned());
 
     let mut push_unique = |candidate: PathBuf| {
@@ -616,9 +599,8 @@ fn find_compiled_candidate<'gc>(
         })
 }
 
-/// The compiled artifacts of `filename` that exist in the compiled load path, in the order
-/// they are preferred. Nothing is said about whether they are fresh. A source `foo.sls` is
-/// looked up as `foo.sls.fasl` before the older name `foo.fasl`.
+/// Existing artifacts of `filename` in the compiled load path, preferred first, fresh
+/// or not. `foo.sls` tries `foo.sls.fasl` before the older `foo.fasl`.
 fn compiled_path_candidates<'gc>(
     ctx: MutationContext<'gc>,
     filename: &Path,
@@ -665,9 +647,8 @@ fn compiled_path_candidates<'gc>(
         .collect()
 }
 
-/// Every compiled artifact that may hold the compiled form of the source file
-/// `filename`, in the order they are preferred: the ones in the compiled load path, then the
-/// one in the compile cache. Whether one is fresh is for the caller to decide.
+/// Candidates from the compiled load path, then the compile cache; the caller
+/// decides freshness.
 pub(super) fn compiled_candidates<'gc>(
     ctx: MutationContext<'gc>,
     filename: &Path,

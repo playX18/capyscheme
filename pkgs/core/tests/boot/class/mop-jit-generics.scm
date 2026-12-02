@@ -3,8 +3,6 @@
         (capy)
         (capy mop))
 
-;; Tier 2 generic calls (-) must give the same answers as dispatch after
-
 ;; Redefinitions are top-level forms. A second `define-class` of one name in
 ;; the same body is a duplicate internal definition.
 
@@ -46,9 +44,6 @@
 (define (warm thunk)
   (do ((i 0 (+ i 1))) ((= i 3)) (flip-trace thunk (lambda () #f))))
 
-;; ---------------------------------------------------------------------------
-;; Single argument, one method cache shape.
-
 (define-class <jg-a> () ())
 (define-class <jg-b> (<jg-a>) ())
 (define-class <jg-c> (<jg-b>) ())
@@ -80,9 +75,6 @@
 
 (test-equal "after remove-method!" 'b (hot jg-who c1))
 
-;; ---------------------------------------------------------------------------
-;; Class redefinition between hot loops changes the answer for new instances.
-
 (define-class <jg-d> (<jg-a>) ())
 (define-generic jg-redef)
 (define-method (jg-redef (o <jg-a>)) 'a)
@@ -93,9 +85,6 @@
 
 (define-class <jg-d> (<jg-b>) ())
 (test-equal "redefined class is now a jg-b" 'b (hot jg-redef (make <jg-d>)))
-
-;; ---------------------------------------------------------------------------
-;; A custom discriminating function installed after compilation, then removed.
 
 (define-generic jg-dfun)
 (define-method (jg-dfun (o <jg-b>)) 'native)
@@ -114,9 +103,6 @@
                         (lambda () (set-funcallable-instance-function! jg-dfun #f)))
             'custom 'native))
 
-;; ---------------------------------------------------------------------------
-;; Two arguments, a few shapes. The new method takes the mixed (b a) shape.
-
 (define-generic jg-pair)
 (define-method (jg-pair (x <jg-a>) (y <jg-a>)) 'aa)
 (define-method (jg-pair (x <jg-b>) (y <jg-b>)) 'bb)
@@ -132,9 +118,6 @@
                                        (lambda (next x y) 'ba)
                                        #f #f #f #f '())))
             '(aa bb aa) '(aa bb ba)))
-
-;; ---------------------------------------------------------------------------
-;; Many shapes, with more cached classes than the class-test arms hold.
 
 (define-class <jg-k1> (<jg-a>) ())
 (define-class <jg-k2> (<jg-a>) ())
@@ -157,9 +140,6 @@
                                        #f #f #f #f '())))
             '(a a a a a a) '(a a a a a k6)))
 
-;; ---------------------------------------------------------------------------
-;; An eql method added after the fixnum method was compiled.
-
 (define-generic jg-eql)
 (define-method (jg-eql (x <fixnum>)) 'fix)
 (warm (lambda () (jg-eql 1)))
@@ -171,9 +151,6 @@
                                        (lambda (next x) 'zero)
                                        #f #f #f #f '())))
             'fix 'zero))
-
-;; ---------------------------------------------------------------------------
-;; Slot readers: a hot reader must see a slot write between calls, a reader
 
 (define-class <js-a> () ((x #:init-value 1 #:accessor js-x)))
 (define-class <js-b> (<js-a>) ())
@@ -203,9 +180,6 @@
                         (lambda () (redefine-class! <js-r> 'js-r-v2 '(y x))))
             1 1))
 
-;; ---------------------------------------------------------------------------
-;; A next-method chain: removing the middle method of a hot chain ( deferred).
-
 (define-generic jg-chain)
 (define-method (jg-chain (o <jg-a>)) 'a)
 (define-method (jg-chain (o <jg-b>)) (list 'b (next-method)))
@@ -218,7 +192,6 @@
                         (lambda () (remove-method! jg-chain (method-for jg-chain <jg-b>))))
             '(c (b a)) '(c a)))
 
-;; ---------------------------------------------------------------------------
 ;; Sealing a class a hot generic dispatches on changes no answer.
 
 (define-class <jg-sealme> (<jg-a>) ())
@@ -232,9 +205,6 @@
   (equal? (flip-trace (lambda () (jg-sealed sm1))
                       (lambda () (class-seal! <jg-sealme>)))
           (map (lambda (i) 'sealme) (iota-list 300))))
-
-;; ---------------------------------------------------------------------------
-;; A generic named by a global, called where its result feeds `+`: the call's
 
 (define-class <jg-g> () ())
 (define-class <jg-h> (<jg-g>) ())
@@ -345,9 +315,6 @@
 
 (test-equal "the new subclass answers its own method" 'r (hot jg-cha r1))
 
-;; ---------------------------------------------------------------------------
-;;: eight and nine cached shapes (the chain, then the helper).
-
 (define-class <jg-e1> (<jg-a>) ())
 (define-class <jg-e2> (<jg-a>) ())
 (define-class <jg-e3> (<jg-a>) ())
@@ -438,9 +405,6 @@
   (equal? (flip-trace (lambda () (jg-sealed sm1))
                       (lambda () (class-unseal! <jg-sealme>)))
           (map (lambda (i) 'sealme) (iota-list 300))))
-
-;; ---------------------------------------------------------------------------
-;; Cold method cache (Tier 2 recompile gap): the first three calls pass
 
 (define-generic jg-cold)
 (define-method (jg-cold (o <jg-a>)) 'a)

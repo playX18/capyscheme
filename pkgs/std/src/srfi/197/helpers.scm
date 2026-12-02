@@ -34,7 +34,6 @@
              (loop (cdr items) (cons t out) (cons t temps)))]
           [else (loop (cdr items) (cons (car items) out) temps)]))))
 
-  ;; One step applied to the value(s) of PREV.
   (define (apply-step who prev step p e)
     (let-values ([(datums temps rest) (split-step who step p e)])
       (cond

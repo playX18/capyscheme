@@ -9,9 +9,6 @@
 (|#%require| (boot prim) (boot control) (boot records) (boot conditions) (boot violations) (boot raise) (boot exceptions) (boot expand) (boot interpreter) (boot enums) (boot sys))
 (|#%provide| all-defined)
 
-(define *current-directory-designator* ".") ; a string
-(define *directory-separators* '(#\/)) ; a list of characters
-
 (define (absolute-pathname? fn)
   (char=? #\/ (string-ref fn 0)))
 

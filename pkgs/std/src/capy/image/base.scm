@@ -1,12 +1,6 @@
-;;; The image type of (capy image) and the operations on pixels.
-;;;
-;;; An image is WIDTH x HEIGHT pixels of 8-bit RGBA, stored row by row from the top left in
-;;; one bytevector (`image-data`): pixel (x, y) is the 4 bytes at 4 (y WIDTH + x), red first.
-;;; The alpha is straight (not premultiplied).
-;;;
-;;; A color is an exact integer #xRRGGBBAA, as in CSS: #xFF0000FF is opaque red and 0 is
-;;; transparent black. `rgba` builds one from its parts, and `color-red` ... `color-alpha`
-;;; take it apart.
+;;; The image type of (capy image) and pixel operations. Pixels are 8-bit straight-alpha RGBA,
+;;; rows from the top in one bytevector (`image-data`), pixel (x, y) at 4 (y WIDTH + x), red
+;;; first. A color is an exact integer #xRRGGBBAA, as in CSS.
 
 (library (capy image base)
   (export make-image image? image-width image-height image-data
@@ -23,11 +17,10 @@
             (immutable height image-height)
             (immutable data image-data)))
 
-  ;; Bad arguments: an assertion violation.
   (define (image-error who message . irritants)
     (apply assertion-violation who message irritants))
 
-  ;; Raised for a file that is not a valid image of its format.
+  ;; For a file that is not a valid image of its format.
   (define-condition-type &image-format-error &error
     make-image-format-error
     image-format-error?)
@@ -52,10 +45,7 @@
   (define (check-image who img)
     (unless (image? img) (image-error who "expected an image" img)))
 
-  ;; ---- Colors ----------------------------------------------------------------------------
-
-  ;; The color with red, green, blue and alpha R, G, B, A (0-255; A defaults to 255).
-  ;;
+  ;; Components are 0-255; alpha defaults to 255.
   ;;   (rgba 255 128 0)       ; => #xFF8000FF
   (define (rgba r g b #:alpha [a 255])
     (for-each (lambda (v) (unless (and (fixnum? v) (fx<=? 0 v 255))
@@ -68,11 +58,7 @@
   (define (color-blue c) (bitwise-and (bitwise-arithmetic-shift-right c 8) 255))
   (define (color-alpha c) (bitwise-and c 255))
 
-  ;; ---- Construction ----------------------------------------------------------------------
-
-  ;; A WIDTH x HEIGHT image filled with COLOR (transparent black by default).
-  ;;
-  ;;   (make-image 64 32 #:color #xFFFFFFFF)      ; opaque white
+  ;; Filled with COLOR, transparent black by default.
   (define (make-image width height #:color [color 0])
     (check-size 'make-image width height)
     (check-color 'make-image color)
@@ -84,9 +70,8 @@
     (check-image 'image-copy img)
     (%make-image (image-width img) (image-height img) (bytevector-copy (image-data img))))
 
-  ;; An image from packed pixels: CHANNELS bytes per pixel, rows from the top. 1 is gray, 2 gray
-  ;; and alpha, 3 RGB and 4 RGBA. With 4 channels the bytevector becomes the image's data
-  ;; without a copy unless #:copy? is true.
+  ;; CHANNELS bytes per pixel: 1 gray, 2 gray-alpha, 3 RGB, 4 RGBA. With 4 the bytevector becomes
+  ;; the image's data without a copy unless #:copy?.
   (define (bytevector->image width height bytes #:channels [channels 4] #:copy? [copy? #f])
     (check-size 'bytevector->image width height)
     (unless (memv channels '(1 2 3 4))
@@ -117,8 +102,7 @@
                     (bytevector-u8-set! out (fx+ o 2) (bytevector-u8-ref bytes (fx+ s 2)))))])
         (%make-image width height out))))
 
-  ;; The pixels packed with CHANNELS bytes each (see bytevector->image). Gray is the luma
-  ;; (0.299 R + 0.587 G + 0.114 B); dropping alpha just drops it.
+  ;; Gray is the luma (0.299 R + 0.587 G + 0.114 B); dropping alpha just drops it.
   (define (image->bytevector img #:channels [channels 4])
     (check-image 'image->bytevector img)
     (unless (memv channels '(1 2 3 4))
@@ -140,14 +124,12 @@
                  (when (fx=? channels 2)
                    (bytevector-u8-set! out (fx+ o 1) (bytevector-u8-ref data (fx+ s 3))))])))))))
 
-  ;; Rec. 601 luma of the pixel at data[s], rounded: (77 R + 150 G + 29 B + 128) / 256.
+  ;; Rec. 601 luma, rounded: (77 R + 150 G + 29 B + 128) / 256.
   (define (luma data s)
     (fxarithmetic-shift-right
       (fx+ (fx+ (fx* 77 (bytevector-u8-ref data s)) (fx* 150 (bytevector-u8-ref data (fx+ s 1))))
            (fx+ (fx* 29 (bytevector-u8-ref data (fx+ s 2))) 128))
       8))
-
-  ;; ---- Pixels ----------------------------------------------------------------------------
 
   (define (pixel-offset who img x y)
     (unless (and (fixnum? x) (fixnum? y)
@@ -186,18 +168,13 @@
       (bytevector-u8-set! d (fx+ o 2) b)
       (bytevector-u8-set! d (fx+ o 3) a)))
 
-  ;; ---- Rectangles ------------------------------------------------------------------------
-
-  ;; The part of the rectangle (x, y, w, h) inside a WIDTH x HEIGHT image, as
-  ;; (values x0 y0 x1 y1) with x0 <= x1 and y0 <= y1.
+  ;; The rectangle clipped to the image, as (values x0 y0 x1 y1) with x0 <= x1, y0 <= y1.
   (define (clip x y w h width height)
     (let ([x0 (max 0 x)] [y0 (max 0 y)]
           [x1 (min width (+ x w))] [y1 (min height (+ y h))])
       (values x0 y0 (max x0 x1) (max y0 y1))))
 
-  ;; Sets every pixel of the rectangle (#:x, #:y, #:width, #:height), by default the whole
-  ;; image, to COLOR. The rectangle is clipped to the image.
-  ;;
+  ;; Fills the rectangle (#:x, #:y, #:width, #:height; default the whole image), clipped.
   ;;   (image-fill! img #xFF0000FF #:x 10 #:y 10 #:width 5 #:height 5)
   (define (image-fill! img color #:x [x 0] #:y [y 0] #:width [w #f] #:height [h #f])
     (check-image 'image-fill! img)
@@ -222,16 +199,13 @@
             (do ([row (fx+ y0 1) (fx+ row 1)]) ((fx=? row y1))
               (bytevector-copy! data first data (fx+ (fx* row stride) (fx* 4 x0)) span)))))))
 
-  ;; Copies SRC, or its rectangle (#:src-x, #:src-y, #:width, #:height), into DST with its
-  ;; top left at (#:x, #:y). Clipped to both images. With #:blend? the pixels are composited
-  ;; over DST by their alpha (Porter-Duff "over") instead of replacing it.
-  ;;
+  ;; Copies SRC (or #:src-x, #:src-y, #:width, #:height of it) to (#:x, #:y) in DST, clipped.
+  ;; #:blend? composites by alpha (Porter-Duff "over").
   ;;   (image-blit! canvas sprite #:x 32 #:y 16 #:blend? #t)
   (define (image-blit! dst src #:x [x 0] #:y [y 0] #:src-x [sx 0] #:src-y [sy 0]
                        #:width [w #f] #:height [h #f] #:blend? [blend? #f])
     (check-image 'image-blit! dst)
     (check-image 'image-blit! src)
-    ;; Clip the source rectangle to SRC, then its image at (x, y) to DST.
     (let*-values ([(w) (or w (image-width src))]
                   [(h) (or h (image-height src))]
                   [(sx0 sy0 sx1 sy1) (clip sx sy w h (image-width src) (image-height src))]
@@ -251,7 +225,7 @@
                 (blend-row! sdata s ddata d cols)
                 (bytevector-copy! sdata s ddata d (fx* 4 cols)))))))))
 
-  ;; src over dst, straight alpha, for N pixels.
+  ;; Porter-Duff over, straight alpha, for N pixels.
   (define (blend-row! sdata s ddata d n)
     (let loop ([k 0] [s s] [d d])
       (when (fx<? k n)
@@ -273,7 +247,7 @@
                (bytevector-u8-set! ddata (fx+ d 3) (fxdiv (fx+ oa255 127) 255)))])
           (loop (fx+ k 1) (fx+ s 4) (fx+ d 4))))))
 
-  ;; A new image of the rectangle (X, Y, WIDTH, HEIGHT) of IMG, which must lie inside it.
+  ;; The rectangle must lie inside IMG.
   (define (image-crop img x y width height)
     (check-image 'image-crop img)
     (unless (and (fixnum? x) (fixnum? y) (fixnum? width) (fixnum? height)
@@ -285,7 +259,7 @@
       (image-blit! out img #:src-x x #:src-y y #:width width #:height height)
       out))
 
-  ;; A mirror image: #:direction is horizontal (left-right, the default) or vertical.
+  ;; #:direction is horizontal (left-right, default) or vertical.
   (define (image-flip img #:direction [direction 'horizontal])
     (check-image 'image-flip img)
     (let* ([w (image-width img)] [h (image-height img)]
@@ -303,13 +277,8 @@
         [else (image-error 'image-flip "#:direction must be horizontal or vertical" direction)])
       (%make-image w h out)))
 
-  ;; ---- Scaling ---------------------------------------------------------------------------
-
-  ;; IMG resized to WIDTH x HEIGHT. #:filter is bilinear (the default) or nearest.
-  ;; Bilinear weights each neighbour by its alpha, so transparent pixels do not bleed their
-  ;; color into the result.
-  ;;
-  ;;   (image-scale icon 256 256 #:filter 'nearest)    ; pixel art stays crisp
+  ;; #:filter is bilinear (default) or nearest. Bilinear weights neighbours by alpha so that
+  ;; transparent pixels do not bleed color.
   (define (image-scale img width height #:filter [filter 'bilinear])
     (check-image 'image-scale img)
     (check-size 'image-scale width height)
@@ -325,7 +294,7 @@
            [src (image-data img)]
            [out (make-bytevector (fx* 4 (fx* width height)) 0)]
            [xs (make-vector width 0)])
-      ;; The source column of each destination column: the one under its center.
+      ;; The source column under each destination column's center.
       (do ([x 0 (fx+ x 1)]) ((fx=? x width))
         (vector-set! xs x (fx* 4 (exact (floor (/ (* (+ (* 2 x) 1) sw) (* 2 width)))))))
       (do ([y 0 (fx+ y 1)]) ((fx=? y height))
@@ -335,8 +304,8 @@
             (bytevector-copy! src (fx+ srow (vector-ref xs x)) out (fx+ drow (fx* 4 x)) 4))))
       (%make-image width height out)))
 
-  ;; For each destination coordinate: the two source coordinates and the weight of the second
-  ;; in 1/128ths, sampling at centers.
+  ;; Per destination coordinate: two source coordinates and the second's weight in 1/128ths,
+  ;; sampling at centers.
   (define (bilinear-axis dst src)
     (let ([lo (make-vector dst 0)] [hi (make-vector dst 0)] [wt (make-vector dst 0)])
       (do ([i 0 (fx+ i 1)]) ((fx=? i dst))

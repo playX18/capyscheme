@@ -11,6 +11,8 @@
     ui-message-format-set!
     ui-progress!
     ui-progress-done!
+    plural
+    seconds-text
     driver-error?
     driver-error-message
     fail
@@ -47,6 +49,15 @@
   (define (make-quiet-ui mode)
     (let ([port (current-error-port)])
       (%make-ui (make-painter mode port) port #t 'human (live-terminal? port) #f)))
+
+  (define (plural n one many) (string-append (number->string n) " " (if (= n 1) one many)))
+
+  (define (seconds-text microseconds digits)
+    (let* ([scale (expt 10 digits)]
+           [unit (div 1000000 scale)]
+           [n (div (+ microseconds (div unit 2)) unit)])
+      (string-append (number->string (div n scale)) "."
+        (substring (number->string (+ scale (mod n scale))) 1 (+ digits 1)) "s")))
 
   (define (pad-left s n)
     (if (< (string-length s) n)

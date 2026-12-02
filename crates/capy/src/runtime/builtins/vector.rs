@@ -174,7 +174,7 @@ pub mod vector_ops {
         }
         let slice = &vec.as_slice()[start..end];
         let new_vec = Vector::from_slice(ctx, slice);
-        (new_vec).into()
+        new_vec.into()
     }
 
     #[scheme(name = "tuple")]
@@ -304,7 +304,6 @@ pub mod vector_ops {
             return Err(Value::undefined());
         }
 
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             bv.as_slice_mut_unchecked()[k] = value;
         }
@@ -330,7 +329,6 @@ pub mod vector_ops {
             return Err(Value::undefined());
         }
 
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             bv.as_slice_mut_unchecked()[k] = value;
         }
@@ -379,7 +377,6 @@ pub mod vector_ops {
             return Err(Value::undefined());
         }
 
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             bv.as_slice_mut_unchecked()[k] = value as u8;
         }
@@ -464,7 +461,6 @@ pub mod vector_ops {
             Endianness::Little => value.to_le_bytes(),
             Endianness::Big => value.to_be_bytes(),
         };
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             let slice = bv.as_slice_mut_unchecked();
             slice[k] = bytes[0];
@@ -497,7 +493,6 @@ pub mod vector_ops {
             Endianness::Little => value.to_le_bytes(),
             Endianness::Big => value.to_be_bytes(),
         };
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             let slice = bv.as_slice_mut_unchecked();
             slice[k] = bytes[0];
@@ -584,7 +579,6 @@ pub mod vector_ops {
             Endianness::Little => value.to_le_bytes(),
             Endianness::Big => value.to_be_bytes(),
         };
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             let slice = bv.as_slice_mut_unchecked();
             slice[k] = bytes[0];
@@ -619,7 +613,6 @@ pub mod vector_ops {
             Endianness::Little => value.to_le_bytes(),
             Endianness::Big => value.to_be_bytes(),
         };
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             let slice = bv.as_slice_mut_unchecked();
             slice[k] = bytes[0];
@@ -716,7 +709,6 @@ pub mod vector_ops {
             Endianness::Little => value.to_le_bytes(),
             Endianness::Big => value.to_be_bytes(),
         };
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             let slice = bv.as_slice_mut_unchecked();
             slice[k] = bytes[0];
@@ -755,7 +747,6 @@ pub mod vector_ops {
             Endianness::Little => value.to_le_bytes(),
             Endianness::Big => value.to_be_bytes(),
         };
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             let slice = bv.as_slice_mut_unchecked();
             slice[k] = bytes[0];
@@ -821,7 +812,6 @@ pub mod vector_ops {
             Endianness::Little => value.to_le_bytes(),
             Endianness::Big => value.to_be_bytes(),
         };
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             let slice = bv.as_slice_mut_unchecked();
             slice[k] = bytes[0];
@@ -887,7 +877,6 @@ pub mod vector_ops {
             Endianness::Little => value.to_le_bytes(),
             Endianness::Big => value.to_be_bytes(),
         };
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             let slice = bv.as_slice_mut_unchecked();
             slice[k] = bytes[0];
@@ -967,7 +956,6 @@ pub mod vector_ops {
         }
 
         let bytes = value.to_ne_bytes();
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             let slice = bv.as_slice_mut_unchecked();
             slice[k] = bytes[0];
@@ -1045,7 +1033,6 @@ pub mod vector_ops {
         }
 
         let bytes = value.to_ne_bytes();
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             let slice = bv.as_slice_mut_unchecked();
             slice[k] = bytes[0];
@@ -1096,7 +1083,6 @@ pub mod vector_ops {
             return Err(Value::undefined());
         }
 
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             bv.as_slice_mut_unchecked()[k] = value;
         }
@@ -1139,7 +1125,6 @@ pub mod vector_ops {
             return Err(Value::undefined());
         }
 
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             bv.as_slice_mut_unchecked()[k] = value as u8;
         }
@@ -1184,7 +1169,6 @@ pub mod vector_ops {
         }
 
         let bytes = value.to_ne_bytes();
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             let slice = bv.as_slice_mut_unchecked();
             slice[k] = bytes[0];
@@ -1231,7 +1215,6 @@ pub mod vector_ops {
         }
 
         let bytes = value.to_ne_bytes();
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             let slice = bv.as_slice_mut_unchecked();
             slice[k] = bytes[0];
@@ -1278,7 +1261,6 @@ pub mod vector_ops {
         }
 
         let bytes = value.to_ne_bytes();
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             let slice = bv.as_slice_mut_unchecked();
             slice[k] = bytes[0];
@@ -1327,7 +1309,6 @@ pub mod vector_ops {
         }
 
         let bytes = value.to_ne_bytes();
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             let slice = bv.as_slice_mut_unchecked();
             slice[k] = bytes[0];
@@ -1378,7 +1359,6 @@ pub mod vector_ops {
         }
 
         let bytes = value.to_ne_bytes();
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             let slice = bv.as_slice_mut_unchecked();
             slice[k] = bytes[0];
@@ -1433,7 +1413,6 @@ pub mod vector_ops {
         }
 
         let bytes = value.to_ne_bytes();
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             let slice = bv.as_slice_mut_unchecked();
             slice[k] = bytes[0];

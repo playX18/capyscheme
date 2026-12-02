@@ -1,14 +1,6 @@
-//! Spill-slot coloring and coalescing.
-//!
-//! The pass:
-//!
-//! 1. builds the exact interference relation over stack pieces of different
-//!    vregs, so a vreg that is only spilled in some regions
-//!    lets another vreg use its slot in the gaps;
-//! 2. coalesces vreg pairs connected by a slot-to-slot copy (an explicit
-//!    `Move` or an edge argument/parameter pair) when their stack pieces do
-//!    not interfere, merging their interference edges;
-//! 3. assigns the lowest free slot index to each group in first-fit order.
+//! Spill-slot coloring and coalescing: exact interference over the stack
+//! pieces, coalescing of non-interfering slot-to-slot copies, then first-fit
+//! slot assignment.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -94,9 +86,8 @@ pub(crate) fn assign_slots(
         index[v] = Some(i);
     }
 
-    // Copy sites whose two halves are both in stack pieces. `allowed` names
-    // the odd boundary of an explicit `Move`, where the touch is the copy
-    // itself and is safe.
+    // Copy sites with both halves in stack pieces. `allowed` names the odd
+    // boundary of an explicit `Move`, where the touch is the copy itself.
     let mut candidates: BTreeMap<(usize, usize), (u32, BTreeSet<u32>)> = BTreeMap::new();
     let mut add = |a: VReg, b: VReg, allowed_pos: Option<u32>| {
         if a == b {
@@ -200,8 +191,8 @@ pub(crate) fn assign_slots(
         parent[dead] = root;
     }
 
-    // First-fit coloring, in order of each group's earliest stack position so
-    // that range-like groups reuse the low slots before they are taken.
+    // First-fit in order of each group's earliest stack position, so range-like
+    // groups reuse the low slots.
     let mut lo: Vec<u32> = vec![u32::MAX; n];
     for (i, &v) in vregs.iter().enumerate() {
         let r = find(&mut parent, i);

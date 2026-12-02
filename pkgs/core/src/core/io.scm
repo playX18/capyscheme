@@ -101,7 +101,6 @@
 
     open-file-input/output-port
 
-    ; io simple
     call-with-input-file
     call-with-output-file
     with-input-from-file
@@ -192,7 +191,6 @@
   (define nel 'nel)
   (define crnel 'crnel)
   (define ls 'ls)
-  ;; 8.2.2  File options
 
   (define-syntax file-options->bits
     (syntax-rules ()
@@ -211,4 +209,4 @@
         (set! port (open-binary-fd-output-port (cadr fd-and-name) (car fd-and-name) 'block)))
       (lambda () (proc port (cadr fd-and-name)))
       (lambda ()
-        (close-port port))))) ;[end]
+        (close-port port)))))

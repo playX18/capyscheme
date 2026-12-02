@@ -25,10 +25,8 @@
     "Wake the task associated with this waker."
     ((waker-schedule waker) (waker-data waker)))
 
-  ;; A future type which is simply a wrapper around a polling function.
-  ;; Ready future returns values, pending future returns future:pending singleton.
-  ;; The polling function takes a waker as argument which can be used to wake
-  ;; the task when the future is ready.
+  ;; A wrapper around a polling function that takes a waker; a ready future returns values, a
+  ;; pending one returns the future:pending singleton.
   (define-record-type future
     (fields
       poll-fn))
@@ -39,7 +37,7 @@
       (error 'poll "not a future" expr))
     ((future-poll-fn expr) ctx))
 
-  ;; a helper to make `await` usable only inside async blocks
+  ;; makes `await` usable only inside async blocks
   (define-syntax-parameter %task-context
     (syntax-rules ()
       [(_ . rest) (syntax-error "await used outside of async block")]))

@@ -1,6 +1,4 @@
-;;; Diagnostics
-;;;
-;;; A diagnostic is a vector of values that display message produced by compiler during compilation:
+;;; A diagnostic, as the compiler reports it:
 ;;;
 ;;;   #(#%diagnostic severity code message primary labels notes helps suggestions related)
 ;;;
@@ -35,10 +33,6 @@
     condition->diagnostic)
   (import (capy)
     (core conditions))
-
-  ;; ---------------------------------------------------------------------------------------
-  ;; Spans, labels, suggestions
-  ;; ---------------------------------------------------------------------------------------
 
   (define (make-span file line col end-line end-col start-byte end-byte)
     (vector file line col end-line end-col start-byte end-byte))
@@ -82,10 +76,6 @@
   (define (suggestion-replacement s) (caddr s))
   (define (suggestion-applicability s) (cadddr s))
 
-  ;; ---------------------------------------------------------------------------------------
-  ;; Diagnostics
-  ;; ---------------------------------------------------------------------------------------
-
   ;; (make-diagnostic severity code message primary [labels notes helps suggestions related])
   (define (make-diagnostic severity code message primary . rest)
     (define (opt i) (if (> (length rest) i) (list-ref rest i) '()))
@@ -117,10 +107,6 @@
       (if (null? more)
         v
         (apply diagnostic-with v more))))
-
-  ;; ---------------------------------------------------------------------------------------
-  ;; Conditions
-  ;; ---------------------------------------------------------------------------------------
 
   (define (->text x)
     (cond
@@ -241,6 +227,4 @@
           (if info? (condition-diagnostic-helps c) '())
           (if info? (condition-diagnostic-suggestions c) '())
           '()))))
-
-  (define (last-pair l) (if (pair? (cdr l)) (last-pair (cdr l)) l))
   )

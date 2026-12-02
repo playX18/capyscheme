@@ -124,10 +124,8 @@ impl<'gc, W: Write> Writer<'gc, W> {
             return Ok(());
         }
 
-        // Equal lists of symbols are written once. Whether two of them are the same object
-        // depends on where the compiler got them, a library key such as `(core flags)` from
-        // the source or from an environment created earlier in the process, so writing them
-        // by identity made the bytes of a file depend on what else that process had loaded.
+        // Equal symbol lists (such as library keys) are written once: whether they are one object
+        // depends on what the process loaded before, which would make output bytes depend on it.
         if let Some(content) = symbol_list_content(obj) {
             let addr = obj.as_cell_raw().to_address();
             match self.symbol_lists.get(&content) {
@@ -687,7 +685,6 @@ impl<'gc, W: Write> Writer<'gc, W> {
     }
 }
 
-/// The addresses of the elements of OBJ when it is a proper list of symbols, or `None`.
 fn symbol_list_content<'gc>(mut obj: Value<'gc>) -> Option<Vec<Address>> {
     let mut content = Vec::new();
     while obj.is_pair() {

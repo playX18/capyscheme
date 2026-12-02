@@ -55,7 +55,7 @@ impl Variable {
 
             /// Initializer for the Scheme variable.
             ///
-            /// Returns true if the variable was initialized successfully, false if it was already initialized.
+            /// Returns false if the variable was already initialized.
             #[allow(non_snake_case)]
             #vis fn #initializer<'gc>(ctx: MutationContext<'gc>) -> bool {
                 let module = #resolution;

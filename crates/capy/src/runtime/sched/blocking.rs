@@ -1,5 +1,3 @@
-//! The blocking pool.
-
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,10 +7,9 @@ use parking_lot::{Condvar, Mutex};
 use super::scheduler::{Killed, SchedContext};
 use crate::runtime::MutationContext;
 
-/// Upper bound on pool threads
 pub(crate) const MAX_THREADS: usize = 64;
 
-/// How long an idle pool thread waits for work before it exits.
+/// Idle pool threads exit after this long.
 pub(crate) const IDLE_EXIT: Duration = Duration::from_secs(10);
 
 type Job = Box<dyn FnOnce() + Send + 'static>;
@@ -70,7 +67,6 @@ fn pool_thread() {
     }
 }
 
-/// Number of pool threads currently alive (idle or busy).
 #[cfg(test)]
 pub(crate) fn thread_count() -> usize {
     POOL.state.lock().threads
@@ -81,11 +77,8 @@ struct Slot<R> {
     waker: Option<super::scheduler::Waker>,
 }
 
-/// Run `f` on the blocking pool and park the calling thread until it
-/// returns. Returns the refreshed context from the park and `f`'s result, or
-/// `Err(Killed)` when the thread is killed first. A job that is abandoned
-/// still runs to completion on its pool thread, and its result is dropped.
-///
+/// Runs `f` on the pool, parking the caller until it returns; `Err(Killed)` if killed
+/// first, and the abandoned job still completes with its result dropped.
 /// `f` must not touch the GC heap.
 pub(crate) fn run<'gc, R: Send + 'static>(
     ctx: MutationContext<'gc>,
@@ -112,8 +105,7 @@ pub(crate) fn run<'gc, R: Send + 'static>(
             if let Some(value) = slot.value.take() {
                 return (ctx, Ok(value));
             }
-            // Stored under the lock, so the job cannot finish between the
-            // check above and the park below without waking us.
+            // Stored under the lock, so completion cannot slip between the check and the park.
             slot.waker = Some(cx.waker());
         }
         let (next, parked) = cx.park_with(ctx);

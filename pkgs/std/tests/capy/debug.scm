@@ -39,9 +39,6 @@
         [(string=? (substring text i (+ i m)) part) #t]
         [else (loop (+ i 1))]))))
 
-;; ---- the terminal debugger ----
-
-;; The output of a session that reads the lines `commands'.
 (define (session . commands)
   (let ([p (spawn (executable-path) (list "--debugger" program)
              #:stdin 'pipe #:stdout 'string #:stderr 'stdout)])
@@ -107,8 +104,6 @@
   (test-assert "next passes over a call"
     (and (contains? out (string-append "loop at " (at 10)))
       (not (contains? out "area at ")))))
-
-;; ---- the debug adapter ----
 
 (define adapter
   (spawn (executable-path) (list "--dap") #:stdin 'pipe #:stdout 'pipe))

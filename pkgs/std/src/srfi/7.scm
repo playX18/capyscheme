@@ -1,10 +1,5 @@
-;;; SRFI 7: Feature-based program configuration language.
-;;;
-;;; `program' is a macro. Its clauses are expanded into one flat `begin' at the
-;;; top level, so included files and code blocks may contain definitions.
-;;; `requires' and `feature-cond' expand to `cond-expand' and `files' to `include'.
-;;;
-;;; Deviations from the specification: none known.
+;;; SRFI 7: Feature-based program configuration language. `program' expands its clauses into one
+;;; top-level `begin', so included files and code blocks may contain definitions.
 (define-library (srfi 7)
   (import (scheme base))
   (export program)

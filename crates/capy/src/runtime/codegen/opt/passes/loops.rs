@@ -9,19 +9,16 @@ use cranelift_entity::SecondaryMap;
 use super::forward::def_inst;
 use crate::runtime::codegen::opt::ir::frame_state::FrameState;
 use crate::runtime::codegen::opt::ir::func::{Block, DomTree, Func, Value, ValueDef};
-use crate::runtime::codegen::opt::ir::inst::{Constant, Edge, Inst, Op, Repr, Terminator};
+use crate::runtime::codegen::opt::ir::inst::{Constant, Inst, Op, Repr, Terminator};
 use crate::runtime::objectmodel::Value as SchemeValue;
 
-/// A natural loop.
 pub(super) struct Loop {
     pub(super) header: Block,
-    /// The blocks of the loop in reverse postorder, the header first.
     pub(super) blocks: Vec<Block>,
     pub(super) member: SecondaryMap<Block, bool>,
 }
 
 impl Loop {
-    /// The blocks of the loop other than its header.
     pub(super) fn body(&self) -> Vec<Block> {
         self.blocks
             .iter()
@@ -31,7 +28,6 @@ impl Loop {
     }
 }
 
-/// The natural loops of `func`, one per header.
 pub(super) fn find_loops(func: &Func, dom: &DomTree) -> Vec<Loop> {
     let rpo = dom.rpo();
     let mut preds: SecondaryMap<Block, Vec<Block>> = SecondaryMap::new();
@@ -78,7 +74,6 @@ pub(super) fn find_loops(func: &Func, dom: &DomTree) -> Vec<Loop> {
     loops
 }
 
-/// The block that holds each instruction, for reachable blocks.
 pub(super) fn inst_blocks(func: &Func) -> SecondaryMap<Inst, Option<Block>> {
     let mut map: SecondaryMap<Inst, Option<Block>> = SecondaryMap::new();
     for (block, data) in func.blocks.iter() {
@@ -89,14 +84,8 @@ pub(super) fn inst_blocks(func: &Func) -> SecondaryMap<Inst, Option<Block>> {
     map
 }
 
-/// Whether `value` is a parameter of `lp`'s header whose value is the same on
-/// every iteration: every in-loop edge into the header at its position passes
-/// the parameter itself. A parameter updated from outside only (an OSR edge,
-/// say) also qualifies, because nothing inside the loop changes it.
-///
-/// This is the parameter half of [`unroll`](super::unroll)'s
-/// `bound_invariant`; the instruction half is handled by the caller, which
-/// must only accept a value whose definition it has already chosen to move.
+/// Whether header parameter `value` is the same on every iteration: each in-loop
+/// edge passes it back. The caller must only accept definitions it chose to move.
 pub(super) fn header_param_invariant(func: &Func, lp: &Loop, value: Value) -> bool {
     let ValueDef::Param { block, index } = func.value_def(value) else {
         return false;
@@ -124,13 +113,8 @@ pub(super) fn header_param_invariant(func: &Func, lp: &Loop, value: Value) -> bo
     true
 }
 
-/// The preheader of `lp`: a block whose only successor is the header and
-/// which is the only way into the loop from outside. An existing single-jump
-/// predecessor is reused; otherwise a new block with one parameter per header
-/// parameter is created and every outside edge into the header is retargeted
-/// at it. Returns the block and the values that enter the header from it.
-///
-/// `None` when the header has no reachable edge from outside the loop.
+/// The preheader of `lp` (reused or created, outside edges retargeted) and the
+/// values it passes to the header. `None` if no reachable edge enters from outside.
 pub(super) fn ensure_preheader(func: &mut Func, lp: &Loop) -> Option<(Block, Vec<Value>)> {
     let header = lp.header;
     let live = super::reachable(func);
@@ -168,9 +152,7 @@ pub(super) fn ensure_preheader(func: &mut Func, lp: &Loop) -> Option<(Block, Vec
                 })
                 .collect();
             for &block in &entering {
-                if let Some(term) = func.blocks[block].term.as_mut() {
-                    retarget(term, header, pre);
-                }
+                func.retarget(block, header, pre);
             }
             let edge = func.edge(header, &params);
             func.set_terminator(pre, Terminator::Jump(edge));
@@ -179,36 +161,6 @@ pub(super) fn ensure_preheader(func: &mut Func, lp: &Loop) -> Option<(Block, Vec
     }
 }
 
-/// Points every edge of `term` into `from` at `to`, keeping its arguments.
-pub(super) fn retarget(term: &mut Terminator, from: Block, to: Block) {
-    let fix = |edge: &mut Edge| {
-        if edge.block == from {
-            edge.block = to;
-        }
-    };
-    match term {
-        Terminator::Jump(edge) => fix(edge),
-        Terminator::Branch {
-            then, otherwise, ..
-        } => {
-            fix(then);
-            fix(otherwise);
-        }
-        Terminator::Switch { cases, default, .. } => {
-            for (_, edge) in cases.iter_mut() {
-                fix(edge);
-            }
-            fix(default);
-        }
-        Terminator::Return(_)
-        | Terminator::ReturnMany { .. }
-        | Terminator::TailCall { .. }
-        | Terminator::Deopt { .. }
-        | Terminator::Unreachable => {}
-    }
-}
-
-/// Every value defined inside `lp` (block parameters and instruction results).
 pub(super) fn loop_defined(func: &Func, lp: &Loop) -> HashSet<Value> {
     let mut defined: HashSet<Value> = HashSet::new();
     for &block in &lp.blocks {
@@ -254,8 +206,8 @@ pub(super) fn for_each_block_use(func: &Func, block: Block, f: &mut dyn FnMut(Va
         for value in func.terminator_uses(term) {
             f(value);
         }
-        if let Terminator::TailCall { frame: fs, .. } | Terminator::Deopt { frame: fs } = term {
-            frame(func, *fs, f);
+        if let Some(fs) = term.frame() {
+            frame(func, fs, f);
         }
     }
 }
@@ -341,20 +293,13 @@ pub(super) fn int_const(func: &Func, value: Value) -> Option<i64> {
     }
 }
 
-/// How a loop-carried counter changes on one back edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Step {
-    /// The amount added to the counter each iteration.
     pub(super) delta: i64,
 }
 
-/// The step of parameter `index` of `header` over the loop, when every back
-/// edge adds the same constant to it.
-///
-/// A back edge argument is unwrapped through boxes and fixnum guards. What
-/// remains must be `add.x(raw, c)` or `sub.x(raw, c)`, where `raw`
-/// canonicalizes to the parameter itself. The parameter may be a tagged
-/// `Any` value whose counter is unboxed in the header.
+/// The constant step of header parameter `index` when every back edge adds it:
+/// `add`/`sub` of the unboxed parameter, seen through boxes and fixnum guards.
 pub(super) fn induction_step(func: &Func, lp: &Loop, header: Block, index: usize) -> Option<Step> {
     let param = func.params(header).get(index).copied()?;
     let mut delta: Option<i64> = None;
@@ -393,7 +338,6 @@ pub(super) fn narrows_fixnum(func: &Func, value: Value) -> bool {
         .is_some_and(|inst| matches!(func.insts[inst].op, Op::CheckFitsI32 | Op::CheckInt64))
 }
 
-/// The constant a back-edge argument adds to `param`.
 fn step_of(func: &Func, param: Value, mut value: Value) -> Option<i64> {
     // Unwrap the boxes and guards that retag the updated counter.
     for _ in 0..64 {
@@ -428,9 +372,8 @@ fn step_of(func: &Func, param: Value, mut value: Value) -> Option<i64> {
         }
         _ => return None,
     };
-    // The increment is relative to the parameter: directly for a raw counter,
-    // or through its guard chain for a tagged one. `base` is the raw value the
-    // header's comparison reads.
+    // The increment is relative to the parameter, directly or through its guard
+    // chain. `base` is the raw value the header's comparison reads.
     if canon(func, base) != param {
         return None;
     }

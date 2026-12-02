@@ -12,9 +12,6 @@
 
 (define (format-key key) (call-with-string-output-port (lambda (p) (write key p))))
 
-(define (key-set libmap)
-  (map car (entries libmap)))
-
 (let* ([args (cdr (command-line))]
        [a (read-libmap (car args))]
        [b (read-libmap (cadr args))]

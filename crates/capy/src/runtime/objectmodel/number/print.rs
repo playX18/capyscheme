@@ -1,40 +1,6 @@
 use super::*;
 
 fn i32_to_raidx(n: i64, radix: u8) -> String {
-    /*if n == 0 {
-        return "0".to_string();
-    }
-    // Use a character map for digits.
-    const CHARS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-
-    let is_negative = n < 0;
-    // Work with the absolute value as a u32.
-    // This is safe because i32::MIN.abs() fits in u32.
-    let mut num = if is_negative {
-        // Safely get the absolute value
-        n.unsigned_abs()
-    } else {
-        n as u32
-    };
-
-    let mut result = String::new();
-
-    while num > 0 {
-        let remainder = (num % radix as u32) as usize;
-        result.push(CHARS[remainder] as char);
-        num /= radix as u32;
-    }
-
-    // The result string is built in reverse, so we need to reverse it.
-    let mut final_string: String = result.chars().rev().collect();
-
-    // Prepend the negative sign if necessary.
-    if is_negative {
-        final_string.insert(0, '-');
-    }
-
-    final_string*/
-
     match radix {
         2 => format!("{:b}", n),
         8 => format!("{:o}", n),

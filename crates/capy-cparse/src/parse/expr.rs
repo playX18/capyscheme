@@ -1,10 +1,12 @@
 //! Expression parsing.
 
+use std::iter::Peekable;
+use std::str::Chars;
+
 use super::{PR, Parser};
 use crate::ast::*;
 use crate::token::{Kind, Punct, Word};
 use crate::types::*;
-use std::rc::Rc;
 
 impl Parser {
     pub(crate) fn parse_expr(&mut self) -> PR<Expr> {
@@ -152,10 +154,6 @@ impl Parser {
                 _ => {}
             }
         }
-        self.parse_postfix()
-    }
-
-    fn parse_postfix(&mut self) -> PR<Expr> {
         let e = self.parse_primary()?;
         self.postfix_tail(e)
     }
@@ -524,44 +522,10 @@ fn decode_chars(inner: &str) -> Vec<u32> {
             continue;
         }
         let v = match it.next() {
-            Some('n') => 10,
-            Some('t') => 9,
-            Some('r') => 13,
-            Some('a') => 7,
-            Some('b') => 8,
-            Some('f') => 12,
-            Some('v') => 11,
-            Some('e') | Some('E') => 27,
-            Some('x') => {
-                let mut h = 0u32;
-                while let Some(d) = it.peek().and_then(|c| c.to_digit(16)) {
-                    h = h.wrapping_mul(16).wrapping_add(d);
-                    it.next();
-                }
-                h
-            }
-            Some(u @ ('u' | 'U')) => {
-                let n = if u == 'u' { 4 } else { 8 };
-                let mut h = 0u32;
-                for _ in 0..n {
-                    if let Some(d) = it.peek().and_then(|c| c.to_digit(16)) {
-                        h = h * 16 + d;
-                        it.next();
-                    }
-                }
-                h
-            }
-            Some(d @ '0'..='7') => {
-                let mut o = d.to_digit(8).unwrap();
-                for _ in 0..2 {
-                    if let Some(d) = it.peek().and_then(|c| c.to_digit(8)) {
-                        o = o * 8 + d;
-                        it.next();
-                    }
-                }
-                o
-            }
-            Some(other) => other as u32,
+            Some('x') => take_digits(&mut it, 16, usize::MAX, 0),
+            Some(u @ ('u' | 'U')) => take_digits(&mut it, 16, if u == 'u' { 4 } else { 8 }, 0),
+            Some(d @ '0'..='7') => take_digits(&mut it, 8, 2, d.to_digit(8).unwrap()),
+            Some(other) => simple_escape(other),
             None => 0,
         };
         out.push(v);
@@ -581,57 +545,46 @@ fn decode_string(text: &str) -> Vec<u8> {
             continue;
         }
         match it.next() {
-            Some('x') => {
-                let mut h = 0u32;
-                while let Some(d) = it.peek().and_then(|c| c.to_digit(16)) {
-                    h = h.wrapping_mul(16).wrapping_add(d);
-                    it.next();
-                }
-                out.push(h as u8);
-            }
+            Some('x') => out.push(take_digits(&mut it, 16, usize::MAX, 0) as u8),
             Some(d @ '0'..='7') => {
-                let mut o = d.to_digit(8).unwrap();
-                for _ in 0..2 {
-                    if let Some(d) = it.peek().and_then(|c| c.to_digit(8)) {
-                        o = o * 8 + d;
-                        it.next();
-                    }
-                }
-                out.push(o as u8);
+                out.push(take_digits(&mut it, 8, 2, d.to_digit(8).unwrap()) as u8);
             }
             Some(u @ ('u' | 'U')) => {
-                let n = if u == 'u' { 4 } else { 8 };
-                let mut h = 0u32;
-                for _ in 0..n {
-                    if let Some(d) = it.peek().and_then(|c| c.to_digit(16)) {
-                        h = h * 16 + d;
-                        it.next();
-                    }
-                }
+                let h = take_digits(&mut it, 16, if u == 'u' { 4 } else { 8 }, 0);
                 if let Some(ch) = char::from_u32(h) {
                     let mut b = [0; 4];
                     out.extend_from_slice(ch.encode_utf8(&mut b).as_bytes());
                 }
             }
-            Some(e) => {
-                let v = match e {
-                    'n' => 10,
-                    't' => 9,
-                    'r' => 13,
-                    'a' => 7,
-                    'b' => 8,
-                    'f' => 12,
-                    'v' => 11,
-                    'e' | 'E' => 27,
-                    other => other as u32,
-                };
-                out.push(v as u8);
-            }
+            Some(e) => out.push(simple_escape(e) as u8),
             None => {}
         }
     }
     out
 }
 
-#[allow(dead_code)]
-fn _unused(_: Rc<str>) {}
+/// Folds up to `max` further digits of `radix` into `value`.
+fn take_digits(it: &mut Peekable<Chars>, radix: u32, max: usize, mut value: u32) -> u32 {
+    for _ in 0..max {
+        let Some(d) = it.peek().and_then(|c| c.to_digit(radix)) else {
+            break;
+        };
+        value = value.wrapping_mul(radix).wrapping_add(d);
+        it.next();
+    }
+    value
+}
+
+fn simple_escape(c: char) -> u32 {
+    match c {
+        'n' => 10,
+        't' => 9,
+        'r' => 13,
+        'a' => 7,
+        'b' => 8,
+        'f' => 12,
+        'v' => 11,
+        'e' | 'E' => 27,
+        other => other as u32,
+    }
+}

@@ -1,11 +1,6 @@
-;;; CapyScheme console ports.
-;;;
-;;; Console (terminal) ports used by the REPL and standard streams.  
-;;; Console ports are UTF-8 transcoded ports over the standard file descriptors 
-;;; (or /dev/tty once the standard descriptors have been used). 
-
-;;; The console handler tracks a byte count so port-position works
-;;; even though a terminal cannot be seeked.
+;;; Console ports, used by the REPL and standard streams: UTF-8 transcoded ports over the
+;;; standard descriptors (or /dev/tty once those have been used). The handler counts bytes
+;;; so that port-position works although a terminal cannot be seeked.
 (|#%require| (boot prim) (boot control) (boot records) (boot conditions) (boot violations) (boot raise) (boot exceptions) (boot expand) (boot interpreter) (boot enums) (boot sys) (boot osdep) (boot ports-core) (boot transcoder) (boot binary-ports) (boot textual-ports) (boot custom-ports) (boot file-ports))
 (|#%provide| all-defined)
 
@@ -37,11 +32,8 @@
   (define (get-position) total)
   (%make-handler read! write! close ready? get-position #f #f))
 
-;;; Console output policy: a terminal is flushed after every datum so
-;;; prompts and progress appear immediately (and at each newline).
-;;; Standard error is likewise always flushed per datum. Standard
-;;; output redirected to a file or pipe is block buffered and flushed at
-;;; exit (see %ports/flush-all!).
+;;; Terminals flush after every datum and at newlines, so does standard error; redirected
+;;; standard output is block buffered and flushed at exit (see %ports/flush-all!).
 
 (define (console/open-console-port io-mode name)
   (let* ([fd (osdep/open-console io-mode)]
@@ -95,5 +87,3 @@
   (set! *current-console-output* (console/open-console-port 'output "*console-output*"))
   (set! *current-console-error* (console/open-console-port 'error "*error-output*"))
   (unspecified))
-
-;;; eof

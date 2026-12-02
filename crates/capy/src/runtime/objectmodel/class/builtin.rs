@@ -60,12 +60,16 @@ pub(crate) const fn builtin_id(raw: u32) -> ClassId {
     }
 }
 
-/// Raw id of the direct superclass of a builtin class, or `NO_SUPER` for `<top>`.
+#[inline(always)]
+pub(crate) const fn builtin_header_word(raw: u32) -> u64 {
+    builtin_id(raw).bits() as u64
+}
+
+/// Superclass id meaning none, as for `<top>`.
 const NO_SUPER: u32 = 0;
 
-/// Single direct superclass of each builtin class. Classes not listed here
-/// derive from `<object>`. Const so the CPL capacity can be checked at compile
-/// time.
+/// Direct superclass of each builtin class, `<object>` if unlisted. Const so the CPL capacity
+/// is checked at compile time.
 const fn builtin_direct_super_raw(id: u32) -> u32 {
     use builtin_class_ids as ids;
     match id {
@@ -88,8 +92,7 @@ const fn builtin_direct_super_raw(id: u32) -> u32 {
     }
 }
 
-/// Number of entries in the class precedence list of a builtin class with raw
-/// id `raw`, including the class itself.
+/// Length of the class precedence list of builtin class `raw`, itself included.
 const fn builtin_cpl_len(mut raw: u32) -> usize {
     let mut len = 0;
     while raw != NO_SUPER {
@@ -99,11 +102,9 @@ const fn builtin_cpl_len(mut raw: u32) -> usize {
     len
 }
 
-/// Capacity of the fixed-size CPL array returned by [`builtin_cpl`].
 const BUILTIN_CPL_CAPACITY: usize = 8;
 
-// The deepest builtin chain (e.g. `<standard-effective-slot-definition>` ->
-// `<slot-definition>` -> `<metaobject>` -> `<object>` -> `<top>`) must fit.
+// The deepest builtin superclass chain must fit.
 const _: () = {
     let mut index = 0;
     while index < BUILTIN_CLASS_SPECS.len() {
@@ -249,18 +250,13 @@ pub fn builtin_primitive_layout_hooks(id: ClassId) -> Option<PrimitiveLayoutHook
     Some(PrimitiveLayoutHooks::from_allocation_hooks(hooks))
 }
 
-/// Builtin classes whose heap-object types live outside the object model
-/// register their layout hooks here at startup. Kept as data so this module
-/// does not depend on the engines or the primitives.
-///
-/// Indexed by raw class id, because the collector looks hooks up several times
-/// for every object it visits.
+/// Layout hooks of builtin classes defined outside the object model, registered at startup to
+/// avoid a dependency. Indexed by raw class id: the collector looks them up per visited object.
 static EXTERNAL_LAYOUT_HOOKS: std::sync::OnceLock<Vec<Option<PrimitiveLayoutHooks>>> =
     std::sync::OnceLock::new();
 
-/// Install the layout hooks of every builtin class defined outside the object
-/// model. Called once from [`crate::runtime::registry`] before the class table
-/// is built; later lookups are lock-free.
+/// Install the hooks of builtin classes defined outside the object model. Called once from
+/// [`crate::runtime::registry`] before the class table is built; later lookups are lock-free.
 pub fn set_layout_hooks(hooks: Vec<(ClassId, PrimitiveLayoutHooks)>) {
     let len = hooks.iter().map(|(id, _)| id.bits() as usize + 1).max();
     let mut table = vec![None; len.unwrap_or(0)];

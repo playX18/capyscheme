@@ -15,20 +15,16 @@ pub(crate) fn is_applicable(value: Value<'_>) -> bool {
     value.is::<Closure>()
 }
 
-/// What `list` is as the last argument of `apply`.
 pub(crate) enum ListShape {
-    /// A proper list of this many elements.
     Proper(usize),
-    /// It ends in something other than `()`.
     Improper,
-    /// It has a cycle. Printing it would not end, so the error does not show it.
     Circular,
 }
 
 pub(crate) fn list_shape(list: Value<'_>) -> ListShape {
     let mut count = 0usize;
     let mut cursor = list;
-    // Floyd's cycle check: `slow` moves one pair for every two of `cursor`.
+    // Floyd's cycle check.
     let mut slow = list;
     while !cursor.is_null() {
         if !cursor.is_pair() {

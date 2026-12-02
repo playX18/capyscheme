@@ -141,8 +141,6 @@ The resulting pointer stays valid while the returned pointer object is live
     ;; bytevector should be alive as long as pointer is alive
     (bytevector->pointer bv))
 
-  ;; pointer->string is implemented in Rust to make our life simpler.
-
   (define (null-pointer? x)
     (= (pointer-address x) 0))
 
@@ -157,9 +155,6 @@ The resulting pointer stays valid while the returned pointer object is live
   (define (typed type value)
     (list '%typed-argument type value))
 
-  ;;;
-  ;;; Packed structures.
-  ;;;
   (define-syntax sizeof*
     (syntax-rules (int128 array)
       ((_ int128)
@@ -186,7 +181,7 @@ The resulting pointer stays valid while the returned pointer object is live
                              (alignof type))))))
           v))))
 
-  (define-syntax align ;as found in (system foreign)
+  (define-syntax align
     (syntax-rules (~)
       "Add to OFFSET whatever it takes to get proper alignment for TYPE."
       ((_ offset (type ~ endianness))
@@ -334,10 +329,4 @@ given TYPES.  READ uses WRAP-FIELDS to return its value."
           (define (write! bv offset fields ...)
             (write-types bv offset (types ...) (fields ...)))
           (define (read bv [offset 0])
-            (read-types wrap-fields bv offset (types ...) ()))))))
-
-  (define-syntax-rule (c-struct-field-offset type field)
-    "Return the offset in BYTES of FIELD within TYPE, where TYPE is a C struct
-defined with 'define-c-struct' and FIELD is a field identifier.  An
-expansion-time error is raised if FIELD does not exist in TYPE."
-    (type field-offset field)))
+            (read-types wrap-fields bv offset (types ...) ())))))))

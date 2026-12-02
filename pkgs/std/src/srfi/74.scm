@@ -1,13 +1,6 @@
-;;; SRFI 74: Octet-Addressed Binary Blocks.
-;;;
-;;; A blob is an R6RS bytevector. Procedures whose argument order matches the bytevector
-;;; procedure are re-exported as the same procedure, so the compiler sees the builtin. Only the
-;;; procedures whose SRFI argument order differs (the endianness and size come first in SRFI 74)
-;;; are wrappers with fixed arity.
-;;;
-;;; Deviations from the specification:
-;;; - `endianness` is a macro that yields the symbols big, little, or the host order. It is
-;;;   the only SRFI 74 name not re-exported, because R6RS `endianness` is a different syntax.
+;;; SRFI 74: Octet-addressed binary blocks, as R6RS bytevectors. Procedures with matching argument
+;;; order are re-exported so the compiler sees the builtin.
+;;; Deviation: `endianness` is a separate macro, as R6RS `endianness` is a different syntax.
 (library (srfi 74)
   (export endianness
           blob? make-blob blob-length
@@ -77,7 +70,6 @@
     (define (blob-u64-set! endianness blob k n) (bytevector-u64-set! blob k n endianness))
     (define (blob-s64-set! endianness blob k n) (bytevector-s64-set! blob k n endianness))
 
-    ;; Lists of signed octets, and the size-first list conversions.
     (define (blob->s8-list blob)
       (let loop ((i (fx- (bytevector-length blob) 1)) (acc '()))
         (if (fx<? i 0)

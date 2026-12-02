@@ -254,4 +254,4 @@
           write
           display
           newline
-          write-char))))) ;[end]
+          write-char)))))

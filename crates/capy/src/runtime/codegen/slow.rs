@@ -25,9 +25,8 @@ unsafe fn stage_control(th: MutatorPointer, control: slow::Control<'static>) -> 
     unsafe { stage_control_with(th, control, None) }
 }
 
-/// Stage a [`slow::Control`] decision into the thread context and return the
-/// machine address to continue at. A control without a value for `RV` leaves
-/// it alone, or sets it to `default_rv` when that is provided
+/// Stages a [`slow::Control`] decision into the thread context and returns the machine
+/// address to continue at. A control with no value for `RV` uses `default_rv`, if given.
 pub(super) unsafe fn stage_control_with(
     th: MutatorPointer,
     control: slow::Control<'static>,
@@ -82,15 +81,13 @@ pub(super) unsafe fn stage_control_with(
     }
 }
 
-/// Whether `value` may be traced as a root. See
-/// [`crate::runtime::root::is_traceable_root`].
+/// Whether `value` may be traced as a root, see [`crate::runtime::root::is_traceable_root`].
 pub(crate) fn is_heap_word(value: Value<'_>) -> bool {
     crate::runtime::root::is_traceable_root(value)
 }
 
-/// Store a root in `slot`, or `undefined` if it is not traceable. `None`
-/// sanitizes the slot's existing contents, which optimized code may have left
-/// as raw scratch.
+/// Stores a root in `slot`, or `undefined` if it is not traceable. `None` sanitizes the
+/// slot's contents, which optimized code may have left as raw scratch.
 fn set_root_or_undefined(slot: &Cell<Value<'static>>, value: Option<Value<'static>>) {
     let value = value.unwrap_or_else(|| slot.get());
     slot.set(if is_heap_word(value) {
@@ -141,7 +138,6 @@ unsafe fn fault(th: MutatorPointer) -> (MutationContext<'static>, Slot<'static>,
     }
 }
 
-/// The `enter`/`enter_rest` hot path: the block fired its heat threshold.
 pub(crate) unsafe extern "C" fn capy_hot_enter(th: MutatorPointer) -> *const u8 {
     unsafe {
         let (mutator, fp, ip, ac) = fault(th);
@@ -149,7 +145,6 @@ pub(crate) unsafe extern "C" fn capy_hot_enter(th: MutatorPointer) -> *const u8 
     }
 }
 
-/// The `loop_hint` yield path.
 pub(crate) unsafe extern "C" fn capy_yield_loop(th: MutatorPointer) -> *const u8 {
     unsafe {
         let (mutator, fp, ip, ac) = fault(th);
@@ -157,7 +152,6 @@ pub(crate) unsafe extern "C" fn capy_yield_loop(th: MutatorPointer) -> *const u8
     }
 }
 
-/// The `loop_hint` hot path: the block fired its heat threshold.
 pub(crate) unsafe extern "C" fn capy_hot_loop(th: MutatorPointer) -> *const u8 {
     unsafe {
         let (mutator, fp, ip, ac) = fault(th);
@@ -165,7 +159,6 @@ pub(crate) unsafe extern "C" fn capy_hot_loop(th: MutatorPointer) -> *const u8 {
     }
 }
 
-/// The `enter`/`enter_rest` overflow path.
 pub(crate) unsafe extern "C" fn capy_overflow(th: MutatorPointer) -> *const u8 {
     unsafe {
         let (mutator, fp, ip, ac) = fault(th);
@@ -176,7 +169,6 @@ pub(crate) unsafe extern "C" fn capy_overflow(th: MutatorPointer) -> *const u8 {
     }
 }
 
-/// The `enter`/`enter_rest` arity path.
 pub(crate) unsafe extern "C" fn capy_arity(th: MutatorPointer) -> *const u8 {
     unsafe {
         let (mutator, fp, _, ac) = fault(th);
@@ -185,7 +177,6 @@ pub(crate) unsafe extern "C" fn capy_arity(th: MutatorPointer) -> *const u8 {
     }
 }
 
-/// The `enter_case` no-match path.
 pub(crate) unsafe extern "C" fn capy_enter_case(th: MutatorPointer) -> *const u8 {
     unsafe {
         let (mutator, fp, _, ac) = fault(th);
@@ -193,10 +184,9 @@ pub(crate) unsafe extern "C" fn capy_enter_case(th: MutatorPointer) -> *const u8
     }
 }
 
-/// The `call`/`tail-call`/`call-self`/`tail-call-self` slow path: a link miss, a
-/// native callee, or a non-closure callee. The template staged the metadata
-/// area in `AC`, for `call`/`call-self` the callee frame is set up here
-/// (the template has not moved `SFP` yet).
+/// Slow path of the calls: a link miss, a native or non-closure callee. The template staged
+/// the metadata area in `AC`; for `call`/`call-self` the callee frame is set up here, since
+/// the template has not moved `SFP`.
 pub(crate) unsafe extern "C" fn capy_call_slow(th: MutatorPointer) -> *const u8 {
     unsafe {
         let (mutator, fp, ip, ac) = fault(th);
@@ -231,9 +221,8 @@ pub(crate) unsafe extern "C" fn capy_call_slow(th: MutatorPointer) -> *const u8 
                 let link = &(*def::OpTailCallSelf::metadata_ptr(md, op.metadata_id)).link;
                 (fp, op.argc.0 as usize, link)
             }
-            // The template already wrote the callee frame's return address and
-            // resume pc (`call_return_point`), the return address of
-            // compiled code included.
+            // The template already wrote the callee frame's return address and resume pc
+            // (`call_return_point`).
             OpcodeId::OpApply => {
                 let (op, _) = def::OpApply::decode_from_ptr(operands, width);
                 let frame = fp.add(op.base.0 as usize);
@@ -279,8 +268,7 @@ pub(crate) unsafe extern "C" fn capy_call_slow(th: MutatorPointer) -> *const u8 
     }
 }
 
-/// The link of an `apply`/`tail-apply` site, with its code buffer, counting
-/// the call.
+/// The link of an `apply`/`tail-apply` site and its code buffer; counts the call.
 unsafe fn apply_site(
     link: &'static crate::runtime::interp::profile::CallLinkInfo,
     md: *mut u8,
@@ -292,8 +280,8 @@ unsafe fn apply_site(
     }
 }
 
-/// The return slow path: a stub return address at `ret`/`return-values`, a count
-/// other than one, or a count mismatch at `return-point`/`return-point-values`/`return-point-values-rest`
+/// The return slow path: a stub return address at `ret`/`return-values`, or a return point
+/// given a count it does not take inline.
 pub(crate) unsafe extern "C" fn capy_return_mv(th: MutatorPointer) -> *const u8 {
     unsafe {
         let (mutator, fp, ip, count) = fault(th);
@@ -314,7 +302,6 @@ pub(crate) unsafe extern "C" fn capy_return_mv(th: MutatorPointer) -> *const u8 
     }
 }
 
-/// A whole `raise`.
 pub(crate) unsafe extern "C" fn capy_raise(th: MutatorPointer) -> *const u8 {
     unsafe {
         let (mutator, fp, ip, _) = fault(th);
@@ -323,7 +310,6 @@ pub(crate) unsafe extern "C" fn capy_raise(th: MutatorPointer) -> *const u8 {
     }
 }
 
-/// An in-frame raise: the irritant is staged in `RV`, the kind code in `AC`.
 pub(crate) unsafe extern "C" fn capy_raise_kind(th: MutatorPointer) -> *const u8 {
     unsafe {
         let (mutator, fp, ip, kind) = fault(th);
@@ -341,9 +327,8 @@ pub(crate) unsafe extern "C" fn capy_raise_kind(th: MutatorPointer) -> *const u8
     }
 }
 
-/// The slow path of `add`, `sub`, `mul`, `add-immediate`, `lt`, `le`, `numeq`, `ge`,
-/// `gt`, `div`, `quotient`, `remainder`, `modulo`, `neg`, `abs`, `sqrt`,
-/// and the fused `add-immediate-move`/`vector_ref_mul`.
+/// The slow path of the arithmetic and ordered-comparison instructions, including the fused
+/// `add-immediate-move` and `vector_ref_mul`.
 pub(crate) unsafe extern "C" fn capy_number_arith(th: MutatorPointer) -> *const u8 {
     unsafe {
         let (mutator, fp, ip, _) = fault(th);
@@ -354,7 +339,6 @@ pub(crate) unsafe extern "C" fn capy_number_arith(th: MutatorPointer) -> *const 
     }
 }
 
-/// The slow path of the numeric jumps.
 pub(crate) unsafe extern "C" fn capy_compare_jump(th: MutatorPointer) -> *const u8 {
     unsafe {
         let (mutator, fp, ip, _) = fault(th);
@@ -493,8 +477,7 @@ pub(crate) unsafe extern "C" fn capy_op_variable_set(th: MutatorPointer, var: u6
     }
 }
 
-/// A whole `get_slot`: the inline-cache fast path, the miss path, or the
-/// out-of-line `slow` target.
+/// A whole `get_slot`: the inline-cache hit, the miss path, or the out-of-line `slow` target.
 pub(crate) unsafe extern "C" fn capy_get_slot(th: MutatorPointer) -> *const u8 {
     unsafe {
         let (mutator, fp, ip, _) = fault(th);
@@ -518,7 +501,6 @@ pub(crate) unsafe extern "C" fn capy_get_slot(th: MutatorPointer) -> *const u8 {
     }
 }
 
-/// A whole `put_slot`: like [`capy_get_slot`], storing instead of loading.
 pub(crate) unsafe extern "C" fn capy_put_slot(th: MutatorPointer) -> *const u8 {
     unsafe {
         let (mutator, fp, ip, _) = fault(th);
@@ -540,7 +522,6 @@ pub(crate) unsafe extern "C" fn capy_put_slot(th: MutatorPointer) -> *const u8 {
     }
 }
 
-/// A whole `runtime-procedure`.
 pub(crate) unsafe extern "C" fn capy_runtime_proc(th: MutatorPointer) -> *const u8 {
     unsafe {
         let (mutator, fp, ip, _) = fault(th);
@@ -555,8 +536,8 @@ pub(crate) unsafe extern "C" fn capy_runtime_proc(th: MutatorPointer) -> *const 
     }
 }
 
-/// A `nop`: native closures enter through their one-byte `nop` buffer, so a
-/// `nop` with a native in `fp[1]` runs the native, anything else continues.
+/// Native closures enter through their one-byte `nop` buffer: a `nop` with a native in
+/// `fp[1]` runs it, any other continues.
 pub(crate) unsafe extern "C" fn capy_nop(th: MutatorPointer) -> *const u8 {
     unsafe {
         let (mutator, fp, ip, ac) = fault(th);
@@ -572,7 +553,6 @@ pub(crate) unsafe extern "C" fn capy_nop(th: MutatorPointer) -> *const u8 {
     }
 }
 
-/// What a stub saved: the frame, `AC` and `RV`.
 unsafe fn stub_state(
     th: MutatorPointer,
 ) -> (MutationContext<'static>, Slot<'static>, u64, Value<'static>) {
@@ -583,8 +563,8 @@ unsafe fn stub_state(
     }
 }
 
-/// A return of `AC` values to the stub return address `ra`, from the frame
-/// in `SFP`. A single value arrives in `RV`, the shared core reads `fp[2]`.
+/// Returns `AC` values to the stub return address `ra` from the frame in `SFP`. A single
+/// value arrives in `RV`; the shared core reads `fp[2]`.
 unsafe fn stub_return(th: MutatorPointer, ra: crate::runtime::sabi::Ra) -> *const u8 {
     unsafe {
         let (mutator, fp, count, rv) = stub_state(th);
@@ -595,35 +575,28 @@ unsafe fn stub_return(th: MutatorPointer, ra: crate::runtime::sabi::Ra) -> *cons
     }
 }
 
-/// `scheme_exit`: a return to the bottom of an activation.
 pub(crate) unsafe extern "C" fn capy_exit(th: MutatorPointer) -> *const u8 {
     unsafe { stub_return(th, markers::scheme_exit()) }
 }
 
-/// `underflow`: a return into the continuation below the stack base.
 pub(crate) unsafe extern "C" fn capy_underflow(th: MutatorPointer) -> *const u8 {
     unsafe { stub_return(th, markers::underflow()) }
 }
 
-/// `subr_ret`: a return to a native continuation.
 pub(crate) unsafe extern "C" fn capy_subr_ret(th: MutatorPointer) -> *const u8 {
     unsafe { stub_return(th, markers::subr_ret()) }
 }
 
-/// `raise_ret`: a return from an exception handler run out of frame.
 pub(crate) unsafe extern "C" fn capy_raise_ret(th: MutatorPointer) -> *const u8 {
     unsafe { stub_return(th, markers::raise_ret()) }
 }
 
-/// `subr_call` cold path: the machine entry called the native directly and
-/// it came back with something other than `ReturnOne`. The frame in `ThreadContext`'s
-/// `fp` still holds the call, a single error value sits in place at
-/// `fp[2]`, a `Raise` left its condition in `exit_value`.
+/// `subr_call` cold path: the native returned something other than `ReturnOne`. `fp` still
+/// holds the call; an error value is at `fp[2]`, a `Raise` condition in `exit_value`.
 pub(crate) unsafe extern "C" fn capy_subr_call(th: MutatorPointer, code: ReturnCode) -> *const u8 {
     unsafe {
         let (mutator, fp, _, _) = stub_state(th);
         match code {
-            // Served inline by the glue, never reaches here.
             ReturnCode::ReturnOne => unreachable!("ReturnOne took the cold path"),
             ReturnCode::Continue => stage_control(th, slow::control_native_continue(mutator)),
             ReturnCode::Raise => stage_control(th, slow::control_raise_out_of_frame(mutator)),
@@ -648,8 +621,6 @@ pub(crate) unsafe extern "C" fn capy_subr_call(th: MutatorPointer, code: ReturnC
     }
 }
 
-/// `values_error`: a return of `AC` values to a compact return point that
-/// takes one.
 pub(crate) unsafe extern "C" fn capy_values_error(th: MutatorPointer) -> *const u8 {
     unsafe {
         let (mutator, fp, count, _) = stub_state(th);

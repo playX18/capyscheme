@@ -1,29 +1,9 @@
-//! Loop predication of bounds checks.
+//! Loop predication of bounds checks (Graal `LoopPredication`, HotSpot
+//! `RangeCheckElimination`): the preheader proves `0 <= start` and
+//! `bound <= length` once and the per-iteration `index < length` checks go.
 //!
-//! A counted loop that indexes an invariant vector or bytevector with its
-//! counter checks `index < length` on every iteration. When the counter runs from `start` up
-//! to a bound the loop tests, the checks hold for all iterations if two facts
-//! hold at loop entry: `0 <= start` and `bound <= length`. This pass proves
-//! them once in the preheader and drops the per-iteration checks. It follows
-//! Graal's `LoopPredication` and HotSpot's `RangeCheckElimination`. One test
-//! before the loop replaces one check inside it.
-//!
-//! The loop must test its counter in the header, against an invariant bound
-//! (or an int64 check of one that is still in the header), and advance the counter by `+1` ([`unroll::counter`]). It continues on
-//! `counter < bound`, or on `counter != bound`, which also needs
-//! `start <= bound` so the counter reaches the bound instead of passing it.
-//! Only a check in a body block is rewritten: it runs after the header's test
-//! of the same iteration, so the counter is below the bound there. The index
-//! must be the counter parameter itself, and the indexed object a value
-//! defined outside the loop that a vector or bytevector check covers (neither
-//! ever changes its length).
-//!
-//! A failing test deopts to the state at loop entry (the header's first
-//! frame, see [`licm::entry_frame_of`](super::licm::entry_frame_of)). Baseline then runs the loop and
-//! raises its own error at the iteration that fails, so error timing is kept.
-//! The cost is a deopt the original loop would not take when the loop stops
-//! early before reaching a bad index. The exit profile of the loop's pc backs
-//! the speculation off after a few such exits.
+//! A failing test deopts to the loop entry frame, so baseline raises at the
+//! failing iteration. The loop's exit profile backs off repeated deopts.
 
 use std::collections::HashSet;
 
@@ -66,35 +46,20 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
 fn continue_relation(counter: &Counter) -> Cmp {
     let mut cmp = counter.cmp;
     if !counter.counter_is_lhs {
-        cmp = match cmp {
-            Cmp::Lt => Cmp::Gt,
-            Cmp::Le => Cmp::Ge,
-            Cmp::Gt => Cmp::Lt,
-            Cmp::Ge => Cmp::Le,
-            other => other,
-        };
+        cmp = cmp.swapped();
     }
     if !counter.continue_is_then {
-        cmp = match cmp {
-            Cmp::Eq => Cmp::Ne,
-            Cmp::Ne => Cmp::Eq,
-            Cmp::Lt => Cmp::Ge,
-            Cmp::Le => Cmp::Gt,
-            Cmp::Gt => Cmp::Le,
-            Cmp::Ge => Cmp::Lt,
-        };
+        cmp = cmp.negated();
     }
     cmp
 }
 
-/// What a check reads. It holds the invariant object whose length the check
-/// tests, and whether the check itself is the tagged or the raw form.
+/// The invariant object whose length a check tests, and the guard it needs.
 struct Candidate {
     inst: Inst,
-    /// The value that is checked to be a vector or a bytevector, defined
-    /// outside the loop or an invariant header parameter.
+    /// A vector or bytevector (checked here or earlier), defined outside the loop
+    /// or an invariant header parameter.
     base: Value,
-    /// The guard that proves `base` has a length, and its result type.
     guard: (Op, Type),
     raw: bool,
 }
@@ -104,7 +69,6 @@ fn is_length_guard(op: Op) -> bool {
     matches!(op, Op::CheckClass(ClassRef::VECTOR) | Op::CheckBytevector)
 }
 
-/// The guard whose result has the type `ty`, if `ty` has an indexable length.
 fn guard_of_type(ty: Type) -> Option<(Op, Type)> {
     if ty == Type::Heap(ClassRef::VECTOR) {
         Some((Op::CheckClass(ClassRef::VECTOR), ty))
@@ -127,17 +91,15 @@ fn predicate_loop(func: &mut Func, lp: &super::loops::Loop) -> bool {
         return false;
     }
     let inst_block = inst_blocks(func);
-    // A value the preheader can read: defined outside the loop, or a header
-    // parameter that every back edge passes through unchanged.
     let readable = |value: Value| match func.value_def(value) {
         ValueDef::Param { block, .. } => {
             !lp.member[block] || header_param_invariant(func, lp, value)
         }
         ValueDef::Inst(def) => !inst_block[def].is_some_and(|block| lp.member[block]),
     };
-    // The bound is either readable already, or an int64 check in the header
-    // of a readable value, which the preheader can repeat: the header runs at
-    // least once, so the check fails there exactly when it would fail anyway.
+    // An int64 check of a readable value in the header can be repeated in the
+    // preheader: the header runs at least once, so it fails there exactly when it
+    // would anyway.
     let checked_bound = if readable(counter.bound) {
         None
     } else {
@@ -171,8 +133,6 @@ fn predicate_loop(func: &mut Func, lp: &super::loops::Loop) -> bool {
             if index != counter.param || func.value_type(index) != wanted {
                 continue;
             }
-            // The object is an invariant value, or the result of a vector or
-            // bytevector check on one.
             let (base, guard) = match def_inst(func, vector) {
                 Some(def) if is_length_guard(func.insts[def].op) => (
                     func.args(def)[0],
@@ -216,7 +176,6 @@ fn predicate_loop(func: &mut Func, lp: &super::loops::Loop) -> bool {
         None => value,
     };
 
-    // The tests, in the preheader. Each is a raw int64 comparison.
     let start_entry = entry_args[position];
     let start = if func.value_type(start_entry) == Type::Int64 {
         start_entry

@@ -3,6 +3,17 @@
 use mmtk::util::Address;
 use std::mem::MaybeUninit;
 
+/// Registers `report` to run at process exit, once per `once`, if `enabled`.
+/// The report may only read atomics and log.
+pub fn report_at_exit(enabled: bool, once: &std::sync::Once, report: extern "C" fn()) {
+    if enabled {
+        // SAFETY: registering a callback has no preconditions.
+        once.call_once(|| unsafe {
+            libc::atexit(report);
+        });
+    }
+}
+
 pub struct FormattedSize(pub usize);
 
 impl std::fmt::Display for FormattedSize {
@@ -21,36 +32,6 @@ impl std::fmt::Display for FormattedSize {
         }
 
         write!(f, "{size:.2}{}", UNITS[unit])
-    }
-}
-
-pub fn formatted_size(size: usize) -> FormattedSize {
-    FormattedSize(size)
-}
-
-/// Fixedpoint function to find a fixed point of a function `f` applied to an initial value `start`.
-/// It will iterate until either the maximum number of iterations is reached or the function reports
-/// that it made no further progress.
-///
-/// Stabilized value is the last value returned with `changed == false`.
-pub fn fixedpoint<T, F>(start: T, max: Option<usize>) -> impl FnOnce(F) -> T
-where
-    F: FnMut(T) -> (T, bool),
-{
-    move |mut f: F| {
-        let max_iterations = max.unwrap_or(usize::MAX);
-
-        let mut current = start;
-
-        for _ in 0..max_iterations {
-            let (next, changed) = f(current);
-            if !changed {
-                return next;
-            }
-            current = next;
-        }
-
-        current
     }
 }
 

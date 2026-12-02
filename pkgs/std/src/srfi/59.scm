@@ -1,13 +1,6 @@
-;;; SRFI 59: Vicinity.
-;;;
-;;; A vicinity is a directory path string. program-vicinity is the directory of the running
-;;; program, taken from (command-line). The other vicinities are the empty string (the current
-;;; directory) or the home directory, read from the HOME environment variable.
-;;;
-;;; Deviations from the specification:
-;;; - Path separators are both / and \, as the SRFI allows; the host's own separator is not
-;;;   consulted.
-;;; - Errors are raised as a list whose car is the symbol srfi-59-error.
+;;; SRFI 59: Vicinity. A vicinity is a directory path string; program-vicinity comes from
+;;; (command-line). Others are "" (the current directory) or HOME.
+;;; Deviations: both / and \ separate paths; errors are lists headed by srfi-59-error.
 (library (srfi 59)
   (export program-vicinity library-vicinity implementation-vicinity
           user-vicinity home-vicinity

@@ -1,18 +1,11 @@
-;;; SRFI 38: External Representation for Data With Shared Structure.
-;;;
-;;; The writer counts references to each pair and vector with eq? and then prints, labelling the
-;;; first occurrence of each shared object with #n= and later ones with #n#. The reader is a
-;;; small recursive-descent parser written in Scheme, because Capy's own reader rejects labels.
-;;;
-;;; Deviations from the specification:
-;;; - The reader (read-with-shared-structure) parses this library's own notation only, from a
-;;;   port with get-char and peek-char; it is not the Capy `read`, so reader extensions of
-;;;   Capy do not apply.
+;;; SRFI 38: External representation for data with shared structure. The reader is written in
+;;; Scheme because Capy's own reader rejects datum labels.
+;;; Deviation: `read-with-shared-structure` parses only this library's notation, from a port with
+;;; get-char and peek-char, so Capy reader extensions do not apply.
 (define-library (srfi 38)
   (import (scheme base) (scheme char) (scheme cxr))
   (export write-with-shared-structure read-with-shared-structure)
   (begin
-    ;; -- writing -----------------------------------------------------------
     (define (%count-shared obj)
       (let ((counts '()) (seen '()))
         (define (bump o)
@@ -111,7 +104,6 @@
             (display ")" port))
           (wr obj))))
 
-    ;; -- reading -------------------------------------------------------------
     (define (%skip-space port)
       (let loop ((c (peek-char port)))
         (cond ((eof-object? c) c)

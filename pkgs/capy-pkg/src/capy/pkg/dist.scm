@@ -27,61 +27,34 @@
     (capy path)
     (capy process)
     (capy pkg manifest)
-    (capy pkg ui))
-
-  ;;; Files
+    (capy pkg ui)
+    (only (capy pkg util) directory? walk-files string-suffix? string-join written))
 
   (define (run! what program args . env)
     (guard (e [(process-failure? e)
                (fail (string-append what ": " (condition-message e)))])
       (run program args #:env (if (null? env) '() (car env)))))
 
-  ;; Removes a file, a link or a directory tree; a path that is not there is not an error.
   (define (remove! path)
-    (if (and (file-exists? path) (file-directory? path))
+    (if (directory? path)
       (delete-directory* path)
       (guard (e [#t (when (file-exists? path) (raise e))])
         (delete-file path))))
   (define (copy! from to)
     (run! (string-append "copying " from " to " to) "cp" (list "-R" from to)))
-  (define (link! target path) (create-symbolic-link target path))
-
-  ;; FILE copied to TO. The file there is removed first: overwriting an executable in place keeps
-  ;; macOS's cached code signature, and the kernel kills the new bytes.
+    ;; Removed first: overwriting an executable in place keeps macOS's cached code signature,
+    ;; and the kernel kills the new bytes.
   (define (replace! from to)
     (remove! to)
     (copy! from to))
 
-  (define (directory? path) (and (file-exists? path) (file-directory? path)))
-
-  ;; The files and links under DIR, relative to it, sorted.
   (define (tree-files dir)
-    (let walk ([rel ""] [out '()])
-      (fold-left
-        (lambda (out name)
-          (let* ([r (if (string=? rel "") name (path-join rel name))]
-                 [full (path-join dir r)])
-            (if (and (file-directory? full) (not (file-symbolic-link? full)))
-              (walk r out)
-              (cons r out))))
-        out
-        (list-sort string<? (directory-list (path-join dir rel))))))
+    (reverse
+      (walk-files dir (lambda (name) #f)
+        (lambda (path) (and (file-directory? path) (not (file-symbolic-link? path)))))))
 
-  (define (string-ends? s suffix)
-    (let ([n (string-length s)] [m (string-length suffix)])
-      (and (>= n m) (string=? (substring s (- n m) n) suffix))))
-
-  (define (join strings separator)
-    (if (null? strings)
-      ""
-      (fold-left (lambda (out s) (string-append out separator s)) (car strings) (cdr strings))))
-
-  ;;; The libmap of a toolchain directory
-
-  ;; The id the libraries of a toolchain package have in their keys: the packages of the
-  ;; toolchain share the plain keys of `core` and `std` (a library of `common` has the key
-  ;; `(common par)`, as the library of `std` has `(rnrs base)`). See "Library keys of packages,
-  ;; and views" in boot/linker.scm.
+    ;; Toolchain packages share the plain keys of `core` and `std`. See "Library keys of
+    ;; packages, and views" in boot/linker.scm.
   (define (key-id manifest) (manifest-stage-key manifest))
 
   (define (manifest-view manifest manifests)
@@ -91,19 +64,14 @@
                           (list (key-id (cdr pair)) (manifest-provides (cdr pair))
                             (dependency-renames (car pair))))
                       deps)]
-           ;; core is in every view
            [entries (if (or (eq? manifest core) (assq 'core entries) (not core))
                       entries
                       (append entries (list (list 'core (manifest-provides core) '()))))])
       (make-package-view (manifest-name manifest) (manifest-provides manifest)
         entries (manifest-no-std? manifest) (key-id manifest))))
 
-  ;; Writes DIR/capy.libmap, the libmap of the toolchain directory DIR, whose packages are the ones
-  ;; of PKGS-DIR (`PKGS-DIR/*/package.scm`). It has the view of each package and an entry for every
-  ;; library of every package, from the headers of its sources (`PKGS-DIR/P/src` and the libraries
-  ;; the package generated, DIR/P/out), with the compiled file (DIR/P/fasl) of the ones that have a
-  ;; current one, and the native extensions in DIR/P/native. The paths are relative to DIR. For an
-  ;; install DIR holds the packages and PKGS-DIR is DIR.
+    ;; PKGS-DIR holds `P/package.scm` and sources, DIR the generated libraries, compiled files and
+    ;; native extensions; paths are relative to DIR. For an install the two are the same.
   (define (write-toolchain-libmap! dir pkgs-dir)
     (let* ([manifests (read-manifest-tree pkgs-dir)]
            [sub (lambda (m name) (path-join dir (symbol->string (manifest-name m)) name))])
@@ -116,9 +84,6 @@
         (map (lambda (m) (manifest-view m manifests)) manifests)
         (map (lambda (m) (sub m "native")) manifests))))
 
-  ;;; Layouts
-
-  ;; The name libcapy has in DIR (libcapy.dylib or libcapy.so), or #f when it is not there.
   (define (libcapy-in dir)
     (find (lambda (name) (file-exists? (path-join dir name))) '("libcapy.dylib" "libcapy.so")))
 
@@ -136,7 +101,7 @@
       (ui-status! ui "Installing" (string-append "the runtime into " dest))
       (replace! (path-join runtime "capy-rt") (path-join bin "capy-rt"))
       (remove! (path-join bin "capyc"))
-      (link! "capy-rt" (path-join bin "capyc"))
+      (create-symbolic-link "capy-rt" (path-join bin "capyc"))
       (replace! (path-join runtime lib) (path-join dest "lib" lib))
       (remove! (path-join bin lib))
       (remove! (path-join bin "lib"))
@@ -144,7 +109,7 @@
         (lambda (name) (replace! (path-join runtime name) (path-join dest "lib" name)))
         '("libcapy_static.a" "libcapy_static.libs"))
       (replace! (path-join tree "c" "capy.h") (path-join dest "include" "capy.h"))
-      ;; the packages: sources from the tree, compiled files and native extensions from the stage
+            ;; sources from the tree, compiled files and native extensions from the stage
       (for-each
         (lambda (name)
           (when (and (directory? (path-join stage name))
@@ -161,11 +126,10 @@
                     (copy! (path-join stage name sub) (path-join to sub))))
                 '("fasl" "out" "native")))))
         (list-sort string<? (directory-list stage)))
-      (let ([cache (path-join dest ".capy-libmap-cache")]
-            [quoted (lambda (s) (call-with-string-output-port (lambda (p) (write s p))))])
+      (let ([cache (path-join dest ".capy-libmap-cache")])
         (run! "writing the libmap" (path-join stage "capy-rt")
           (list "-c" (string-append "(import (capy pkg dist)) (write-toolchain-libmap! "
-                       (quoted libroot) " " (quoted libroot) ")"))
+                       (written libroot) " " (written libroot) ")"))
           (list (cons "XDG_CACHE_HOME" cache)))
         (remove! cache))
       (ui-status! ui "Linking" "the driver, bin/capy")
@@ -181,8 +145,7 @@
       (remove! (path-join bin lib))     ; the copy --exe made; the executables find ../lib
       (remove! (path-join bin "lib"))))  ; and the extensions it copied, which are in the toolchain
 
-  ;; The programs PROGRAMS of a build (pairs of a name and the path of an executable), laid out
-  ;; under DEST. Returns the files written, relative to DEST.
+    ;; PROGRAMS are (name . executable-path) pairs. Returns the files written, relative to DEST.
   (define (layout-package! ui programs dest)
     (let ([bin (path-join dest "bin")])
       (create-directory* bin)
@@ -215,9 +178,7 @@
         '()
         programs)))
 
-  ;;; Metadata
-
-  ;; DEPENDS and REQUIRES are the Depends of a deb and the Requires of an rpm, strings; "" for none.
+    ;; DEPENDS and REQUIRES are deb Depends and rpm Requires strings; "" for none.
   (define-record-type dist-info
     (fields name version summary description license maintainer homepage depends requires))
 
@@ -240,7 +201,7 @@
            [dist-field (lambda (format key)
                          (let* ([section (assq format dist)]
                                 [entry (and section (assq key (cdr section)))])
-                           (if entry (join (cdr entry) ", ") "")))])
+                           (if entry (string-join (cdr entry) ", ") "")))])
       (make-dist-info name (or version (manifest-version manifest))
         description description
         (meta 'license "unknown")
@@ -249,12 +210,12 @@
         (dist-field 'deb 'depends)
         (dist-field 'rpm 'requires))))
 
-  ;; The label of the platform in the name of a portable archive, `x86_64-unknown-linux-gnu`
-  ;; and the like: what `uname` says, in the words of a Rust target.
+    ;; The platform label in a portable archive name, a target triple such as
+    ;; `x86_64-unknown-linux-gnu`.
   (define (target-label)
     (let* ([word (lambda (flag)
                    (let ([s (run/string "uname" (list flag))])
-                     (if (string-ends? s "\n") (substring s 0 (- (string-length s) 1)) s)))]
+                     (if (string-suffix? s "\n") (substring s 0 (- (string-length s) 1)) s)))]
            [machine (word "-m")]
            [machine (if (string=? machine "arm64") "aarch64" machine)]
            [system (word "-s")])
@@ -267,8 +228,8 @@
 
   (define (deb-architecture)
     (guard (e [#t (let ([m (run/string "uname" '("-m"))])
-                    (cond [(string-ends? m "x86_64\n") "amd64"]
-                      [(or (string-ends? m "aarch64\n") (string-ends? m "arm64\n")) "arm64"]
+                    (cond [(string-suffix? m "x86_64\n") "amd64"]
+                      [(or (string-suffix? m "aarch64\n") (string-suffix? m "arm64\n")) "arm64"]
                       [else (substring m 0 (- (string-length m) 1))]))])
       (let ([a (run/string "dpkg" '("--print-architecture"))])
         (substring a 0 (- (string-length a) 1)))))
@@ -278,11 +239,8 @@
       (run "sh" (list "-c" "command -v \"$1\" >/dev/null" "sh" program))
       #t))
 
-  ;;; Distributions
-  ;;
-  ;; LAYOUT! takes the directory that stands for the prefix and lays the tree out in it. EXTRAS
-  ;; are files copied into the top of a portable archive (LICENSE, CHANGELOG.md). WORK is a
-  ;; scratch directory, OUT the directory the result goes to; each returns the path it wrote.
+    ;; LAYOUT! lays the tree out under the prefix directory it is given; EXTRAS go at the top of a
+    ;; portable archive. WORK is a scratch directory; each writer returns the path it wrote in OUT.
 
   (define (write-portable! ui info layout! extras work out archive-name)
     (let* ([top (string-append (dist-info-name info) "-" (dist-info-version info))]
@@ -338,8 +296,7 @@
         (run! "making the deb" "dpkg-deb" (list "--build" root deb)))
       deb))
 
-  ;; The rpm owns the entries two levels below usr/ (usr/bin/capy, usr/lib/capy, ...): the
-  ;; directories among them with everything in them.
+    ;; The rpm owns the entries two levels below usr/, directories with everything in them.
   (define (write-rpm! ui info layout! work out)
     (let* ([work (path-join (current-directory) work)]
            [out (path-join (current-directory) out)]
@@ -387,7 +344,7 @@
           "--define" (string-append "_topdir " top)
           "--define" (string-append "_dbpath " (path-join top "RPMDB"))
           "--define" "debug_package %{nil}"))
-      (let ([rpms (filter (lambda (f) (string-ends? f ".rpm")) (tree-files (path-join top "RPMS")))])
+      (let ([rpms (filter (lambda (f) (string-suffix? f ".rpm")) (tree-files (path-join top "RPMS")))])
         (when (null? rpms) (fail "rpmbuild wrote no rpm"))
         (map (lambda (f)
                (let ([to (path-join out (path-file-name f))])
@@ -395,10 +352,8 @@
                  to))
           rpms))))
 
-  ;;; Install records
-  ;;
-  ;; PREFIX/.capy-installs.scm holds one datum, a list of (NAME (version V) (source S) (files F ...)),
-  ;; with the files relative to PREFIX.
+  ;; PREFIX/.capy-installs.scm: ((NAME (version V) (source S) (files F ...)) ...), files
+  ;; relative to PREFIX.
 
   (define (install-records-file prefix) (path-join prefix ".capy-installs.scm"))
 
@@ -421,8 +376,7 @@
 
   (define (record-field record key) (cdr (assq key (cdr record))))
 
-  ;; Records that the package NAME is installed under PREFIX with the files FILES. The files of
-  ;; an earlier install of NAME that the new one did not write are removed.
+    ;; Files of an earlier install of NAME that this one did not write are removed.
   (define (record-install! prefix name version source files)
     (let* ([records (read-install-records prefix)]
            [old (assoc name records)]
@@ -434,11 +388,9 @@
       (write-install-records! prefix
         (append others (list (list name (list 'version version) (list 'source source) (cons 'files files)))))))
 
-  ;; The owner, among the records of PREFIX, of the file FILE (relative to PREFIX), or #f.
   (define (file-owner records file)
     (find (lambda (r) (member file (record-field r 'files))) records))
 
-  ;; Removes the files of the package NAME and its record. Returns the files it removed.
   (define (uninstall! prefix name)
     (let* ([records (read-install-records prefix)]
            [record (assoc name records)])

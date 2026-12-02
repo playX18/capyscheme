@@ -1,13 +1,5 @@
-//! Block layout and fallthrough ordering.
-//!
-//! Runs on the LIR after register allocation, before emission.
-//!
-//! Weights so far are static and conservative:
-//!
-//! - the entry starts hot;
-//! - every block of a natural loop (found from DFS back edges) is scaled up;
-//! - cold blocks (weight 1) stay reachable only through the trace that needs
-//!   them, which puts them after the hot path (hot/cold splitting).
+//! Block layout on LIR, after register allocation: a static-weight trace from the
+//! entry that puts cold blocks after the hot path.
 
 use cranelift_entity::SecondaryMap;
 
@@ -19,10 +11,8 @@ pub(crate) fn reorder(func: &LirFunc, order: &mut Vec<LBlock>) {
     if order.len() < 3 {
         return;
     }
-    // A dense switch is an interpreter-style dispatch table: its targets are
-    // indirect-branch destinations, and scattering them by trace order costs
-    // far more (BTB and I-cache footprint) than straight-line fallthrough
-    // saves. Keep the allocator's reverse postorder for such functions.
+    // A dense switch's targets are indirect-branch destinations; trace order would
+    // cost more in BTB and I-cache footprint, so keep reverse postorder.
     if func.blocks.values().any(|block| {
         matches!(
             &block.term,

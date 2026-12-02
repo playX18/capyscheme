@@ -28,7 +28,6 @@
   (define (bits-without a b) (bitwise-and a (bitwise-not b)))
   (define (bits-empty? a) (= a 0))
 
-  ;; MemoryRegion: Heap 0, Variables 1, Continuations 2, Runtime 3, Unknown 4.
   (define memory-none 0)
   (define (memory-region index) (bitwise-arithmetic-shift-left 1 index))
   (define memory-heap (memory-region 0))
@@ -116,7 +115,6 @@
       (bits-union (effects-reads a) (effects-reads b))
       (bits-union (effects-writes a) (effects-writes b))))
 
-  ;; Remove causes that are known to be irrelevant to a consumer.
   (define (effects-exclude-causes e sems)
     (make-effects (effects-flags e) (effects-depends-on e)
       (bits-without (effects-causes e) sems) (effects-reads e) (effects-writes e)))
@@ -127,14 +125,11 @@
     (union* flag-terminal flag-exits-sideways flag-may-call flag-may-raise
       flag-writes-local-state flag-writes-pinned flag-fence))
 
-  ;; True when evaluating the operation has no observable cause and can be
-  ;; discarded when its result is unused.
   (define (effects-effect-free? e)
     (and (bits-empty? (effects-causes e))
       (not (flags-has? e blocking-flags))
       (bits-empty? (effects-writes e))))
 
-  ;; True when the operation only allocates a fresh object.
   (define (effects-allocation-only? e)
     (and (bits-contains? (effects-causes e) sem-allocation)
       (bits-empty? (bits-without (effects-causes e) sem-allocation))
@@ -185,9 +180,7 @@
             (terminator-effects (block-terminator block)))))
       (cfg-proc-blocks procedure)))
 
-  ;; Removes definitions whose values are unused and whose instructions have
-  ;; no observable effects, including pure allocations of fresh objects.
-  ;; Mutates and returns `procedure'.
+  ;; Also removes unused pure allocations. Mutates and returns `procedure'.
   (define (eliminate-dead-instructions procedure)
     (let loop ()
       (let ([uses (make-eqv-hashtable)])
@@ -243,8 +236,7 @@
       [(or (term-call? t) (term-tail-call? t) (term-return? t)) (effects-for-call)]
       [else (effects-pure)]))
 
-  ;; Keyed by primitive name; first match wins in Rust, no name appears twice.
-  ;; Anything not listed is `for_call'.
+  ;; Mirrors crates/capy/src/runtime/prims/effects.rs; unlisted primitives act as calls.
   (define primitive-effects-table
     (let ([table (make-eq-hashtable)])
       (define (add! names thunk)
@@ -261,7 +253,6 @@
               flabs flfloor flceiling fltruncate flround flsin flcos fltan flexp fllog flasin
               flacos flsqrt flatan)
         (lambda () (effects-checked (effects-pure))))
-      ;; Overflow-checked fixnum ops.
       (add! '(fx+/ovf? fx-/ovf? fx*/ovf?)
         (lambda ()
           (make-effects (bits-union flag-control-dependent flag-may-raise) sem-none
@@ -292,8 +283,8 @@
               pointer-set!/u64 pointer-ref/s64 pointer-set!/s64 pointer-ref/f32
               pointer-set!/f32 pointer-ref/f64 pointer-set!/f64)
         effects-for-call)
-      ;; Hash table and fluid primitives (mirror prims/effects.rs): leaf Rust helpers that run
-      ;; no Scheme code, so they never capture a continuation.
+      ;; Hash table and fluid primitives: leaf runtime helpers that run no Scheme code, so
+      ;; they never capture a continuation.
       (add! '(%core-hash-ref/2 %core-hash-ref/3 %core-hash-contains?)
         (lambda () (effects-checked (effects-read memory-heap sem-unknown))))
       (add! '(%core-hash-plain?) (lambda () (effects-read memory-heap sem-unknown)))

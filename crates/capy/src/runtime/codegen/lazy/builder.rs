@@ -62,13 +62,11 @@ impl StubBuilder {
     }
 }
 
-/// A finished stub, not placed in memory yet.
 pub(crate) struct UnloadedStub {
     image: UnloadedImage,
 }
 
 impl UnloadedStub {
-    /// The image offset of a bound `label`.
     pub(crate) fn offset(&self, label: Label) -> usize {
         self.image.finished.offset(label).expect("bound label") as usize
     }
@@ -83,7 +81,6 @@ impl UnloadedStub {
         }
     }
 
-    /// Load into the runtime code memory.
     pub(crate) fn load(self) -> io::Result<LoadedImage> {
         self.load_with(&|_| None)
     }

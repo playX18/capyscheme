@@ -1,5 +1,3 @@
-//! Layout hooks for builtin classes defined outside the object model.
-
 use crate::heap::object::{AllocationHooksOf, builtin_class_ids};
 use crate::runtime::objectmodel::class::PrimitiveLayoutHooks;
 use crate::runtime::objectmodel::class::builtin::{builtin_id, set_layout_hooks};
@@ -19,8 +17,7 @@ macro_rules! register {
     };
 }
 
-/// Register every builtin class whose heap-object type lives above the object
-/// model. Called once, before [`crate::runtime::objectmodel::class::init_builtin_classes`].
+/// Call once, before [`crate::runtime::objectmodel::class::init_builtin_classes`].
 pub fn register_builtin_hooks() {
     let mut hooks = Vec::new();
     register!(

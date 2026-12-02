@@ -1,16 +1,11 @@
 (import (rnrs)
+        (only (core) include)
         (srfi 64)
         (capy concurrency))
 
 (test-begin "shared tables under parallel mutation")
 
-(define (spawn n body)
-  (let loop ([i 0] [acc '()])
-    (if (= i n)
-      (reverse acc)
-      (loop (+ i 1) (cons (go (lambda () (body i))) acc)))))
-
-(define (join-all threads) (for-each thread-join threads))
+(include "_threads.scm")
 
 ;; The symbol table: the same names interned from many threads give one symbol each, and
 ;; distinct names stay distinct.

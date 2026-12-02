@@ -1,4 +1,3 @@
-;;; Building a package
 (library (capy pkg build)
   (export make-build-settings
     build-settings?
@@ -30,6 +29,7 @@
     (capy pkg toolchain)
     (capy pkg diag)
     (capy pkg ui)
+    (only (capy pkg util) string-join written)
     (only (capy term paint) paint))
 
 
@@ -66,12 +66,6 @@
   (define-record-type report
     (fields failed? diagnostics residual))
 
-  (define (seconds-text microseconds)
-    (let* ([tenths (div (+ microseconds 5000) 10000)]
-           [whole (div tenths 100)]
-           [fraction (mod tenths 100)])
-      (string-append (number->string whole) "." (if (< fraction 10) "0" "") (number->string fraction) "s")))
-
   (define (package-text pkg)
     (let ([manifest (package-manifest pkg)])
       (string-append (symbol->string (manifest-name manifest)) " v" (manifest-version manifest)
@@ -90,7 +84,6 @@
     (and (= (length a) (length b))
       (for-all (lambda (x) (member x b)) a)))
 
-  ;; Everything the build of a package needs, and does.
   (define build!
     (case-lambda
       [(root-directory settings) (build-selected! root-directory (list root-directory) settings)]
@@ -141,7 +134,6 @@
              [_ (check-executable-names! static-programs)]
              ;; the toolchain's libraries keep their tree-IL, for the programs that are linked
              [wpo? (or (and stage #t) (pair? static-programs))]
-             ;; the programs that have their native extensions linked into them
              [static-native? (exists (lambda (p) (program-static-native?* settings (cdr p))) static-programs)]
              ;; `capy check` also lints: it warns about calls with the wrong number of arguments
              [lint? (and (not stage) (equal? (build-settings-profile settings) "check"))]
@@ -157,9 +149,8 @@
                            (%compiler-id)
                            (libmap-compiler-id (toolchain-libmap toolchain)))]
              [toolchain-time (max (if stage -1 (mtime (toolchain-libmap-path toolchain))) (mtime runtime))]
-             ;; the native extensions of the packages, built before anything is compiled, because a library
-             ;; can load one while it is expanded (c-include does). The entries are (key file identity)
-             ;; lists. The toolchain's own are in the libmap of the toolchain.
+                          ;; built before anything is compiled, because a library can load one while it is
+                          ;; expanded (c-include does); the toolchain's own are in its libmap
              [natives (build-package-natives! packages directory stage runtime compiler-id
                         (build-settings-profile settings) root-directory ui (and static-native? (not stage)))]
              [toolchain-natives (toolchain-native-entries toolchain)]
@@ -173,22 +164,18 @@
              [running '()]
              [results '()])
 
-        ;; Maps a node to the report of its compiler process.
         (define reports (make-eq-hashtable))
         (define node-count 0)
         (define (next-order!)
           (set! node-count (+ node-count 1))
           node-count)
 
-        ;; The flags that tell the compiler to write diagnostics as JSON for the driver
-        ;; (the toolchain build prints them as they are), and to lint.
         (define (diagnostic-flags)
           (if stage
             '()
             (append (list "--error-format" "json") (if lint? (list "--lint") '()))))
 
-        ;; The diagnostics of a file that is not compiled again are the ones it had when it was,
-        ;; kept next to it
+                 ;; a file that is not compiled again keeps its diagnostics next to it
         (define (replay! node path)
           (when lint?
             (let ([ds (read-diagnostic-file path)])
@@ -200,15 +187,13 @@
             (let ([report (hashtable-ref reports node #f)])
               (write-diagnostic-file! path (if report (report-diagnostics report) '())))))
 
-        ;; The identity an extension has now: one the package graph builds, else one of the toolchain.
         (define (native-identity key)
           (cond
             [(assoc key natives) => caddr]
             [(assoc key toolchain-natives) => caddr]
             [else #f]))
 
-        ;; The native section of the libmap, `(key path identity)`. In a toolchain build the paths are
-        ;; relative to its directory, like the others.
+                 ;; `(key path identity)`; in a toolchain build the paths are relative to its directory
         (define (native-libmap-entries)
           (append toolchain-natives
             (map (lambda (entry)
@@ -245,17 +230,14 @@
           (write-libmap-file! path
             (make-libmap
               (append (toolchain-entries toolchain)
-                ;; the libmap of a toolchain is relative to its directory, so that the
-                ;; toolchain can be moved with the tree it was built from
+                                 ;; relative, so that the toolchain can be moved with the tree it was built from
                 (if stage (map libmap-relative-entry list) list))
               (append (if stage '() (map cdr (libmap-views (toolchain-libmap toolchain))))
                 (map package-view packages))
               (native-libmap-entries))))
 
-        ;; The path of a source file as the compiler is told it. The compiled files record it, so
-        ;; in a build of the toolchain it is relative to the directory the build runs in
-        ;; (`pkgs/core/src/boot/base.scm`), as the runtime names the files it loads from there.
-        ;; The compiled files do not depend on where the tree is.
+                 ;; The compiled files record this path, so a toolchain build makes it relative to the
+                 ;; build directory: they then do not depend on where the tree is.
         (define (source-argument path)
           (if stage (path-relative path (current-directory)) path))
 
@@ -264,9 +246,6 @@
           (list (list-ref entry 0) (relative (list-ref entry 1)) (relative (list-ref entry 2))
             (list-ref entry 3) (list-ref entry 4) (relative (list-ref entry 5))))
 
-        ;; units
-
-        ;; the boot files, and the libraries defined in them
         (define (boot-unit? unit) (not (memq (unit-kind unit) '(library source))))
 
         (define (unit-fasl unit)
@@ -283,8 +262,7 @@
             (boot-stale-reason unit fasl)
             (library-stale-reason unit fasl)))
 
-        ;; A boot file has no declaration to compare hashes with, so it is compiled again when it,
-        ;; the compiler or a unit it needs is newer than its compiled file.
+                 ;; A boot file has no declaration to compare hashes with, so mtimes decide.
         (define (boot-stale-reason unit fasl)
           (cond
             [(not (file-exists? fasl)) "no compiled file"]
@@ -337,10 +315,8 @@
               libs)
             (set! dirty #t)))
 
-;; What the libmap lists before anything is compiled, in a build of the toolchain: every
-        ;; library with its source and no compiled file. A library the compiler needs that no
-        ;; library imports (the ones every library is expanded with) is found like that, and
-        ;; compiled when it is needed.
+;; Toolchain builds list every library without a compiled file first, so that one no library
+        ;; imports (those every library is expanded with) is found and compiled when needed.
         (define (list-sources!)
           (for-each
             (lambda (unit)
@@ -360,8 +336,7 @@
               '())))
 
         (define unit-nodes (make-eq-hashtable))
-        ;; The edges of the nodes of UNITS, once every node exists, because an ordering edge can point at a
-        ;; unit that comes later in the list.
+                 ;; Runs once every node exists: an ordering edge can point at a later unit.
         (define (link-unit-nodes! units)
           (for-each
             (lambda (unit)
@@ -374,9 +349,8 @@
         (define (nodes-of unit) (hashtable-ref unit-nodes unit #f))
         (define live-nodes '())     ; the nodes the scheduler runs: more are added while it runs
 
-        ;; The libraries that compiling something generated into an output directory since the
-        ;; last look become units with nodes the scheduler runs in this build. A program that
-        ;; uses `c-include` generates them too, and runs with them.
+                 ;; Libraries generated into an output directory since the last call (by `c-include`,
+                 ;; also from a program) become units with nodes the scheduler runs in this build.
         (define (adopt-generated!)
           (let ([fresh (scan-generated! packages)])
             (unless (null? fresh)
@@ -387,11 +361,8 @@
               (link-unit-nodes! fresh)
               (set! live-nodes (append live-nodes (map nodes-of fresh))))))
 
-        ;; A unit has a compiled file. This lists its libraries in the libmap, and finds what compiling
-        ;; it generated. The code of a package can generate libraries into its output directory
-        ;; (`c-include`), which the compiled file imports without the source of the unit saying so.
-        ;; They are units of the package that are compiled too, and what imports the unit waits
-        ;; for them.
+                 ;; Lists the unit's libraries in the libmap and adopts what compiling it generated: the
+                 ;; compiled file can import a generated library its source does not, so importers wait.
         (define (finished! unit fasl)
           (register! unit fasl)
           (adopt-generated!)
@@ -431,8 +402,8 @@
                 [pkg (unit-package unit)]
                 [before '()])
             (make-node
-              (string-append (string-join-names (unit-names unit)) " in " (symbol->string (package-name pkg)))
-              (string-join-names (unit-names unit))
+              (string-append (string-join (map written (unit-names unit)) ", ") " in " (symbol->string (package-name pkg)))
+              (string-join (map written (unit-names unit)) ", ")
               pkg
               '()                       ; see `link-unit-nodes!`
               'pending
@@ -441,12 +412,12 @@
                   (cond
                     [reason
                       (set! before (unit-hashes unit fasl))
-                      (compiling! pkg "Compiling" (string-join-names (unit-names unit)) reason)
+                      (compiling! pkg "Compiling" (string-join (map written (unit-names unit)) ", ") reason)
                       (create-directory* (path-directory fasl))
                       (cond
                         [(eq? (unit-kind unit) 'expander)
-                          ;; the boot files: their `.wpo` files spare the static linker
-                          ;; expanding them again (see `boot-wpo-linklets` in boot/eval.scm)
+                                                     ;; `.wpo` files spare the static linker expanding the boot files again
+                                                     ;; (see `boot-wpo-linklets` in boot/eval.scm)
                           (append (list "--compile")
                             (if wpo? (list "--wpo") '())
                             (list "-o" fasl (source-argument (unit-path unit))))]
@@ -479,8 +450,6 @@
                   (unless (and (same-set? before after) (not (null? before)))
                     (hashtable-set! changed unit #t))))
               (next-order!))))
-
-        ;; programs
 
         (define (program-node entry nodes-of)
           (let* ([pkg (car entry)]
@@ -546,8 +515,7 @@
                   [(and (not native?) (file-exists? mode-file)) (delete-file mode-file)]))
               (next-order!))))
 
-        ;; What the compilers said, in the order of the nodes: the diagnostics, then a summary. A
-        ;; build with errors ends here.
+                 ;; A build with errors ends here.
         (define (report-build!)
           (let* ([nodes (list-sort (lambda (a b) (< (node-order a) (node-order b)))
                          (vector->list (hashtable-keys reports)))]
@@ -562,8 +530,7 @@
                   (set! warnings (+ warnings (count-severity ds 'warning)))
                   (set! errors (+ errors error-count))
                   (when (report-failed? report)
-                    ;; a failure with no diagnostic of its own (the compiler could not write
-                    ;; them, or died) is an error that shows what the compiler printed
+                                         ;; no diagnostic (not written, or the compiler died): show its output
                     (when (= error-count 0)
                       (set! errors (+ errors 1))
                       (let ([text (report-residual report)])
@@ -579,8 +546,6 @@
               errors warnings)
             (when (> errors 0)
               (fail-reported))))
-
-        ;; scheduling
 
         (define (run-nodes!)
           (let ([pool (make-process-pool (build-settings-jobs settings))])
@@ -615,8 +580,7 @@
                       (let ([failed? (not (eqv? (process-exit-status process) 0))])
                         (let-values ([(ds residual) (parse-compiler-output (process-stdout-string process))])
                           (hashtable-set! reports node (make-report failed? ds residual)))
-                        ;; the nodes that do not depend on this one go on, so the build reports every
-                        ;; error it can find. The ones that do stay pending
+                                                 ;; independent nodes go on, so the build reports every error it can find
                         (cond
                           [failed? (node-state-set! node 'failed)]
                           [else
@@ -653,7 +617,7 @@
                 packages))
             (ui-status! ui "Finished"
               (string-append "`" (build-settings-profile settings) "` profile in "
-                (seconds-text (- (microsecond) started))))
+                (seconds-text (- (microsecond) started) 2)))
             (make-build-result roots root libmap-path (reverse results) directory (package-out-directory root))))))
 
   ;; The executables of a build are target/<profile>/bin/NAME. Two programs of one name, in two
@@ -669,11 +633,8 @@
                    (symbol->string name) ", and their executables would be the same file; build one of them with -p")))
           (loop (cdr ps) (cons (cons name (car (car ps))) seen))))))
 
-  ;; Builds the native extensions of PACKAGES (see `(capy pkg native)`). A package build puts them in
-  ;; DIRECTORY/native/<package>, the build of the toolchain in STAGE/<package>/native, from where an
-  ;; install copies them. The libraries of the packages of the toolchain have the ids `core` and `std`
-  ;; in their keys, and so have its extensions.
-  ;; Whether PROGRAM, or the whole build, has the native extensions linked into the executable.
+    ;; Builds into DIRECTORY/native/<package>, or STAGE/<package>/native for the toolchain,
+    ;; whose packages key their libraries and extensions with the ids `core` and `std`.
   (define (program-static-native?* settings program)
     (or (build-settings-static-native? settings) (program-static-native? program)))
 
@@ -700,10 +661,4 @@
             (path-join directory (path-join "build" (path-join (symbol->string (package-name pkg)) "native")))))
         package-text
         (if stage "release" profile)
-        runtime compiler-id ui include-directories static?)))
-
-  (define (string-join-names names)
-    (let loop ([names names] [out ""])
-      (if (null? names)
-        out
-        (loop (cdr names) (string-append out (if (string=? out "") "" ", ") (library-name-text (car names))))))))
+        runtime compiler-id ui include-directories static?))))

@@ -144,8 +144,7 @@ pub fn op_env_set<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     );
 }
 
-/// `r[object][index] = src` without a barrier, the slots starting at byte
-/// `offset`.
+/// `r[object][index] = src` without a barrier; slots start at byte `offset`.
 fn emit_raw_indexed_store<C: TemplateContext>(
     masm: &mut Masm,
     context: &mut C,

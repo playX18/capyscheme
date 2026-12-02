@@ -1,4 +1,4 @@
-(|#%require| (boot prim) (boot control) (boot records) (boot conditions) (boot violations) (boot raise) (boot exceptions) (boot expand) (boot interpreter) (boot enums) (boot sys) (boot osdep) (boot ports-core) (boot transcoder) (boot binary-ports) (boot textual-ports) (boot custom-ports) (boot file-ports) (boot console-ports) (boot port-api) (boot print) (boot format) (boot log) (boot match-syntax) (boot units) (boot psyntax-exp) (boot str2num) (boot num2str) (boot reader))
+(|#%require| (boot prim) (boot control) (boot records) (boot conditions) (boot violations) (boot raise) (boot exceptions) (boot expand) (boot interpreter) (boot enums) (boot sys) (boot osdep) (boot ports-core) (boot transcoder) (boot binary-ports) (boot textual-ports) (boot custom-ports) (boot file-ports) (boot console-ports) (boot port-api) (boot print) (boot format) (boot log) (boot match-syntax) (boot units) (boot psyntax-exp) (boot str2num) (boot reader))
 (|#%provide| all-defined)
 
 (define %time-loads? (make-parameter #f))
@@ -63,14 +63,12 @@
           (max 0 (sstats-gc-bytes s))))
   (define (prstats b1 b2)
     (let ([a (statistics)])
-      ;; Echo `(time <expr>)`, bounding the print depth and restoring it.
       (let ([old-level (print-level)] [old-length (print-length)])
         (dynamic-wind
           (lambda () (print-level 2) (print-length 2))
           (lambda () (fprintf (console-output-port) "(time ~s)~%" e))
           (lambda () (print-level old-level) (print-length old-length))))
-      ;; Subtract the measurement overhead (b2 - b1) from the thunk's own
-      ;; stats, mirroring Chez's `$as-time-goes-by`.
+      ;; Subtract the measurement overhead (b2 - b1).
       (let ([elapsed (sstats-difference a b2)])
         (let ([overhead (sstats-difference b2 b1)])
           (let ([adjusted (sanitize (sstats-difference elapsed overhead))])

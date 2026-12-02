@@ -5,8 +5,6 @@
   (import (rnrs)
     (tests r6rs test))
 
-  ;; ----------------------------------------
-
   (define-record-type (point make-point point?)
     (fields (immutable x point-x)
       (mutable y point-y set-point-y!))
@@ -88,8 +86,6 @@
   (define-record-type (stag make-stag stag?) (sealed #t))
   (define-record-type (ostag make-ostag ostag?) (opaque #t) (sealed #t))
 
-  ;; ----------------------------------------
-
   (define (run-records-syntactic-tests)
     (test (point? p1) #t)
     (test (point? p2) #t)
@@ -121,7 +117,6 @@
     (test *ex3-instance* ex3-i1)
 
     (test (record? p1) #t)
-    #;(test (record? ex3-i1) #f)
 
     (test (record-type-name (record-type-descriptor point)) 'point)
     (test (record-type-name (record-type-descriptor cpoint2)) 'cpoint2)
@@ -172,6 +167,4 @@
     (test (let ([t (make-ostag)])
            (eqv? (equal? t t) (eqv? t t)))
       #t)
-
-    ;;
     ))

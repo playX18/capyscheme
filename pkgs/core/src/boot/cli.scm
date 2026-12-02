@@ -6,9 +6,6 @@
     (core flags))
 
 
-  ;;; Flags
-
-  ;; The flags the two entry points have in common.
   (define view-spec
     (option "view"
       "Resolve library names as the package PACKAGE does: the view of that package in the libmap"
@@ -34,7 +31,6 @@
       "With -g, the debug level: 0 and 1 do not inline, 2 and 3 compile as a lean build does and record what is inlined"
       "LEVEL" 'abbr "O" 'allowed '("0" "1" "2" "3")))
 
-  ;; Applies -g and -O, before anything is compiled.
   (define (install-debug-level! res)
     (let ([debug? (flag-ref res "debug")]
           [level (flag-ref res "optimize")])
@@ -49,9 +45,8 @@
       "List every flag (env var and CLI alias) with current value and exit"
       'aliases '("dump-flags")))
 
-  ;; Driver features: tools that live in the standard library and that `capy` exposes as flags.
-  ;; Their libraries are looked up when the flag is used (`lib-ref`); the runtime does not
-  ;; need them. Everything else in this file is the runtime and the file compiler.
+    ;; Tools of the standard library exposed as flags; their libraries are looked up with
+    ;; `lib-ref` when a flag is used, so the runtime does not need them.
   (define driver-specs
     (list (multi-option "doc-module"
            "Document a library module as JSON and exit (e.g. --doc-module '(core lists)'); repeatable"
@@ -171,9 +166,8 @@
       (resolve-env key))
     (instance-ref (library-instance (current-library-registry) key) name))
 
-  ;; Writes the diagnostics DS of the compilation of FILE to PORT: rendered with their source
-  ;; lines and a closing summary, or as JSON, one object on a line. The renderer lives in std,
-  ;; which core cannot import, so it is looked up with `lib-ref`; raises when it is not there.
+    ;; DS is rendered with source lines and a summary, or as one-line JSON. The renderer is in
+    ;; std, which core cannot import: looked up with `lib-ref`, raising if absent.
   (define (write-diagnostics ds file port json?)
     (let ([severity (lib-ref '(core diagnostics) 'diagnostic-severity)])
       (cond
@@ -196,10 +190,8 @@
               (summary (string-append "`" file "`") (count 'error) (count 'warning)
                 painter port)))])))
 
-  ;; Prints EXN, raised while compiling FILE, as diagnostics: all the errors of a
-  ;; `&compilation-errors`, or the one error of any other condition that has a position. Returns
-  ;; #f, having printed nothing, when the diagnostics cannot be written or EXN has no position,
-  ;; and the caller falls back to `print-condition`.
+    ;; Prints all errors of a `&compilation-errors`, or one positioned error. #f means nothing
+    ;; was printed (no renderer or position) and the caller uses `print-condition`.
   (define (render-compile-error exn file port json?)
     (call/cc
       (lambda (return)
@@ -218,7 +210,7 @@
                   (write-diagnostics ds file port json?)
                   #t))))))))
 
-  ;; Called with the warnings a compilation of FILE reported and that did not fail it.
+    ;; For compilations that warned but did not fail.
   (define (report-warnings ds file port json?)
     (call/cc
       (lambda (return)
@@ -245,8 +237,7 @@
     (eval-string/value str))
 
 
-  ;; Makes the view of the package PACKAGE (a name) current: the names of libraries are the ones
-  ;; the package writes, see `linker-view-key`. The view is in the libmap.
+    ;; Library names then resolve as PACKAGE writes them (see `linker-view-key`).
   (define (install-view! package)
     (when package
       (let ([view ((lib-ref '(boot linker) 'linker-libmap-view) (string->symbol package))])
@@ -254,7 +245,6 @@
           (cli-error "error: no view of package ~a in the libmap (--libmap)~%" package))
         ((lib-ref '(boot environments) 'current-library-view) view))))
 
-  ;; Makes DIR the directory generated libraries are written to, `(compile-output-directory)`.
   (define (install-output-directory! dir)
     (when dir
       ((lib-ref '(boot environments) 'compile-output-directory) dir)))
@@ -265,7 +255,6 @@
   (define (canonicalize-paths paths)
     (map canonicalize-path-string paths))
 
-  ;; The directory of the file PATH, canonical.
   (define (directory-of path)
     (let ([full (canonicalize-path-string path)])
       (let loop ([i (- (string-length full) 1)])
@@ -381,14 +370,12 @@
           (define reload? (or watch? (flag-ref res "reload")))
           (when (and reload? (flag-ref res "no-reload"))
             (cli-error "error: --no-reload cannot be used with --reload or --watch~%"))
-          ;; The directories whose sources `--watch` looks at, with the one of SCRIPT.
           (define (watch-roots script)
             (append
               (if script (list (directory-of script)) '())
               (canonicalize-paths
                 (append (flag-ref res "load-path") (flag-ref res "append-load-path")
                   (flag-ref res "watch-root")))))
-          ;; The form that runs the script FILE.
           (define (script-form file)
             (if reload?
               `(,(lib-ref '(core reload watch) 'run-program-reloading) ,file ,watch?
@@ -413,8 +400,7 @@
             (when (pair? actions)
               (set! interactive? #f)
               (set! out (append (reverse actions) out))))
-          ;; `capy file.scm args...`: run the first positional as a script, the
-          ;; rest stay available as program arguments.
+                    ;; the first positional is a script, the rest are its program arguments
           (let ([files (flags-rest res)])
             (when (and interactive? (pair? files))
               (set! interactive? #f)
@@ -436,8 +422,8 @@
 
     (run)))
 
-;; The name the program was run as: the last component of ARGV0, its first argument, or
-;; DEFAULT when that is empty. `capy`, `capy-rt` and `capyc` are one executable.
+;; The last component of ARGV0, or DEFAULT when empty. `capy`, `capy-rt` and `capyc` are one
+;; executable.
 (define (program-name argv0 default)
   (let loop ([i (string-length argv0)])
     (cond
@@ -616,8 +602,7 @@
                         (compile-file
                         file
                         out-file
-                        ; A boot file (it has a `|#%require|` header) is expanded in the core
-                        ; environment, like the loader expands it when it boots.
+                                                 ; a boot file is expanded in the core environment, as when booting
                         (if (%boot-header-requires file) the-core-env (current-namespace))
                         #f
                         dump-options)]))

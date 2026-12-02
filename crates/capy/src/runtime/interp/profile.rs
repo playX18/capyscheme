@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicU32, AtomicU64, fence};
 
 use crate::runtime::codegen::addr::AtomicAddress;
+use crate::runtime::interp::slow::GenericCacheHit;
 
 use std::marker::PhantomData;
 
@@ -17,11 +18,8 @@ use crate::runtime::objectmodel::class::{ClassDescriptor, GenericDescriptor, Met
 use crate::runtime::objectmodel::proc::Closure;
 use crate::runtime::objectmodel::{CodeBlock, CodeBuffer, CodeImage};
 
-/// A typed GC reference stored in code buffer metadata. Zero bits mean
-/// "none". The layout is one bare word so compiled code can load it by offset.
-///
-/// Stores take a [`Write`] proof for the owning [`CodeBuffer`], obtained from
-/// [`Gc::write`], so a store without the barrier does not compile.
+/// A typed GC reference in code buffer metadata; zero bits mean none. One bare word, so
+/// compiled code loads it by offset. Stores take a [`Write`] proof for the [`CodeBuffer`].
 #[repr(transparent)]
 pub struct GcCell<T: ?Sized = ()>(AtomicU64, PhantomData<fn() -> *const T>);
 
@@ -44,15 +42,12 @@ impl<T: ?Sized> GcCell<T> {
     pub fn is_none(&self) -> bool {
         self.bits() == 0
     }
-    /// The stored reference as an untyped value. The collector may move the
-    /// target at the next safepoint, like any other `Value`.
+    /// The stored reference as an untyped value, which may move at the next safepoint.
     #[inline(always)]
     pub fn get_value<'gc>(&self) -> Option<Value<'gc>> {
         let bits = self.bits();
         (bits != 0).then(|| Value::from_raw(bits))
     }
-    /// Stores `value`. `_barrier` proves the write barrier ran on the
-    /// buffer that holds this cell.
     #[inline(always)]
     pub fn set_value(&self, _barrier: &Write<CodeBuffer<'_>>, value: Option<Value<'_>>) {
         self.0.store(value.map_or(0, |v| v.bits()), Relaxed)
@@ -60,11 +55,8 @@ impl<T: ?Sized> GcCell<T> {
 }
 
 /// The same type branded with `'gc` instead of `'static`.
-///
 /// # Safety
-///
-/// `To` must be `Self` with only its lifetimes changed, so the two have the
-/// same layout and a `GcCell` word read as `To` is a valid `Self`.
+/// `To` must be `Self` with only its lifetimes changed, so a cell word read as `To` is valid.
 pub unsafe trait Rebind<'gc> {
     type To: 'gc;
 }
@@ -92,16 +84,15 @@ where
 }
 
 impl<T> GcCell<T> {
-    /// The stored object. Zero bits are none, anything else is the address
-    /// of a live object of type `T` (the only ways in are `set` and `set_value`).
+    /// Zero bits are none, anything else is the address of a live `T` (set only by `set` and
+    /// `set_value`).
     #[inline(always)]
     pub fn get<'gc>(&self) -> Option<Gc<'gc, <T as Rebind<'gc>>::To>>
     where
         T: Rebind<'gc>,
     {
         let bits = self.bits();
-        // SAFETY: see above, a cell word is an object address, which is also
-        // the `Value` encoding of a cell.
+        // SAFETY: a nonzero word is an object address, also the `Value` encoding of a cell.
         (bits != 0).then(|| unsafe { Gc::from_gc_object(Value::from_raw(bits).as_cell_raw()) })
     }
     #[inline(always)]
@@ -129,7 +120,6 @@ impl<T> GcCell<T> {
         (bits != 0).then(|| unsafe { Gc::from_gc_object(Value::from_raw(bits).as_cell_raw()) })
     }
 
-    /// Replace `current` by `new` if the cell still holds `current`
     pub fn compare_exchange<'gc>(
         &self,
         _barrier: &Write<CodeBuffer<'_>>,
@@ -147,7 +137,7 @@ impl<T> GcCell<T> {
             .is_ok()
     }
 
-    /// Store none (Release). Dropping a reference needs no barrier.
+    /// Stores none (Release). Dropping a reference needs no barrier.
     #[inline]
     pub fn clear_release(&self) {
         self.0.store(0, Release);
@@ -194,10 +184,8 @@ no_gc_refs!(ArithProfile, ValueProfile, ArrayProfile);
 // SAFETY: the only GC reference is the stored word, traced in place.
 unsafe impl<T: ?Sized> Trace for GcCell<T> {
     unsafe fn trace(&mut self, visitor: &mut Visitor) {
-        // The visitor may record the slot's address and update it after this
-        // returns, so the slot must be the field itself, never a copy.
-        // SAFETY: `Value` has the layout of a `u64`, and `&mut self` is
-        // exclusive: the world is stopped while the collector traces.
+        // SAFETY: `Value` has the layout of a `u64`, and `&mut self` is exclusive (world stopped).
+        // The visitor may update the slot later, so pass the field itself, never a copy.
         if self.bits() == 0 {
             return;
         }
@@ -213,12 +201,8 @@ pub struct ValueProfile(pub AtomicU32);
 #[derive(Default)]
 pub struct ArrayProfile(pub AtomicU32);
 
-// Snapshot traits for metadata cells. Generated `Instruction`s own their
-// metadata structs by value and derive `Clone`/`Debug`/equality, so the
-// atomic cells implement those traits over relaxed loads: a clone is an
-// independent cell holding the loaded snapshot, and equality compares
-// snapshots. Races only affect tests and dumps, never the runtime paths,
-// which observe the cells in place.
+// Metadata structs derive `Clone`, `Debug` and equality, so the atomic cells implement
+// them over relaxed loads. Races only affect tests and dumps.
 macro_rules! snapshot_cell {
     ($name:ident) => {
         impl Clone for $name {
@@ -261,25 +245,17 @@ pub fn observe(cell: &AtomicU32, bits: u32) {
     }
 }
 
-// The profile formats follow WebKit JSC: arithmetic and array sites OR small
-// type sets into a monotonic word (JSC's `ArithProfile`, updated with one
-// `or16`). Value sites do the same with immediate kinds, plus the class id
-// of the first heap object seen and a flag for further classes (a
-// monomorphic inline cache in profile form). They store a class id, not a
-// `Value`: a reference would need a write barrier for the code buffer,
-// whose object address generated code does not have. Updates are racy but
-// benign: a lost update only delays what the next observation re-records.
+// Formats follow JSC: sites OR type sets into a monotonic word. Value sites store a class
+// id, not a `Value`, which would need a barrier on a buffer generated code cannot address.
+// Updates are racy but benign: a lost one is re-recorded.
 
-/// `number_kind` bits: what an arithmetic operand was seen as. Every
-/// number type stays distinct, so a site records pairs like
-/// lhs-flonum/rhs-fixnum or lhs-bignum/rhs-fixnum exactly.
+/// What an arithmetic operand was seen as, with every number type distinct.
 pub const NUMBER_FIXNUM: u32 = 1;
 pub const NUMBER_FLONUM: u32 = 1 << 1;
 pub const NUMBER_BIGNUM: u32 = 1 << 2;
 pub const NUMBER_RATNUM: u32 = 1 << 3;
 pub const NUMBER_COMPLEX: u32 = 1 << 4;
 pub const NUMBER_NON_NUMBER: u32 = 1 << 5;
-/// Mask for one side's `number_kind` bits (bits 0-5 of a shifted word).
 pub const NUMBER_KIND_MASK: u32 = 0x3f;
 
 /// `ArithProfile` layout: `number_kind(lhs)` in bits 0-5, `rhs` in 6-11,
@@ -288,19 +264,13 @@ pub const ARITH_RHS_SHIFT: u32 = 6;
 pub const ARITH_RESULT_SHIFT: u32 = 12;
 /// Fixnum overflow seen (a slow path ran on two fixnums).
 pub const ARITH_OVERFLOW: u32 = 1 << 18;
-/// A slow path recorded here.
 pub const ARITH_SLOW: u32 = 1 << 19;
 pub const ARITH_WIDE_RATIONAL: u32 = 1 << 20;
-/// What a fixnum-fixnum fast path ORs in.
 pub const ARITH_FIXNUMS: u32 = NUMBER_FIXNUM | (NUMBER_FIXNUM << ARITH_RHS_SHIFT);
-/// What a fixnum-flonum fast path ORs in.
 pub const ARITH_FIX_FLON: u32 = NUMBER_FIXNUM | (NUMBER_FLONUM << ARITH_RHS_SHIFT);
-/// What a flonum-fixnum fast path ORs in.
 pub const ARITH_FLON_FIX: u32 = NUMBER_FLONUM | (NUMBER_FIXNUM << ARITH_RHS_SHIFT);
-/// What a flonum-flonum fast path ORs in.
 pub const ARITH_FLON_FLON: u32 = NUMBER_FLONUM | (NUMBER_FLONUM << ARITH_RHS_SHIFT);
 
-/// Classify a value for arithmetic profiling.
 #[inline(always)]
 pub fn number_kind(value: Value<'_>) -> u32 {
     if value.is_int32() {
@@ -334,7 +304,6 @@ fn rational_has_bignum_component(value: Value<'_>) -> bool {
 }
 
 impl ArithProfile {
-    /// Record the operand types of a binary operation
     #[inline(always)]
     pub fn observe_operands(&self, lhs: Value<'_>, rhs: Value<'_>) {
         let mut bits = number_kind(lhs) | number_kind(rhs) << ARITH_RHS_SHIFT;
@@ -344,23 +313,17 @@ impl ArithProfile {
         }
         observe(&self.0, bits);
     }
-    /// Fast-path shortcut: both operands were fixnums.
     #[inline(always)]
     pub fn observe_fixnums(&self) {
         observe(&self.0, ARITH_FIXNUMS)
     }
-    /// Record the operand of a unary operation (`neg`, `abs`, `sqrt`).
-    /// Unary sites mirror the operand into both halves so
-    /// [`ArithShape::from_profile`](crate::runtime::codegen::template::ArithShape::from_profile)
-    /// classifies them like binary sites: all-fixnum observations read
-    /// `FixnumOnly`, all-flonum read `FlonumOnly`.
+    /// Records a unary operand into both halves, so that `ArithShape::from_profile` classifies
+    /// unary sites like binary ones.
     #[inline(always)]
     pub fn observe_unary(&self, x: Value<'_>) {
         self.observe_operands(x, x)
     }
-    /// Record a slow path: the result kind (`None` for comparisons, whose
-    /// boolean result carries no information) and whether the operands were
-    /// fixnums that overflowed.
+    /// Records a slow path: the result kind (`None` for comparisons) and fixnum overflow.
     #[inline(always)]
     pub fn observe_result(&self, result: Option<Value<'_>>, overflowed: bool) {
         let mut bits = ARITH_SLOW;
@@ -374,8 +337,7 @@ impl ArithProfile {
     }
 }
 
-/// `ValueProfile` layout. Every update only sets bits (or writes the class
-/// field once, while it is zero):
+/// `ValueProfile` layout; updates only set bits (the class field once, while zero):
 ///
 /// ```text
 /// bits 0-3   immediate kinds seen (VALUE_FIXNUM .. VALUE_OTHER_IMM)
@@ -423,21 +385,16 @@ pub fn update_value_profile(word: u32, value: Value<'_>) -> u32 {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ValueShape {
-    /// Nothing observed yet.
     Never,
     Fixnum,
     Flonum,
     Bool,
-    /// Heap objects of exactly one class, and nothing else.
     Class(ClassId),
-    /// Fixnums and flonums only.
     Number,
-    /// Anything else: several classes, or heap objects mixed with immediates.
     Mixed,
 }
 
 impl ValueShape {
-    /// Decodes a `ValueProfile` word (layout above).
     pub fn from_profile(word: u32) -> Self {
         let imm = word & VALUE_IMM_MASK;
         let class = word >> VALUE_CLASS_SHIFT;
@@ -472,14 +429,12 @@ impl ValueProfile {
     pub fn only_class(&self, class: ClassId) -> bool {
         self.shape() == ValueShape::Class(class)
     }
-    /// Whether more than one kind of value was seen.
     pub fn is_poly(&self) -> bool {
         matches!(self.shape(), ValueShape::Number | ValueShape::Mixed)
     }
 }
 
-/// `ArrayProfile` layout: what vector sites saw, OR-accumulated like
-/// `ArithProfile`.
+/// What vector sites saw, OR-accumulated like `ArithProfile`.
 pub const ARRAY_VECTOR: u32 = 1 << 0;
 pub const ARRAY_NON_VECTOR: u32 = 1 << 1;
 pub const ARRAY_FIXNUM_INDEX: u32 = 1 << 2;
@@ -501,7 +456,6 @@ impl ArrayProfile {
 pub struct CacheVersion(AtomicU32);
 
 impl CacheVersion {
-    /// Version at the start of a read.
     #[inline(always)]
     pub fn begin_read(&self) -> u32 {
         self.0.load(Acquire)
@@ -558,11 +512,8 @@ rebind!(SlotIcEntry);
 /// Entries behind a site's inline entry.
 pub const SLOT_POLY_ENTRIES: usize = 3;
 
-/// The instance slot cache of a `get_slot` or `put_slot`.
-///
-/// `mono` is the inline entry the compiled code checks first (it keeps the
-/// first class the site saw), `poly` an immutable array of up to
-/// [`SLOT_POLY_ENTRIES`] more.
+/// Instance slot cache of `get_slot`/`put_slot`: `mono`, checked first by compiled code,
+/// keeps the first class; `poly` is an immutable array of up to [`SLOT_POLY_ENTRIES`] more.
 #[derive(Default, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SlotSite {
     pub mono: GcCell<SlotIcEntry<'static>>,
@@ -582,7 +533,6 @@ unsafe impl Trace for SlotSite {
 type PolyRef<'gc> = Gc<'gc, Array<Gc<'gc, SlotIcEntry<'gc>>>>;
 
 impl SlotSite {
-    /// The inline entry.
     #[inline(always)]
     pub fn mono<'gc>(&self) -> Option<Gc<'gc, SlotIcEntry<'gc>>> {
         self.mono.get_acquire()
@@ -593,7 +543,6 @@ impl SlotSite {
         self.poly.get_acquire()
     }
 
-    /// The entry for `class_id`, from the inline entry or the extra ones.
     #[inline(always)]
     pub fn find<'gc>(&self, class_id: u32) -> Option<Gc<'gc, SlotIcEntry<'gc>>> {
         if let Some(entry) = self.mono()
@@ -607,11 +556,8 @@ impl SlotSite {
             .find(|entry| entry.class_id == class_id)
     }
 
-    /// Publish `entry`: in the inline slot when it is empty or already this
-    /// class, else among the extra entries (oldest out when full). Returns
-    /// whether it was published; losing a race is fine, the next miss
-    /// fills again. `barrier` proves the write barrier ran on the code
-    /// buffer holding this site.
+    /// Publishes `entry` inline if that slot is empty or of this class, else among the extras
+    /// (oldest out). Returns whether it did; a lost race is refilled at the next miss.
     pub fn fill<'gc>(
         &self,
         ctx: crate::runtime::MutationContext<'gc>,
@@ -647,10 +593,8 @@ impl SlotSite {
         false
     }
 
-    /// Empty the site: a watchpoint fired for the assumption its entries
-    /// were filled under. A reader that loaded an entry before this finishes
-    /// one access with it, which the grace period after the fire accounts
-    /// for.
+    /// Empties the site after a watchpoint fired. A reader holding an old entry finishes one
+    /// access with it, which the grace period after the fire covers.
     pub fn clear(&self) {
         self.mono.clear_release();
         self.poly.clear_release();
@@ -664,10 +608,8 @@ pub struct CallLinkInfo {
     /// `CodeBlock` of the first closure called here. Never replaced: a
     /// different callee sets `polymorphic` instead.
     pub callee: GcCell<CodeBlock<'static>>,
-    /// Call-site shape: [`LINK_MONO`] until a second code block is called
-    /// here, [`LINK_POLY`] while the site's stub serves a few callees,
-    /// [`LINK_MEGA`] once more distinct callees arrived than the stub
-    /// holds.
+    /// [`LINK_MONO`] until a second code block is called here, [`LINK_POLY`] while the stub
+    /// serves a few callees, [`LINK_MEGA`] once more arrived than it holds.
     pub polymorphic: AtomicU32,
     /// How often a closure was called through this site, saturating at
     /// [`HIT_SATURATION`].
@@ -676,9 +618,8 @@ pub struct CallLinkInfo {
     pub stub: AtomicAddress,
     /// The stub's cases: the `CodeBlock`s it enters directly.
     pub cases: [GcCell<CodeBlock<'static>>; CALL_IC_CASES],
-    /// Calls that entered each case, parallel to [`Self::cases`] and
-    /// saturating like [`Self::hits`]. The inliner orders the targets of a
-    /// polymorphic site by this count.
+    /// Calls per case, saturating like [`Self::hits`]; the inliner orders polymorphic targets
+    /// by this.
     pub case_hits: [AtomicU32; CALL_IC_CASES],
     /// Byte distance from the start of the owning `CodeBuffer` to this
     /// link (0 = not bound).
@@ -690,28 +631,19 @@ pub struct CallLinkInfo {
     pub generic: GcCell<GenericDescriptor<'static>>,
     /// `GenericDescriptor::epoch` at fill time.
     pub generic_epoch: AtomicU32,
-    /// Low two bits: number of class ids in the key, 0..=2. High bits:
-    /// the argument count the cached chain was computed for. A hit needs at
-    /// least that many arguments: the fill only caches generics whose
-    /// methods all require at most that many, and method applicability only
-    /// grows with the argument count.
+    /// Low two bits: key class id count (0..=2). High bits: the argument count of the fill. A
+    /// hit needs at least that many: applicability only grows with the argument count.
     pub generic_dispatch: AtomicU32,
     pub generic_class_ids: [AtomicU32; 2],
-    /// Method chain.
     pub generic_methods: GcCell<Array<Gc<'static, MethodDescriptor<'static>>>>,
-    /// Effective method.
     pub generic_emf: GcCell<Closure<'static>>,
 }
 
-/// [`CallLinkInfo::polymorphic`] while at most one code block was called
-/// here (or none yet).
+/// [`CallLinkInfo::polymorphic`]: at most one code block was called here.
 pub const LINK_MONO: u32 = 0;
-/// [`CallLinkInfo::polymorphic`] once a second code block was called here:
-/// the site's stub serves the few callees seen so far.
+/// [`CallLinkInfo::polymorphic`]: the site's stub serves the few callees seen.
 pub const LINK_POLY: u32 = 1;
-/// [`CallLinkInfo::polymorphic`] once more distinct callees arrived than
-/// the stub holds: the site stays on the generic inline path and the miss
-/// path extends nothing.
+/// [`CallLinkInfo::polymorphic`]: more callees than the stub holds; misses extend nothing.
 pub const LINK_MEGA: u32 = 2;
 /// Callee cases per call IC stub, one more distinct callee turns the site
 /// megamorphic.
@@ -721,7 +653,6 @@ pub const CALL_IC_CASES: usize = 4;
 /// counting.
 pub const HIT_SATURATION: u32 = i32::MAX as u32;
 
-/// A consistent copy of a filled generic dispatch cache.
 #[derive(Clone, Copy)]
 pub struct GenericCacheEntry<'gc> {
     pub generic: Gc<'gc, GenericDescriptor<'gc>>,
@@ -729,9 +660,7 @@ pub struct GenericCacheEntry<'gc> {
     pub key_len: u32,
     pub min_argc: u32,
     pub class_ids: [u32; 2],
-    /// Method chain.
     pub methods: Option<Gc<'gc, Array<Gc<'gc, MethodDescriptor<'gc>>>>>,
-    /// Effective method.
     pub emf: Option<Gc<'gc, Closure<'gc>>>,
 }
 
@@ -758,16 +687,16 @@ impl CallLinkInfo {
         self.generic_version.validate(start).then_some(entry)
     }
 
-    /// Stores a dispatch unless another thread is filling the cache. Returns
-    /// whether it stored.
-    pub fn fill_generic<'gc>(
+    /// Stores a method chain, or the effective method of a combined generic, unless
+    /// another thread is filling the cache. Returns whether it stored.
+    pub(crate) fn fill_generic<'gc>(
         &self,
         barrier: &Write<CodeBuffer<'_>>,
         generic: Gc<'gc, GenericDescriptor<'gc>>,
         epoch: u32,
         class_ids: &[u32],
         min_argc: u32,
-        methods: Gc<'gc, Array<Gc<'gc, MethodDescriptor<'gc>>>>,
+        target: GenericCacheHit<'gc>,
     ) -> bool {
         debug_assert!(class_ids.len() <= 2);
         let Some(start) = self.generic_version.begin_write() else {
@@ -780,37 +709,12 @@ impl CallLinkInfo {
         for (slot, class_id) in self.generic_class_ids.iter().zip(class_ids) {
             slot.store(*class_id, Relaxed);
         }
-        self.generic_methods.set(barrier, Some(methods));
-        self.generic_emf.set(barrier, None);
-        self.generic_version.end_write(start);
-        true
-    }
-
-    /// Stores the effective method `emf` of a combined generic, under the
-    /// same key and epoch as [`Self::fill_generic`]. Returns whether it
-    /// stored.
-    pub fn fill_generic_emf<'gc>(
-        &self,
-        barrier: &Write<CodeBuffer<'_>>,
-        generic: Gc<'gc, GenericDescriptor<'gc>>,
-        epoch: u32,
-        class_ids: &[u32],
-        min_argc: u32,
-        emf: Gc<'gc, Closure<'gc>>,
-    ) -> bool {
-        debug_assert!(class_ids.len() <= 2);
-        let Some(start) = self.generic_version.begin_write() else {
-            return false;
+        let (methods, emf) = match target {
+            GenericCacheHit::Methods(methods) => (Some(methods), None),
+            GenericCacheHit::Emf(emf) => (None, Some(emf)),
         };
-        self.generic.set(barrier, Some(generic));
-        self.generic_epoch.store(epoch, Relaxed);
-        self.generic_dispatch
-            .store(class_ids.len() as u32 | (min_argc << 2), Relaxed);
-        for (slot, class_id) in self.generic_class_ids.iter().zip(class_ids) {
-            slot.store(*class_id, Relaxed);
-        }
-        self.generic_methods.set(barrier, None);
-        self.generic_emf.set(barrier, Some(emf));
+        self.generic_methods.set(barrier, methods);
+        self.generic_emf.set(barrier, emf);
         self.generic_version.end_write(start);
         true
     }
@@ -839,8 +743,6 @@ impl CallLinkInfo {
         })
     }
 
-    /// Whether the site went megamorphic: more distinct callees than the
-    /// stub holds, served by the generic inline path.
     #[inline(always)]
     pub fn is_megamorphic(&self) -> bool {
         self.polymorphic.load(Relaxed) == LINK_MEGA

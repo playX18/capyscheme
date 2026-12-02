@@ -28,7 +28,6 @@ pub(crate) struct ArithSite {
     pub(crate) width: OperandWidth,
     pub(crate) ip: Ip,
     pub(crate) len: usize,
-    /// The procedure's metadata area and bytecode entry
     pub(crate) md: usize,
     pub(crate) constant_pointer: usize,
     /// The profile cell the site's shape was read from, re-read when the
@@ -39,7 +38,6 @@ pub(crate) struct ArithSite {
 }
 
 impl ArithSite {
-    /// The site of `insn`, whose shape was read from `profile_cell`.
     pub(crate) fn new(insn: &DecodedInstruction, profile_cell: usize, compare: bool) -> Self {
         ArithSite {
             pc: insn.pc(),
@@ -55,10 +53,8 @@ impl ArithSite {
     }
 
     fn profile(&self) -> u32 {
-        // SAFETY: the cell is this site's live `AtomicU32` profile:
-        // metadata never moves, and a relaxed load races safely with
-        // executing threads (a stale shape only shapes the stub
-        // suboptimally).
+        // SAFETY: the cell is this site's live `AtomicU32` profile: metadata never
+        // moves, and a relaxed load races safely (a stale shape only gives a worse stub).
         unsafe { &*(self.profile_cell as *const AtomicU32) }.load(Relaxed)
     }
 
@@ -74,7 +70,6 @@ impl ArithSite {
         decide_stub(self.op, ArithShape::from_profile(self.profile()))
     }
 
-    /// Emit and install the stub for `shape`
     fn emit<'gc>(
         &self,
         cx: &mut MaterializeCx<'gc>,
@@ -172,7 +167,6 @@ impl Lazy for ArithSite {
     }
 }
 
-/// What the fresh state calls for.
 enum StubDecision {
     /// Emit a stub of `shape`, its slow edge still hits the cell unless
     /// `terminal`.
@@ -181,7 +175,6 @@ enum StubDecision {
     Sticky { reason: &'static str },
 }
 
-/// The stub for `op` in `shape`
 fn decide_stub(op: OpcodeId, shape: ArithShape) -> StubDecision {
     match shape {
         ArithShape::Generic => StubDecision::Sticky { reason: "generic" },

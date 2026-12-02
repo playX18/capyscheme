@@ -37,7 +37,5 @@
       (test (foo 1 2) '(two 1 2))
       (test (foo 1 2 3) '(rest (1 2 3)))
       (test (foo 1 2 3 4) '(four 1 2 3 4 ())))
-      
-    ;;
     ))
 

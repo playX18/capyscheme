@@ -49,7 +49,6 @@ pub const CONDITION_TYPES: &[(&str, Option<&str>, &[&str])] = &[
     ),
 ];
 
-/// The record types the runtime builds conditions from, plus every wrapper.
 #[derive(Trace)]
 pub struct ConditionTypes<'gc> {
     pub serious: Gc<'gc, Rtd<'gc>>,
@@ -68,15 +67,12 @@ pub struct ConditionTypes<'gc> {
     pub expansion_trace: Gc<'gc, Rtd<'gc>>,
     pub undefined: Gc<'gc, Rtd<'gc>>,
     pub assertion: Gc<'gc, Rtd<'gc>>,
-    /// `(type:record-type name rtd rcd)` for each entry of [`CONDITION_TYPES`],
-    /// in the same order.
+    /// `(type:record-type name rtd rcd)` per [`CONDITION_TYPES`] entry, in table order.
     pub wrappers: Vec<Value<'gc>>,
 }
 
 impl<'gc> ConditionTypes<'gc> {
-    /// Creates every condition record type and its constructor descriptor.
     pub fn new(ctx: MutationContext<'gc>) -> Self {
-        // Each entry: (name, rtd, rcd), filled in table order.
         let mut built: Vec<(&str, Gc<'gc, Rtd<'gc>>, Gc<'gc, Rcd<'gc>>)> =
             Vec::with_capacity(CONDITION_TYPES.len());
         let mut wrappers = Vec::with_capacity(CONDITION_TYPES.len());

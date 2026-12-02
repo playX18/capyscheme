@@ -1,12 +1,11 @@
+use crate::runtime::objectmodel::class::builtin::builtin_header_word;
 use crate::{
     expander::{
-        get_source_property, sym_column, sym_end_byte, sym_end_column, sym_end_line, sym_filename,
-        sym_line, sym_origin, sym_related_spans, sym_start_byte,
+        datum_sourcev, get_source_property, source_props_to_vector, sym_column, sym_end_byte,
+        sym_end_column, sym_end_line, sym_filename, sym_line, sym_origin, sym_related_spans,
+        sym_start_byte,
     },
-    heap::{
-        Gc, Trace,
-        object::{ClassId, builtin_class_ids, class_header_word},
-    },
+    heap::{Gc, Trace, object::builtin_class_ids},
     list,
     prelude::*,
     runtime::{
@@ -27,10 +26,6 @@ pub struct Syntax<'gc> {
     pub(crate) properties: Value<'gc>,
 }
 
-fn syntax_header_word() -> u64 {
-    class_header_word(ClassId::new(builtin_class_ids::SYNTAX).expect("builtin class id is nonzero"))
-}
-
 impl<'gc> Syntax<'gc> {
     pub fn new(
         ctx: MutationContext<'gc>,
@@ -48,7 +43,7 @@ impl<'gc> Syntax<'gc> {
                 source,
                 properties,
             },
-            syntax_header_word(),
+            builtin_header_word(builtin_class_ids::SYNTAX),
         )
     }
 
@@ -73,7 +68,6 @@ impl<'gc> Syntax<'gc> {
     }
 }
 
-// SAFETY: `gc` for `Syntax` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for Syntax<'gc> {
     const CLASS_IDS: &'static [u32] = &[builtin_class_ids::SYNTAX];
     const TYPE_NAME: &'static str = "#<syntax>";
@@ -117,13 +111,11 @@ pub mod syntax_ops {
         syntax.wrap
     }
 
-    /// Return the properties of the syntax object.
     #[scheme(name = "syntax-properties")]
     pub fn syntax_properties(syntax: Gc<'gc, Syntax<'gc>>) -> Value<'gc> {
         syntax.properties
     }
 
-    /// Add a property with given key and value to syntax object.
     #[scheme(name = "syntax-add-property")]
     pub fn syntax_add_property(
         syntax: Gc<'gc, Syntax<'gc>>,
@@ -145,11 +137,7 @@ pub mod syntax_ops {
         new_syntax.into()
     }
 
-    /// Remove property with given key from syntax object.
-    ///
-    /// Returns a new syntax object without the property.
-    ///
-    /// NOTE: Order of properties is undefined after removal.
+    /// Returns a new syntax object without `key`; property order is undefined afterwards.
     #[scheme(name = "syntax-remove-property")]
     pub fn syntax_remove_property(syntax: Gc<'gc, Syntax<'gc>>, key: Value<'gc>) -> Value<'gc> {
         let mut props = syntax.properties;
@@ -285,20 +273,6 @@ pub(crate) fn init_syntax<'gc>(ctx: MutationContext<'gc>) {
     syntax_ops::register(ctx);
 }
 
-pub fn datum_sourcev<'gc>(ctx: MutationContext<'gc>, obj: Value<'gc>) -> Value<'gc> {
-    let Some(props) = get_source_property(ctx, obj) else {
-        return Value::new(false);
-    };
-
-    if props.is_pair() {
-        source_props_to_vector(ctx, props)
-    } else if props.is::<Vector>() {
-        props
-    } else {
-        Value::new(false)
-    }
-}
-
 pub fn props_to_sourcev<'gc>(ctx: MutationContext<'gc>, props: Value<'gc>) -> Value<'gc> {
     if props.is_null() || !props.is_pair() {
         if props.is::<Vector>() {
@@ -308,31 +282,6 @@ pub fn props_to_sourcev<'gc>(ctx: MutationContext<'gc>, props: Value<'gc>) -> Va
     }
 
     source_props_to_vector(ctx, props)
-}
-
-fn source_prop<'gc>(props: Value<'gc>, key: Value<'gc>) -> Value<'gc> {
-    props
-        .assq(key)
-        .map(|pair| pair.cdr())
-        .unwrap_or(Value::new(false))
-}
-
-fn source_props_to_vector<'gc>(ctx: MutationContext<'gc>, props: Value<'gc>) -> Value<'gc> {
-    Vector::from_slice(
-        ctx,
-        &[
-            source_prop(props, sym_filename(ctx).into()),
-            source_prop(props, sym_line(ctx).into()),
-            source_prop(props, sym_column(ctx).into()),
-            source_prop(props, sym_end_line(ctx).into()),
-            source_prop(props, sym_end_column(ctx).into()),
-            source_prop(props, sym_start_byte(ctx).into()),
-            source_prop(props, sym_end_byte(ctx).into()),
-            source_prop(props, sym_origin(ctx).into()),
-            source_prop(props, sym_related_spans(ctx).into()),
-        ],
-    )
-    .into()
 }
 
 fn sourcev_field<'gc>(vec: Gc<'gc, Vector<'gc>>, index: usize) -> Value<'gc> {
@@ -402,12 +351,6 @@ pub struct SyntaxTransformer<'gc> {
     pub(crate) binding: Value<'gc>,
 }
 
-fn syntax_transformer_header_word() -> u64 {
-    class_header_word(
-        ClassId::new(builtin_class_ids::SYNTAX_TRANSFORMER).expect("builtin class id is nonzero"),
-    )
-}
-
 impl<'gc> SyntaxTransformer<'gc> {
     pub fn new(
         ctx: MutationContext<'gc>,
@@ -417,7 +360,7 @@ impl<'gc> SyntaxTransformer<'gc> {
     ) -> Gc<'gc, Self> {
         ctx.allocate_with(
             Self { name, typ, binding },
-            syntax_transformer_header_word(),
+            builtin_header_word(builtin_class_ids::SYNTAX_TRANSFORMER),
         )
     }
 
@@ -434,7 +377,6 @@ impl<'gc> SyntaxTransformer<'gc> {
     }
 }
 
-// SAFETY: `gc` for `SyntaxTransformer` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for SyntaxTransformer<'gc> {
     const CLASS_IDS: &'static [u32] = &[builtin_class_ids::SYNTAX_TRANSFORMER];
     const TYPE_NAME: &'static str = "#<syntax-transformer>";

@@ -1,11 +1,8 @@
 ;;; How much of the bytecode of some source files has a source location.
-;;;
 ;;;   [SHOW=OP] stage-2/capy scripts/source-coverage.scm FILE...
-;;;
-;;; Compiles each file without writing anything and counts instructions by class:
-;;; those that call, those that can raise, and the rest. An instruction is covered
-;;; when the source map gives its offset a span. With SHOW set to an instruction
-;;; name, the uncovered instructions of that name are listed with their procedures.
+;;; Compiles each file without writing anything and counts instructions: calling, raising, other.
+;;; Covered means the source map gives the offset a span. SHOW=OP lists the uncovered OP
+;;; instructions with their procedures.
 
 (import (rnrs)
   (only (scheme process-context) get-environment-variable)
@@ -99,7 +96,7 @@
          [code (eliminate-assignments code)]
          [program (compile-il-to-program code)])
     (for-each (lambda (p) (count-procedure! file p))
-      (vector->list (list->vector (compiled-program-procedures program))))))
+      (compiled-program-procedures program))))
 
 (define (report name class)
   (let ([n (vector-ref total class)] [c (vector-ref covered class)])

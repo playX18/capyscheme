@@ -1,12 +1,6 @@
-;;; SRFI 239: Destructuring lists.
-;;;
-;;; `list-case` tests its expression against each clause in turn: a pair clause `[(a . d) ...]`
-;;; binds the car and cdr, a `[() ...]` clause matches the empty list, and a variable clause
-;;; binds any value that is neither a pair nor the empty list. The `_` identifier may stand for
-;;; any variable, and it binds nothing. A form with no matching clause raises an assertion
+;;; SRFI 239: Destructuring lists. A variable clause of `list-case` binds any value that is
+;;; neither a pair nor the empty list; `_` binds nothing; no matching clause is an assertion
 ;;; violation.
-;;;
-;;; Deviations from the specification: none known.
 (library (srfi 239)
   (export list-case _)
   (import (rnrs))

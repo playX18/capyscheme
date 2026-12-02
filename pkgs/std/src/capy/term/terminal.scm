@@ -37,29 +37,23 @@
       (immutable width window-size-width)
       (immutable height window-size-height)))
 
-  (define (command name body)
-    (make-command name (lambda () body)))
-
-  (define (count-string who n)
-    (uint16-string who n))
-
   (define (disable-line-wrap)
-    (command 'disable-line-wrap (csi "?7l")))
+    (make-command 'disable-line-wrap (csi "?7l")))
 
   (define (enable-line-wrap)
-    (command 'enable-line-wrap (csi "?7h")))
+    (make-command 'enable-line-wrap (csi "?7h")))
 
   (define (enter-alternate-screen)
-    (command 'enter-alternate-screen (csi "?1049h")))
+    (make-command 'enter-alternate-screen (csi "?1049h")))
 
   (define (leave-alternate-screen)
-    (command 'leave-alternate-screen (csi "?1049l")))
+    (make-command 'leave-alternate-screen (csi "?1049l")))
 
   (define (scroll-up n)
-    (command 'scroll-up (csi (string-append (count-string 'scroll-up n) "S"))))
+    (make-command 'scroll-up (csi (string-append (uint16-string 'scroll-up n) "S"))))
 
   (define (scroll-down n)
-    (command 'scroll-down (csi (string-append (count-string 'scroll-down n) "T"))))
+    (make-command 'scroll-down (csi (string-append (uint16-string 'scroll-down n) "T"))))
 
   (define (clear-kind->body kind)
     (case kind
@@ -72,22 +66,22 @@
       [else (assertion-violation 'clear "unknown clear type" kind)]))
 
   (define (clear kind)
-    (command 'clear (csi (clear-kind->body kind))))
+    (make-command 'clear (csi (clear-kind->body kind))))
 
   (define terminal-clear clear)
 
   (define (set-size columns rows)
-    (command 'set-size
+    (make-command 'set-size
       (csi (string-append "8;"
-            (count-string 'set-size rows)
+            (uint16-string 'set-size rows)
             ";"
-            (count-string 'set-size columns)
+            (uint16-string 'set-size columns)
             "t"))))
 
   (define (set-title title)
     (unless (string? title)
       (assertion-violation 'set-title "expected string title" title))
-    (command 'set-title (osc (string-append "0;" (osc-escape title)))))
+    (make-command 'set-title (osc (string-append "0;" (osc-escape title)))))
 
   (define (enable-raw-mode!)
     (raw-enable-raw-mode!))
@@ -98,7 +92,7 @@
   (define (raw-mode-enabled?)
     (raw-raw-mode-enabled?))
 
-  ;; Runs THUNK in raw mode and puts the terminal back as it was on any exit.
+  ;; The terminal is restored on any exit.
   (define (with-raw-mode thunk)
     (let ([was-raw? (raw-mode-enabled?)])
       (dynamic-wind

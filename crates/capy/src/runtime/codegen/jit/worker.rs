@@ -31,9 +31,8 @@ const IDLE_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// The queue bound, scaled with the configured worker maximum
 fn queue_depth() -> usize {
-    // `CAPY_JIT_QUEUE_DEPTH` jobs per worker (default 256, measured on the r7rs
-    // benchmarks: 64 evicts about 400 jobs per run, 256 about none): lower evicts boot-time jobs,
-    // higher delays the useful ones. Evictions are counted by `record_eviction`.
+    // `CAPY_JIT_QUEUE_DEPTH` jobs per worker: lower evicts boot-time jobs, higher
+    // delays the useful ones. Evictions are counted by `record_eviction`.
     flags::jit_queue_depth() * max_workers().max(1)
 }
 
@@ -57,7 +56,6 @@ fn desired_workers(pending: usize, active: usize, max: usize) -> usize {
 
 struct CompileJob<'gc> {
     id: usize,
-    /// The tier whose compiler builds it.
     tier: Tier,
     generation: Generation,
     code_block: Gc<'gc, CodeBlock<'gc>>,
@@ -186,10 +184,8 @@ fn spawn_one() -> bool {
     }
 }
 
-/// Grow the pool toward what the queue justifies: start the floor worker on
-/// the first job, then add while each worker has more than its share, up to
-/// the configured maximum. Best-effort: a failed spawn just leaves the
-/// queue to the workers it has.
+/// Grow the pool toward what the queue justifies, up to the maximum. Best-effort:
+/// a failed spawn leaves the queue to the workers it has.
 fn ensure_workers() {
     let max = max_workers();
     if max == 0 {
@@ -208,7 +204,6 @@ fn ensure_workers() {
     }
 }
 
-/// Submit `code_block` for background compilation at `tier` as `id`
 pub(crate) fn submit<'gc>(
     ctx: MutationContext<'gc>,
     code_block: Gc<'gc, CodeBlock<'gc>>,
@@ -383,7 +378,6 @@ fn release_for<'gc>(tier: Tier, code_block: Gc<'gc, CodeBlock<'gc>>, generation:
     }
 }
 
-/// Compile one job
 pub(crate) fn compile_job<'gc>(
     mutation: MutationContext<'gc>,
     id: usize,

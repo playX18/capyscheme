@@ -1,13 +1,8 @@
 ;;; -*- mode: scheme; coding: utf-8; -*-
-;;; Namespaces: the top-level environments of the REPL, `eval`, `environment`, and
-;;; `load` of non-library scripts.
-;;;
-;;; A namespace is an environment of kind 'namespace (see environments.scm). Its
-;;; variables live in one eq table, which is two things at once: the `locals` of the
-;;; environment and the `vars` of its mutable instance (`env-instance`).
-;;;
-;;; Imports go through psyntax's `import` form, which resolves each interface with
-;;; `resolve-env-interface`.
+;;; Namespaces: the top-level environments of the REPL, `eval`, `environment` and `load` of
+;;; non-library scripts. A namespace is an environment of kind 'namespace whose one eq table
+;;; is both its `locals` and the `vars` of its `env-instance` (see environments.scm).
+;;; Imports go through psyntax's `import` form (`resolve-env-interface`).
 
 (|#%require| (boot prim) (boot control) (boot raise) (boot format)
   (boot environments) (boot library-manager) (boot eval) (boot psyntax-exp))
@@ -29,11 +24,9 @@
 ;; core library. The namespace of the driver (init.scm) and the ones of analyses have them.
 (define default-namespace-imports '((capy)))
 
-;; The environment of a namespace whose key is NAME, or a fresh key when NAME is #f.
-;; IMPORTS is a list of import specs, imported in order. The namespace is registered
-;; under its key, so the hygiene labels of syntax expanded in it resolve back to it.
-;; REGISTRY is the library registry the namespace's libraries live in, the one of the
-;; current namespace by default.
+;; The namespace keyed NAME (fresh when #f), importing the specs IMPORTS in order into
+;; REGISTRY (default: the current one). It is registered under its key, so the hygiene labels
+;; of syntax expanded in it resolve back to it.
 (define (make-namespace . args)
   (let* ([name (and (pair? args) (car args))]
          [imports (if (and (pair? args) (pair? (cdr args))) (cadr args) '())]
@@ -51,13 +44,11 @@
         (for-each (lambda (spec) (namespace-import! env spec)) imports)))
     env))
 
-;; The library registry of namespace NS.
 (define (namespace-registry ns)
   (env-library-registry (namespace-env ns)))
 
-;; A namespace in a registry of its own, which sees the libraries of IMPORTS (import specs)
-;; and instantiates them afresh: a library has its own state there, apart from the same
-;; library in other registries.
+;; A namespace in its own registry: the libraries of IMPORTS (import specs) are instantiated
+;; afresh, with state apart from the same library in other registries.
 (define (make-sandbox-namespace . args)
   (let* ([imports (if (pair? args) (car args) '())]
          [loader (if (and (pair? args) (pair? (cdr args)))
@@ -67,10 +58,9 @@
          [registry (make-child-library-registry name (root-library-registry) loader)])
     (make-namespace name imports registry)))
 
-;; Shares the instance of the library KEY from namespace FROM-NS with namespace TO-NS,
-;; with the instances of the libraries it imports. Both then see the same state of the
-;; library. It is an error when KEY has no instance in FROM-NS, or when TO-NS already
-;; has a different instance of KEY or of one of its imports.
+;; Shares the instance of library KEY, and of the libraries it imports, from FROM-NS with
+;; TO-NS. It is an error when KEY has no instance in FROM-NS, or TO-NS has a different
+;; instance of one of them.
 (define (namespace-attach-library! from-ns key to-ns)
   (%attach-library! from-ns (namespace-registry from-ns) key (namespace-registry to-ns)))
 
@@ -102,11 +92,9 @@
     ns
     (assertion-violation 'namespace-env "not a namespace" ns)))
 
-;; The mutable instance of namespace NS
 (define (namespace-instance ns)
   (env-instance (namespace-env ns)))
 
-;; The key of namespace NS
 (define (namespace-name ns)
   (env-key (namespace-env ns)))
 
@@ -119,7 +107,6 @@
   (if (env-frozen? env)
     (assertion-violation 'namespace "namespace is frozen" (env-key env))))
 
-;; Assigns SYM in NS
 (define (namespace-set! ns sym val)
   (let* ([env (namespace-env ns)]
          [var (env-local-variable env sym)])
@@ -164,6 +151,5 @@
       (env-and-imports (namespace-env ns)))
     (reverse out)))
 
-;; The namespace used for interaction: the REPL namespace.
 (define (interaction-environment)
   (current-namespace))

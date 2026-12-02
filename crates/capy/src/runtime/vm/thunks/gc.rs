@@ -5,7 +5,6 @@ use crate::heap::{
 };
 use crate::runtime::{MutationContext, objectmodel::Value};
 
-/// Block for a pending GC / interrupt at a compiled Scheme entry yieldpoint.
 pub fn yieldpoint_block<'gc>(ctx: MutationContext<'gc>) {
     crate::heap::sync::thread::Thread::yieldpoint();
     unsafe { crate::runtime::sched::scheduler::kill_at_yieldpoint(ctx) };
@@ -42,7 +41,6 @@ pub fn post_write_barrier_at_slot<'gc>(
     slot: ObjectSlot,
     target: ObjectReference,
 ) {
-    // SAFETY: Preconditions verified by the surrounding code
     unsafe {
         log::debug!(
             "post write barrier: src={:?}, slot={:?}, target={:?}",
@@ -64,7 +62,6 @@ pub fn post_write_barrier_slow<'gc>(
     offset: i32,
     target: ObjectReference,
 ) {
-    // SAFETY: Preconditions verified by the surrounding code
     unsafe {
         log::debug!(
             "post write barrier: src={:?}, offset={}, target={:?}",
@@ -89,7 +86,6 @@ pub fn alloc_with_header_word<'gc>(
     header_word: usize,
     size: usize,
 ) -> Value<'gc> {
-    // SAFETY: Preconditions verified by the surrounding code
     unsafe {
         let val = ctx.allocate_raw(size, 8, header_word as u64, Space::Default);
 

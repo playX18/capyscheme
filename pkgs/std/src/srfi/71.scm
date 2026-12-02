@@ -1,11 +1,5 @@
-;;; SRFI 71: Extended LET-syntax for multiple values.
-;;;
-;;; let, let*, letrec, let-values and let*-values accept multiple values per binding, and the
-;;; bare-symbol binding of let-values receives all the values as a list. Each init is evaluated
-;;; with call-with-values into fresh temporaries, which gives simultaneous or sequential
-;;; semantics as the forms require. Also provides values->list and values->vector.
-;;;
-;;; Deviations from the specification: none known.
+;;; SRFI 71: Extended LET-syntax for multiple values. Also provides values->list and
+;;; values->vector.
 
 (define-library (srfi 71)
   (export let let* letrec let-values let*-values
@@ -15,10 +9,6 @@
 
     (define %undefined (list 'srfi-71-undefined))
 
-    (define (%fail . args) (raise (cons 'srfi-71-error args)))
-
-    ;; ---- let (simultaneous) ----
-
     (define-syntax let
       (syntax-rules ()
         ((let name ((v e) ...) body1 body2 ...)
@@ -27,10 +17,8 @@
         ((let (clause ...) body1 body2 ...)
          (%let-aux (clause ...) (body1 body2 ...)))))
 
-    ;; All inits are evaluated into fresh temporaries before any
-    ;; user variable is bound, giving simultaneous semantics.
-    ;; ff/tt accumulate proper formals and their value lists;
-    ;; rest entries (v r t) are destructured in a final let.
+    ;; All inits go into temporaries before any user variable is bound (simultaneous semantics).
+    ;; ff/tt accumulate formals and values; rest entries (v r t) are destructured in a final let.
     (define-syntax %let-nest
       (syntax-rules ()
         ((%let-nest () (ff ...) (tt ...) (rest ...) (body ...))
@@ -53,8 +41,6 @@
         ((%let-aux (clause ...) (body ...))
          (%let-nest (clause ...) () () () (body ...)))))
 
-    ;; ---- let* (sequential) ----
-
     (define-syntax let*
       (syntax-rules ()
         ((let* () body1 body2 ...)
@@ -67,8 +53,6 @@
            (lambda (v . r) (let* more body1 body2 ...))))
         ((let* ((v e) . more) body1 body2 ...)
          ((lambda (v) (let* more body1 body2 ...)) e))))
-
-    ;; ---- letrec ----
 
     (define-syntax letrec
       (syntax-rules ()
@@ -104,8 +88,6 @@
         ((%assign-vals (f . fs) vals)
          (begin (set! f (car vals))
                 (%assign-vals fs (cdr vals))))))
-
-    ;; ---- let-values / let*-values ----
 
     (define-syntax let-values
       (syntax-rules ()
@@ -159,8 +141,6 @@
         ((%let-rest-bind ((v r t) . more) body ...)
          (let ((v (car t)) (r (cdr t)))
            (%let-rest-bind more body ...)))))
-
-    ;; ---- multiple-value collection ----
 
     (define-syntax values->list
       (syntax-rules ()

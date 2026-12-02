@@ -1,34 +1,19 @@
-;; CST reader for CapyScheme.
-;;
-;; A concrete-syntax-tree front end for tooling (LSP, formatters, ...). Unlike
-;; the boot reader it:
-;;
-;;   * never raises on malformed input - it produces a best-effort tree plus
-;;     `cst-error` records (tolerant parsing);
-;;   * preserves tokens: parentheses vs brackets, dots, abbreviations,
-;;     whitespace and comments (line, `#;` datum, `#| |#` block);
-;;   * records exact spans: 1-based line / 0-based column (the same convention
-;;     as `syntax-sourcev`) plus byte offsets;
-;;   * produces, for each top-level form, a `syntax` object built with
-;;     `datum->syntax` carrying a sourcev, ready for expansion.
-;;
-;; The lexer is reused from the boot reader (`get-token` with atmosphere
-;; enabled, tolerant mode), so tokenization matches the real reader exactly.
+;; Tolerant concrete-syntax-tree reader for tooling (LSP, formatters). It never raises on bad
+;; input (it records `cst-error`s), keeps all tokens including comments, and records spans
+;; (1-based line, 0-based column, as `syntax-sourcev`, plus byte offsets). Each top-level form
+;; gets a `syntax` object. The lexer is the boot reader's `get-token`, so tokens match it.
 
 (library (capy cst-reader)
   (export
-    ;; parsing
     cst-read-document
     cst-read-document-incremental
     cst-parse-tail
-    ;; documents
     cst-document?
     cst-document-text
     cst-document-filename
     cst-document-forms
     cst-document-errors
     cst-document-trailing
-    ;; forms
     cst-form-prelude
     cst-form-node
     cst-form-syntax
@@ -36,7 +21,6 @@
     cst-form-start-line cst-form-start-col
     cst-form-end-line cst-form-end-col
     cst-form-start-byte cst-form-end-byte
-    ;; nodes
     cst-node?
     cst-node-kind
     cst-node-children
@@ -45,7 +29,6 @@
     cst-node-start-line cst-node-start-col
     cst-node-end-line cst-node-end-col
     cst-node-start-byte cst-node-end-byte
-    ;; tokens
     cst-token?
     cst-token-kind
     cst-token-text
@@ -54,7 +37,6 @@
     cst-token-start-line cst-token-start-col
     cst-token-end-line cst-token-end-col
     cst-token-start-byte cst-token-end-byte
-    ;; errors
     cst-error?
     cst-error-severity
     cst-error-code
@@ -63,7 +45,6 @@
     cst-error-end-line cst-error-end-col
     cst-error-start-byte cst-error-end-byte
     cst-error-related
-    ;; walking / helpers
     cst-walk
     cst-token-at-position)
   (import (rnrs)
@@ -71,10 +52,6 @@
     (rnrs hashtables)
     (srfi 8)
     (capy))
-
-  ;; ------------------------------------------------------------------------
-  ;; Records
-  ;; ------------------------------------------------------------------------
 
   (define-record-type (<cst-token> %make-cst-token cst-token?)
     (fields
@@ -105,9 +82,8 @@
   (define-record-type (<cst-error> %make-cst-error cst-error?)
     (fields
       (immutable severity cst-error-severity)
-      ;; Symbolic code: read/unclosed, read/mismatched, read/misplaced-dot,
-      ;; read/unexpected-close, read/unexpected-dot, read/dot-in-datum,
-      ;; read/missing-operand, read/lexical.
+      ;; Symbolic: read/unclosed, read/mismatched, read/misplaced-dot, read/unexpected-close,
+      ;; read/unexpected-dot, read/dot-in-datum, read/missing-operand, read/lexical.
       (immutable code cst-error-code)
       (immutable message cst-error-message)
       (immutable sl cst-error-start-line)
@@ -146,7 +122,6 @@
       (immutable entries line-index-entries)
       (immutable caches line-index-caches)))
 
-
   (define (utf8-length ch)
     (let ((n (char->integer ch)))
       (cond ((<= n #x7F) 1)
@@ -154,8 +129,8 @@
             ((<= n #xFFFF) 3)
             (else 4))))
 
-  ;; Whether the character I of TEXT ends a line: a line feed, or a carriage return that no line
-  ;; feed follows (the same line breaks as (capy text line-index) and the reader of the runtime).
+  ;; A line feed, or a carriage return with no line feed after it (same line breaks as
+  ;; (capy text line-index) and the runtime's reader).
   (define (line-break-at? text i)
     (let ((c (string-ref text i)))
       (or (char=? c #\newline)
@@ -164,9 +139,7 @@
                    (not (char=? (string-ref text (+ i 1)) #\newline)))))))
 
   (define (make-line-table text)
-    ;; entries[i] = (char-start . byte-start) of line i+1. A final sentinel
-    ;; entry marks the end of the text. A line starts at char 0 and right
-    ;; after each newline.
+    ;; entries[i] = (char-start . byte-start) of line i+1; a final sentinel marks the end of text.
     (let* ((len (string-length text))
            (entries
              (let loop ((i 0) (bytes 0) (out '()) (at-line-start? #t))
@@ -186,9 +159,8 @@
   (define (line-index-line-count idx)
     (- (vector-length (line-index-entries idx)) 1))
 
-  ;; Byte offset of (line, col) - 1-based line, 0-based col. Memoizes a
-  ;; cumulative byte table per line. `col` may point one past the end of the
-  ;; line (e.g. the EOF position); it is clamped to the line length.
+  ;; 1-based line, 0-based col, which is clamped to the line length (it may point one past the end).
+  ;; Memoizes a byte table per line.
   (define (line-index-byte-at idx line col)
     (define entries (line-index-entries idx))
     (define text (line-index-text idx))
@@ -217,7 +189,6 @@
            (chars (- (vector-length table) 1)))
       (vector-ref table (min col chars))))
 
-  ;; Char offset of (line, col).
   (define (line-index-char-at idx line col)
     (define entries (line-index-entries idx))
     (define (line-end-char l)
@@ -228,17 +199,15 @@
           (chars (- (line-end-char line) (car (vector-ref entries (- line 1))))))
       (+ start (min col chars))))
 
-
   (define (make-token-stream text filename base-line base-col base-byte
                              reader-mode)
-    ;; Positions inside `text` (a tail substring for incremental re-parses)
-    ;; start at line 1/col 0; map them into the original document's
-    ;; coordinates.
+    ;; `text` may be a tail substring for incremental re-parses: its positions start at 1/0 and are
+    ;; mapped into the document's coordinates.
     (define idx (make-line-table text))
     (define reader (make-reader (open-input-string text) filename))
     (define warnings '())
-    ;; where the text ends, as a line and a column of its own: the reader counts the end of the
-    ;; input as a character, which puts the end of a token that reaches it one column too far
+    ;; The reader counts end of input as a character, which would put the end of a token that reaches
+    ;; it one column too far.
     (define end-line
       (let loop ((i 0) (n 1))
         (cond ((= i (string-length text)) n)
@@ -257,8 +226,7 @@
              (ac (if (= line 1) (+ base-col col) col))
              (ab (+ base-byte (line-index-byte-at idx line col))))
         (values al ac ab)))
-    ;; The warnings the reader raised while it read the token that is being read, as
-    ;; (line column message): they are recorded when the token ends, as ranges up to its end.
+    ;; Reader warnings for the current token, as (line column message), recorded when it ends.
     (define pending '())
     (define (record-warning! c)
       (let* ((sv (condition-sourcev c))
@@ -286,11 +254,8 @@
                     warnings))))))
         (reverse pending))
       (set! pending '()))
-    ;; A token starts where the one before it ended: the reader marks the start of the token it
-    ;; is reading, and a token that reads others (`#;` and its datum) moves that mark.
-    ;;
-    ;; An error that is not a warning (an unclosed datum after `#;`) cannot continue: it ends the
-    ;; token, as an `inline-comment` that spans what was read, and is recorded as an error.
+    ;; A token starts where the previous one ended; a token that reads others (`#;`) moves the mark.
+    ;; A non-warning error (unclosed datum after `#;`) ends the token as an `inline-comment`.
     (define (next-token)
       (let ((start-line (reader-line reader))
             (start-col (reader-column reader)))
@@ -384,16 +349,11 @@
       ((bytevector) 'bytevector)
       (else #f)))
 
-  ;; The symbol an abbreviation stands for: the lexer names it (`quote`, `quasiquote`, `unquote`,
-  ;; `unquote-splicing`, `syntax`, `quasisyntax`, `unsyntax`, `unsyntax-splicing`).
-  (define (abbrev-symbol a) a)
-
+  ;; The lexer already names the symbol (`quote`, `unsyntax`, ...).
   (define (make-sourcev filename sl sc el ec sb eb)
     (vector filename sl sc el ec sb eb 'read '()))
 
-  ;; Parses `text` starting at base coordinates; returns a document. When
-  ;; base-line/base-col/base-byte are 1/0/0 this is a full-document parse;
-  ;; otherwise it parses a tail substring.
+  ;; Base 1/0/0 parses a full document; otherwise `text` is a tail substring.
   (define (cst-parse-tail* text filename base-line base-col base-byte reader-mode recover?)
     (call-with-values
       (lambda ()
@@ -416,17 +376,14 @@
         (define pending #f)
         (define (unread! t) (set! pending t))
 
-        ;; Read one token; on eof returns #f. Token positions are mapped into
-        ;; document coordinates. The raw (unmapped) positions are used to
-        ;; slice the token text out of `text`.
+        ;; #f at eof. Positions are mapped into document coordinates; raw ones slice the token's text.
         (define (read-raw!)
           (cond
             (pending (let ((t pending)) (set! pending #f) t))
             (queued (let ((t queued)) (set! queued #f) t))
             (else (split-comment (read-lexed!)))))
-        ;; The token after a line comment: the reader takes the line break that ends the comment
-        ;; as part of it, and the comment would end at the start of the next line. The comment
-        ;; ends where its text does, and the line break is a whitespace token of its own.
+        ;; The reader includes the line break in a line comment; end the comment at its text and queue
+        ;; the break as a whitespace token.
         (define queued #f)
         (define (split-comment t)
           (let* ((text (and t (eq? (cst-token-kind t) 'comment) (cst-token-text t)))
@@ -478,14 +435,13 @@
                   (if (memq lextype '(abbrev openp openb vector bytevector
                                       closep closeb))
                     (if (eq? lextype 'abbrev)
-                      (abbrev-symbol payload)
+                      payload
                       (bracket-extra lextype))
                     #f)
                   sl sc el ec sb eb)))))
 
-        ;; Parse one element (token or compound). An abbreviation is returned
-        ;; together with the elements forming its operand, so pairing never
-        ;; loses the operand: `(abbrev . operand-elements)`.
+        ;; An abbreviation is returned with its operand's elements, `(abbrev . operand-elements)`, so
+        ;; pairing never loses the operand.
         (define (parse-element!)
           (let loop ((atmosphere '()))
             (let ((t (read-raw!)))
@@ -504,7 +460,6 @@
                  (with-atmosphere (cons t (parse-element!))))
                 (else (with-atmosphere (list t)))))))
 
-        ;; Parse a compound starting from its already-read open token.
         (define (parse-compound! open-token)
           (define kind
             (case (cst-token-extra open-token)
@@ -522,8 +477,7 @@
                  (add-token-error! 'read/unclosed
                    "unexpected end of file: unclosed list" open-token)
                  (finish-compound kind (reverse children) open-token #f))
-                ;; Indentation recovery: a `(` in column 0 on a later line
-                ;; cannot belong to this list; close it before that line.
+                ;; Indentation recovery: a `(` in column 0 on a later line cannot belong to this list.
                 ((and recover?
                       (cst-token? t)
                       (eq? (cst-token-kind t) 'open)
@@ -564,16 +518,11 @@
                 ((and (cst-token? t)
                       (memq (cst-token-kind t) '(value identifier)))
                  (loop (cons t children)))
-                (else ;; atmosphere
+                (else
                  (loop (cons t children)))))))
 
-        ;; ---- Syntax objects ----
-        ;;
-        ;; Every element gets a syntax object whose source is its own range, as the reader of the
-        ;; compiler does (`annotate`), so the expander sees where each identifier was written. An
-        ;; abbreviation (`'x`) is a list from the mark to the end of its operand. Nothing here
-        ;; reports an error: the datum assembly does that, and a malformed element has a syntax
-        ;; object of #f's datum.
+        ;; Every element gets a syntax object with its own range as source, like the compiler reader's
+        ;; `annotate`. Errors are left to datum assembly; a malformed element gets the syntax of #f.
 
         (define (element-start-line e)
           (if (cst-token? e) (cst-token-start-line e) (cst-node-start-line e)))
@@ -600,7 +549,7 @@
             (or (cst-node-syntax e)
               (datum->syntax #f (cst-node-datum e) (span-sourcev e e)))))
 
-        ;; The syntax objects of ELTS (no atmosphere), as a list, improper after a dot.
+        ;; ELTS has no atmosphere; the result is improper after a dot.
         (define (assemble-syntax elts)
           (define (abbrev-chain elts)
             ;; (cons syntax rest-elts)
@@ -641,14 +590,13 @@
               (else
                (loop (cdr elts) (cons (element-syntax (car elts)) out))))))
 
-        ;; The last element of the operand chain that starts at ELTS and stops before REST.
         (define (last-elt-of elts rest)
           (let loop ((es elts) (last #f))
             (if (or (null? es) (eq? es rest))
               last
               (loop (cdr es) (car es)))))
 
-        ;; The syntax of a top-level form: the one item, else the items as a list.
+        ;; The one item, else the items as a list.
         (define (top-level-syntax elts first last)
           (let ((assembled (assemble-syntax elts)))
             (if (and (pair? assembled) (null? (cdr assembled)))
@@ -660,19 +608,15 @@
             (cst-token-datum e)
             (cst-node-datum e)))
 
-        ;; Datum of a top-level form: a single assembled item is the datum
-        ;; itself (not a list). A top-level form is always one datum - for a
-        ;; bare element that is the element's datum; for an abbreviation chain
-        ;; it is the assembled `(quote ...)` chain.
+        ;; A top-level form is always one datum: a bare element's, or the assembled `(quote ...)`
+        ;; chain.
         (define (top-level-datum elts)
           (let ((assembled (assemble-datum elts)))
             (if (and (pair? assembled) (null? (cdr assembled)))
               (car assembled)
               assembled)))
 
-        ;; elts: non-atmosphere elements (tokens + nodes). Handles
-        ;; abbreviations (including chains: `''x`) and dots producing improper
-        ;; lists.
+        ;; ELTS are non-atmosphere elements. Handles abbreviation chains (`''x`) and dotted lists.
         (define (assemble-datum elts)
           (define (abbrev-chain elts)
             ;; elts starts with an abbrev token. Returns (cons datum rest-elts).
@@ -757,7 +701,7 @@
             (cst-token-start-byte open-token)
             (end-byte end-elem)))
 
-        ;; Top-level loop: accumulate atmosphere tokens as form preludes.
+        ;; Atmosphere tokens accumulate as form preludes.
         (define (parse-top-level)
           (let loop ((prelude '()) (forms '()) (trailing '()))
             (let ((t (read-raw!)))
@@ -818,7 +762,6 @@
                      trailing)))))))
 
         (define (parse-element-from-token! t)
-          ;; Like parse-element! but starting from an already-read token.
           (cond
             ((and (cst-token? t) (eq? (cst-token-kind t) 'open))
              (list (parse-compound! t)))
@@ -831,19 +774,15 @@
   (define (cst-read-document text filename)
     (cst-parse-tail text filename 1 0 0 'capy))
 
-  ;; Errors that suggest unbalanced delimiters, where indentation recovery
-  ;; may do better than plain delimiter matching.
+  ;; Errors suggesting unbalanced delimiters, where indentation recovery may do better.
   (define (delimiter-errors? doc)
     (exists (lambda (e)
               (memq (cst-error-code e)
                 '(read/unclosed read/mismatched read/unexpected-close)))
       (cst-document-errors doc)))
 
-  ;; Incremental re-parse: a document for NEW-TEXT reusing OLD-DOC's forms up
-  ;; to the first change (their bytes are identical in the new text), then
-  ;; re-parsing the remainder with cst-parse-tail. Returns a document, or #f
-  ;; when an incremental parse is not applicable (caller falls back to a full
-  ;; parse). Parse cost scales with the distance from the edit to EOF.
+  ;; Reuses OLD-DOC's forms before the first change and re-parses the rest, so cost scales with the
+  ;; distance from the edit to EOF. #f when not applicable: the caller does a full parse.
   (define (cst-read-document-incremental old-doc new-text filename)
     (let* ((old-text (cst-document-text old-doc))
            (old-forms (cst-document-forms old-doc))
@@ -854,9 +793,8 @@
                (k (first-affected-form old-forms b-byte))
                (tail-start (and k (> k 0)
                               (cst-form-start-byte (list-ref old-forms k)))))
-          ;; A `#!` directive (`#!fold-case`, `#!r6rs`, ...) changes how the text after it reads,
-          ;; and a tail read on its own starts with the default mode: a tail is only read when
-          ;; nothing before it is a directive.
+          ;; A `#!` directive changes how later text reads, and a tail starts in
+          ;; the default mode: reuse only when no directive precedes it.
           (if (or (not tail-start) (directive-before? new-text (byte->char-index new-text tail-start)))
             #f
             (let* ((tail (substring new-text
@@ -870,8 +808,7 @@
               (%make-cst-document new-text filename
                 (append reused (cst-document-forms tdoc))
                 (append
-                  ;; errors in the unchanged region keep their diagnostics;
-                  ;; approximate by position
+                  ;; errors in the unchanged region keep their diagnostics; approximate by position
                   (filter (lambda (e)
                             (pos< (cst-error-start-line e)
                               (cst-error-start-col e) tail-sl tail-sc))
@@ -879,8 +816,7 @@
                   (cst-document-errors tdoc))
                 (cst-document-trailing tdoc))))))))
 
-  ;; Whether the text before the character END has `#!` in it (after the first line when that is
-  ;; a shebang): conservatively, a directive.
+  ;; Whether text before END has `#!` (a first-line shebang aside), taken as a directive.
   (define (directive-before? text end)
     (let ((from (if (and (>= (string-length text) 3) (string=? (substring text 0 3) "#!/")) 3 0)))
       (let loop ((i from))
@@ -889,8 +825,7 @@
           ((and (char=? (string-ref text i) #\#) (char=? (string-ref text (+ i 1)) #\!)) #t)
           (else (loop (+ i 1)))))))
 
-  ;; Char index of the first differing character between A and B, or #f when
-  ;; they are identical.
+  ;; #f when identical.
   (define (first-diff-char a b)
     (let ((n (min (string-length a) (string-length b))))
       (let loop ((i 0))
@@ -901,21 +836,19 @@
            (loop (+ i 1)))
           (else i)))))
 
-  ;; Byte offset of char index I in TEXT.
   (define (char-index->byte text i)
     (let loop ((j 0) (bytes 0))
       (if (>= j i)
         bytes
         (loop (+ j 1) (+ bytes (utf8-length (string-ref text j)))))))
 
-  ;; Char index of the BYTE offset in TEXT.
   (define (byte->char-index text byte)
     (let loop ((i 0) (bytes 0))
       (if (or (>= bytes byte) (>= i (string-length text)))
         i
         (loop (+ i 1) (+ bytes (utf8-length (string-ref text i)))))))
 
-  ;; (line . col) of the BYTE offset in TEXT (1-based line, 0-based col).
+  ;; (1-based line . 0-based col).
   (define (byte->line-col text byte)
     (let loop ((i 0) (bytes 0) (line 1) (col 0))
       (cond
@@ -927,32 +860,25 @@
              (loop (+ i 1) (+ bytes 1) (+ line 1) 0)
              (loop (+ i 1) (+ bytes (utf8-length ch)) line (+ col 1))))))))
 
-  ;; Index of the first form to parse again after a change at BYTE: the last form that starts
-  ;; at or before it. That form is the one the change is in, or the one before the whitespace
-  ;; and comments it is in (an unclosed form can grow into them), and its start is the same
-  ;; byte in the old and the new text. #f when the change is before the first form (a full
-  ;; parse is as cheap) or no form starts before it.
+  ;; The last form starting at or before BYTE: the change is in it or in the atmosphere after it,
+  ;; which an unclosed form can grow into. #f when no form starts before the change.
   (define (first-affected-form forms byte)
     (let loop ([i 0] [forms forms] [last #f])
       (if (or (null? forms) (> (cst-form-start-byte (car forms)) byte))
         last
         (loop (+ i 1) (cdr forms) i))))
 
-  ;; The first K forms of FORMS.
   (define (take-forms forms k)
     (let loop ((fs forms) (i 0) (out '()))
       (if (or (null? fs) (>= i k))
         (reverse out)
         (loop (cdr fs) (+ i 1) (cons (car fs) out)))))
 
-  ;; Is (l1 c1) strictly before (l2 c2)?
   (define (pos< l1 c1 l2 c2)
     (or (< l1 l2) (and (= l1 l2) (< c1 c2))))
 
-  ;; Valid input is parsed with plain delimiter matching. Only when that
-  ;; reports unbalanced delimiters is the text parsed again with indentation
-  ;; recovery (a column-0 `(` closes the lists still open), so that formatting
-  ;; of correct code can never be misread.
+  ;; Indentation recovery (a column-0 `(` closes open lists) is tried only when plain matching
+  ;; reports unbalanced delimiters, so correct code is never misread.
   (define (cst-parse-tail text filename base-line base-col base-byte reader-mode)
     (let ((doc (cst-parse-tail* text filename base-line base-col base-byte
                  reader-mode #f)))
@@ -967,7 +893,7 @@
       (for-each (lambda (c) (cst-walk c visitor))
         (cst-node-children node))))
 
-  ;; First token containing (line, col); #f if none. Useful for hit testing.
+  ;; #f if none.
   (define (cst-token-at-position node line col)
     (define best #f)
     (cst-walk node
@@ -981,4 +907,3 @@
                      (or (< line el) (and (= line el) (< col ec))))
               (set! best n))))))
     best)
-

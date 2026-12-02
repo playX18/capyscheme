@@ -83,7 +83,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 let raw = self.value_op(Op::BitI32(BitOp::Xor), &[a, ones], Type::Int32, None);
                 self.box_int32(raw)
             }
-            (P::FxAshl, &[a, n]) if speculate => match self.fixnum_constant(n) {
+            (P::FxAshl, &[a, n]) if speculate => match self.func.fixnum_constant(n) {
                 Some(n) => {
                     // An out-of-range constant count raises, so leave the call.
                     let n = Some(n).filter(|n| (0..FIXNUM_WIDTH).contains(n))?;
@@ -100,7 +100,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                     self.box_int32(raw)
                 }
             },
-            (P::FxAshr, &[a, n]) if speculate && self.fixnum_constant(n).is_none() => {
+            (P::FxAshr, &[a, n]) if speculate && self.func.fixnum_constant(n).is_none() => {
                 // The machine's 32-bit shift reads the low five bits of the
                 // count, as the primitive's `wrapping_shr` does.
                 let a = self.fixnum_operand(a, frame);
@@ -111,7 +111,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
             (P::FxAshr, &[a, n]) if speculate => {
                 // The primitive masks the count to the word, as `wrapping_shr` does.
-                let n = self.fixnum_constant(n)? as u32 & 31;
+                let n = self.func.fixnum_constant(n)? as u32 & 31;
                 let a = self.fixnum_operand(a, frame);
                 if n == 0 {
                     return Some(self.box_int32(a));
@@ -134,7 +134,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             (P::Logior, &[a, b]) => self.int_bitwise(prim, BitOp::Or, a, b, frame),
             (P::Lognot, &[a]) => self.int_lognot(a, frame),
             (P::Ash, &[a, n]) => {
-                let n = self.fixnum_constant(n)?;
+                let n = self.func.fixnum_constant(n)?;
                 self.int_ash(prim, a, n, frame)?
             }
             // The flonum operations deopt on a non-flonum operand.
@@ -698,7 +698,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    /// Whether `v` is a `box.u64`.
     fn is_u64_box(&self, v: Value) -> bool {
         matches!(self.func.value_def(v), ValueDef::Inst(def) if self.func.insts[def].op == Op::BoxU64)
     }
@@ -858,14 +857,13 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     /// Decides the inline shape of a call to the native `name` before
     /// emitting anything, so a refused call leaves no guard behind.
     pub(super) fn native_shape(&mut self, name: &str, args: &[Value]) -> Option<Native> {
-        // A pc that deopted too often still takes a u64-lane operation whose
-        // operands are all words or constants: it has no operand guard left
-        // to fail, only the callee check. Typically the pc was blocked by an
-        // earlier compile that sent a word at or above 2^63 down the signed
-        // lane.
+        // A blocked pc still takes a u64-lane operation on words and constants: no operand
+        // guard can fail. Often it was blocked by an earlier signed-lane compile of a word
+        // at or above 2^63.
         let blocked = !self.may_speculate();
         let u64_count = |builder: &Self, n: Value| {
             builder
+                .func
                 .fixnum_constant(n)
                 .filter(|n| (0..64).contains(n))
                 .map(|n| n as u8)
@@ -902,11 +900,13 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
             ("u64->flonum", &[_]) => Native::U64ToFlonum,
             // A right shift of a non-negative word is the logical one.
-            ("bitwise-arithmetic-shift-right", &[_, n]) if lane => match self.fixnum_constant(n) {
-                Some(n) if n >= 0 => Native::U64Shift(ShiftKind::Shr, n.min(63) as u8),
-                _ => return None,
-            },
-            ("bitwise-arithmetic-shift", &[_, n]) if lane => match self.fixnum_constant(n) {
+            ("bitwise-arithmetic-shift-right", &[_, n]) if lane => {
+                match self.func.fixnum_constant(n) {
+                    Some(n) if n >= 0 => Native::U64Shift(ShiftKind::Shr, n.min(63) as u8),
+                    _ => return None,
+                }
+            }
+            ("bitwise-arithmetic-shift", &[_, n]) if lane => match self.func.fixnum_constant(n) {
                 Some(n) if n <= 0 => Native::U64Shift(ShiftKind::Shr, (-n).min(63) as u8),
                 _ => return None,
             },
@@ -923,14 +923,17 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             ("fxxor", &[_, _]) => Native::FxBit(BitOp::Xor),
             ("bitwise-not", &[_]) => Native::Not,
             ("bitwise-arithmetic-shift-left", &[_, n]) => {
-                let n = self.fixnum_constant(n).filter(|n| (0..63).contains(n))?;
+                let n = self
+                    .func
+                    .fixnum_constant(n)
+                    .filter(|n| (0..63).contains(n))?;
                 Native::Shl(n as u8)
             }
-            ("bitwise-arithmetic-shift-right", &[_, n]) => match self.fixnum_constant(n) {
+            ("bitwise-arithmetic-shift-right", &[_, n]) => match self.func.fixnum_constant(n) {
                 Some(n) if n >= 0 => Native::Sar(n.min(63) as u8),
                 _ => return None,
             },
-            ("bitwise-arithmetic-shift", &[_, n]) => match self.fixnum_constant(n) {
+            ("bitwise-arithmetic-shift", &[_, n]) => match self.func.fixnum_constant(n) {
                 Some(n) if (0..63).contains(&n) => Native::Shl(n as u8),
                 Some(n) if n < 0 => Native::Sar((-n).min(63) as u8),
                 _ => return None,
@@ -940,24 +943,28 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             ("fx*/wraparound", &[_, _]) => Native::Wrap(Op::MulI32),
             ("fxsll/wraparound", &[_, n]) => {
                 let n = self
+                    .func
                     .fixnum_constant(n)
                     .filter(|n| (0..FIXNUM_WIDTH).contains(n))?;
                 Native::Shift32(ShiftKind::Shl, n as u8)
             }
             ("fxsrl", &[_, n]) => {
                 let n = self
+                    .func
                     .fixnum_constant(n)
                     .filter(|n| (0..FIXNUM_WIDTH).contains(n))?;
                 Native::Shift32(ShiftKind::Shr, n as u8)
             }
             ("fxrotr32", &[_, n]) => {
                 let n = self
+                    .func
                     .fixnum_constant(n)
                     .filter(|n| (0..FIXNUM_WIDTH).contains(n))?;
                 Native::Shift32(ShiftKind::Rotr, n as u8)
             }
             ("fxrotl32", &[_, n]) => {
                 let n = self
+                    .func
                     .fixnum_constant(n)
                     .filter(|n| (0..FIXNUM_WIDTH).contains(n))?;
                 Native::Shift32(ShiftKind::Rotr, ((32 - n) % 32) as u8)
@@ -1108,20 +1115,13 @@ pub(super) enum DivKind {
 }
 
 impl<'s, 'gc> Builder<'s, 'gc> {
-    /// `div`, `div0`, `fxdiv`, `fxdiv0` or `fxmod` on two fixnums.
-    ///
-    /// A non-fixnum operand, a zero divisor, and for the fx forms a result
-    /// beyond the fixnum range (only `(fxdiv -2^31 -1)`) deopt to the native
-    /// call, which raises the condition. The arithmetic is done in the i64
-    /// lane, where nothing overflows for fixnum operands. With
-    /// `m = x mod |y|` (`mod` of the floor division, so `0 <= m < |y|`),
-    /// `d = (x - m) / y` is exact.
+    /// `div`/`div0`/`fxdiv`/`fxdiv0`/`fxmod` on fixnums, in i64 (`m = x mod |y|`,
+    /// `d = (x - m) / y`). Non-fixnums, zero divisors and out-of-range fx results
+    /// deopt to the native, which raises.
     fn euclidean_divide(&mut self, kind: DivKind, x: Value, y: Value, frame: FrameState) -> Value {
-        // A constant power of two divisor needs no division, since the remainder is a
-        // mask and the quotient a shift (both floor, as `mod` and `div` are for
-        // a positive divisor). Any other positive constant takes one division
-        // and a correction of the truncated quotient.
-        let constant = self.fixnum_constant(y).filter(|y| *y >= 2);
+        // A constant power-of-two divisor is a mask and a shift (both floor). Another
+        // positive constant takes one division and a correction.
+        let constant = self.func.fixnum_constant(y).filter(|y| *y >= 2);
         let shift = constant
             .filter(|y| y.count_ones() == 1)
             .map(|y| y.trailing_zeros() as u8);
@@ -1201,7 +1201,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     }
 }
 
-/// The inline shape of a recognized native call.
 #[derive(Clone, Copy)]
 pub(super) enum Native {
     Divide(DivKind),

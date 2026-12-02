@@ -1,11 +1,5 @@
-//! GDB JIT interface support.
-//!
-//! GDB discovers JITed code by watching `__jit_debug_register_code` and reading
-//! `__jit_debug_descriptor`. This module owns the process-global registration
-//! list and entry lifetime, plus the in-memory ELF symfile builder used for
-//! generated code with `object::write`, with DWARF line tables that map it to
-//! Scheme sources. Registration is opt-in (`CAPY_JIT_GDB=1`). lldb reads these
-//! files on macOS too, with `plugin.jit-loader.gdb.enable` on.
+//! GDB JIT interface: the registration list GDB watches through `__jit_debug_register_code`
+//! and `__jit_debug_descriptor`, and an ELF symfile builder. Opt-in (`CAPY_JIT_GDB=1`).
 
 use std::{
     collections::HashMap,
@@ -66,9 +60,8 @@ pub struct GdbJitRegistration {
     registered: bool,
 }
 
-// The entry points at bytes owned by the same registration. Mutating the global
-// descriptor is serialized by `JIT_LOCK`.
-// SAFETY: `GdbJitRegistration` is `Send` because all mutable state is protected by synchronization or it owns no mutable shared state
+// SAFETY: the registration owns the bytes its entry points at, and changes to the global
+// descriptor are serialized by `JIT_LOCK`.
 unsafe impl Send for GdbJitRegistration {}
 
 impl GdbJitRegistration {
@@ -86,7 +79,7 @@ impl GdbJitRegistration {
         });
 
         let _guard = JIT_LOCK.lock().expect("GDB JIT lock poisoned");
-        // SAFETY: Invariants are upheld by the surrounding context
+        // SAFETY: `JIT_LOCK` is held, and linked entries are valid until unregistered.
         unsafe {
             let descriptor = ptr::addr_of_mut!(__jit_debug_descriptor);
             let entry_ptr: *mut JitCodeEntry = &mut *entry;
@@ -114,7 +107,7 @@ impl GdbJitRegistration {
         }
 
         let _guard = JIT_LOCK.lock().expect("GDB JIT lock poisoned");
-        // SAFETY: Invariants are upheld by the surrounding context
+        // SAFETY: `JIT_LOCK` is held, and the neighbours of a linked entry are valid.
         unsafe {
             let descriptor = ptr::addr_of_mut!(__jit_debug_descriptor);
             let entry_ptr: *mut JitCodeEntry = &mut *self.entry;
@@ -159,13 +152,12 @@ pub fn register_permanent_object(object: Vec<u8>) {
     }
 }
 
-/// Copies of every symfile currently linked in the descriptor, for tests. The
-/// bytes are copied under the JIT lock: entries owned by other threads may be
-/// unregistered and freed at any time.
+/// Copies of every linked symfile, for tests. Copied under the JIT lock, since other
+/// threads may free their entries at any time.
 #[cfg(test)]
 pub fn symfiles_for_test() -> Vec<Vec<u8>> {
     let _guard = JIT_LOCK.lock().expect("GDB JIT lock poisoned");
-    // SAFETY: Invariants are upheld by the surrounding context
+    // SAFETY: `JIT_LOCK` is held, so every linked entry and its bytes stay alive.
     unsafe {
         let descriptor = ptr::addr_of!(__jit_debug_descriptor);
         let mut out = Vec::new();
@@ -180,8 +172,6 @@ pub fn symfiles_for_test() -> Vec<Vec<u8>> {
     }
 }
 
-/// One symbol in a [`build_symfile`] symfile: its name and absolute runtime
-/// address range.
 pub struct JitSymbol<'a> {
     pub name: &'a str,
     pub address: usize,
@@ -275,15 +265,18 @@ fn debug_sections(
         let mut file_id = None;
         for (index, row) in rows.iter().enumerate() {
             // The last row of an address wins.
-            if rows.get(index + 1).is_some_and(|next| next.address == row.address) {
+            if rows
+                .get(index + 1)
+                .is_some_and(|next| next.address == row.address)
+            {
                 continue;
             }
             if let Some(source) = &row.source {
                 file_id = Some(*files.entry(&source.file).or_insert_with(|| {
                     let path = Path::new(&source.file);
-                    let name = path
-                        .file_name()
-                        .map_or(source.file.clone(), |name| name.to_string_lossy().into_owned());
+                    let name = path.file_name().map_or(source.file.clone(), |name| {
+                        name.to_string_lossy().into_owned()
+                    });
                     let parent = path
                         .parent()
                         .map(|parent| parent.to_string_lossy().into_owned())
@@ -340,7 +333,10 @@ fn debug_sections(
             gimli::DW_AT_low_pc,
             AttributeValue::Address(Address::Constant(symbol.address as u64)),
         );
-        function.set(gimli::DW_AT_high_pc, AttributeValue::Udata(symbol.size as u64));
+        function.set(
+            gimli::DW_AT_high_pc,
+            AttributeValue::Udata(symbol.size as u64),
+        );
     }
 
     let mut sections = Sections::new(EndianVec::new(gimli::LittleEndian));
@@ -348,15 +344,9 @@ fn debug_sections(
     Ok(sections)
 }
 
-/// Builds an in-memory ELF symfile for generated code: one `.text` section
-/// holding a copy of `code` plus one function symbol per entry in `symbols`,
-/// and the debug sections for `rows`.
-///
-/// `base` is the address `code[0]` runs at. The file is `ET_EXEC` with
-/// `.text` at its real load address and absolute `st_value`s, the way LLVM's
-/// and JSC's JIT symfiles look. GDB reads either form, but lldb's JIT loader
-/// only resolves addresses through sections: `SHN_ABS` symbols unwind fine
-/// yet never get names.
+/// Builds an ELF symfile: a `.text` copy of `code`, loaded at `base`, with one function
+/// symbol per entry. `ET_EXEC` with section-relative addresses, because lldb's JIT loader
+/// does not name `SHN_ABS` symbols.
 pub fn build_symfile(
     base: usize,
     code: &[u8],
@@ -379,8 +369,7 @@ pub fn build_symfile(
     let text = object.add_section(Vec::new(), b".text".to_vec(), object::SectionKind::Text);
     object.section_mut(text).set_data(code, 16);
     if let Some(eh_frame) = eh_frame {
-        // Unwind info for debuggers that read the symfile (lldb): a plain
-        // unloaded section found by name, with absolute FDE addresses.
+        // Unwind info for lldb: an unloaded section found by name, with absolute FDE addresses.
         let unwind = object.add_section(
             Vec::new(),
             b".eh_frame".to_vec(),
@@ -429,10 +418,8 @@ pub fn build_symfile(
     bytes
 }
 
-/// Patches the writer's relocatable output into a load-addressed `ET_EXEC`.
-/// `object::write` always emits `ET_REL` with `sh_addr == 0` and no program
-/// headers, lldb's `ObjectFileELF` takes section load addresses from
-/// `sh_addr`, so the type and the address are all it needs.
+/// `object::write` emits `ET_REL` with `sh_addr == 0`; lldb takes load addresses from
+/// `sh_addr`, so patching the type and that address suffices.
 fn retarget_text(bytes: &mut [u8], base: u64) {
     assert_eq!(&bytes[..4], &[0x7f, b'E', b'L', b'F']);
     assert_eq!(bytes[4], 2); // 64-bit

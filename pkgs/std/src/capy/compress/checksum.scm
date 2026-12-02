@@ -1,17 +1,13 @@
 ;;; CRC-32 (ISO 3309 / ITU-T V.42, as used by gzip and PNG) and Adler-32 (RFC 1950).
-;;;
 ;;;   (crc32 (string->utf8 "123456789"))           ; => #xCBF43926
 ;;;   (adler32 (string->utf8 "Wikipedia"))         ; => #x11E60398
 ;;;   (crc32-update (crc32 a) b)                   ; = (crc32 (bytevector-append a b))
-;;;
 ;;; Every procedure takes an optional START and END into the bytevector.
 (library (capy compress checksum)
   (export crc32 crc32-update adler32 adler32-update)
   (import (rnrs)
-    (only (capy) fxsrl))
-
-  (define (u32->signed k)
-    (if (>= k #x80000000) (- k #x100000000) k))
+    (only (capy) fxsrl)
+    (only (capy crypto u32) u32->signed))
 
   (define (signed->u32 k)
     (if (< k 0) (+ k #x100000000) k))
@@ -44,7 +40,7 @@
                  (fx<=? 0 start) (fx<=? start end) (fx<=? end (bytevector-length bv)))
       (assertion-violation who "invalid range" start end (bytevector-length bv))))
 
-  ;; The CRC register C (inverted, signed) after bv[start, end).
+  ;; C is the CRC register, inverted and signed.
   (define (crc-run c bv start end)
     (let ([t crc-tables])
       (let fast ([c c] [i start])
@@ -82,8 +78,8 @@
       [(null? (cdr range)) (values (car range) (if (bytevector? bv) (bytevector-length bv) 0))]
       [else (values (car range) (cadr range))]))
 
-  ;; Adler-32: s1 and s2 modulo 65521. 3854 bytes is the most that can be summed before s2 can
-  ;; pass 2^31 - 1, starting from s1, s2 < 65521: 255 n (n + 1) / 2 + 65520 (n + 1) < 2^31.
+  ;; 3854 is the most bytes that can be summed before s2 can pass 2^31 - 1, starting from
+  ;; s1, s2 < 65521: 255 n (n + 1) / 2 + 65520 (n + 1) < 2^31.
   (define-syntax nmax (identifier-syntax 3854))
 
   (define (adler-run a b bv start end)

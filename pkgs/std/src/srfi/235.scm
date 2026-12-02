@@ -1,7 +1,5 @@
-;;; SRFI 235: Combinators.
-;;;
-;;; The procedures are written with fixed-arity fast cases where the common call has one or
-;;; two arguments, so the JIT sees a direct call instead of an `apply` of a rest list.
+;;; SRFI 235: Combinators. Fixed-arity fast cases cover calls with one or two arguments, so
+;;; the JIT sees a direct call instead of an `apply` of a rest list.
 (library (srfi 235)
   (export
     constantly complement swap flip on-left on-right conjoin disjoin

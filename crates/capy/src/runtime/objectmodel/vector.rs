@@ -1,5 +1,3 @@
-//! Vector, bytevector, and tuple heap objects.
-
 use crate::heap::Space;
 use crate::heap::{
     Gc, Mutation, WeakProcessor,
@@ -7,10 +5,11 @@ use crate::heap::{
     cell::Lock,
     collection::Visitor,
     object::{
-        AllocationHooks, ClassId, builtin_class_ids, class_header_word,
+        AllocationHooks, builtin_class_ids, class_header_word,
         class_header_word_with_private_variant_flag,
     },
 };
+use crate::runtime::objectmodel::class::builtin::{builtin_header_word, builtin_id};
 use std::ops::{Deref, DerefMut, Index};
 use std::{mem::offset_of, ops::IndexMut};
 
@@ -22,7 +21,6 @@ pub fn vector_value<'gc>(mc: MutationContext<'gc>, value: impl IntoValue<'gc>) -
 }
 
 #[repr(C, align(8))]
-/// A fixed-length Scheme vector of values.
 pub struct Vector<'gc> {
     pub(crate) length: usize,
     pub(crate) data: [Lock<Value<'gc>>; 0],
@@ -33,7 +31,7 @@ const _: () = {
 };
 
 fn vector_header_word(immutable: bool) -> u64 {
-    let class_id = ClassId::new(builtin_class_ids::VECTOR).expect("builtin class id is nonzero");
+    let class_id = builtin_id(builtin_class_ids::VECTOR);
 
     if immutable {
         class_header_word_with_private_variant_flag(class_id)
@@ -44,7 +42,6 @@ fn vector_header_word(immutable: bool) -> u64 {
 
 #[inline(never)]
 extern "C" fn trace_vector(vec: GcObject, vis: &mut Visitor) {
-    // SAFETY: Preconditions verified by the surrounding code
     unsafe {
         let vec = vec.to_address().as_mut_ref::<Vector<'static>>();
         for i in 0..vec.len() {
@@ -57,7 +54,6 @@ extern "C" fn process_weak_vector(_: GcObject, _: &mut WeakProcessor) {}
 
 #[inline(never)]
 extern "C" fn compute_vector_size(vec: GcObject) -> usize {
-    // SAFETY: Preconditions verified by the surrounding code
     unsafe { vec.to_address().as_ref::<Vector<'static>>().len() * size_of::<Value>() }
 }
 
@@ -86,13 +82,11 @@ impl<'gc> Vector<'gc> {
         heap_header(self).private_variant_flag()
     }
 
-    /// Allocates a vector with all slots initialized to `fill`.
     pub fn new<const IMMUTABLE: bool>(
         mc: MutationContext<'gc>,
         length: usize,
         fill: Value<'gc>,
     ) -> Gc<'gc, Self> {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             let alloc = mc.allocate_raw(
                 size_of::<Self>() + size_of::<Value>() * length,
@@ -111,7 +105,6 @@ impl<'gc> Vector<'gc> {
         }
     }
 
-    /// Allocates a mutable vector initialized from a slice.
     pub fn from_slice(mc: MutationContext<'gc>, slice: &[Value<'gc>]) -> Gc<'gc, Self> {
         let length = slice.len();
         let vector = Self::new::<false>(mc, length, Value::undefined());
@@ -120,19 +113,13 @@ impl<'gc> Vector<'gc> {
         vector
     }
     pub fn as_slice(&self) -> &[Value<'gc>] {
-        // SAFETY: Pointer is valid for the given element count
         unsafe { std::slice::from_raw_parts(self.data.as_ptr().cast(), self.len()) }
     }
 
-    /// Return the vector contents as a mutable slice without alias checks.
-    ///
     /// # Safety
     ///
-    /// The caller must ensure exclusive access to the vector contents for the
-    /// duration of the returned borrow.
-    // SAFETY: Caller must ensure preconditions are met (see fn docs)
+    /// The caller must have exclusive access to the contents while the borrow lives.
     pub unsafe fn as_slice_mut_unchecked(&mut self) -> &mut [Value<'gc>] {
-        // SAFETY: Pointer is valid for the given element count
         unsafe { std::slice::from_raw_parts_mut(self.data.as_mut_ptr().cast(), self.len()) }
     }
 
@@ -158,7 +145,6 @@ impl<'gc> Vector<'gc> {
         );
 
         for (i, &value) in other_slice.iter().enumerate() {
-            // SAFETY: Preconditions verified by the surrounding code
             unsafe {
                 (vec.data.as_ptr() as *mut Value).add(i).write(value);
             }
@@ -180,26 +166,22 @@ impl<'gc> AsRef<[Value<'gc>]> for Vector<'gc> {
     }
 }
 
-// SAFETY: `gc` for `Vector` upholds all trait invariants
 unsafe impl<'gc> AsRefWrite<[Value<'gc>]> for Vector<'gc> {}
 
 impl<'gc> Deref for Vector<'gc> {
     type Target = [Lock<Value<'gc>>];
 
     fn deref(&self) -> &Self::Target {
-        // SAFETY: Pointer is valid for the given element count
         unsafe { std::slice::from_raw_parts(self.data.as_ptr().cast(), self.len()) }
     }
 }
 
-// SAFETY: `gc` for `Vector` upholds all trait invariants
 unsafe impl<'gc> IndexWrite<usize> for Vector<'gc> {}
 impl<'gc> Index<usize> for Vector<'gc> {
     type Output = Lock<Value<'gc>>;
 
     fn index(&self, index: usize) -> &Self::Output {
         assert!(index < self.len(), "Index out of bounds");
-        // SAFETY: Pointer is valid for the given element count
         unsafe { &std::slice::from_raw_parts(self.data.as_ptr(), self.len())[index] }
     }
 }
@@ -207,7 +189,6 @@ impl<'gc> Index<usize> for Vector<'gc> {
 impl<'gc> IndexMut<usize> for Vector<'gc> {
     fn index_mut(&mut self, index: usize) -> &mut Self::Output {
         assert!(index < self.len(), "Index out of bounds");
-        // SAFETY: Pointer is valid for the given element count
         unsafe { &mut std::slice::from_raw_parts_mut(self.data.as_mut_ptr(), self.len())[index] }
     }
 }
@@ -242,7 +223,7 @@ macro_rules! vector {
     };
 }
 #[repr(C, align(8))]
-/// A byte-addressable vector backed by owned or mapped memory.
+/// Backed by owned or mapped memory.
 pub struct ByteVector {
     pub(crate) len: usize,
     pub(crate) contents: Address,
@@ -255,28 +236,19 @@ fn bytevector_header_word(immutable: bool) -> u64 {
         builtin_class_ids::MUTABLE_BYTEVECTOR
     };
 
-    class_header_word(ClassId::new(class_id).expect("builtin class id is nonzero"))
-}
-
-fn mapped_bytevector_header_word() -> u64 {
-    class_header_word(
-        ClassId::new(builtin_class_ids::MAPPED_BYTEVECTOR).expect("builtin class id is nonzero"),
-    )
+    builtin_header_word(class_id)
 }
 
 pub const BYTE_VECTOR_MAX_LENGTH: usize = usize::MAX;
 
 extern "C" fn trace_byte_vector_mapping(vec: GcObject, vis: &mut Visitor) {
-    // Mapped bytevectors reference external (or otherwise non-owned) memory.
-    // Do not treat `contents` as an owned ByteVector payload that needs
-    // interior-pointer updating. The mapping header itself is traced as usual.
+    // Mapped contents are external: no interior pointer to update.
     let _ = (vec, vis);
 }
 
 extern "C" fn process_weak_byte_vector(_: GcObject, _: &mut WeakProcessor) {}
 
 extern "C" fn trace_owned_byte_vector(vec: GcObject, _: &mut Visitor) {
-    // SAFETY: Preconditions verified by the surrounding code
     unsafe {
         let bv = vec.to_address().as_mut_ref::<ByteVector>();
         bv.contents = vec.to_address().add(size_of::<ByteVector>());
@@ -284,7 +256,6 @@ extern "C" fn trace_owned_byte_vector(vec: GcObject, _: &mut Visitor) {
 }
 
 extern "C" fn compute_owned_byte_vector_size(vec: GcObject) -> usize {
-    // SAFETY: Preconditions verified by the surrounding code
     unsafe { vec.to_address().as_ref::<ByteVector>().len * size_of::<u8>() }
 }
 
@@ -321,15 +292,11 @@ impl ByteVector {
         payload_class_id(self).bits() == builtin_class_ids::MAPPED_BYTEVECTOR
     }
 
-    /// True if this owned bytevector was allocated in the NonMoving space.
-    ///
-    /// Mapped bytevectors are not NonMoving shells. Their `contents` address is
-    /// external and must not be treated as an owned payload interior.
+    /// Mapped bytevectors do not count: their contents are external, not an owned payload.
     pub fn is_nonmoving<'gc>(self: Gc<'gc, Self>, mc: &Mutation<'gc>) -> bool {
         if self.is_mapping() {
             return false;
         }
-        // Ask `Mutation::is_in_nonmoving_space` whether the object lives in the NonMoving allocator space.
         mc.is_in_nonmoving_space(self)
     }
 
@@ -345,7 +312,6 @@ impl ByteVector {
         payload_class_id(self).bits() == builtin_class_ids::IMMUTABLE_BYTEVECTOR
     }
 
-    /// Allocates an owned bytevector.
     pub fn new<'gc, const IMMUTABLE: bool>(
         mc: MutationContext<'gc>,
         length: usize,
@@ -357,7 +323,6 @@ impl ByteVector {
             Space::NonMoving
         };
 
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             let alloc = mc.allocate_raw(
                 size_of::<Self>() + size_of::<u8>() * length,
@@ -375,19 +340,17 @@ impl ByteVector {
         }
     }
 
-    /// Allocates a memory-mapped bytevector. It represents memory from FFI
-    /// calls or memory-mapped files.
+    /// Wraps external memory from FFI calls or memory-mapped files.
     pub fn new_mapping<'gc>(
         mc: MutationContext<'gc>,
         addr: Address,
         length: usize,
     ) -> Gc<'gc, Self> {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             let alloc = mc.allocate_raw(
                 size_of::<Self>(),
                 align_of::<Self>(),
-                mapped_bytevector_header_word(),
+                builtin_header_word(builtin_class_ids::MAPPED_BYTEVECTOR),
                 Space::Default,
             );
 
@@ -399,7 +362,6 @@ impl ByteVector {
         }
     }
 
-    /// Allocates a mutable bytevector initialized from a byte slice.
     #[inline(never)]
     pub fn from_slice<'gc>(mc: MutationContext<'gc>, slice: &[u8], movable: bool) -> Gc<'gc, Self> {
         let length = slice.len();
@@ -410,24 +372,17 @@ impl ByteVector {
     }
 
     pub fn as_slice<'gc>(self: Gc<'gc, Self>) -> &'gc [u8] {
-        // SAFETY: Pointer is valid for the given element count
         unsafe { std::slice::from_raw_parts(self.contents.to_ptr(), self.len) }
     }
 
-    /// Return the bytevector contents as a mutable slice without alias checks.
-    ///
     /// # Safety
     ///
-    /// The caller must ensure exclusive access to the bytevector contents for
-    /// the duration of the returned borrow.
-    // SAFETY: Caller must ensure preconditions are met (see fn docs)
+    /// The caller must have exclusive access to the contents while the borrow lives.
     pub unsafe fn as_slice_mut_unchecked<'gc>(self: Gc<'gc, Self>) -> &'gc mut [u8] {
-        // SAFETY: Pointer is valid for the given element count
         unsafe { std::slice::from_raw_parts_mut(self.contents.to_mut_ptr(), self.len) }
     }
 
     pub fn fill<'gc>(self: Gc<'gc, Self>, fill: u8) {
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             let slice = self.as_slice_mut_unchecked();
             for byte in slice.iter_mut() {
@@ -444,7 +399,6 @@ impl ByteVector {
             "Cannot copy from byte vector of different length"
         );
 
-        // SAFETY: Mutable access is exclusive and goes through GC write barrier
         unsafe {
             self.as_slice_mut_unchecked()[..other_slice.len()].copy_from_slice(other_slice);
         }
@@ -453,7 +407,6 @@ impl ByteVector {
 
 impl AsRef<[u8]> for ByteVector {
     fn as_ref(&self) -> &[u8] {
-        // SAFETY: Pointer is valid for the given element count
         unsafe { std::slice::from_raw_parts(self.contents.to_ptr(), self.len) }
     }
 }
@@ -462,7 +415,6 @@ impl Deref for ByteVector {
     type Target = [u8];
 
     fn deref(&self) -> &Self::Target {
-        // SAFETY: Pointer is valid for the given element count
         unsafe { std::slice::from_raw_parts(self.contents.to_ptr(), self.len) }
     }
 }
@@ -523,13 +475,11 @@ impl Index<core::ops::RangeFull> for ByteVector {
     }
 }
 
-// SAFETY: `gc` for `Vector` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for Vector<'gc> {
     const CLASS_IDS: &'static [u32] = &[crate::heap::object::builtin_class_ids::VECTOR];
     const TYPE_NAME: &'static str = "vector";
 }
 
-// SAFETY: Class IDs in `CLASS_IDS` match the allocation header for `ByteVector`
 unsafe impl ClassTagged for ByteVector {
     const CLASS_IDS: &'static [u32] = &[
         crate::heap::object::builtin_class_ids::MUTABLE_BYTEVECTOR,
@@ -540,7 +490,6 @@ unsafe impl ClassTagged for ByteVector {
 }
 
 #[repr(C, align(8))]
-/// A fixed-length internal tuple of values.
 pub struct Tuple<'gc> {
     pub(crate) length: usize,
     pub(crate) data: [Lock<Value<'gc>>; 0],
@@ -551,11 +500,10 @@ const _: () = {
 };
 
 fn tuple_header_word() -> u64 {
-    class_header_word(ClassId::new(builtin_class_ids::TUPLE).expect("builtin class id is nonzero"))
+    builtin_header_word(builtin_class_ids::TUPLE)
 }
 
 extern "C" fn trace_tuple(tuple: GcObject, vis: &mut Visitor) {
-    // SAFETY: Preconditions verified by the surrounding code
     unsafe {
         let tuple = tuple.to_address().as_mut_ref::<Tuple<'static>>();
 
@@ -568,11 +516,9 @@ extern "C" fn trace_tuple(tuple: GcObject, vis: &mut Visitor) {
 extern "C" fn process_weak_tuple(_: GcObject, _: &mut WeakProcessor) {}
 
 extern "C" fn compute_tuple_size(tuple: GcObject) -> usize {
-    // SAFETY: Preconditions verified by the surrounding code
     unsafe { tuple.to_address().as_ref::<Tuple<'static>>().len() * size_of::<Value>() }
 }
 
-// SAFETY: `gc` for `Tuple` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for Tuple<'gc> {
     const CLASS_IDS: &'static [u32] = &[crate::heap::object::builtin_class_ids::TUPLE];
     const TYPE_NAME: &'static str = "tuple";
@@ -597,9 +543,7 @@ impl<'gc> Tuple<'gc> {
         self.len() == 0
     }
 
-    /// Allocates a tuple with all slots initialized to `init`.
     pub fn new(mc: MutationContext<'gc>, length: usize, init: Value<'gc>) -> Gc<'gc, Self> {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             let alloc = mc.allocate_raw(
                 size_of::<Self>() + size_of::<Value>() * length,
@@ -619,16 +563,14 @@ impl<'gc> Tuple<'gc> {
         }
     }
 
-    /// Like [`Self::new`], for a tuple that is to answer `eq?` hashing with
-    /// `hashcode`.
+    /// For a tuple that must answer `eq?` hashing with `hashcode`.
     pub(crate) fn with_hashcode(
         mc: MutationContext<'gc>,
         length: usize,
         init: Value<'gc>,
         hashcode: u64,
     ) -> Gc<'gc, Self> {
-        // SAFETY: the header names a tuple, whose length and slots are written
-        // before the next safepoint.
+        // SAFETY: the header names a tuple; length and slots are written before the next safepoint.
         unsafe {
             let alloc = mc.allocate_raw_hashed(
                 size_of::<Self>() + size_of::<Value>() * length,
@@ -647,7 +589,6 @@ impl<'gc> Tuple<'gc> {
         }
     }
 
-    /// Allocates a tuple initialized from a slice.
     pub fn from_slice(mc: MutationContext<'gc>, slice: &[Value<'gc>]) -> Gc<'gc, Self> {
         let length = slice.len();
         let tuple = Self::new(mc, length, Value::new(false));
@@ -656,19 +597,13 @@ impl<'gc> Tuple<'gc> {
     }
 
     pub fn as_slice(&self) -> &[Value<'gc>] {
-        // SAFETY: Pointer is valid for the given element count
         unsafe { std::slice::from_raw_parts(self.data.as_ptr().cast(), self.len()) }
     }
 
-    /// Return the tuple contents as a mutable slice without alias checks.
-    ///
     /// # Safety
     ///
-    /// The caller must ensure exclusive access to the tuple contents for the
-    /// duration of the returned borrow.
-    // SAFETY: Caller must ensure preconditions are met (see fn docs)
+    /// The caller must have exclusive access to the contents while the borrow lives.
     pub unsafe fn as_slice_mut_unchecked(&mut self) -> &mut [Value<'gc>] {
-        // SAFETY: Pointer is valid for the given element count
         unsafe { std::slice::from_raw_parts_mut(self.data.as_mut_ptr().cast(), self.len()) }
     }
 
@@ -709,14 +644,12 @@ impl<'gc> Deref for Tuple<'gc> {
     type Target = [Lock<Value<'gc>>];
 
     fn deref(&self) -> &Self::Target {
-        // SAFETY: Pointer is valid for the given element count
         unsafe { std::slice::from_raw_parts(self.data.as_ptr(), self.len()) }
     }
 }
 
 impl<'gc> DerefMut for Tuple<'gc> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        // SAFETY: Pointer is valid for the given element count
         unsafe { std::slice::from_raw_parts_mut(self.data.as_mut_ptr(), self.len()) }
     }
 }
@@ -724,7 +657,6 @@ impl<'gc> DerefMut for Tuple<'gc> {
 impl<'gc> IndexMut<usize> for Tuple<'gc> {
     fn index_mut(&mut self, index: usize) -> &mut Self::Output {
         assert!(index < self.len(), "Index out of bounds");
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe { &mut *self.data.as_mut_ptr().add(index) }
     }
 }
@@ -734,12 +666,9 @@ impl<'gc> Index<usize> for Tuple<'gc> {
 
     fn index(&self, index: usize) -> &Self::Output {
         assert!(index < self.len(), "Index out of bounds");
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe { &*self.data.as_ptr().add(index) }
     }
 }
 
-// SAFETY: `gc` for `Tuple` upholds all trait invariants
 unsafe impl<'gc> AsRefWrite<[Value<'gc>]> for Tuple<'gc> {}
-// SAFETY: `gc` for `Tuple` upholds all trait invariants
 unsafe impl<'gc> IndexWrite<usize> for Tuple<'gc> {}

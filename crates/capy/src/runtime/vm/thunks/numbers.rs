@@ -361,16 +361,8 @@ pub fn number_div<'gc>(ctx: MutationContext<'gc>, a: Value<'gc>, b: Value<'gc>) 
     Number::div(ctx, a, b).into_value(ctx)
 }
 
-/// Checks one operand of `quotient`, `remainder` or `modulo`:
-///
-/// - a non-number raises "not a number";
-/// - a number that is not integer-valued (a rational, a non-integral or
-///   non-finite flonum, or a complex with a nonzero imaginary part) raises
-///   "argument must be an integer-valued number".
-///
-/// `Number::quotient` and its siblings have no reduction for those domains;
-/// before this check they reached `unreachable!` and aborted the process
-/// rather than raising a Scheme condition.
+/// Checks one operand of `quotient`, `remainder` or `modulo`: raises unless it is an
+/// integer-valued number, since `Number::quotient` and siblings hit `unreachable!` otherwise.
 fn integer_operand<'gc>(ctx: MutationContext<'gc>, name: &str, value: Value<'gc>) -> Number<'gc> {
     let Some(number) = value.number() else {
         thunk_raise(
@@ -484,7 +476,6 @@ pub fn inexact_to_exact<'gc>(ctx: MutationContext<'gc>, n: Value<'gc>) -> Value<
             ),
         );
     };
-    // A NaN or an infinity has no exact counterpart.
     if let Number::Flonum(f) = n
         && !f.is_finite()
     {

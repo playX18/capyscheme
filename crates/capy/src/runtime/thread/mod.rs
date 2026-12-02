@@ -1,5 +1,3 @@
-//! Thread and GC context management.
-
 use crate::{
     heap::{GarbageCollector, Gc, Mutation, Mutator, Trace, sync::thread::Thread},
     prelude::{HashTable, Keyword},
@@ -11,7 +9,6 @@ use crate::{
         fluids::DynamicState,
         global::{VM_STATE, VmState},
         interp::stack::{Ip, Slot, StackState},
-        //image::{ALLOWED_GC, AllowedGc, reader::ImageReader},
         linklet::{
             LibraryInstance, Linklet, instantiate_linklet, registry_register_new, root_registry,
         },
@@ -34,7 +31,6 @@ use std::{
     },
 };
 
-/// Historical name of [`Mutation`], kept so call sites need not change.
 mod context;
 mod engine;
 mod mutation;

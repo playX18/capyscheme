@@ -1,4 +1,3 @@
-;; Make benchmark.
 (import (rnrs) (scheme time) (capy))
 
 (define-class <mk-plain> () ((a #:init-keyword #:a #:init-value 1)))

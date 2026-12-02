@@ -17,12 +17,9 @@ pub trait FinalizationNotify: 'static {
     fn schedule(&self);
 }
 
-/// Finalizer queue for objects that are ready to be finalized.
-///
+/// Queue of objects ready to be finalized.
 /// # Safety
-///
-/// Types implementing this queue must not violate rooting rules. When `object` comes into the queue,
-/// ensure that it is reachable by GC.
+/// A queued `object` must stay reachable by the GC (rooting rules).
 pub unsafe trait FinalizerQueue: 'static {
     /// Mark object finalizer as ready to run.
     fn mark_ready_to_run(&self, object: ObjectReference);
@@ -30,40 +27,19 @@ pub unsafe trait FinalizerQueue: 'static {
     /// Schedule execution of finalizers.
     fn schedule(&self);
 
-    /// Append the address of every slot holding an object this queue has
-    /// resurrected and not yet handed out. The collector treats them as
-    /// roots (and updates them if the object moves), so a resurrected object
-    /// stays alive until the queue releases it. The slots must stay at a
-    /// stable address for the duration of the collection.
+    /// Appends the slot of every resurrected, not yet handed out object. The collector
+    /// treats them as roots and updates them on moves, so the slots must keep a stable
+    /// address for the duration of the collection.
     fn ready_slots(&self, _slots: &mut Vec<ObjectSlot>) {}
 }
 
-/// A queue of objects that own something outside the heap and give it back
-/// when they die, without being resurrected.
-///
-/// A [`FinalizerQueue`] gets its object back alive, so the collector has to
-/// mark everything the object refers to, inside the pause, and keep it for
-/// as long as the queue holds the object. A reclaim queue is told that the
-/// object is dead instead. Nothing is marked, the object's memory goes back
-/// to the collector at the end of this collection, and every weak reference
-/// to it is cleared by this collection like a weak reference to any other
-/// dead object.
-///
+/// Told that its objects are dead; nothing is marked or resurrected.
 /// # Safety
-///
-/// [`reclaim`](Self::reclaim) runs on a collector thread inside the pause.
-/// It may read the non-reference fields of the dead object and must not
-/// read through its references (their targets may be dead or moved), keep
-/// the object's address, or take a lock a stopped mutator can hold.
+/// [`reclaim`](Self::reclaim) runs in the pause: no reading references, keeping addresses or mutator locks.
 pub unsafe trait ReclaimQueue: 'static {
-    /// `object` is unreachable and this collection frees it. Called once,
-    /// after all marking of this collection, resurrection by finalizer
-    /// queues included.
-    ///
+    /// Called once per dead `object`, after all marking including resurrection.
     /// # Safety
-    ///
-    /// Only the collector calls this, with an object registered on this
-    /// queue that it found unreachable.
+    /// Only the collector calls this, with a registered object it found unreachable.
     unsafe fn reclaim(&self, object: ObjectReference);
 }
 
@@ -143,14 +119,8 @@ impl Finalizers {
         self.0.lock().get_finalizer_queue_index(queue)
     }
 
-    /// Register object as a finalization candidate. Object will be associated
-    /// with the given finalizer queue. Queue is triggered once GC is completed
-    /// and there are objects to finalize.
-    ///
-    /// Returns the index of the finalizer queue.
-    ///
-    /// Note that `object` might be registered multiple times, FinalizerQueue implementation
-    /// is responsible for handling this.
+    /// Registers `object` as a finalization candidate on `queue` and returns the queue's index.
+    /// An object may be registered several times; the queue has to handle that.
     pub fn register_finalizer<'gc, T, FQ>(&self, queue: &Arc<FQ>, object: Gc<'gc, T>) -> usize
     where
         T: Trace + Send,
@@ -185,7 +155,6 @@ impl Finalizers {
             .push((object.to_object_reference(), index));
     }
 
-    /// Hand every dead reclaim candidate to its queue.
     pub(crate) fn process_reclaims(&self) {
         let mut state = self.0.lock();
         let state = &mut *state;
@@ -201,8 +170,6 @@ impl Finalizers {
         });
     }
 
-    /// Get finalizer queue at a specified index.
-    ///
     /// # Panics
     ///
     /// Panics if queue at `index` does not exist.
@@ -243,7 +210,6 @@ impl Finalizers {
                         continue;
                     }
                     had_some = true;
-                    // Resurrect the unreachable object and mark it ready to run.
                     let newobject = tracer.trace_object(object);
                     state.queues[queue_index]
                         .as_mut()
@@ -258,8 +224,6 @@ impl Finalizers {
         had_some
     }
 
-    /// Report the resurrected-but-undelivered objects of every queue as
-    /// roots.
     pub(crate) fn scan_ready(&self, factory: &mut impl RootsWorkFactory<ObjectSlot>) {
         let state = self.0.lock();
         let mut slots = Vec::new();
@@ -284,7 +248,6 @@ impl Finalizers {
     }
 }
 
-/// Define a finalizer queue type for set of objects with the same type.
 #[macro_export]
 macro_rules! make_finalizer_queue {
     ($gc: lifetime => $name: ident : $t: ty {

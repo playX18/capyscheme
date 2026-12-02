@@ -1,4 +1,3 @@
-;; mop/cpl: class precedence lists follow the CLOS topological sort.
 (import (srfi 64)
         (capy)
         (capy mop))

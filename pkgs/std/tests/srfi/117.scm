@@ -1,4 +1,3 @@
-;;; Tests for SRFI 117 (list queues), with the examples from the SRFI document.
 (import (rnrs) (srfi 64) (srfi 117))
 
 (test-begin "srfi 117")

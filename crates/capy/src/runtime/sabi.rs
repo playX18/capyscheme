@@ -15,13 +15,11 @@ use crate::runtime::thread::ThreadContext;
 
 pub use crate::heap::object::builtin_class_ids;
 
-/// VirtualThread-header base of the `ThreadContext` context.
 pub const TC_OFFSET: usize = offset_of!(VirtualThread, tc);
-/// `AP`/`EAP` are the local allocation buffer cursor and limit.
+/// Local allocation buffer cursor and limit.
 pub const TC_AP: usize = offset_of!(VirtualThread, ap);
 pub const TC_EAP: usize = offset_of!(VirtualThread, eap);
 
-/// Native data base to `ThreadContext.stack` fields.
 pub const TC_STACK_FP: usize =
     TC_OFFSET + offset_of!(ThreadContext<'static>, stack) + offset_of!(StackState<'static>, fp);
 pub const TC_STACK_SP: usize =
@@ -55,11 +53,10 @@ pub const TC_STACK_CALL_ARGS: usize = TC_OFFSET
     + offset_of!(ThreadContext<'static>, stack)
     + offset_of!(StackState<'static>, call_args);
 
-/// Native data base to the yieldpoint flag: `0` idle, `> 0` taken at
-/// prologues and loop back-edges, `< 0` at prologues only.
+/// Yieldpoint flag: `0` idle, `> 0` taken at prologues and loop back-edges,
+/// `< 0` at prologues only.
 pub const TC_YIELDPOINT: usize = offset_of!(VirtualThread, take_yieldpoint);
 
-/// Native data base to the remaining `ThreadContext` fields.
 pub const TC_ESP: usize = TC_OFFSET + offset_of!(ThreadContext<'static>, esp);
 pub const TC_REAL_ESP: usize = TC_OFFSET + offset_of!(ThreadContext<'static>, real_esp);
 pub const TC_AC: usize = TC_OFFSET + offset_of!(ThreadContext<'static>, ac);
@@ -69,7 +66,6 @@ pub const TC_IP: usize = TC_OFFSET + offset_of!(ThreadContext<'static>, ip);
 pub const TC_EXIT_VALUE: usize = TC_OFFSET + offset_of!(ThreadContext<'static>, exit_value);
 pub const TC_STUBS: usize = TC_OFFSET + offset_of!(ThreadContext<'static>, stubs);
 
-/// Object layout offsets for templates.
 pub const CLOSURE_CODE: usize = offset_of!(Closure<'static>, code);
 pub const CLOSURE_FREE: usize = offset_of!(Closure<'static>, free);
 pub const NATIVE_PROC_ADDRESS: usize = offset_of!(NativeProc, proc);
@@ -80,8 +76,7 @@ pub const VECTOR_DATA: usize = Vector::OFFSET_OF_DATA;
 pub const TUPLE_LENGTH: usize = offset_of!(Tuple<'static>, length);
 pub const TUPLE_DATA: usize = offset_of!(Tuple<'static>, data);
 pub const STRING_LENGTH: usize = offset_of!(Str<'static>, length);
-/// Payload offset of a `Stringbuf`'s character data (`length`, then the
-/// mutable/padding word).
+/// Past the `length` and mutable/padding words.
 pub const STRINGBUF_DATA: usize = 16;
 pub const BYTEVECTOR_LENGTH: usize = offset_of!(ByteVector, len);
 pub const BYTEVECTOR_CONTENTS: usize = offset_of!(ByteVector, contents);
@@ -100,49 +95,38 @@ pub const CODE_BLOCK_METADATA: usize = offset_of!(CodeBlock<'static>, metadata);
 pub const CODE_BLOCK_ENTRY: usize = offset_of!(CodeBlock<'static>, entry);
 pub const CODE_BLOCK_BASELINE_ENTRY: usize = offset_of!(CodeBlock<'static>, baseline_entry);
 pub const CODE_BLOCK_HOT_COUNT: usize = offset_of!(CodeBlock<'static>, hot_count);
-/// Bytes of the object header before an object reference.
 pub const OBJECT_HEADER_BYTES: usize = 8;
-/// Heap header word: this far before the object pointer.
+/// Offset from the object pointer to the header word.
 pub const HEADER_OFFSET: isize = OBJECT_HEADER_OFFSET;
-/// Low bits of the header word holding the class id.
 pub const CLASS_ID_MASK: u64 = MAX_CLASS_ID as u64;
 
-/// NaN-boxing tags, re-exported from the value encoding.
 #[cfg(target_pointer_width = "64")]
 pub const NUMBER_TAG: i64 = Value::NUMBER_TAG;
 #[cfg(target_pointer_width = "64")]
 pub const NOT_CELL_MASK: i64 = Value::NOT_CELL_MASK;
 
-/// A machine return address: the address just after an [`RpHeader`].
+/// The address just after an [`RpHeader`] or [`RpCompactHeader`].
 pub type Ra = *const u8;
 
-/// The full return-point header, immediately
-/// before every machine return address that is not compact (`ra` is
-/// 8-aligned). The word before `ra` tells the two apart: `frame_size` here
-/// has its low bit 0, a [`RpCompactHeader`]'s `mask_size_mode` has it 1.
+/// Header just before a non-compact return address. The word before `ra` tells the two
+/// apart: `frame_size` here has low bit 0, `RpCompactHeader::mask_size_mode` has 1.
 #[repr(C)]
 pub struct RpHeader {
-    /// Where a return of any count but one goes: an mv entry, the
-    /// `values_error` stub, or `ra` itself.
+    /// For a return count other than one: an mv entry, the `values_error` stub, or `ra`.
     pub mv_return_address: usize,
-    /// Live slots of the frame returned into, bit `i` for `fp[i + 1]`. A mask
-    /// that fits is stored shifted left by one with the low bit set
-    /// ([`livemask_fixnum`]), a larger one as a pointer to `[nwords:
-    /// u64][words: u64...]`.
+    /// Live slots, bit `i` for `fp[i + 1]`: inline as `(bits << 1) | 1`
+    /// ([`livemask_fixnum`]) or a pointer to `[nwords: u64][words: u64...]`.
     pub livemask: usize,
-    /// Bytes from this field back to the start of the code that owns `ra`
-    /// (`code-top-link`): the walker keeps that code alive through it.
+    /// Bytes back from this field to the owning code, which the walker keeps alive.
     pub toplink: usize,
-    /// Size in bytes of the frame returned into, low bit 0.
-    /// [`INTERPRETER_FRAME_SIZE`] for the interpreter glue, whose frame size and
-    /// mask are those of the bytecode return point in `fp[-1]`.
+    /// Frame bytes, low bit 0. For [`INTERPRETER_FRAME_SIZE`], size and mask come from
+    /// the bytecode return point in `fp[-1]`.
     pub frame_size: isize,
 }
 
-/// The compact return-point header: `toplink` at the same distance
-/// from `ra` as in [`RpHeader`], then frame size, live mask and mode in one
-/// word. There is no mv entry: a return of any count but one goes to `ra`,
-/// or to `values_error` when [`COMPACT_HEADER_VALUES_ERROR_MASK`] is set.
+/// `toplink` (same distance from `ra` as in [`RpHeader`]), then size, mask and mode.
+/// No mv entry: other return counts go to `ra`, or `values_error` when
+/// [`COMPACT_HEADER_VALUES_ERROR_MASK`] is set.
 #[repr(C)]
 pub struct RpCompactHeader {
     pub toplink: usize,
@@ -161,24 +145,20 @@ pub const COMPACT_RETURN_ADDRESS_MASK_SIZE_MODE_DISP: isize =
 
 /// `mask+size+mode`: bit 0 is 1.
 pub const COMPACT_HEADER_MASK: isize = 0b01;
-/// `mask+size+mode`: bit 1 is 1 when the mv return address is
-/// `values_error`, 0 when it is the return address.
+/// Bit 1: the mv return is `values_error` rather than `ra`.
 pub const COMPACT_HEADER_VALUES_ERROR_MASK: isize = 0b10;
-/// `mask+size+mode`: bits 2 through 1 + `COMPACT_FRAME_WORDS_BITS` are the
-/// frame size in words, the remaining bits are the live mask.
+/// Bits 2..2+`COMPACT_FRAME_WORDS_BITS` are the frame words, the rest the live mask.
 pub const COMPACT_FRAME_WORDS_OFFSET: u32 = 2;
 pub const COMPACT_FRAME_WORDS_BITS: u32 = 5;
 pub const COMPACT_FRAME_MAX_WORDS: usize = (1 << COMPACT_FRAME_WORDS_BITS) - 1;
 pub const COMPACT_FRAME_WORDS_MASK: usize = COMPACT_FRAME_MAX_WORDS;
 pub const COMPACT_FRAME_MASK_OFFSET: u32 = 2 + COMPACT_FRAME_WORDS_BITS;
 
-/// `frame_size` of the interpreter glue's header (capy): the frame returned
-/// into is interpreted, and its size and mask are those of the bytecode
-/// return point in `fp[-1]`.
+/// `frame_size` of the interpreter glue: the interpreted frame's size and mask are
+/// those of the bytecode return point in `fp[-1]`.
 pub const INTERPRETER_FRAME_SIZE: isize = -8;
 
-/// A live mask of up to 63 slots in the inline form of
-/// [`RpHeader::livemask`] (the fixnum form).
+/// The inline form of [`RpHeader::livemask`], up to 63 slots.
 pub const fn livemask_fixnum(bits: usize) -> usize {
     (bits << 1) | 1
 }
@@ -200,9 +180,7 @@ impl RpHeader {
 }
 
 impl RpCompactHeader {
-    /// Builds the compact header. `frame_words` is at most
-    /// [`COMPACT_FRAME_MAX_WORDS`] and `livemask` fits in the rest of the
-    /// word.
+    /// `frame_words <= COMPACT_FRAME_MAX_WORDS` and `livemask` fits the remaining bits.
     pub const fn new(
         toplink: usize,
         values_error: bool,
@@ -226,25 +204,20 @@ impl RpCompactHeader {
     }
 }
 
-/// The full header before the machine return address `ra`.
-///
 /// # Safety
 ///
-/// `ra` is a return address on the Scheme stack whose header is not compact
-/// (`!is_entry_compact(ra)`).
+/// `ra` is a return address on the Scheme stack with `!is_entry_compact(ra)`.
 #[inline(always)]
 pub unsafe fn rp_header(ra: Ra) -> &'static RpHeader {
     unsafe { &*(ra.offset(RETURN_ADDRESS_MV_RETURN_ADDRESS_DISP) as *const RpHeader) }
 }
 
-/// `RPCOMPACTHEADERMASKANDSIZE`: the word before `ra`, either header's.
+/// The word before `ra`, in either header (`RPCOMPACTHEADERMASKANDSIZE`).
 #[inline(always)]
 unsafe fn mask_size_mode(ra: Ra) -> isize {
     unsafe { *(ra.offset(COMPACT_RETURN_ADDRESS_MASK_SIZE_MODE_DISP) as *const isize) }
 }
 
-/// Is the return header compact?
-///
 /// # Safety
 ///
 /// `ra` is a return address on the Scheme stack.
@@ -253,17 +226,13 @@ pub unsafe fn is_entry_compact(ra: Ra) -> bool {
     unsafe { mask_size_mode(ra) & COMPACT_HEADER_MASK != 0 }
 }
 
-/// Fetch compact field of entry
 #[inline(always)]
 unsafe fn compact_entry_field(ra: Ra, offset: u32) -> usize {
     unsafe { (mask_size_mode(ra) as usize) >> offset }
 }
 
-/// The size in bytes of the frame `ra`
-/// returns into. [`INTERPRETER_FRAME_SIZE`] for the interpreter glue.
-///
+/// Frame bytes, or [`INTERPRETER_FRAME_SIZE`] for the interpreter glue.
 /// # Safety
-///
 /// `ra` is a return address on the Scheme stack.
 #[inline(always)]
 pub unsafe fn entry_frame_size(ra: Ra) -> isize {
@@ -277,10 +246,8 @@ pub unsafe fn entry_frame_size(ra: Ra) -> isize {
     }
 }
 
-/// livemask in the form of [`RpHeader::livemask`].
-///
+/// In the form of [`RpHeader::livemask`].
 /// # Safety
-///
 /// `ra` is a return address on the Scheme stack.
 #[inline(always)]
 pub unsafe fn entry_livemask(ra: Ra) -> usize {
@@ -293,9 +260,6 @@ pub unsafe fn entry_livemask(ra: Ra) -> usize {
     }
 }
 
-/// `toplink`, at the same place in both
-/// headers.
-///
 /// # Safety
 ///
 /// `ra` is a return address on the Scheme stack.
@@ -304,13 +268,10 @@ pub unsafe fn entry_offset(ra: Ra) -> usize {
     unsafe { *(ra.offset(COMPACT_RETURN_ADDRESS_TOPLINK_DISP) as *const usize) }
 }
 
-/// `ra - MV_DISP` is the mv return address of a full header.
+/// `ra - MV_DISP` is a full header's mv return address.
 pub const MV_DISP: usize = SIZE_RP_HEADER;
 
-/// The `scheme_entry`-style prologue (`Masm::scheme_entry_prologue`) subtracts
-/// this many bytes from `sp` and saves the SABI callee-saved registers.
-///
-/// x86-64 (entry `sp` is 16n+8, so the frame keeps `sp` aligned):
+/// Frame pushed by `Masm::scheme_entry_prologue`. x86-64 (entry `sp` is 16n+8):
 /// ```text
 /// [sp+ 0] rbx (numberTag)   [sp+ 8] r12 (CONSTANT_POINTER)         [sp+16] r13 (MD)
 /// [sp+24] r14 (TC)          [sp+32] r15 (notCellMask) [sp+40] pad
@@ -322,25 +283,21 @@ pub const MV_DISP: usize = SIZE_RP_HEADER;
 /// [sp+32] x23 (PC)  [sp+40] x24 (CONSTANT_POINTER)  [sp+48] x25 (MD)    [sp+56] x26 (numberTag)
 /// [sp+64] x27 (notCellMask) [sp+72] x28 (free)            [sp+80] lr  [sp+88] pad
 /// ```
-/// `x22` holds the template interpreter's opcode-map base (`regs::DISPATCH`), set once per
-/// activation in `scheme_entry`, the save/restore makes nested activations
-/// see their own image's map.
+/// `x22` is the opcode-map base, set per activation so nested ones see their own image's map.
 #[cfg(target_arch = "x86_64")]
 pub const SCHEME_ENTRY_FRAME_BYTES: usize = 56;
 #[cfg(target_arch = "aarch64")]
 pub const SCHEME_ENTRY_FRAME_BYTES: usize = 96;
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 compile_error!("capy supports only x86_64 and aarch64");
-/// `CFA = sp + SCHEME_ENTRY_CFA_OFFSET` inside the frame above: the caller's
-/// `sp` at the call. The return address is at `[CFA-8]` (x86-64, pushed by
-/// `call`) or in `lr`, saved at `[CFA-16]` (AArch64).
+/// `CFA = sp + SCHEME_ENTRY_CFA_OFFSET`, the caller's `sp`. The return address is at
+/// `[CFA-8]` (x86-64) or `lr` saved at `[CFA-16]` (AArch64).
 #[cfg(target_arch = "x86_64")]
 pub const SCHEME_ENTRY_CFA_OFFSET: usize = 64;
 #[cfg(target_arch = "aarch64")]
 pub const SCHEME_ENTRY_CFA_OFFSET: usize = 96;
-/// Native entry frame from `sp` while Scheme runs: `save_scheme_state`'s
-/// `lea NATIVE_FP_FROM_SP[sp], rbp` on x86-64 points `rbp` at the saved
-/// caller's `rbp` above. Zero elsewhere, on AArch64 `x29` is never written.
+/// x86-64 `save_scheme_state` points `rbp` this far above `sp`, at the saved caller
+/// `rbp`. Zero elsewhere.
 #[cfg(target_arch = "x86_64")]
 pub const NATIVE_FP_FROM_SP: usize = 48;
 #[cfg(not(target_arch = "x86_64"))]
@@ -383,7 +340,7 @@ const _: () = {
 
 #[cfg(target_arch = "x86_64")]
 const _: () = {
-    // Entry sp is 16n+8, the frame keeps it aligned. CFA is the caller's sp.
+    // Entry sp is 16n+8 and the frame keeps it aligned.
     assert!(SCHEME_ENTRY_FRAME_BYTES % 16 == 8);
     assert!(SCHEME_ENTRY_CFA_OFFSET == SCHEME_ENTRY_FRAME_BYTES + 8);
     assert!(NATIVE_FP_FROM_SP == SCHEME_ENTRY_FRAME_BYTES - 8);
@@ -395,12 +352,8 @@ const _: () = {
     assert!(SCHEME_ENTRY_CFA_OFFSET == SCHEME_ENTRY_FRAME_BYTES);
 };
 
-/// Role to portable register map, per target.
-///
-/// On x86-64 `AP` is a `ThreadContext` slot ([`TC_AP`]) rather than a register, so
-/// only AArch64 defines that role here. `DISPATCH` is likewise AArch64-only:
-/// on x86-64 `csr3` is `TC`, so there is no spare callee-saved register for
-/// the opcode-map base and dispatch keeps its `lea`.
+/// Role to portable register map. On x86-64 `AP` is a `ThreadContext` slot ([`TC_AP`]),
+/// and `csr3` is `TC`, so `AP` and `DISPATCH` are AArch64-only.
 #[cfg(all(not(windows), any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub mod regs {
     #[cfg(target_arch = "x86_64")]
@@ -418,9 +371,9 @@ pub mod regs {
         pub const MD: VReg = r::csr2;
         pub const NUMBER_TAG: VReg = r::csr0;
         pub const NOT_CELL_MASK: VReg = r::csr4;
-        /// C argument registers: `rdi`, `rsi`, `rdx`, `rcx`, `r8`.
+        /// `rdi`, `rsi`, `rdx`, `rcx`, `r8`.
         pub const ARG_REGS: [VReg; 5] = [r::t6, r::t1, r::t2, r::t3, r::t4];
-        /// C return registers: `rax`, `rdx`.
+        /// `rax`, `rdx`.
         pub const RET_REGS: [VReg; 2] = [r::t0, r::t2];
     }
 
@@ -441,9 +394,9 @@ pub mod regs {
         pub const NUMBER_TAG: VReg = r::csr7;
         pub const NOT_CELL_MASK: VReg = r::csr8;
         pub const DISPATCH: VReg = r::csr3;
-        /// C argument registers: `x0`..`x4`.
+        /// `x0`..`x4`.
         pub const ARG_REGS: [VReg; 5] = [r::t0, r::t1, r::t2, r::t3, r::t4];
-        /// C return registers: `x0`, `x1`.
+        /// `x0`, `x1`.
         pub const RET_REGS: [VReg; 2] = [r::t0, r::t1];
     }
 

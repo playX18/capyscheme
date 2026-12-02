@@ -6,10 +6,9 @@ fn persistent_header_word(kind: HamtKind) -> u64 {
         HamtKind::Map => builtin_class_ids::PERSISTENT_MAP,
         HamtKind::Set => builtin_class_ids::PERSISTENT_SET,
     };
-    class_header_word(ClassId::new(class_id).expect("builtin class id is nonzero"))
+    builtin_header_word(class_id)
 }
 
-/// A persistent HAMT-backed map.
 #[repr(C, align(8))]
 #[derive(Trace)]
 #[collect(no_drop)]
@@ -128,13 +127,11 @@ impl<'gc> PersistentMap<'gc> {
     }
 }
 
-// SAFETY: `gc` for `PersistentMap` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for PersistentMap<'gc> {
     const CLASS_IDS: &'static [u32] = &[builtin_class_ids::PERSISTENT_MAP];
     const TYPE_NAME: &'static str = "#<persistent-map>";
 }
 
-/// A persistent HAMT-backed set.
 #[repr(C, align(8))]
 #[derive(Trace)]
 #[collect(no_drop)]
@@ -452,7 +449,6 @@ fn diff_nodes<'gc>(
     }
 }
 
-// SAFETY: `gc` for `PersistentSet` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for PersistentSet<'gc> {
     const CLASS_IDS: &'static [u32] = &[builtin_class_ids::PERSISTENT_SET];
     const TYPE_NAME: &'static str = "#<persistent-set>";

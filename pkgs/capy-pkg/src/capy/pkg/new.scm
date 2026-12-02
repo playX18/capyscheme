@@ -1,5 +1,3 @@
-;;; `capy new` and `capy init`
-
 (library (capy pkg new)
   (export create-package!
     valid-package-name?)

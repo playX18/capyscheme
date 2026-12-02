@@ -1,5 +1,3 @@
-//! Capy GC trigger policy and shared heuristic state.
-
 use std::{
     fmt,
     sync::{
@@ -55,7 +53,6 @@ const DEFAULT_GUARANTEED_GC_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 static DEFAULT_MAX_HEAP_OVERRIDE: AtomicUsize = AtomicUsize::new(0);
 
-/// When to start a collection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TriggerPolicy {
     /// Shenandoah-style predictor from GC-time and allocation-rate history.
@@ -77,43 +74,12 @@ pub(crate) enum TriggerPolicy {
 }
 
 impl TriggerPolicy {
-    const WORDS: &'static [(&'static str, Self)] = &[
-        ("predictive", Self::Predictive),
-        ("generational", Self::Generational),
-        ("runway", Self::Runway),
-        ("goal", Self::Goal),
-        ("proportional", Self::Proportional),
-        ("floor", Self::Floor),
-        ("eager", Self::Eager),
-        ("deferred", Self::Deferred),
-    ];
-
-    fn from_word(value: &str) -> Option<Self> {
-        Self::WORDS
-            .iter()
-            .find(|(word, _)| word.eq_ignore_ascii_case(value))
-            .map(|(_, policy)| *policy)
-    }
-
-    /// Whether this policy, not the plan's fixed allocation threshold, decides
-    /// when concurrent marking starts.
+    /// Whether this policy, not the plan's allocation threshold, starts concurrent marking.
     fn owns_initial_mark(self) -> bool {
         matches!(self, Self::Runway | Self::Goal | Self::Proportional)
     }
 }
 
-impl fmt::Display for TriggerPolicy {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(
-            Self::WORDS
-                .iter()
-                .find(|(_, policy)| policy == self)
-                .map_or("unknown", |(word, _)| word),
-        )
-    }
-}
-
-/// How large the heap should be after a collection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SizingPolicy {
     /// Size so a fixed share of the heap is free after the GC; shrink with hysteresis.
@@ -126,34 +92,6 @@ pub(crate) enum SizingPolicy {
     Balanced,
 }
 
-impl SizingPolicy {
-    const WORDS: &'static [(&'static str, Self)] = &[
-        ("free-target", Self::FreeTarget),
-        ("banded", Self::Banded),
-        ("overhead", Self::Overhead),
-        ("balanced", Self::Balanced),
-    ];
-
-    fn from_word(value: &str) -> Option<Self> {
-        Self::WORDS
-            .iter()
-            .find(|(word, _)| word.eq_ignore_ascii_case(value))
-            .map(|(_, policy)| *policy)
-    }
-}
-
-impl fmt::Display for SizingPolicy {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(
-            Self::WORDS
-                .iter()
-                .find(|(_, policy)| policy == self)
-                .map_or("unknown", |(word, _)| word),
-        )
-    }
-}
-
-/// Whether mutators are slowed down while a concurrent cycle runs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PacingPolicy {
     Off,
@@ -161,26 +99,55 @@ pub(crate) enum PacingPolicy {
     Tax,
 }
 
-impl PacingPolicy {
-    fn from_word(value: &str) -> Option<Self> {
-        match value.to_ascii_lowercase().as_str() {
-            "off" => Some(Self::Off),
-            "tax" => Some(Self::Tax),
-            _ => None,
+macro_rules! policy_words {
+    ($policy:ident { $($word:literal => $variant:ident,)* }) => {
+        impl $policy {
+            const WORDS: &'static [(&'static str, Self)] = &[$(($word, Self::$variant)),*];
+
+            fn from_word(value: &str) -> Option<Self> {
+                Self::WORDS
+                    .iter()
+                    .find(|(word, _)| word.eq_ignore_ascii_case(value))
+                    .map(|(_, policy)| *policy)
+            }
         }
-    }
+
+        impl fmt::Display for $policy {
+            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str(
+                    Self::WORDS
+                        .iter()
+                        .find(|(_, policy)| policy == self)
+                        .map_or("unknown", |(word, _)| word),
+                )
+            }
+        }
+    };
 }
 
-impl fmt::Display for PacingPolicy {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Off => "off",
-            Self::Tax => "tax",
-        })
-    }
-}
+policy_words!(TriggerPolicy {
+    "predictive" => Predictive,
+    "generational" => Generational,
+    "runway" => Runway,
+    "goal" => Goal,
+    "proportional" => Proportional,
+    "floor" => Floor,
+    "eager" => Eager,
+    "deferred" => Deferred,
+});
 
-/// The three independent policy axes a preset or explicit flags resolve to.
+policy_words!(SizingPolicy {
+    "free-target" => FreeTarget,
+    "banded" => Banded,
+    "overhead" => Overhead,
+    "balanced" => Balanced,
+});
+
+policy_words!(PacingPolicy {
+    "off" => Off,
+    "tax" => Tax,
+});
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct PolicySet {
     pub(crate) trigger: TriggerPolicy,
@@ -204,7 +171,6 @@ impl PolicySet {
         }
     }
 
-    /// Resolves a `--gc-heuristic` preset.
     fn preset(word: &str) -> Option<Self> {
         use PacingPolicy::{Off, Tax};
         use SizingPolicy::{Balanced, Banded, FreeTarget, Overhead};
@@ -240,15 +206,12 @@ impl fmt::Display for PolicySet {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TriggerDecision {
     Accepted,
-    #[allow(dead_code)]
-    Suppressed,
 }
 
 impl fmt::Display for TriggerDecision {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Accepted => "accepted",
-            Self::Suppressed => "suppressed",
         })
     }
 }
@@ -501,10 +464,8 @@ impl HeapSnapshot {
     }
 
     pub(super) fn effective_free_bytes(self) -> usize {
-        // MMTk exposes both free and available pages.  Available includes
-        // collection reserves for copying plans, while free is closer to raw
-        // unused capacity.  Use the larger value so a plan-specific accounting
-        // choice does not make the heuristic trigger earlier than intended.
+        // Available includes collection reserves of copying plans; take the larger so
+        // plan-specific accounting does not make the heuristic trigger early.
         self.free_bytes.max(self.available_bytes)
     }
 }
@@ -596,9 +557,7 @@ impl DecayingSequence {
 
         let old_average = self.average;
         let delta = value - old_average;
-        // Exponential moving average plus a matching decayed variance.  This is
-        // cheap enough to update on every trigger evaluation and gives adaptive
-        // mode both a central estimate and a safety margin.
+        // Moving average plus decayed variance: a central estimate and a safety margin.
         self.average = self.alpha * value + (1.0 - self.alpha) * old_average;
         self.variance = (1.0 - self.alpha) * (self.variance + self.alpha * delta * delta);
         self.samples += 1;
@@ -621,7 +580,6 @@ impl DecayingSequence {
     }
 }
 
-/// What the end-of-cycle log line reports.
 pub(crate) struct CycleReport {
     policies: PolicySet,
     free_at_start: usize,
@@ -706,16 +664,10 @@ impl HeuristicState {
         planned_sleep_interval: Duration,
     ) -> bool {
         if self.active_cycle.is_some() {
-            /*self.log_decision(
-                TriggerDecision::Suppressed,
-                format_args!("GC cycle already in progress"),
-                Some(snapshot),
-            );*/
             return false;
         }
 
-        // Allocation samples are collected before mode dispatch so all
-        // heuristics can share the same history if the mode changes at startup.
+        // Sampled before mode dispatch so all heuristics share one history.
         self.record_allocation_sample(now, snapshot.allocated_since_gc);
 
         if self.start_gc_is_pending {
@@ -725,8 +677,7 @@ impl HeuristicState {
         match self.config.trigger {
             TriggerPolicy::Eager => self.eager_should_start(snapshot),
             TriggerPolicy::Deferred => {
-                // The MMTk plan fallback at the call site can still force GC
-                // for allocation failure or other plan-specific requirements.
+                // The caller's MMTk plan fallback can still force a GC.
                 self.decline_trigger();
                 false
             }
@@ -802,7 +753,6 @@ impl HeuristicState {
         Some(cycle_time)
     }
 
-    /// Figures for the end-of-cycle log line.
     pub(crate) fn cycle_report(&self) -> CycleReport {
         CycleReport {
             policies: self.config.policies(),
@@ -814,28 +764,23 @@ impl HeuristicState {
         }
     }
 
-    /// Concurrent marking begins. Record the occupancy that cons/mark is measured from.
     pub(crate) fn on_initial_mark(&mut self, used_bytes: usize, live_bytes: usize) {
         self.goal.record_initial_mark(used_bytes, live_bytes);
     }
 
-    /// Concurrent marking is over; returns the measured cons/mark.
     pub(crate) fn on_final_mark(&mut self, used_bytes: usize) -> Option<f64> {
         self.goal.record_final_mark(used_bytes)
     }
 
-    /// A pause that marks with the world stopped.
     pub(crate) fn on_stw_pause(&mut self) {
         self.goal.record_stw_cycle();
     }
 
-    /// The pacer ran out of allowance and allocation hit a full space.  Make the
-    /// next cycles start earlier, like Shenandoah does after a degenerated GC.
+    /// Called when allocation hit a full space despite pacing: start the next cycles earlier.
     pub(crate) fn record_pacing_failure(&mut self) {
         self.adjust_penalty(PACING_FAILURE_PENALTY_PERCENT);
     }
 
-    /// Duration the pacer should expect the current concurrent cycle to take.
     pub(crate) fn expected_cycle_time(&self) -> Duration {
         if self.gc_times_learned == 0 {
             pacer::BOOTSTRAP_EXPECTED_CYCLE
@@ -870,8 +815,7 @@ impl HeuristicState {
     }
 
     fn floor_should_start(&mut self, snapshot: HeapSnapshot, now: Instant) -> bool {
-        // Floor is the baseline. Trigger only when free memory crosses the
-        // configured floor, otherwise rely on the shared interval and the plan fallback.
+        // Floor: only the free-memory floor, the shared interval and the plan fallback.
         if self.trigger_if_below_min_free(snapshot) {
             return true;
         }
@@ -880,9 +824,8 @@ impl HeuristicState {
     }
 
     pub(super) fn base_should_start(&mut self, snapshot: HeapSnapshot, now: Instant) -> bool {
-        // Shared low-frequency trigger.  This prevents indefinitely idle heaps
-        // from avoiding GC forever, which matters for finalizers/weak processing
-        // and for returning memory in compact mode.
+        // Keeps idle heaps from never collecting, which finalizers, weak processing
+        // and memory return in compact mode depend on.
         if let (Some(interval), Some(last_cycle_end)) =
             (self.config.guaranteed_gc_interval, self.last_cycle_end)
         {
@@ -902,12 +845,9 @@ impl HeuristicState {
         false
     }
 
-    fn min_free_threshold(&self, snapshot: HeapSnapshot) -> usize {
-        percent_of(snapshot.total_bytes, self.config.min_free_threshold_percent)
-    }
-
     pub(super) fn trigger_if_below_min_free(&mut self, snapshot: HeapSnapshot) -> bool {
-        let min_threshold = self.min_free_threshold(snapshot);
+        let min_threshold =
+            percent_of(snapshot.total_bytes, self.config.min_free_threshold_percent);
         let free_bytes = snapshot.effective_free_bytes();
         if free_bytes >= min_threshold {
             return false;
@@ -936,9 +876,7 @@ impl HeuristicState {
         reason: impl fmt::Display,
         snapshot: Option<HeapSnapshot>,
     ) {
-        // Non-adaptive reasons reset the adaptive trigger classification.  That
-        // prevents later feedback from tuning rate/spike flags for a min-free or
-        // guaranteed-interval cycle.
+        // Keeps later feedback from tuning rate/spike flags for a non-adaptive cycle.
         self.last_trigger_type = predictive::TriggerType::Other;
         self.most_recent_declined_trigger_count = self.declined_trigger_count;
         self.declined_trigger_count = 0;
@@ -979,21 +917,16 @@ pub(crate) struct CapyTriggerPolicy {
     sizing: Mutex<SizingState>,
 }
 
-/// Per-policy heap sizing state.
 enum SizingState {
-    /// Resize from post-GC used pages in `on_gc_end`.
     FreeTarget,
     Banded(sizing::BandedSizing),
     Overhead(sizing::OverheadSizing),
     Balanced(sizing::BalancedSizing),
 }
 
-/// Whether the trigger policy must hand a poll to the MMTk plan.
-///
-/// A policy that owns the InitialMark decision keeps the plan's own allocation
-/// threshold out of it while no concurrent cycle runs.  Full spaces, a full
-/// heap and an in-flight concurrent cycle (whose FinalMark the plan schedules)
-/// always go to the plan.
+/// Whether a poll must go to the MMTk plan. Policies owning InitialMark skip the plan's
+/// threshold while no concurrent cycle runs; full spaces, a full heap and an in-flight
+/// cycle (the plan schedules FinalMark) always go to it.
 fn delegate_to_plan(
     owns_initial_mark: bool,
     concurrent_plan: bool,
@@ -1004,18 +937,13 @@ fn delegate_to_plan(
     !(owns_initial_mark && concurrent_plan && !space_full && !marking && !heap_full)
 }
 
-/// Smallest `balanced` heap target for `live_pages`.
-///
-/// MemBalancer can ask for a heap barely above the live set when collection is
-/// fast relative to allocation.  The trigger policies fire whenever free space
-/// drops under the minimum-free share, so a heap that leaves less than twice
-/// that share free would be collected again right after every GC.
+/// Smallest `balanced` target: triggers fire below the minimum-free share, so leaving
+/// less than twice that share free would collect again right after every GC.
 fn balanced_floor_pages(live_pages: usize, min_free_percent: usize) -> usize {
     let free_percent = (2 * min_free_percent).min(90);
     live_pages.saturating_mul(100) / (100 - free_percent)
 }
 
-/// The concurrent pause MMTk is running, if the plan is concurrent.
 fn current_pause(mmtk: &'static MMTK<MemoryManager>) -> Option<Pause> {
     mmtk.get_plan()
         .concurrent()
@@ -1069,12 +997,8 @@ impl CapyTriggerPolicy {
         pages_to_bytes(self.current_heap_pages.load(Ordering::Relaxed))
     }
 
-    /// Builds the heuristic view of the heap against the *current* limit.
-    ///
-    /// MMTk's free/available counts are relative to the max heap it was built
-    /// with, so using them directly makes a small heap look nearly empty.  The
-    /// limit is what the heuristics must pace against, so free space is derived
-    /// from it and the reserved bytes instead.
+    /// Free space is derived from the current limit and reserved bytes: MMTk's counts are
+    /// relative to its max heap and make a small heap look nearly empty.
     fn snapshot_with(&self, reserved_bytes: usize, allocated_since_gc: usize) -> HeapSnapshot {
         let committed_bytes = self.current_heap_bytes();
         let free_bytes = committed_bytes.saturating_sub(reserved_bytes);
@@ -1088,7 +1012,6 @@ impl CapyTriggerPolicy {
         }
     }
 
-    /// Resizes the heap from post-GC live data; returns `(old, new)` pages on change.
     fn resize_after_gc(
         &self,
         used_pages: usize,
@@ -1132,8 +1055,7 @@ impl CapyTriggerPolicy {
         );
     }
 
-    /// Banded/overhead sizing: retarget the heap after full-heap pauses only, so
-    /// nursery survivors never inflate it.
+    /// Retargets after full-heap pauses only, so nursery survivors never inflate the heap.
     fn resize_plan_driven(&self, mmtk: &'static MMTK<MemoryManager>) {
         let mut sizing = self.lock_sizing();
         if matches!(*sizing, SizingState::FreeTarget | SizingState::Balanced(_)) {
@@ -1172,7 +1094,6 @@ impl CapyTriggerPolicy {
         }
     }
 
-    /// Balanced sizing: compute the new target once a collection has finished.
     fn resize_balanced(&self, mmtk: &'static MMTK<MemoryManager>, now: Instant) {
         let mut sizing = self.lock_sizing();
         let SizingState::Balanced(balanced) = &mut *sizing else {
@@ -1211,7 +1132,6 @@ impl CapyTriggerPolicy {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Stops pacing and logs what it cost.
     fn disarm_pacer(&self) {
         if let Some(summary) = pacer::PACER.disarm() {
             log::info!(
@@ -1282,7 +1202,6 @@ impl GCTriggerPolicy<MemoryManager> for CapyTriggerPolicy {
     fn on_pause_end(&self, mmtk: &'static MMTK<MemoryManager>) {
         self.resize_plan_driven(mmtk);
         if self.pacing == PacingPolicy::Tax && current_pause(mmtk) == Some(Pause::InitialMark) {
-            // Concurrent marking starts now; tax allocation until FinalMark.
             let plan = mmtk.get_plan();
             let free = self
                 .snapshot_with(pages_to_bytes(plan.get_reserved_pages()), 0)
@@ -1353,8 +1272,7 @@ impl GCTriggerPolicy<MemoryManager> for CapyTriggerPolicy {
         // Built after the resize so available/free reflect the new size.
         let snapshot = self.snapshot_with(pages_to_bytes(plan.get_reserved_pages()), 0);
 
-        // Feed post-GC plan accounting back into the heuristic.  Predictive
-        // uses this to adjust how early rate/spike triggers should fire.
+        // Predictive uses post-GC accounting to adjust how early rate/spike triggers fire.
         let (cycle_time, report) = {
             let mut state = self.lock_state();
             let cycle_time = state
@@ -1391,8 +1309,7 @@ impl GCTriggerPolicy<MemoryManager> for CapyTriggerPolicy {
         space: Option<SpaceStats<MemoryManager>>,
         plan: &dyn Plan<VM = MemoryManager>,
     ) -> bool {
-        // Include failed/pending allocation pages in the snapshot.  MMTk has not
-        // reserved them yet, but the trigger decision must make room for them.
+        // MMTk has not reserved pending allocation pages yet, but the decision must make room.
         let pending_bytes = pages_to_bytes(self.pending_pages.load(Ordering::Relaxed));
         let used_bytes = pages_to_bytes(plan.get_used_pages()).saturating_add(pending_bytes);
         let reserved_bytes =
@@ -1473,44 +1390,29 @@ pub(crate) fn configured_max_heap_bytes() -> usize {
     }
 }
 
-/// Maximum heap used when neither `--gc-max-heap` nor `MMTK_GC_TRIGGER` is
-/// given. It is a quarter of physical memory, or `fallback` when the machine
-/// figures cannot be read.
+/// Default maximum heap: a quarter of physical memory, or `fallback` when that cannot be read.
 pub(crate) fn auto_max_heap_bytes(fallback: usize) -> usize {
     match sysmem::system_memory() {
-        Some(memory) => max_heap_from_total(memory.total),
+        Some(memory) => (memory.total / AUTO_MAX_HEAP_RAM_DIVISOR).max(AUTO_INIT_HEAP_MIN_BYTES),
         None => fallback,
     }
 }
 
-/// Pure sizing rule behind [`auto_max_heap_bytes`].
-fn max_heap_from_total(total: usize) -> usize {
-    (total / AUTO_MAX_HEAP_RAM_DIVISOR).max(AUTO_INIT_HEAP_MIN_BYTES)
-}
-
-/// Starting heap used when `--gc-init-heap` is not given.
-///
-/// 1/64 of physical memory, at least 32M and at most `max`. Falls back to a
-/// quarter of max when the machine figures cannot be read.
+/// 1/64 of physical memory, at least 32M and at most `max`; a quarter of `max` when
+/// memory size cannot be read.
 fn auto_initial_heap_bytes(max: usize) -> usize {
     match sysmem::system_memory() {
-        Some(memory) => initial_heap_from_total(memory.total, max),
+        Some(memory) => {
+            let floor = AUTO_INIT_HEAP_MIN_BYTES.min(max);
+            (memory.total / AUTO_INIT_HEAP_RAM_DIVISOR).clamp(floor, max.max(floor))
+        }
         None => max / 4,
     }
 }
 
-/// Pure sizing rule behind [`auto_initial_heap_bytes`].
-fn initial_heap_from_total(total: usize, max: usize) -> usize {
-    let floor = AUTO_INIT_HEAP_MIN_BYTES.min(max);
-    (total / AUTO_INIT_HEAP_RAM_DIVISOR).clamp(floor, max.max(floor))
-}
-
-/// Computes the heap size for the next cycle from post-GC live pages.
-///
-/// Grows immediately toward `used / (1 - free%)`, steps by at least 25% when the
-/// post-GC free share is under the minimum, and shrinks only after the target
-/// has stayed under half the current size for `HEAP_SHRINK_AFTER_CYCLES`
-/// cycles.  Returns the new size and the updated shrink streak.
+/// Next heap size from post-GC live pages: grows at once toward `used / (1 - free%)`, by at
+/// least 25% when under minimum free, and shrinks only after `HEAP_SHRINK_AFTER_CYCLES`
+/// cycles with the target under half the size. Returns the size and shrink streak.
 fn next_heap_pages(
     used: usize,
     current: usize,
@@ -1541,7 +1443,6 @@ fn next_heap_pages(
     (next.clamp(initial.min(max), max), streak)
 }
 
-/// Whether the configured MMTk plan is one of the generational ones.
 fn plan_is_generational() -> bool {
     flags::gc_plan().is_some_and(|plan| {
         ["GenImmix", "GenCopy", "StickyImmix"]

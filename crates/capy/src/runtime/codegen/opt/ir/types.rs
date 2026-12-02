@@ -10,17 +10,14 @@ use crate::heap::object::builtin_class_ids;
 pub struct CodeRef(u32);
 entity_impl!(CodeRef, "code");
 
-/// Where a [`CodeRef`]'s code block comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CodeSource<'gc> {
-    /// The procedure being compiled.
     Root,
     /// Constant `index` of the root's bytecode pool, which holds a code block
     /// in the non-moving buffer.
     Pool(u32),
-    /// A code block held as a rooted value from the build to the install
-    /// An inlined callee is named this way, and the
-    /// unit's constant table keeps it alive.
+    /// A code block held as a rooted value from build to install, as for an inlined
+    /// callee; the unit's constant table keeps it alive.
     Heap(crate::runtime::objectmodel::Value<'gc>),
 }
 
@@ -44,14 +41,11 @@ impl ClassRef {
     pub const MUTABLE_BYTEVECTOR: Self = Self(builtin_class_ids::MUTABLE_BYTEVECTOR);
     pub const IMMUTABLE_BYTEVECTOR: Self = Self(builtin_class_ids::IMMUTABLE_BYTEVECTOR);
     pub const BIGINT: Self = Self(builtin_class_ids::BIGINT);
-    /// A record type descriptor object.
     pub const RTD: Self = Self(builtin_class_ids::RTD);
-    /// The exact rational class, id 23. Its payload is two inline `Number`s:
-    /// the numerator at payload offset 0 and the denominator at offset 16
-    /// (see `value/number/mod.rs` `layout`).
+    /// The exact rational class: two inline `Number`s, numerator then denominator
+    /// (see `objectmodel/number/layout.rs`).
     pub const RATIONAL: Self = Self(builtin_class_ids::RATIONAL);
 
-    /// The builtin class id this class names.
     pub const fn class_id(self) -> u32 {
         self.0
     }
@@ -63,40 +57,30 @@ impl ClassRef {
     }
 }
 
-/// The type of an SSA value.
-///
-/// `Bottom` (no value, as in unreachable code) lies below every type and
-/// `Any` above every type. `Closure(Some(code))` lies below `Closure(None)`.
-/// The other kinds are incomparable with each other.
+/// The type of an SSA value. `Bottom` (unreachable) is below and `Any` above
+/// every type, `Closure(Some(code))` is below `Closure(None)`, and the other
+/// kinds are incomparable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     Bottom,
     Int32,
-    /// An unboxed 64-bit integer. Unlike `Int32` it is not a Scheme value:
-    /// it only exists inside compiled code, and a `box.int64` decides whether
-    /// the result is a fixnum or (in a later milestone) a bignum.
+    /// An unboxed 64-bit integer. It is not a Scheme value and exists only inside
+    /// compiled code.
     Int64,
-    /// An unboxed 128-bit integer, held as two 64-bit limbs (low, high). It
-    /// only exists inside compiled code. The wide rational plan computes
-    /// cross-products in it and boxes a result with `box.int128`. An `Int128`
-    /// value is lowered to a fixed pair of LIR registers; it is never a block
-    /// parameter or a frame value.
+    /// An unboxed 128-bit integer (low, high limbs). Lowered to a fixed pair of LIR
+    /// registers; never a block parameter or a frame value.
     Int128,
     Double,
     Bool,
     Null,
     Pair,
-    /// A closure, optionally known to run the given code block.
     Closure(Option<CodeRef>),
     Vector,
     Cell,
-    /// A heap object of a known class.
     Heap(ClassRef),
-    /// A mutable or immutable bytevector, as `check.bytevector` proves it.
     Bytevector,
-    /// An exact rational number (`RATIONAL`, class 23). It is a Scheme value
-    /// like the other heap kinds; the type only marks that the object was
-    /// built by `alloc.rational` and has the two-`Number` payload.
+    /// An exact rational: a Scheme value known to have the two-`Number` payload of
+    /// `alloc.rational`.
     Rational,
     Any,
 }

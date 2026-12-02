@@ -5,13 +5,11 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use crate::runtime::sabi::{self, MV_DISP, Ra, RpHeader};
 
-/// `subr_ret`'s header: the frame below is a native continuation's, return
-/// address and closure, with the closure live.
+/// `subr_ret`'s frame: a native continuation's return address and live closure.
 pub const SUBR_RET_FRAME_SIZE: isize = 2 * 8;
 pub const SUBR_RET_LIVEMASK: usize = sabi::livemask_fixnum(0b1);
 
-/// One marker: a header followed by the return address, which points at the
-/// pad word and is never executed.
+/// A header followed by the return address, which points at the never-executed pad word.
 #[repr(C, align(8))]
 struct MarkerSlot {
     header: RpHeader,
@@ -23,8 +21,7 @@ const _: () = {
     assert!(std::mem::offset_of!(MarkerSlot, _pad) == MV_DISP);
 };
 
-/// Plain marker addresses: the statics behind the table, and the shape the generated image
-/// installs when the generated image exists.
+/// Marker addresses: the statics behind the table, replaced by a generated image's.
 pub struct MarkerValues {
     pub interpreter_return: usize,
     pub scheme_exit: usize,
@@ -128,18 +125,13 @@ pub fn raise_ret() -> Ra {
     markers().raise_ret.load(Relaxed) as Ra
 }
 
-/// Where a return of any count but one goes:
-/// for a compact header the return address itself, or `None` for the
-/// `values_error` stub, for a full one its mv return address.
-///
+/// Where a return of any count but one goes; `None` means the `values_error` stub.
 /// # Safety
-///
 /// `ra` is a return address on the Scheme stack.
 #[inline(always)]
 pub unsafe fn mv_target(ra: Ra) -> Option<Ra> {
     unsafe {
         if sabi::is_entry_compact(ra) {
-            // compact: use regular return or error?
             let mode =
                 *(ra.offset(sabi::COMPACT_RETURN_ADDRESS_MASK_SIZE_MODE_DISP) as *const isize);
             if mode & sabi::COMPACT_HEADER_VALUES_ERROR_MASK != 0 {
@@ -148,7 +140,6 @@ pub unsafe fn mv_target(ra: Ra) -> Option<Ra> {
                 Some(ra)
             }
         } else {
-            // non-compact rp-header
             Some(sabi::rp_header(ra).mv_return_address as Ra)
         }
     }

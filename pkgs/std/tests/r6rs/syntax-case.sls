@@ -16,8 +16,6 @@
      [(boolean? s) s]
      [else (syntax->datum s)]))
 
-  ;; ----------------------------------------
-  
   (define p (cons 4 5))
   (define-syntax p.car
     (lambda (x)
@@ -25,7 +23,7 @@
         [(_ . rest) #'((car p) . rest)]
         [_  #'(car p)])))
 
-  ;; Different frmo the report to avoid set-car!
+  ;; Differs from the report to avoid set-car!
   (define p2 (cons 4 5))
   (define-syntax p2.car
     (make-variable-transformer
@@ -52,12 +50,9 @@
               (lambda (break)
                 (let f () e ... (f)))))])))
 
-  ;; ----------------------------------------
-  
   (define (run-syntax-case-tests)
 
     (test p.car 4)
-    ;; (test/exn (set! p.car 15) &syntax) ; not a runtime exception
 
     (set! p2.car 15)
     (test p2.car 15)
@@ -70,9 +65,7 @@
                           (* n (fact (- n 1))))))
                '(1 2 3 4 5))
           '(1 2 6 24 120))
-    
-    ; (test/exn (rec 5 (lambda (x) x)) &syntax) ; not a runtime exception
-    
+
     (test
      (let ([fred 17])
        (define-syntax a
@@ -88,8 +81,6 @@
                    #,(bound-identifier=? #'id1 #'id2))])))
        (a fred)) 
      '(#t #f))
-
-    ; (test/exn (let ([a 3] [a 4]) (+ a a)) &syntax)
 
     (test (let-syntax
               ([dolet (lambda (x)
@@ -110,19 +101,12 @@
                              (bar))])])
             (+ 1 (foo))))
 
-    #;
-    (test/exn (let ([else #f])
-                (case 0 [else (write "oops")])) 
-              &syntax)
-
     (test (let ((n 3) (ls '()))
             (loop
              (if (= n 0) (break ls))
              (set! ls (cons 'a ls))
              (set! n (- n 1)))) 
           '(a a a))
-
-    ;; ----------------------------------------
 
     (test (syntax-case #'1 () [1 'one])  'one)
     (test (syntax-case #'(1) () [(1) 'one])  'one)
@@ -235,7 +219,6 @@
     (test (bound-identifier=? #'cons #'kons) #f)
     (test (free-identifier=? #'x #'x) #t)
     (test (free-identifier=? #'x #'y) #f)
-    ;; (test (free-identifier=? #'cons #'kons) #t) ;; see PLT bug report #10210
 
     (test (syntax->datum #'1) 1)
     (test (syntax->datum #'a) 'a)
@@ -359,8 +342,5 @@
            (guard (v [#t v])
                   (syntax-violation 'apple "bad" '(worm) '((another)))))
           '((another)))
-
-
-    ;;
     ))
 

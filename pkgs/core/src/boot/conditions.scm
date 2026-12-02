@@ -73,17 +73,13 @@
 (define condition-source-line (condition-accessor (record-type-rtd &source) (record-accessor (record-type-rtd &source) 1)))
 (define condition-source-column (condition-accessor (record-type-rtd &source) (record-accessor (record-type-rtd &source) 2)))
 
-;; Convert a source vector ([file line col ...]) to an &source condition, or #f.
 (define (sourcev->source-condition src)
   (if (and (vector? src) (>= (vector-length src) 3))
     (make-source-condition (vector-ref src 0) (vector-ref src 1) (vector-ref src 2))
     #f))
 
-;; &diagnostic-info: what the diagnostics machinery adds to a condition (see (core diagnostics)).
-;;   code         a symbol such as `unbound-variable`
-;;   labels       list of (span style text)
-;;   notes, helps lists of strings
-;;   suggestions  list of (message span replacement applicability)
+;; &diagnostic-info, see (core diagnostics): code is a symbol, labels (span style text) lists,
+;; notes and helps strings, suggestions (message span replacement applicability) lists.
 (define &diagnostic-info
   (let* ([rtd (make-record-type-descriptor '&diagnostic-info (record-type-rtd &condition) #f #f #f
                 '#((immutable code) (immutable labels) (immutable notes) (immutable helps)
@@ -101,9 +97,8 @@
 (define condition-diagnostic-helps (diagnostic-info-accessor 3))
 (define condition-diagnostic-suggestions (diagnostic-info-accessor 4))
 
-;; &compilation-errors: a compilation that found errors in `collect` mode raises one condition
-;; made of the simple conditions of the first error and this one, which has the diagnostics of
-;; all of them (see (core diagnostics)), in source order.
+;; Raised in `collect` mode: the first error's simple conditions plus the diagnostics of all
+;; errors, in source order (see (core diagnostics)).
 (define &compilation-errors
   (let* ([rtd (make-record-type-descriptor '&compilation-errors (record-type-rtd &condition) #f #f #f
                 '#((immutable diagnostics)))]

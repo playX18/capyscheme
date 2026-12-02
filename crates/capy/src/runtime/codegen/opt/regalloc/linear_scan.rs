@@ -1,9 +1,6 @@
-//! Linear scan
-//!
-//! Wimmer–Franz with lifetime holes and interval splitting, plus spill-weight
-//! eviction: when no register is free the scan spills whichever of the incoming
-//! piece and the blocking pieces is cheapest to spill. The pieces, their
-//! locations and the spill slots are described by [`super::assign`]
+//! Linear scan: Wimmer–Franz with lifetime holes and interval splitting, plus
+//! spill-weight eviction (the cheapest of the incoming and blocking pieces is
+//! spilled). See [`super::assign`] for pieces, locations and spill slots.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -19,7 +16,6 @@ use super::{PhysReg, RegFile};
 use crate::runtime::codegen::jit::config::opt;
 use crate::runtime::codegen::opt::lir::{LirFunc, RegClass};
 
-/// Runs linear scan and assigns spill slots.
 pub(crate) fn run(
     func: &LirFunc,
     num: &Numbering,
@@ -90,7 +86,6 @@ fn scan_class(
     // they never evict: that bounds an eviction chain and makes it terminate.
     let mut evicted: Vec<bool> = Vec::new();
     while let Some(Reverse((s, cur))) = unhandled.pop() {
-        // Move pieces between the active and inactive lists for position s.
         let mut kept = Vec::with_capacity(active.len());
         for a in std::mem::take(&mut active) {
             let c = &pieces.children[a];
@@ -137,7 +132,7 @@ fn scan_class(
                     pieces.children[cur].assign = Some(Assign::Stack);
                     unhandled.push(Reverse((pieces.children[id].ranges[0].0, id)));
                 } else {
-                    // The first use is the end of the piece: no reload follows.
+                    // The first use ends the piece: no reload follows.
                     pieces.children[cur].assign = Some(Assign::Stack);
                 }
                 continue;
@@ -179,9 +174,8 @@ fn scan_class(
         let call_safe = built.call_safe[vreg].iter().any(|&p| covers(&ranges, p));
         let allowed = |r: PhysReg| !call_safe || regs.call_preserved(r);
 
-        // Coalescing: take the copy partner's register when it stays free for
-        // the whole piece, so the edge or `Move` disappears. A piece split at
-        // a boundary also resumes in its own previous register when possible.
+        // Prefer the copy partner's register if free for the whole piece, so the
+        // move disappears; a split piece also prefers its previous register.
         let mut full_hint = None;
 
         let mut candidates: Vec<usize> = Vec::new();
@@ -225,9 +219,8 @@ fn scan_class(
                     pieces.children[cur].assign = Some(Assign::Reg(pool[k]));
                     assigned = true;
                 } else {
-                    // Free only up to bf. Split at the last gap at or before
-                    // it: a conflict that starts mid-instruction is reached by
-                    // a move at the Pre gap of that instruction.
+                    // Free only up to `bf`: split at the last gap at or before it, as a
+                    // mid-instruction conflict is moved around at that instruction's Pre gap.
                     let p = pos::gap_floor(bf);
                     if p > s
                         && let Some(id) = pieces.split(cur, p)
@@ -243,12 +236,9 @@ fn scan_class(
         if assigned {
             active.push(cur);
         } else {
-            // Nothing is free. Before spilling this piece, look for an active
-            // piece that is cheaper to spill: taking its register is what makes
-            // the scan prefer splitting a long cold live range over evicting a
-            // hot short one (Traub et al., and `RegAllocBasic::spillInterferences`
-            // in LLVM). A piece that has already been evicted never evicts, so
-            // eviction chains strictly shrink and always terminate.
+            // Nothing is free: evict an active piece that is cheaper to spill (Traub et
+            // al.; LLVM `spillInterferences`). An evicted piece never evicts, so
+            // eviction chains terminate.
             evicted.resize(pieces.children.len(), false);
             let cur_weight = weights.spill_weight(vreg, &ranges);
             let mut victim: Option<(u64, usize, usize)> = None;

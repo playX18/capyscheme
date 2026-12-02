@@ -1,4 +1,4 @@
-(|#%require| (boot prim) (boot control) (boot records) (boot conditions) (boot violations) (boot raise) (boot exceptions) (boot expand) (boot interpreter) (boot enums) (boot sys) (boot osdep) (boot ports-core) (boot transcoder) (boot binary-ports) (boot textual-ports) (boot custom-ports) (boot file-ports) (boot console-ports) (boot port-api) (boot print) (boot format) (boot str2num) (boot num2str))
+(|#%require| (boot prim) (boot control) (boot records) (boot conditions) (boot violations) (boot raise) (boot exceptions) (boot expand) (boot interpreter) (boot enums) (boot sys) (boot osdep) (boot ports-core) (boot transcoder) (boot binary-ports) (boot textual-ports) (boot custom-ports) (boot file-ports) (boot console-ports) (boot port-api) (boot print) (boot format) (boot str2num))
 (|#%provide| all-defined)
 
 ;; Based on https://github.com/lassik/laesare with some minimal modifications
@@ -605,9 +605,6 @@
                         (cond
                           ((eq? type 'identifier)
                             (case id
-                              ;((capyscheme)
-                              ;  (assert-mode p '#!capyscheme '(rnrs r6rs capy))
-                              ;  (reader-mode-set! p 'capy))
                               ((r6rs) ;r6rs.pdf
                                 (assert-mode p "#!r6rs" '(rnrs r6rs capy))
                                 (reader-mode-set! p 'r6rs))
@@ -810,7 +807,6 @@
                   (values 'abbrev 'unquote-splicing))
                 (else (values 'abbrev 'unquote))))
             ((#\|)
-              ;(assert-mode p "Quoted identifiers" '(rnrs r7rs))
               (get-identifier p #f 'pipe))
             (else
               (reader-warning p "Invalid leading character" c)

@@ -1,6 +1,5 @@
-//! Shared helpers for thunk implementations.
-
 use super::make_assertion_violation;
+use crate::runtime::vm::exceptions::arity_message;
 use crate::runtime::vm::thunk_raise;
 use crate::runtime::{
     MutationContext,
@@ -13,11 +12,8 @@ unsafe extern "llvm-intrinsic" {
 }
 
 /// Return address of the current stack frame (for diagnostics).
-///
 /// # Safety
-///
-/// The caller must be executing in a frame that provides LLVM's return-address
-/// intrinsic for the current target architecture.
+/// The frame must support LLVM's return-address intrinsic on this architecture.
 pub unsafe fn llvm_return_address() -> *const u8 {
     unsafe { returnaddress(0) }
 }
@@ -40,14 +36,7 @@ pub fn wrong_number_of_args_impl<'gc>(
     } else {
         log::trace!("WRONG ARGUMENTS TO {subr}: {rands:?}");
         crate::runtime::builtins::debug::print_stacktraces_impl(ctx);
-        if expected < 0 {
-            format!(
-                "procedure expected at least {} arguments, got {}",
-                -expected, got
-            )
-        } else {
-            format!("procedure expected {} arguments, got {}", expected, got)
-        }
+        arity_message(got, expected)
     };
 
     let meta = if subr.is::<Closure>() {

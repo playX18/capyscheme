@@ -1,33 +1,19 @@
 ;; Generation and orchestration for (c-include ...).
 ;;
-;; The library generated for a header is an ordinary library of the package that is being
-;; compiled: `(capy c gen <hash>-<os>-<arch> sys socket)` for "sys/socket.h", written to
-;; `(compile-output-directory)` as `capy/c/gen/<hash>-<os>-<arch>/sys/socket.scm`, the file the
-;; name has below the output directory, which is a source root of the package (`capy build`
-;; compiles it like any other library, and its libmap lists it). It is made known to the
-;; compiler of the including library with `register-generated-library!`, since the libmap of
-;; the build cannot list a file that did not exist when it was written. The headers that were
-;; parsed are compile-time dependencies of the including library (`note-compile-dependency!`).
-;;
-;; Besides the libraries, the output directory holds what is needed to find them again without
-;; parsing: `requests/` (what each request generated) and `shims/` (the compiled C shims).
+;; The library generated for a header, (capy c gen <hash>-<os>-<arch> . segments), belongs to
+;; the including package and is written to its compile output directory, beside `requests/`
+;; and `shims/`. It is registered with the compiler (the build's libmap cannot list a file that
+;; did not exist yet); parsed headers become compile-time dependencies of the includer.
 (library (capy c driver)
   (export c-include-library c-cache-directory c-native-available? c-include-report)
-  (import (rnrs) (capy) (capy crypto sha256) (core io process) (capy c gen))
+  (import (rnrs) (capy) (capy crypto sha256) (capy encoding hex) (core io process) (capy c gen)
+    (only (srfi 13) string-join))
 
 
   ;; Diagnostics of the most recent generation, as (HEADER KIND NAME WHY) entries
   (define last-diagnostics '())
 
-  (define (hex bv)
-    (let ([digits "0123456789abcdef"]
-          [out (make-string (* 2 (bytevector-length bv)))])
-      (do ([i 0 (+ i 1)]) ((= i (bytevector-length bv)) out)
-        (let ([b (bytevector-u8-ref bv i)])
-          (string-set! out (* 2 i) (string-ref digits (div b 16)))
-          (string-set! out (+ 1 (* 2 i)) (string-ref digits (mod b 16)))))))
-
-  (define (sha256-hex s) (hex (sha256 (string->utf8 s))))
+  (define (sha256-hex s) (bytevector->hex-string (sha256 (string->utf8 s))))
 
   (define (datum->string d)
     (call-with-string-output-port (lambda (p) (write d p))))
@@ -35,20 +21,8 @@
   (define (string->datum s)
     (read (open-string-input-port s)))
 
-  (define (split-on s ch)
-    (let loop ([i 0] [start 0] [acc '()])
-      (cond
-        [(= i (string-length s)) (reverse (cons (substring s start i) acc))]
-        [(char=? (string-ref s i) ch) (loop (+ i 1) (+ i 1) (cons (substring s start i) acc))]
-        [else (loop (+ i 1) start acc)])))
-
-  (define (join strings sep)
-    (if (null? strings)
-      ""
-      (fold-left (lambda (acc s) (string-append acc sep s)) (car strings) (cdr strings))))
-
   (define (ensure-directory path)
-    (let loop ([parts (split-on path #\/)] [prefix ""])
+    (let loop ([parts (string-split path #\/)] [prefix ""])
       (unless (null? parts)
         (let ([next (if (string=? prefix "") (car parts) (string-append prefix "/" (car parts)))])
           (when (and (> (string-length next) 0) (not (file-exists? next)))
@@ -63,24 +37,21 @@
       (call-with-output-file tmp writer)
       (rename-file tmp path)))
 
-;; The directory the generated libraries, and what finds them again, are kept in.
   (define (c-cache-directory) (compile-output-directory))
 
   (define host-os
     (cond-expand (macos "macos") (linux "linux") (windows "windows") (else "unknown")))
 
-  ;; The name part that holds the generated libraries of one text and host
   (define (library-directory-name libsha)
     (string-append libsha "-" host-os "-" (host-arch)))
 
-  ;; The library name of the library generated for SEGMENTS
   (define (generated-library-name libsha segments)
     (append (list 'capy 'c 'gen (string->symbol (library-directory-name libsha)))
       (map string->symbol segments)))
 
   ;; "sys/socket.h" -> ("sys" "socket"); "stdio.h" -> ("stdio")
   (define (header-segments header)
-    (let* ([parts (filter (lambda (s) (> (string-length s) 0)) (split-on header #\/))]
+    (let* ([parts (filter (lambda (s) (> (string-length s) 0)) (string-split header #\/))]
            [last (car (reverse parts))]
            [stem (let loop ([i (- (string-length last) 1)])
                    (cond [(< i 0) last]
@@ -90,7 +61,7 @@
 
   ;; The file of the library (capy c gen DIRECTORY-NAME . SEGMENTS) below the output directory
   (define (library-file cache libsha segments)
-    (string-append cache "/capy/c/gen/" (library-directory-name libsha) "/" (join segments "/") ".scm"))
+    (string-append cache "/capy/c/gen/" (library-directory-name libsha) "/" (string-join segments "/") ".scm"))
 
   ;; Package-manager prefixes the system compiler does not search on its own.
   (define extra-include-directories
@@ -99,7 +70,6 @@
   (define (existing-directories dirs)
     (filter (lambda (d) (and (file-exists? d) (file-directory? d))) dirs))
 
-  ;; The user's configuration with the default include directories appended
   (define (effective-config config)
     (let ([dirs (assq-ref* 'include-dirs config '())])
       (cons (cons 'include-dirs
@@ -116,7 +86,6 @@
     (and (<= (string-length p) (string-length s))
          (string=? p (substring s 0 (string-length p)))))
 
-  ;; Framework path for macOS
   (define (framework-path n)
     (string-append "/System/Library/Frameworks/" n ".framework/" n))
 
@@ -253,8 +222,6 @@
           (let ([entry (linker-native-entry cparse-extension)]) (and entry (car (cdr (cdr entry)))))
           (map (lambda (name) (cons name (getenv name))) key-environment)))))
 
-  ;; ---- static inline shims ------------------------------------------------------------
-
   (define (shim-extension) (cond-expand (macos "dylib") (else "so")))
 
   (define (shell-quote s)
@@ -277,10 +244,6 @@
       (close-port (caddr ports))
       (values status text)))
 
-  ;; Compiles the shim source of UNIT (its `(shim SOURCE NAMES)` entry) into a shared
-  ;; library in the cache, with the request's include directories, defines, standard and
-  ;; libraries. Returns (values LIBRARY-PATH #f), or (values #f COMPILER-OUTPUT) on failure,
-  ;; or (values #f #f) when there is nothing to build.
   (define (shim-cc config)
     (or (assq-ref* 'cc config #f) (getenv "CAPY_CC") (getenv "CC") "cc"))
 
@@ -299,7 +262,7 @@
                   (find file-exists?
                     (map (lambda (d) (string-append d "/" cc))
                       (filter (lambda (d) (> (string-length d) 0))
-                        (split-on (or (getenv "PATH") "") #\:)))))])
+                        (string-split (or (getenv "PATH") "") #\:)))))])
       (and path (stat-of path))))
 
   (define (shim-build-state config source-sha)
@@ -308,11 +271,9 @@
         (map (lambda (name) (cons name (getenv name))) key-environment)
         source-sha)))
 
-  ;; Compiles the shim source of UNIT (its `(shim SOURCE NAMES)` entry) into a shared
-  ;; library in the cache, with the request's include directories, defines, standard and
-  ;; libraries. Frameworks are passed as `-framework NAME`, never as their binary's path.
-  ;; Returns (values LIBRARY-PATH #f), or (values #f COMPILER-OUTPUT) on failure,
-  ;; or (values #f #f) when there is nothing to build.
+  ;; Compiles UNIT's `(shim SOURCE NAMES)` entry into a shared library in the cache; frameworks
+  ;; are passed as `-framework NAME`, never as a path. Returns (values LIBRARY-PATH #f),
+  ;; (values #f COMPILER-OUTPUT) on failure, or (values #f #f) when there is nothing to build.
   (define (build-shim! cache reqsha unit config)
     (let ([source (shim-source-text unit)])
       (if (not source)
@@ -339,7 +300,7 @@
           (ensure-directory dir)
           (write-file-atomically src (lambda (p) (display source p)))
           (let-values ([(status output)
-                        (run-shell (join (map shell-quote words) " "))])
+                        (run-shell (string-join (map shell-quote words) " "))])
             (if (eqv? status 0)
               (values lib #f)
               (values #f output)))))))
@@ -354,16 +315,9 @@
   (define (deps-unchanged? deps)
     (for-all (lambda (d) (equal? (stat-of (car d)) d)) deps))
 
-  ;; Manifest: (manifest LIBSHA DEPS SHIM BUILD). BUILD is #f when the unit has no shim,
-  ;; else (build STATE OUTPUT): STATE is shim-build-state at the time of the build and
-  ;; OUTPUT the compiler's message when it failed (#f on success). Manifests of an older
-  ;; layout have four fields and are regenerated.
-  ;;
-  ;; Returns (LIBSHA FAILURE DEPENDENCIES) when the manifest for REQSHA is still valid, FAILURE
-  ;; being the saved compiler message of a failed shim build or #f, and DEPENDENCIES the paths of
-  ;; the files that were parsed. A failed shim is retried, which
-  ;; means regenerating, when the compiler or its environment or the shim source changed.
-  ;; Returns #f otherwise.
+  ;; Manifest: (manifest LIBSHA DEPS SHIM BUILD), BUILD being #f or (build STATE OUTPUT).
+  ;; Returns (LIBSHA FAILURE DEPENDENCIES) if REQSHA's manifest is valid, else #f. A failed shim
+  ;; is regenerated when the compiler, its environment or the shim source changed.
   (define (lookup-manifest cache config reqsha segments)
     (let ([path (manifest-path cache reqsha)])
       (and (file-exists? path)
@@ -426,8 +380,6 @@
 
   (define (assq-ref* key alist default)
     (let ([p (assq key alist)]) (if p (cdr p) default)))
-
-  ;; ---- generation ---------------------------------------------------------------------
 
   (define (write-library port form)
     ;; (library NAME (export ...) (import ...) body ...), one form per line.
@@ -504,7 +456,7 @@
           (let-values ([(form report) (generate-library unit header config name shim-path)])
             (let ([path (library-file cache libsha segments)])
               (ensure-directory (string-append cache "/requests"))
-              (ensure-directory (let ([parts (reverse (split-on path #\/))]) (join (reverse (cdr parts)) "/")))
+              (ensure-directory (let ([parts (reverse (string-split path #\/))]) (string-join (reverse (cdr parts)) "/")))
               (write-file-atomically path (lambda (p) (write-library p form)))
               (write-file-atomically (manifest-path cache reqsha)
                 (lambda (p)

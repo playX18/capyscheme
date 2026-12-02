@@ -1,57 +1,16 @@
-//! Forward interval/Range analysis and the rewrites its facts prove.
+//! Forward interval analysis and the rewrites its facts prove: dropping
+//! guards, folding branches, and replacing overflow-checked i64 arithmetic.
 //!
-//! The analysis is a forward dataflow over the CFG with a simple interval
-//! lattice per SSA value:
-//!
-//! - [`State::Bottom`]: no value reaches here (an unreachable path, or an
-//!   operation that always deopts);
-//! - [`State::Range`]: the value is an integer in `[lo, hi]`. For an unboxed
-//!   `Int32`/`Int64` value it is the raw number; for a tagged `Any` value it
-//!   also means the value is certainly a fixnum with that payload;
-//! - [`State::Top`]: no information.
-//!
-//! Block parameters are the only path-dependent values, so the dataflow state
-//! is a map from a block's entry to the range of each parameter and of every
-//! value a branch condition refines. Instructions are not part of the state:
-//! their value follows from their operands ([`Analysis::transfer`]), and the
-//! use site supplies the current block's entry facts. A loop header's
-//! parameters are widened (`hi` to `i64::MAX`, `lo` to `i64::MIN`) on the
-//! second growth, so a counter such as `i = i + 1` reaches a fixed point.
-//!
-//! Guards and unboxing chain to one numeric value: `check.int64(x)`,
-//! `unbox.int32(x)` and a tagged `x` are canonicalized to the same key (see
-//! [`canon`]), and the guard's own range (a fixnum payload fits `i32`) is
-//! reapplied on the way out. That is what lets a branch `check.int64(i) < n`
-//! refine the tagged `i` that a later `check.index` reads.
-//!
-//! Transfer functions cover constants, add/sub/mul (with i128 bounds so the
-//! checked forms can prove that no overflow occurs), quotient/remainder/
-//! modulo (with constant divisors), comparisons, `check.int32`/`check.int64`/
-//! `check.index`, and branches. The branch edge into a block refines both
-//! comparison operands, intersected with what each side already knows.
-//!
-//! Consumers:
-//!
-//! - this pass drops guards proved to succeed (`check.int32`/`check.int64` to
-//!   `unbox`, and `check.index` to `unbox.int32` when the index is a proven
-//!   fixnum in `[0, length)`), folds branches whose condition the ranges make
-//!   true or false, folds `box.bool` of such a comparison, and rewrites
-//!   `add/sub/mul.i64.ovf` to the total operation when the bounds prove no
-//!   overflow (the total op needs no frame);
-//! - [`bce`](super::bce) asks the analysis for an in-bounds index range, which
-//!   proves bounds checks whose vector length is known (for example an
-//!   `alloc.vector` of constant length);
-//! - [`repr`](super::repr) keeps an `Int64` block parameter raw even when a
-//!   tagged use eventually boxes it, once the parameter's range proves that
-//!   `box.int64` can neither allocate nor deopt.
+//! Only block entries carry dataflow state (parameters and branch-refined
+//! values); instruction results follow from operands. Guards and unboxing
+//! share one key ([`canon`]), so a branch refines the tagged value too.
 
 use std::collections::{HashMap, HashSet};
 
 use cranelift_entity::SecondaryMap;
 
 use super::forward::def_inst;
-use super::loops::{inst_blocks, narrows_fixnum};
-use super::simplify::insert_before;
+use super::loops::{canon, inst_blocks};
 use super::{PassOutcome, Subst};
 use crate::runtime::codegen::opt::ir::func::{Block, DomTree, Func, Value, ValueDef};
 use crate::runtime::codegen::opt::ir::inst::{
@@ -60,15 +19,15 @@ use crate::runtime::codegen::opt::ir::inst::{
 use crate::runtime::codegen::opt::ir::types::Type;
 use crate::runtime::objectmodel::Value as SchemeValue;
 
-/// A value's range in the dataflow lattice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
-    /// No value reaches this point.
     Bottom,
     /// An integer in `[lo, hi]`. For a tagged value this also means "is a
     /// fixnum"; the payload fits `i32`.
-    Range { lo: i64, hi: i64 },
-    /// No information.
+    Range {
+        lo: i64,
+        hi: i64,
+    },
     Top,
 }
 
@@ -84,7 +43,6 @@ impl State {
         hi: i64::MAX,
     };
 
-    /// A range, or [`State::Bottom`] when the bounds are inconsistent.
     fn range(lo: i64, hi: i64) -> State {
         if lo <= hi {
             State::Range { lo, hi }
@@ -93,7 +51,6 @@ impl State {
         }
     }
 
-    /// The interval, if this state has one.
     fn bounds(self) -> Option<(i64, i64)> {
         match self {
             State::Range { lo, hi } => Some((lo, hi)),
@@ -101,7 +58,6 @@ impl State {
         }
     }
 
-    /// The union of two states.
     fn join(self, other: State) -> State {
         match (self, other) {
             (State::Bottom, x) | (x, State::Bottom) => x,
@@ -112,7 +68,6 @@ impl State {
         }
     }
 
-    /// The intersection of two states.
     fn intersect(self, other: State) -> State {
         match (self, other) {
             (State::Bottom, _) | (_, State::Bottom) => State::Bottom,
@@ -124,10 +79,8 @@ impl State {
     }
 }
 
-/// A per-query memo of interval results.
 type Memo = HashMap<(Block, Value), State>;
 
-/// The type's full integer range, for raw `Int32`/`Int64` values.
 fn type_state(ty: Type) -> Option<State> {
     match ty {
         Type::Int32 => Some(State::FIXNUM),
@@ -142,37 +95,14 @@ fn clamp_for_type(ty: Type, state: State) -> State {
     match ty {
         Type::Int32 => state.intersect(State::FIXNUM),
         Type::Int64 => state.intersect(State::I64),
-        // For a tagged value a range already means "a fixnum", so only a
-        // range is clamped. `Top` must stay `Top`. An unknown Scheme value
-        // is not a fixnum just because it might be an integer.
+        // Only a range is clamped: `Top` must stay `Top`, since an unknown Scheme
+        // value is not a fixnum just because it might be an integer.
         Type::Any => match state {
             State::Range { .. } => state.intersect(State::FIXNUM),
             other => other,
         },
         _ => state,
     }
-}
-
-/// The canonical numeric value. Guards and unboxing do not change the number.
-fn canon(func: &Func, mut value: Value) -> Value {
-    for _ in 0..4096 {
-        let Some(inst) = def_inst(func, value) else {
-            break;
-        };
-        match func.insts[inst].op {
-            Op::CheckInt32
-            | Op::CheckInt64
-            | Op::CheckFitsI32
-            | Op::Unbox(Repr::Int32)
-            | Op::Unbox(Repr::Int64)
-            | Op::Int32ToInt64 => value = func.args(inst)[0],
-            Op::Int64ToInt32 if narrows_fixnum(func, func.args(inst)[0]) => {
-                value = func.args(inst)[0]
-            }
-            _ => break,
-        }
-    }
-    value
 }
 
 /// The object a value names, looking through class checks.
@@ -189,7 +119,6 @@ fn object_of(func: &Func, mut value: Value) -> Value {
     value
 }
 
-/// The fixed point of the interval dataflow.
 pub(super) struct Analysis<'a> {
     func: &'a Func<'a>,
     /// Block entry facts. The keys are canonical values: the block's
@@ -197,7 +126,6 @@ pub(super) struct Analysis<'a> {
     entries: SecondaryMap<Block, HashMap<Value, State>>,
     /// The reachable predecessors of each block and the edge index.
     incoming: SecondaryMap<Block, Vec<(Block, usize)>>,
-    /// Reachable blocks in reverse postorder.
     rpo: Vec<Block>,
     visited: SecondaryMap<Block, bool>,
     dom: std::rc::Rc<DomTree>,
@@ -205,15 +133,12 @@ pub(super) struct Analysis<'a> {
     inst_block: SecondaryMap<Inst, Option<Block>>,
 }
 
-/// Computes the interval fixed point for `func`.
 pub(super) fn analyze<'a>(func: &'a Func<'a>) -> Analysis<'a> {
     analyze_from(func, false)
 }
 
-/// The fixed point as if no OSR entry existed: the edges out of OSR blocks
-/// carry nothing. The facts it gives are not proofs. They say what the
-/// normal entry establishes, so a pass can guard an OSR-entered value to
-/// match them and deopt otherwise.
+/// The fixed point as if no OSR entry existed. These facts are not proofs: a
+/// pass may guard an OSR-entered value to match them and deopt otherwise.
 pub(super) fn analyze_without_osr<'a>(func: &'a Func<'a>) -> Analysis<'a> {
     analyze_from(func, true)
 }
@@ -279,9 +204,8 @@ fn analyze_from<'a>(func: &'a Func<'a>, skip_osr: bool) -> Analysis<'a> {
         inst_block: inst_blocks(func),
     };
 
-    // Gauss-Seidel over reverse postorder: predecessors are usually updated
-    // before their successors, so acyclic code converges in one sweep. Only
-    // parameters are widened.
+    // Gauss-Seidel over reverse postorder, so acyclic code converges in one
+    // sweep. Only parameters are widened.
     let mut iterations = 0;
     loop {
         let mut changed = false;
@@ -316,18 +240,15 @@ fn analyze_from<'a>(func: &'a Func<'a>, skip_osr: bool) -> Analysis<'a> {
 }
 
 impl<'a> Analysis<'a> {
-    /// The reachable blocks in reverse postorder.
     pub(super) fn rpo(&self) -> &[Block] {
         &self.rpo
     }
 
-    /// The range of `value` at the entry of `block`, if one is known.
     pub(super) fn range_of(&self, block: Block, value: Value) -> Option<(i64, i64)> {
         let mut memo = Memo::new();
         self.interval_ctx(block, value, None, &mut memo).bounds()
     }
 
-    /// Whether `value` is certainly a tagged fixnum at the entry of `block`.
     pub(super) fn proves_fixnum(&self, block: Block, value: Value) -> bool {
         let mut memo = Memo::new();
         self.func.value_type(value) == Type::Any
@@ -337,7 +258,6 @@ impl<'a> Analysis<'a> {
             )
     }
 
-    /// Whether every value `value` can take fits an `i32`.
     pub(super) fn fits_i32(&self, block: Block, value: Value) -> bool {
         matches!(
             self.range_of(block, value),
@@ -370,7 +290,6 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    /// Whether comparison `cond` is provably true or false at `block`.
     pub(super) fn truth(&self, block: Block, cond: Value) -> Option<bool> {
         let inst = def_inst(self.func, cond)?;
         let data = &self.func.insts[inst];
@@ -378,7 +297,6 @@ impl<'a> Analysis<'a> {
         let mut memo = Memo::new();
         match data.op {
             Op::CmpI32(cmp) | Op::CmpI64(cmp) => {
-                // A value compared with itself needs no range at all.
                 if canon(self.func, args[0]) == canon(self.func, args[1]) {
                     return Some(matches!(cmp, Cmp::Eq | Cmp::Le | Cmp::Ge));
                 }
@@ -514,8 +432,6 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    /// The interval transfer function of one instruction, read in the context
-    /// of `block` and its edge refinements.
     fn transfer(
         &self,
         block: Block,
@@ -543,9 +459,8 @@ impl<'a> Analysis<'a> {
                 Some(n) if result_ty == Type::Any => State::range(n as i64, n as i64),
                 _ => State::Top,
             },
-            // A box produces a tagged value. `box.int32` is always a fixnum;
-            // `box.int64` is one exactly when the value fits i32, since a
-            // wider value becomes a bignum.
+            // `box.int64` yields a fixnum only when the value fits i32; a wider value
+            // becomes a bignum.
             Op::Box(Repr::Int32) => clamp_for_type(Type::Any, raw(memo, 0)),
             Op::Box(Repr::Int64) => match raw(memo, 0) {
                 State::Bottom => State::Bottom,
@@ -615,9 +530,8 @@ impl<'a> Analysis<'a> {
             Op::AddI32Ovf => arith(Arith::Add, raw(memo, 0), raw(memo, 1), Type::Int32, false),
             Op::SubI32Ovf => arith(Arith::Sub, raw(memo, 0), raw(memo, 1), Type::Int32, false),
             Op::MulI32Ovf => arith(Arith::Mul, raw(memo, 0), raw(memo, 1), Type::Int32, false),
-            // The total i64 operations wrap, so an out-of-range bound says
-            // nothing; the checked ones leave the function instead, so their
-            // continuing value is the intersection with the i64 range.
+            // The total i64 operations wrap, so an out-of-range bound says nothing; the
+            // checked ones leave the function, so intersect with the i64 range.
             Op::AddI64 => arith(Arith::Add, raw(memo, 0), raw(memo, 1), Type::Int64, true),
             Op::SubI64 => arith(Arith::Sub, raw(memo, 0), raw(memo, 1), Type::Int64, true),
             Op::MulI64 => arith(Arith::Mul, raw(memo, 0), raw(memo, 1), Type::Int64, true),
@@ -713,7 +627,6 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    /// The entry facts of `block`: parameter ranges and refined values.
     fn block_entry(&self, block: Block) -> HashMap<Value, State> {
         let params = self.func.params(block).to_vec();
         let mut edges: Vec<(Block, Edge, HashMap<Value, State>)> = Vec::new();
@@ -795,9 +708,8 @@ impl<'a> Analysis<'a> {
     ) -> HashMap<Value, State> {
         let params = self.func.params(block).to_vec();
         let mut out = computed;
-        // A fact is only ever relaxed. One the visited edges no longer give
-        // is unknown now; keeping the old one would stay narrower than an
-        // edge that has since become visible.
+        // A fact is only ever relaxed: keeping one the visited edges no longer give
+        // would stay narrower than an edge that has since become visible.
         for (&key, &state) in old {
             let merged = match out.get(&key).copied() {
                 Some(current) => current.join(state),
@@ -853,7 +765,7 @@ impl<'a> Analysis<'a> {
         let mut memo = Memo::new();
         match self.func.insts[inst].op {
             Op::CmpI32(cmp) | Op::CmpI64(cmp) => {
-                let cmp = if positive { cmp } else { negate(cmp) };
+                let cmp = if positive { cmp } else { cmp.negated() };
                 let a = self.interval_ctx(pred, args[0], None, &mut memo);
                 let b = self.interval_ctx(pred, args[1], None, &mut memo);
                 let (a, b) = refine(cmp, a, b);
@@ -912,7 +824,6 @@ impl<'a> Analysis<'a> {
     }
 }
 
-/// The payload of a tagged fixnum constant.
 fn fixnum_constant(func: &Func, value: Value) -> Option<i64> {
     let inst = def_inst(func, value)?;
     match func.insts[inst].op {
@@ -947,7 +858,6 @@ fn widen_lo(lo: i64) -> i64 {
         .unwrap_or(i64::MIN)
 }
 
-/// The threshold a growing upper bound jumps to.
 fn widen_hi(hi: i64) -> i64 {
     if hi <= i32::MAX as i64 {
         i32::MAX as i64
@@ -981,18 +891,6 @@ fn vector_length(
     }
 }
 
-/// The negation of a comparison.
-fn negate(cmp: Cmp) -> Cmp {
-    match cmp {
-        Cmp::Eq => Cmp::Ne,
-        Cmp::Ne => Cmp::Eq,
-        Cmp::Lt => Cmp::Ge,
-        Cmp::Le => Cmp::Gt,
-        Cmp::Gt => Cmp::Le,
-        Cmp::Ge => Cmp::Lt,
-    }
-}
-
 /// What `a cmp b` proves about its operands, intersected with what each side
 /// already knows. An empty side means the arm is impossible.
 fn refine(cmp: Cmp, a: State, b: State) -> (State, State) {
@@ -1012,8 +910,8 @@ fn refine(cmp: Cmp, a: State, b: State) -> (State, State) {
             (a, b)
         }
         Cmp::Lt => {
-            // a < b, with `bhi - 1` and `alo + 1` computed with checked
-            // arithmetic. A boundary that cannot be represented makes the arm impossible.
+            // a < b: a boundary that checked arithmetic cannot represent makes the arm
+            // impossible.
             let Some(other) = bhi.checked_sub(1) else {
                 return (State::Bottom, State::Bottom);
             };
@@ -1099,7 +997,6 @@ fn insert_refinement(out: &mut HashMap<Value, State>, func: &Func, value: Value,
     }
 }
 
-/// The truth of `a cmp b` when the ranges settle it.
 fn cmp_truth(cmp: Cmp, a: State, b: State) -> Option<bool> {
     match cmp {
         Cmp::Ne => cmp_truth(Cmp::Eq, a, b).map(|value| !value),
@@ -1149,12 +1046,9 @@ enum Arith {
     Mul,
 }
 
-/// The range of an arithmetic result.
-///
-/// `total` is the wrapping `add.i64`/`sub.i64`/`mul.i64` family: when the
-/// exact bounds leave the type the wrapped value can be anything, so the
-/// answer is the whole type range. The checked forms deopt instead, so their
-/// continuing value is the exact bounds intersected with the type.
+/// The range of an arithmetic result. For the wrapping (`total`) family,
+/// bounds outside the type give the whole range; checked forms deopt, so
+/// their result is the bounds intersected with the type.
 fn arith(kind: Arith, a: State, b: State, ty: Type, total: bool) -> State {
     if a == State::Bottom || b == State::Bottom {
         return State::Bottom;
@@ -1194,7 +1088,6 @@ fn arith(kind: Arith, a: State, b: State, ty: Type, total: bool) -> State {
     }
 }
 
-/// The range of a quotient, remainder or modulo.
 fn division(op: Op, ty: Type, a: State, b: State) -> State {
     if a == State::Bottom || b == State::Bottom {
         return State::Bottom;
@@ -1264,7 +1157,6 @@ fn division(op: Op, ty: Type, a: State, b: State) -> State {
     }
 }
 
-/// The integer span of a raw type.
 fn type_span(ty: Type) -> Option<(i128, i128)> {
     match ty {
         Type::Int32 => Some((i32::MIN as i128, i32::MAX as i128)),
@@ -1314,7 +1206,6 @@ fn cannot_overflow(op: Op, a: (i64, i64), b: (i64, i64)) -> bool {
     type_span(ty).is_some_and(|(min, max)| lo >= min && hi <= max)
 }
 
-/// An `int32.to.int64` whose operand can be computed on the int64 lane.
 enum Widen {
     /// The operand truncates this int64, which fits `i32`.
     Same(Value),
@@ -1510,7 +1401,6 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
         }
     }
 
-    // The proofs are complete; the immutable analysis borrow ends here.
     drop(analysis);
 
     let mut changed = false;
@@ -1568,8 +1458,7 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
                     .zip(sides)
                     .map(|(operand, side)| {
                         side.unwrap_or_else(|| {
-                            insert_before(
-                                func,
+                            func.insert_before(
                                 block,
                                 inst,
                                 Op::Int32ToInt64,
@@ -1610,9 +1499,9 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
                 continue;
             }
             let source = func.args(inst)[0];
-            // The proof says the value fits `i32`, so the truncation keeps
-            // it and the tagging cannot allocate a bignum or deopt.
-            let narrow = insert_before(func, block, inst, Op::Int64ToInt32, &[source], Type::Int32);
+            // The proof says the value fits `i32`, so the truncation keeps it and the
+            // tagging cannot allocate a bignum or deopt.
+            let narrow = func.insert_before(block, inst, Op::Int64ToInt32, &[source], Type::Int32);
             let data = &mut func.insts[inst];
             data.op = Op::Box(Repr::Int32);
             data.args = cranelift_entity::EntityList::from_slice(&[narrow], &mut func.pool);

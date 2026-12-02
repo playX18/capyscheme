@@ -14,13 +14,6 @@ pub fn cps(attr: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 /// Emit `SNI_OnLoad` for a native extension entry function.
-///
-/// ```ignore
-/// #[onload(frame = 32)]
-/// fn init(env: &mut Env<'_>) {
-///     scheme_register_foo(env);
-/// }
-/// ```
 #[proc_macro_attribute]
 pub fn onload(attr: TokenStream, item: TokenStream) -> TokenStream {
     onload::expand_onload(attr.into(), item.into()).into()
@@ -117,7 +110,6 @@ fn parse_attrs(attr: TokenStream) -> Attrs {
     out
 }
 
-/// Attribute macro for `capy-sni` embedders.
 #[proc_macro_attribute]
 pub fn scheme(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attrs = parse_attrs(attr);
@@ -268,8 +260,7 @@ fn handle_fn(attrs: Attrs, mut fun: ItemFn) -> TokenStream {
     }
     for m in &attrs.modes {
         if !matches!(m.as_str(), "cps" | "unsafe") {
-            // modes on fn are only cps/unsafe, ignore unknown for forward compat
-            // (struct modes are validated elsewhere)
+            // Modes on a fn other than cps/unsafe are ignored for forward compatibility.
             if matches!(m.as_str(), "pod" | "record" | "class" | "abstract") {
                 return syn::Error::new_spanned(
                     &fun.sig.ident,

@@ -7,7 +7,6 @@
     package-name
     package-manifest
     package-directory
-    package-source-directory
     package-dependencies
     package-view
     package-view-set!
@@ -30,41 +29,32 @@
     unit-requires
     library-graph
     program-dependencies
-    library-name-text
     source-extensions
     source-file-name?)
   (import (rnrs)
     (rnrs hashtables)
-    (only (capy) canonicalize-path-string file-directory? directory-list file-exists?)
+    (only (capy) canonicalize-path-string file-directory? file-exists?)
     (capy libmap)
     (capy path)
     (capy pkg manifest)
     (capy pkg resolve)
     (capy pkg toolchain)
-    (capy pkg ui))
+    (capy pkg ui)
+    (only (capy pkg util) directory? walk-files string-join written))
 
   (define-record-type package
     (fields name manifest directory dependencies (mutable view) (mutable units)
       ;; the output directory of the build, or #f
       (mutable out-directory)))
 
-  ;; KIND is `library`, `boot` (a headerless boot file psyntax compiles, `(|#%require| (boot X) ...)`)
-  ;; or `expander` (a boot file the Rust expander compiles). A boot file has the name X of its
-  ;; file, BOOT-NAME, which the boot files that require it use, and REQUIRES, the names of the
-  ;; boot files it requires. The libraries a boot file defines after its header are its keys.
+    ;; KIND is `library`, `boot` (a headerless file psyntax compiles) or `expander` (compiled by
+    ;; the Rust expander). Boot files go by BOOT-NAME and list REQUIRES; the libraries defined
+    ;; after their header are the keys.
   (define-record-type unit
     (fields package path relative-path names keys imports (mutable dependencies)
       kind boot-name requires))
 
-  (define (library-name-text name)
-    (call-with-string-output-port (lambda (port) (write name port))))
-
-  (define (package-source-directory pkg) (manifest-source-directory (package-manifest pkg)))
-
-  ;;; The packages
-
-  ;; The package in the directory DIR and the packages it depends on, as a list with the
-  ;; dependencies first (the package itself is last). 
+    ;; Dependencies come first; the package in DIR is last.
   (define (resolve-packages dir resolution)
     (let ([nodes '()] [order '()])
       (define (visit dir visiting id)
@@ -116,9 +106,7 @@
             (loop (cdr ps))))
         packages)))
 
-  ;; The packages of the tree DIR (`DIR/*/package.scm`), the dependencies first, for the build of
-  ;; the toolchain itself. The directories of the packages are the ones the manifests are in, as
-  ;; they are given.
+    ;; Every `DIR/*/package.scm`, dependencies first, with directories as given.
   (define (resolve-package-tree dir)
     (let ([manifests (read-manifest-tree dir)] [made '()])
       (for-each
@@ -133,9 +121,6 @@
         manifests)
       (map cdr (reverse made))))
 
-  ;;; Views
-
-
   (define (core-provides toolchain)
     (let ([view (libmap-view (toolchain-libmap toolchain) 'core)])
       (if view
@@ -148,9 +133,8 @@
             [else (loop (cdr entries) out)]))
         '())))
 
-  ;; Gives every package its view: what it provides, the packages it depends on under the names
-  ;; their `rename` clauses give, the packages of the toolchain `core` and, unless it says
-  ;; `no-std`, `std`.
+    ;; A view holds the package's provides, its dependencies (after `rename`), `core` and,
+    ;; unless `no-std`, `std`.
   (define (make-views! packages toolchain)
     (define bootstrap? (toolchain-bootstrap? toolchain))
     (define (key-id pkg) (manifest-stage-key (package-manifest pkg)))
@@ -180,10 +164,7 @@
                 (append deps core-entry) (manifest-no-std? manifest))))))
       packages))
 
-  ;;; The sources
-
-;; The extensions of the files that hold libraries and programs: the package manager's own notion,
-  ;; which the language server follows.
+  ;; The language server follows this list.
   (define source-extensions '(".scm" ".sld" ".sls"))
 
   (define (source-file-name? name)
@@ -193,18 +174,10 @@
                   (and (> n m) (string=? (substring name (- n m) n) ext))))
         source-extensions)))
 
-  (define (source-file? name) (source-file-name? name))
-
   (define (files-under dir)
-    (let walk ([dir dir])
-      (apply append
-        (map (lambda (name)
-              (let ([path (path-join dir name)])
-                (cond
-                  [(file-directory? path) (walk path)]
-                  [(source-file? name) (list path)]
-                  [else '()])))
-          (list-sort string<? (directory-list dir))))))
+    (map (lambda (file) (path-join dir file))
+      (filter (lambda (file) (source-file-name? (path-file-name file)))
+        (walk-files dir (lambda (name) #f) file-directory?))))
 
   (define (name-without-version name)
     (if (and (pair? name) (pair? (cdr name))
@@ -213,7 +186,6 @@
         (if (null? (cdr l)) '() (cons (car l) (drop-last (cdr l)))))
       name))
 
-  ;; The library an import set names.
   (define (spec-library spec)
     (cond
       [(and (pair? spec) (memq (car spec) '(only except prefix rename for library)) (pair? (cdr spec)))
@@ -221,8 +193,7 @@
       [(and (pair? spec) (list? spec)) (name-without-version spec)]
       [else #f]))
 
-  ;; The library names the declarations CLAUSES import: `import` clauses, and the ones under
-  ;; `cond-expand` whatever the feature requirement.
+    ;; Includes the `import` clauses under `cond-expand`, whatever the feature requirement.
   (define (clause-imports clauses)
     (apply append
       (map (lambda (clause)
@@ -236,7 +207,6 @@
               [else '()]))
         clauses)))
 
-  ;; Whether the build compiles the unit: the libraries a manifest lists as `source-only` are not.
   (define (unit-built? unit) (not (eq? (unit-kind unit) 'source)))
 
   (define (library-form? form)
@@ -246,7 +216,6 @@
   (define (library-header form)
     (cons (name-without-version (cadr form)) (clause-imports (cddr form))))
 
-  ;; The names X of the `(boot X)` libraries the specs of a `|#%require|` form name.
   (define (boot-requires specs)
     (filter values
       (map (lambda (spec)
@@ -259,10 +228,8 @@
                 (fail (string-append path ": " (condition-message e)))])
       (thunk)))
 
-  ;; What the top of the file PATH is: `(boot REQUIRES)` for a boot file, which starts with a
-  ;; `(|#%require| (boot X) ...)` form, `(library HEADERS)` for the `(name . imports)` of the
-  ;; library forms at its top (the first form that is not one ends the list: the file is a
-  ;; program), or `(other)`.
+    ;; `(boot REQUIRES)` for a file starting with `(|#%require| (boot X) ...)`, `(library HEADERS)`
+    ;; for leading library forms (anything else after them makes it a program), or `(other)`.
   (define (file-top path)
     (read-error-guard path
       (lambda ()
@@ -276,8 +243,7 @@
                     (loop (read port) (cons (library-header form) out))
                     (if (null? out) (list 'other) (list 'library (reverse out))))))))))))
 
-  ;; The headers of the libraries a boot file defines after its `#%require` form, and the
-  ;; libraries its other forms import (`(import ...)` after the header).
+    ;; Headers of the libraries after the `#%require` form, and what other forms import.
   (define (boot-rest path)
     (read-error-guard path
       (lambda ()
@@ -299,9 +265,7 @@
         (substring path 0 (- n 4))
         path)))
 
-  ;; The units of the files below ROOT that define libraries, for the package PKG, whose paths are
-  ;; not in SEEN. The paths of the files in the units are relative to ROOT. The boot files of the
-  ;; package (see `manifest-boot-expander`) are units too.
+    ;; Paths in SEEN are skipped; unit paths are relative to ROOT. Boot files are units too.
   (define (directory-units pkg root seen)
     (let* ([expanders (map (lambda (file) (path-join root file))
                        (manifest-boot-expander (package-manifest pkg)))]
@@ -313,7 +277,6 @@
            [name-of (lambda (file)
                       (string->symbol (without-extension (path-file-name file))))]
            [boots (filter (lambda (entry) (eq? (cadr entry) 'boot)) tops)]
-           ;; the boot files the Rust expander compiles: the listed ones and what they require
            [expander-set
              (let loop ([todo expanders] [done '()])
                (cond
@@ -340,7 +303,7 @@
                   (map (lambda (header)
                          (or (view-library-key (package-view pkg) (car header))
                            (fail (string-append file ": the library "
-                                  (library-name-text (car header))
+                                  (written (car header))
                                   " is not provided by the package "
                                   (symbol->string (package-name pkg))
                                   "; its provides are")
@@ -367,25 +330,22 @@
                   [expander? (cons (unit '() '() 'expander #f '()) out)]
                   [else out])))]))))
 
-  ;; The units of the files of the output directory of PKG, if it has one.
   (define (generated-units pkg seen)
     (let ([out (package-out-directory pkg)])
-      (if (and out (file-exists? out) (file-directory? out))
+      (if (and out (directory? out))
         (directory-units pkg out seen)
         '())))
 
-  ;; Reads the headers of the source files of every package, and of the libraries its output
-  ;; directory holds already, and makes their units: one for each file that defines libraries.
+    ;; Includes the libraries already in the output directories.
   (define (scan-packages! packages)
     (for-each
       (lambda (pkg)
         (package-units-set! pkg
-          (append (directory-units pkg (package-source-directory pkg) '())
+          (append (directory-units pkg (manifest-source-directory (package-manifest pkg)) '())
             (generated-units pkg '()))))
       packages))
 
-  ;; Makes the units of the libraries that appeared in the output directories of PACKAGES since they
-  ;; were scanned, adds them to their packages and returns them.
+    ;; Adds the units for libraries generated since the last scan, and returns them.
   (define (scan-generated! packages)
     (apply append
       (map
@@ -395,25 +355,19 @@
             fresh))
         packages)))
 
-  ;;; The library graph
-
   (define (unknown-library! pkg path name)
     (let ([deps (map (lambda (pair) (symbol->string (package-name (cdr pair))))
                  (package-dependencies pkg))])
-      (fail (string-append path ": no library " (library-name-text name)
+      (fail (string-append path ": no library " (written name)
              " in the view of package " (symbol->string (package-name pkg))
              " (it provides "
              (call-with-string-output-port (lambda (p) (write (manifest-provides (package-manifest pkg)) p)))
              (if (null? deps) "" (string-append ", and depends on the packages: "
-                                  (let loop ([d deps] [out ""])
-                                    (if (null? d) out
-                                      (loop (cdr d) (string-append out (if (string=? out "") "" ", ") (car d)))))))
+                                  (string-join deps ", ")))
              (if (manifest-no-std? (package-manifest pkg)) "; it has no std" "")
              ")"))))
 
-  ;; Finds the unit that defines every library the units import, checks that nothing is
-  ;; defined twice and that the imports have no cycle. Returns the units, every unit after the
-  ;; ones it imports from.
+    ;; Rejects duplicate definitions and import cycles. Returns each unit after its imports.
   (define (library-graph packages toolchain)
     (let ([table (make-hashtable equal-hash equal?)]
           [boot-table #f]
@@ -460,7 +414,6 @@
                       [(toolchain-has-library? toolchain key) (loop (cdr names) out)]
                       [else (unknown-library! pkg (unit-path unit) (car names))])))))))
         units)
-      ;; depth first: a unit comes after its dependencies
       (let ([state (make-eq-hashtable)] [order '()])
         (define (visit unit trail)
           (case (hashtable-ref state unit 'new)
@@ -471,7 +424,7 @@
                   (if (eq? (car trail) unit)
                     (if (null? out)
                       (loop (cdr trail) (cons (unit-path unit) out))
-                      (string-append (unit-path unit) " -> " (let join ([o out]) (if (null? (cdr o)) (car o) (string-append (car o) " -> " (join (cdr o)))))))
+                      (string-append (unit-path unit) " -> " (string-join out " -> ")))
                     (loop (cdr trail) (cons (unit-path (car trail)) out)))))]
             [else
               (hashtable-set! state unit 'visiting)
@@ -481,8 +434,7 @@
         (for-each (lambda (unit) (visit unit '())) units)
         (reverse order))))
 
-  ;; The imports of the program in the file PATH: the `import` forms before the first form that
-  ;; is not one.
+    ;; Only the `import` forms before the first other form count.
   (define (program-imports path)
     (guard (e [(message-condition? e) (fail (string-append path ": " (condition-message e)))])
       (call-with-input-file path

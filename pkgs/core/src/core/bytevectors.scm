@@ -185,4 +185,4 @@
           (cond ((null? lst) bv)
             (else
               (bytevector-sint-set! bv i (car lst) endien size)
-              (loop (+ i size) (cdr lst))))))))) ;[end]
+              (loop (+ i size) (cdr lst)))))))))

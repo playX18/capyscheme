@@ -333,12 +333,8 @@
             (apply proc (car lst))
             (for-each-n proc (cdr lst))))))
 
-    ;; The two- and three-list forms walk the lists together instead of
-    ;; transposing them first. They stop at the shortest list, as
-    ;; `list-transpose*` does, and both operands are checked with `list?` up
-    ;; front so an improper or circular list raises exactly where the
-    ;; transpose path would have (the remainder of a longer list is checked
-    ;; even when the shorter one ends first).
+    ;; The two- and three-list forms walk the lists together and stop at the shortest. Both are checked
+    ;; with `list?` up front so improper or circular lists raise as in the `list-transpose*` path.
     (define for-each-2-loop
       (lambda (proc a b)
         (if (or (null? a) (null? b))
@@ -386,8 +382,7 @@
           (else (cons (apply proc (car lst))
                  (map-n proc (cdr lst)))))))
 
-    ;; The fixed-arity two- and three-list entry points for `map`; see the
-    ;; `for-each` comment above for the length and proper-list semantics.
+    ;; Same length and proper-list semantics as the `for-each` helpers above.
     (define map-2-loop
       (lambda (proc a b)
         (if (or (null? a) (null? b))
@@ -501,9 +496,6 @@
       (lambda (port)
         (and (not (port-closed? port)) (input-port? port))))
 
-    ;; The %cond-expand-features list is the cond-expand feature table
-    ;; of the boot module. (features) exposes it as required by
-    ;; R7RS-small (scheme base).
     (define features
       (lambda () %cond-expand-features))
 

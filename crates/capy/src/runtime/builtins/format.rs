@@ -47,7 +47,6 @@ fn next_arg<'gc>(args: &mut Value<'gc>) -> Option<Value<'gc>> {
     Some(car)
 }
 
-/// Formats `fmt` with `args`, or returns `None` to fall back.
 fn format_into<'gc>(fmt: &[u8], mut args: Value<'gc>) -> Option<String> {
     let mut out = String::with_capacity(fmt.len() + 16);
     let mut i = 0;
@@ -169,7 +168,6 @@ fn write_arg(out: &mut String, value: Value<'_>) -> Option<()> {
         let _ = write!(out, "{n}");
         return Some(());
     }
-    // `write` and `display` share `number->string` for flonums.
     if let Some(f) = value.flonum() {
         flonum_display(out, f);
         return Some(());

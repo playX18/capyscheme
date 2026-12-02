@@ -1,7 +1,4 @@
-//! FASL (Fast Loading) format
-//!
-//! Serializes/deserializes Scheme values to/from a binary format
-//! that can be loaded quickly at runtime.
+//! FASL (fast loading): the binary serialization of Scheme values.
 
 use std::io;
 
@@ -46,19 +43,15 @@ pub const FASL_TAG_DIRECTORY: u8 = 31;
 pub const FASL_COMPRESSION_NONE: u8 = 0;
 pub const FASL_COMPRESSION_GZIP: u8 = 1;
 
-/// Reference to an object.
 pub const FASL_TAG_REF: u8 = 0xFF;
 pub const FASL_TAG_REF_INIT: u8 = 0xFE;
 
-/// The last byte is the layout version: 2 added the directory header section; 3 added the flags
-/// byte after the compression byte and the SHA-256 trailer over everything after the magic.
+/// The last byte is the layout version.
 pub const FASL_MAGIC: &[u8; 8] = b"CAPYFSL\x03";
 
-/// Offset of the compression byte after the magic; the flags byte follows it.
 const FASL_FLAGS_OFFSET: usize = FASL_MAGIC.len() + 1;
 /// Flags byte: the image is a static bundle (its directory names `(boot static)`).
 pub const FASL_FLAG_STATIC_BUNDLE: u8 = 1;
-/// Length of the digest trailer.
 pub const FASL_DIGEST_LEN: usize = 32;
 
 pub fn fasl_payload(bytes: &[u8]) -> &[u8] {
@@ -82,9 +75,8 @@ pub fn is_static_bundle_image(bytes: &[u8]) -> bool {
             .is_some_and(|flags| flags & FASL_FLAG_STATIC_BUNDLE != 0)
 }
 
-/// A run of bytecode bytes that came from one source span: the bytes
-/// `[start, start + len)` of a code block, carrying a span id into the block's span table
-/// (1-based, 0 = none) and `SRC_FLAG_*` flags.
+/// Bytes `[start, start + len)` of a code block from one source span: `span` indexes the
+/// block's span table (1-based, 0 = none), `flags` are `SRC_FLAG_*`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SrcRun {
     pub start: u32,
@@ -116,7 +108,6 @@ pub struct CodeSpec<'a, 'gc> {
 
 pub struct ProgramSpec<'a, 'gc> {
     pub code_blocks: &'a [CodeSpec<'a, 'gc>],
-    /// Index of the code block the loaded thunk runs.
     pub entry: u32,
 }
 

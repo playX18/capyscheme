@@ -10,21 +10,6 @@
     (core compiler tree-il fold)
     (core compiler tree-il terms))
 
-  ;; A `proc' or `receive' binder list may be improper: the dotted tail
-  ;; is the rest (variadic) parameter.  Splits into (fixed . variadic)
-  ;; syms plus their display names.
-  (define (split-formals args ids)
-    (if (list? args)
-      (values args #f ids #f)
-      (let loop ([a args] [i ids] [fixed '()] [fixed-ids '()])
-        (if (pair? a)
-          (loop (cdr a) (cdr i) (cons (car a) fixed) (cons (car i) fixed-ids))
-          (values (reverse fixed)
-            a
-            (reverse fixed-ids)
-            (if (pair? i) (car i) #f))))))
-
-  ;; Every sym that is the target of an lset somewhere in the term.
   (define (collect-mutated t)
     (define mutated (make-eq-hashtable))
     ((make-tree-il-folder)

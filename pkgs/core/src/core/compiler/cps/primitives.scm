@@ -7,7 +7,7 @@
   (define string-length-offset 16)
   (define class-id-string 28)
 
-  ;; Copied from Primitive::is_branch_fusable in def.rs.
+  ;; Must match `Primitive::is_branch_fusable` in crates/capy/src/runtime/prims/def.rs.
   (define fallback-branch-fusable
     '(< <= > >= = fx<? fx<=? fx>? fx>=? fx=? fl<? fl<=? fl>? fl>=? fl=?
        eqv? null? pair? vector? bytevector? string? symbol? char? boolean?
@@ -15,7 +15,7 @@
        equal? eof-object? list? unspecified? not nan? inexact? exact? integer?
        rational?))
 
-  ;; name -> props alist, built once.  Lookup only, never iterated.
+  ;; name -> props alist
   (define cache #f)
 
   (define (load-table)
@@ -43,8 +43,7 @@
   (define (primitive-table-ref name)
     (hashtable-ref (table) name #f))
 
-  ;; Primitive::from_name is Some: an entry with an id (names that only have a
-  ;; CPS transformer are in the table without one).
+  ;; An entry with an id: names that only have a CPS transformer are in the table without one.
   (define (primitive-known? name)
     (let ([props (and (symbol? name) (primitive-table-ref name))])
       (and props (assq 'id props) #t)))

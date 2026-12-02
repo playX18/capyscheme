@@ -1,23 +1,8 @@
-;;; A line index over a string: conversions between character offsets, byte offsets (of the
-;;; UTF-8 text) and (line, character) positions, where `character` counts in the units of a
-;;; position encoding: 'utf-8 (bytes), 'utf-16 (code units, a character above U+FFFF counts 2)
-;;; or 'utf-32 (code points). These are the encodings of the language server protocol.
-;;;
-;;;   (define idx (make-line-index "a\r\nb😀c"))
-;;;   (line-index-line-count idx)                 => 2
-;;;   (line-index-offset->position idx 5 'utf-16) => 1, 3      (two values: line, character)
-;;;   (line-index-position->offset idx 1 4 'utf-16) => 5
-;;;
-;;; Lines are numbered from 0 and end at `\n`, `\r\n` or a lone `\r`; the text after the last
-;;; terminator is a line, possibly empty. The table of line starts makes each query a binary
-;;; search plus a scan of one line (O(1) for 'utf-32 positions). Positions out of range are
-;;; clamped: a line past the end is the last line, a character past the end of a line is the
-;;; end of the line (before its terminator), and one that falls inside a character (the middle
-;;; of a surrogate pair or of a multi-byte sequence) rounds down to the start of that character.
-;;;
-;;; An index is immutable; `line-index-update` makes the index of the text after a replacement by
-;;; re-scanning only the lines the replacement touches (the tables are copied, the text is
-;;; spliced, so an edit costs a memory copy but no per-character work over the whole file).
+;;; Immutable line index: offset/byte/(line, character) conversions, character counted in 'utf-8,
+;;; 'utf-16 or 'utf-32 (LSP encodings). Lines count from 0 and end at `\n`, `\r\n` or `\r`.
+;;; Out-of-range positions clamp; one inside a character rounds down to its start.
+;;; `line-index-update` rescans only the lines a replacement touches.
+;;;   (line-index-offset->position (make-line-index "a\r\nb😀c") 5 'utf-16) => 1, 3
 
 (library (capy text line-index)
   (export make-line-index
@@ -61,9 +46,8 @@
       [(utf-16) (if (> (char->integer ch) #xFFFF) 2 1)]
       [else 1]))
 
-  ;; The line starts p of TEXT with FROM < p <= LIMIT, as two lists (character and byte offsets),
-  ;; in order. BYTES is the byte offset of FROM. A start follows `\n`, and `\r` unless a `\n`
-  ;; comes next.
+  ;; Returns the char and byte offsets of line starts p, FROM < p <= LIMIT; BYTES is FROM's byte
+  ;; offset. A start follows `\n`, or a `\r` not followed by `\n`.
   (define (scan-starts text from bytes limit)
     (let ([len (string-length text)])
       (let loop ([i from] [b bytes] [cs '()] [bs '()])
@@ -93,7 +77,7 @@
 
   (define (line-index-line-count idx) (vector-length (%starts idx)))
 
-  ;; The index of the last element of the sorted vector V that is <= X (V starts with 0, X >= 0).
+  ;; Last index of sorted V holding a value <= X (V starts with 0, X >= 0).
   (define (floor-search v x)
     (let loop ([lo 0] [hi (- (vector-length v) 1)])
       (if (>= lo hi)
@@ -104,11 +88,11 @@
   (define (clamp-line idx line)
     (max 0 (min line (- (line-index-line-count idx) 1))))
 
-  ;; The offset where LINE starts (the last line for a LINE past the end).
+  ;; The last line's for LINE past the end.
   (define (line-index-line-start idx line)
     (vector-ref (%starts idx) (clamp-line idx line)))
 
-  ;; The offset where LINE ends, before its terminator.
+  ;; Before the terminator.
   (define (line-index-line-end idx line)
     (let* ([line (clamp-line idx line)]
            [text (line-index-text idx)]
@@ -127,12 +111,11 @@
   (define (clamp-offset idx off)
     (max 0 (min off (line-index-length idx))))
 
-  ;; The line that holds character offset OFF (clamped to the text).
+  ;; OFF is clamped to the text.
   (define (line-index-offset->line idx off)
     (floor-search (%starts idx) (clamp-offset idx off)))
 
-  ;; Whether LINE (a valid line) has only ASCII characters: as many bytes as characters, so a
-  ;; column is the same count in every encoding.
+  ;; ASCII only, so a column counts the same in every encoding.
   (define (ascii-line? idx line)
     (let ([starts (%starts idx)] [bstarts (%bstarts idx)])
       (if (= (+ line 1) (vector-length starts))
@@ -141,7 +124,7 @@
         (= (- (vector-ref bstarts (+ line 1)) (vector-ref bstarts line))
            (- (vector-ref starts (+ line 1)) (vector-ref starts line))))))
 
-  ;; Two values: the line and the character (in ENC units) of offset OFF.
+  ;; Two values: line and character (in ENC units).
   (define (line-index-offset->position idx off enc)
     (check-encoding 'line-index-offset->position enc)
     (let* ([off (clamp-offset idx off)]
@@ -154,7 +137,7 @@
             (let loop ([i start] [n 0])
               (if (>= i off) n (loop (+ i 1) (+ n (char-units (string-ref text i) enc))))))))))
 
-  ;; The character offset of (LINE, CHARACTER in ENC units), clamped as described above.
+  ;; Clamped as in the file header.
   (define (line-index-position->offset idx line character enc)
     (check-encoding 'line-index-position->offset enc)
     (let* ([line (clamp-line idx line)]
@@ -170,7 +153,7 @@
               (let ([n (+ n (char-units (string-ref text i) enc))])
                 (if (> n character) i (loop (+ i 1) n)))))))))
 
-  ;; The byte offset (in the UTF-8 encoding of the text) of character offset OFF.
+  ;; UTF-8 byte offset of character offset OFF.
   (define (line-index-offset->byte idx off)
     (let* ([off (clamp-offset idx off)]
            [line (floor-search (%starts idx) off)]
@@ -178,8 +161,7 @@
       (+ (vector-ref (%bstarts idx) line)
         (utf8-length-of (line-index-text idx) start off))))
 
-  ;; The character offset of byte offset BYTE; inside a multi-byte character it is the start of
-  ;; that character.
+  ;; Inside a multi-byte character, its start.
   (define (line-index-byte->offset idx byte)
     (let* ([byte (max 0 (min byte (line-index-byte-length idx)))]
            [line (floor-search (%bstarts idx) byte)]
@@ -191,9 +173,7 @@
           (let ([b (+ b (utf8-units (string-ref text i)))])
             (if (> b byte) i (loop (+ i 1) b)))))))
 
-  ;; The index of the text with the characters [START, END) replaced by NEW-TEXT. Only the
-  ;; lines around the replacement are scanned again: the line tables before them are kept and
-  ;; the ones after them are shifted.
+  ;; [START, END) replaced by NEW-TEXT; only nearby lines are rescanned, later tables shifted.
   (define (line-index-update idx start end new-text)
     (let* ([old (line-index-text idx)]
            [start (clamp-offset idx start)]

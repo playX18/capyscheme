@@ -1,8 +1,7 @@
 //! Generated glues, stubs, and their Rust control slow paths.
 
 use parking_lot::Mutex;
-use std::io;
-use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 
 use onlineasm::{Extern, Label, VReg, onlineasm};
@@ -10,34 +9,28 @@ use onlineasm::{Extern, Label, VReg, onlineasm};
 use super::gc::GcCodegen;
 use super::image::LoadedImage;
 use super::import::{ImportKey, RuntimeSym};
-use super::lazy::builder::StubBuilder;
-use super::masm::{Masm, RuntimeExtern, SymbolKind};
+use super::masm::{Masm, RuntimeExtern};
 use super::template::tmp;
-use super::unit::PublishedCode;
 use crate::bytecode::def;
 use crate::heap::Gc;
 use crate::heap::Write;
-use crate::heap::mmtk::util::Address;
-use crate::runtime::interp::profile::{CALL_IC_CASES, CallLinkInfo, LINK_MEGA};
+use crate::runtime::interp::profile::{CallLinkInfo, LINK_MEGA};
 use crate::runtime::interp::rust_interp;
 use crate::runtime::interp::slow;
 use crate::runtime::interp::stack::Slot;
-use crate::runtime::objectmodel::{Closure, CodeBuffer, NativeReturn, ReturnCode, Value};
-use crate::runtime::objectmodel::{CodeBlock, CodeImage};
+use crate::runtime::objectmodel::{CodeBlock, CodeBuffer, NativeReturn, ReturnCode, Value};
 use crate::runtime::record_ops::record_op_from_meta;
 use crate::runtime::sabi::{self, regs};
 use crate::runtime::{MutationContext, ThreadContext};
 use crate::utils::flags;
 
-/// Dynamic bail counts per opcode byte
 static BAIL_COUNTS: [AtomicU64; 256] = [const { AtomicU64::new(0) }; 256];
 
-/// Snapshot of the per-opcode bail counts, indexed by opcode byte.
 pub fn bail_counts() -> [u64; 256] {
     std::array::from_fn(|i| BAIL_COUNTS[i].load(Relaxed))
 }
 
-/// Print the top bailing opcodes to stderr. Installed with `atexit`
+/// Logs the top bailing opcodes.
 extern "C" fn print_bail_stats() {
     let counts = bail_counts();
     let total: u64 = counts.iter().sum();
@@ -61,26 +54,14 @@ extern "C" fn print_bail_stats() {
     }
 }
 
-unsafe extern "C" {
-    fn atexit(callback: extern "C" fn());
-}
-
 pub fn maybe_report_bail_stats() {
-    use std::sync::Once;
-    static ONCE: Once = Once::new();
-    if !flags::template_bail_stats() {
-        return;
-    }
-    ONCE.call_once(|| {
-        // SAFETY: the callback only reads atomics and logs.
-        unsafe { atexit(print_bail_stats) };
-    });
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    crate::utils::report_at_exit(flags::template_bail_stats(), &ONCE, print_bail_stats);
 }
 
 /// Executed-opcode counts on the template interpreter
 static OP_COUNTS: [AtomicU64; 3 * 256] = [const { AtomicU64::new(0) }; 3 * 256];
 
-/// Snapshot of the executed-opcode counts, indexed by `[width][byte]`.
 pub fn op_counts() -> [[u64; 256]; 3] {
     std::array::from_fn(|width| {
         std::array::from_fn(|byte| OP_COUNTS[width * 256 + byte].load(Relaxed))
@@ -92,12 +73,11 @@ pub(crate) fn op_count_addr(width: usize, byte: u8) -> usize {
     &OP_COUNTS[width * 256 + byte as usize] as *const AtomicU64 as usize
 }
 
-/// Generator flag for template-interpreter executed-opcode counting.
 pub fn op_stats_enabled() -> bool {
     flags::template_op_stats()
 }
 
-/// Print executed-opcode totals to stderr
+/// Logs executed-opcode totals.
 extern "C" fn print_op_stats() {
     let counts = op_counts();
     let width_totals: [u64; 3] = std::array::from_fn(|width| counts[width].iter().sum());
@@ -130,17 +110,9 @@ extern "C" fn print_op_stats() {
     }
 }
 
-/// Install the `CAPY_TEMPLATE_OP_STATS=1` exit report, once per process.
 pub fn maybe_report_op_stats() {
-    use std::sync::Once;
-    static ONCE: Once = Once::new();
-    if !op_stats_enabled() {
-        return;
-    }
-    ONCE.call_once(|| {
-        // SAFETY: the callback only reads atomics and logs.
-        unsafe { atexit(print_op_stats) };
-    });
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    crate::utils::report_at_exit(op_stats_enabled(), &ONCE, print_op_stats);
 }
 
 static INTERPRETER_RESUME: AtomicUsize = AtomicUsize::new(0);
@@ -205,13 +177,11 @@ pub unsafe extern "C" fn capy_bail(th: *const (), op: u64, _width: u64) -> *cons
     }
 }
 
-/// C argument registers for `(th, fp, argc)`.
 pub fn arg_regs() -> (VReg, VReg, VReg) {
     let a = regs::ARG_REGS;
     (a[0], a[1], a[2])
 }
 
-/// The first five C argument registers
 pub(crate) fn arg_regs5() -> (VReg, VReg, VReg, VReg, VReg) {
     let a = regs::ARG_REGS;
     (a[0], a[1], a[2], a[3], a[4])
@@ -224,9 +194,8 @@ pub(crate) fn ret_regs() -> (VReg, VReg) {
     (r[0], r[1])
 }
 
-/// Narrow dispatch through the opcode map at `map`: `jump map[byte at PC]`.
-/// On AArch64 the map base lives in [`regs::DISPATCH`](crate::runtime::sabi::regs)
-/// (set once in [`emit_scheme_entry`]).
+/// Narrow dispatch through the opcode map: `jump map[byte at PC]`. On AArch64 the map base
+/// is in [`regs::DISPATCH`](crate::runtime::sabi::regs), set in [`emit_scheme_entry`].
 pub fn emit_dispatch(masm: &mut Masm, map: Label) {
     let pc = regs::PC;
     #[cfg(target_arch = "aarch64")]
@@ -252,9 +221,8 @@ pub fn emit_dispatch(masm: &mut Masm, map: Label) {
     }
 }
 
-/// Dispatch when the next opcode byte is already in the dispatch scratch
-/// (`t5`). This is the table jump without the opcode load. Used by fall-through
-/// `next`, which issues the load before bumping `PC`.
+/// Dispatches with the next opcode byte already in the scratch `t5`: fall-through `next`
+/// loads it before bumping `PC`.
 pub fn emit_dispatch_preloaded(masm: &mut Masm, map: Label) {
     #[cfg(target_arch = "aarch64")]
     {
@@ -296,7 +264,6 @@ pub fn emit_op_count(masm: &mut Masm, width: usize, byte: u8, enabled: bool) {
     );
 }
 
-/// Reload the SABI transient registers from the thread context.
 fn reload_transient(masm: &mut Masm) {
     let tc = regs::TC;
     let ac = masm.assembler().mem(tc, sabi::TC_AC as i32);
@@ -310,8 +277,8 @@ fn reload_transient(masm: &mut Masm) {
     );
 }
 
-/// Tail of a stub or bail handler. The control path returned an address in
-/// `r0`. This saves it aside, reloads the transient registers, and jumps there.
+/// Tail of a stub or bail handler: saves the address the control path returned in `r0`,
+/// reloads the transient registers and jumps there.
 pub(crate) fn emit_control_tail(masm: &mut Masm) {
     let (r0, _) = ret_regs();
     let scratch = tmp::T2;
@@ -324,8 +291,6 @@ pub(crate) fn emit_control_tail(masm: &mut Masm) {
     );
 }
 
-/// `scheme_entry(th, fp, argc) -> NativeReturn`: prologue, then a
-/// jump to `enter`.
 pub fn emit_scheme_entry(masm: &mut Masm, enter: Label, map: Label) {
     let (tc, sfp, ac, rv) = (regs::TC, regs::SFP, regs::AC, regs::RV);
     let (a0, a1, a2) = arg_regs();
@@ -376,8 +341,8 @@ pub fn emit_scheme_entry(masm: &mut Masm, enter: Label, map: Label) {
     );
 }
 
-/// `scheme_exit`: load the `NativeReturn` that `capy_bail` staged in
-/// `ThreadContext::{ac, rv}` into the C return registers, then the epilogue.
+/// `scheme_exit`: loads the `NativeReturn` staged in `ThreadContext::{ac, rv}` into the C
+/// return registers, then runs the epilogue.
 pub fn emit_exit_glue(masm: &mut Masm) {
     let tc = regs::TC;
     let ac = masm.assembler().mem(tc, sabi::TC_AC as i32);
@@ -390,10 +355,8 @@ pub fn emit_exit_glue(masm: &mut Masm) {
     masm.scheme_exit_epilogue();
 }
 
-/// `interpreter_enter`: `CP` from `fp[1]`, then the interpreter entry (which
-/// heals a closure of compiled code and jumps to it when the JIT is on).
-/// Returns the label just after the `CP` reload, for callers that already
-/// set `CP`.
+/// `interpreter_enter`: loads `CP` from `fp[1]`, then enters the interpreter. Returns the
+/// label past the `CP` load, for callers that already set `CP`.
 pub fn emit_interpreter_enter(masm: &mut Masm, map: Label) -> Label {
     let (sfp, cp) = (regs::SFP, regs::CP);
     onlineasm!(*masm.assembler();
@@ -407,8 +370,8 @@ pub fn emit_interpreter_enter(masm: &mut Masm, map: Label) -> Label {
     cp_set
 }
 
-/// `interpreter_return`: the bytecode return point is in `fp[-1]`, the `return-point`
-/// handler itself pops and reloads `CONSTANT_POINTER`/`MD`.
+/// `interpreter_return`: the bytecode return point is in `fp[-1]`; the `return-point`
+/// handler pops and reloads `CONSTANT_POINTER`/`MD` itself.
 pub fn emit_interpreter_return(masm: &mut Masm, map: Label) {
     let (sfp, pc) = (regs::SFP, regs::PC);
     onlineasm!(*masm.assembler();
@@ -417,8 +380,8 @@ pub fn emit_interpreter_return(masm: &mut Masm, map: Label) {
     emit_dispatch(masm, map);
 }
 
-/// `interpreter_resume`: a control path staged the resume state in `ThreadContext`, reload
-/// `PC` from `ThreadContext::ip` and `CONSTANT_POINTER`/`MD` from the closure in `ThreadContext::cp` then dispatch.
+/// `interpreter_resume`: reloads `PC` from `ThreadContext::ip` and `CONSTANT_POINTER`/`MD`
+/// from the closure in `ThreadContext::cp`, then dispatches.
 pub fn emit_interpreter_resume(masm: &mut Masm, map: Label) {
     let (tc, pc) = (regs::TC, regs::PC);
     let (constant_pointer, md) = (regs::CONSTANT_POINTER, regs::MD);
@@ -440,15 +403,10 @@ pub fn emit_interpreter_resume(masm: &mut Masm, map: Label) {
     emit_dispatch(masm, map);
 }
 
-/// One bail handler for opcode `op`: flush the resume count, save state,
-/// store `PC` to `ThreadContext::ip`, and call `bail`.
+/// A bail handler: saves state, stores `PC` to `ThreadContext::ip` and calls `bail`.
 pub fn emit_bail_handler(masm: &mut Masm, bail: Extern, op: u8, _width: u8) {
-    // The resume count `w`: the argument count at an entry, the value count
-    // at a return point, ignored everywhere else. Templates keep `AC` holding
-    // it at every bail site, except the calls, which pass the caller
-    // metadata area instead: at `tail-call` the frame holds the callee in `r1`,
-    // so `fp[1]` cannot name the running code (`call` passes it too and
-    // asserts it matches).
+    // `AC` holds the resume count at every bail site except calls, which pass the caller
+    // metadata area: at `tail-call` `fp[1]` is the callee and cannot name the running code.
     let (tc, pc, ac) = (regs::TC, regs::PC, regs::AC);
     if op == def::OpcodeId::OpCall as u8
         || op == def::OpcodeId::OpTailCall as u8
@@ -480,12 +438,11 @@ pub fn emit_bail_handler(masm: &mut Masm, bail: Extern, op: u8, _width: u8) {
     emit_control_tail(masm);
 }
 
-/// One runtime stub: save state, call its control path, and jump to the
-/// address it returns. `publish_rv` is set for a stub entered by a return.
+/// A runtime stub: saves state, calls its control path and jumps to the returned address.
+/// `publish_rv` is set for a stub entered by a return.
 pub fn emit_stub(masm: &mut Masm, path: Extern, publish_rv: bool) {
-    // A stub is entered by a jump that carries `AC` (the argument or value
-    // count), `RV` (a single value) and, unless it is entered by a return, `CP`
-    // (the callee).
+    // A stub is entered by a jump carrying `AC` (argument or value count), `RV` (a single
+    // value) and, unless entered by a return, `CP` (the callee).
     let tc = regs::TC;
     let ac = masm.assembler().mem(tc, sabi::TC_AC as i32);
     let rv = masm.assembler().mem(tc, sabi::TC_RV as i32);
@@ -493,9 +450,8 @@ pub fn emit_stub(masm: &mut Masm, path: Extern, publish_rv: bool) {
     let (ac_register, rv_register, cp_register) = (regs::AC, regs::RV, regs::CP);
     let undefined = Value::undefined().bits() as i64;
     if publish_rv {
-        // Entered by a return: `CP` carries nothing, and in optimized code it is an
-        // allocatable register that may hold a dead, stale pointer by now. Publish
-        // `undefined` to `ThreadContext::cp`, a GC root.
+        // Entered by a return: `CP` may hold a dead, stale pointer (optimized code allocates
+        // it), so publish `undefined` to the GC root `ThreadContext::cp`.
         let done = masm.label();
         onlineasm!(*masm.assembler();
             storeq {ac}, {ac_register};
@@ -526,9 +482,8 @@ pub fn emit_stub(masm: &mut Masm, path: Extern, publish_rv: bool) {
     emit_control_tail(masm);
 }
 
-/// The machine entry of a native procedure (`subr_call`, installed as
-/// `closure.code` for natives). Entered by jump with `SFP` = the call's
-/// frame, `CP` = the closure, `AC` = the argument count.
+/// The machine entry of a native procedure (`closure.code`), entered by a jump with `SFP` =
+/// the call's frame, `CP` = the closure, `AC` = the argument count.
 pub(crate) fn emit_subr_call(masm: &mut Masm, path: Extern) {
     let tc = regs::TC;
     let sfp = regs::SFP;
@@ -634,9 +589,7 @@ fn emit_key_class(masm: &mut Masm, key: VReg, shift: i64, giveup: Label) {
     );
 }
 
-/// The machine entry of a generic function closure. Entered like
-/// `subr_call` (`SFP` = the call's frame, `CP` = the closure, `AC` = the
-/// argument count).
+/// The machine entry of a generic function closure, entered like `subr_call`.
 pub(crate) fn emit_generic_call(masm: &mut Masm, subr_call: Label) {
     use crate::runtime::objectmodel::class::generic::slot_cache_layout as layout;
     let (sfp, cp, ac, rv, tc) = (regs::SFP, regs::CP, regs::AC, regs::RV, regs::TC);
@@ -664,7 +617,7 @@ pub(crate) fn emit_generic_call(masm: &mut Masm, subr_call: Label) {
         bqneq {ac}, 2, {subr_call};
     );
     masm.bind(arity_ok);
-    // Fixnums skip slot ladder.
+    // Fixnums skip the slot ladder.
     let not_cell = regs::NOT_CELL_MASK;
     onlineasm!(*masm.assembler();
         loadq {t1}, {arg_at};
@@ -747,7 +700,6 @@ pub(crate) fn emit_generic_call(masm: &mut Masm, subr_call: Label) {
         subq {t3}, {t3}, 1;
         bqneq {t3}, 0, {looping};
     );
-    // No slot entry served the call. Try the method cache
     masm.bind(reset);
     {
         use crate::runtime::objectmodel::class::generic::method_cache_layout as ml;
@@ -780,7 +732,6 @@ pub(crate) fn emit_generic_call(masm: &mut Masm, subr_call: Label) {
             bqneq {ac}, 2, {giveup};
         );
         masm.bind(mhit);
-        // Immediates go to dispatch table.
         onlineasm!(*masm.assembler();
             loadq {t1}, {arg_at};
             bqeq {t1}, 0, {giveup};
@@ -831,7 +782,6 @@ pub(crate) fn emit_generic_call(masm: &mut Masm, subr_call: Label) {
             storeq {lead_slot}, {t1};
             loadq {cp}, {body_at};
         );
-        // Both caches enter here with the method body in `cp`.
         masm.bind(entered);
         onlineasm!(*masm.assembler();
             storeq {closure_slot}, {cp};
@@ -850,9 +800,8 @@ pub(crate) fn emit_generic_call(masm: &mut Masm, subr_call: Label) {
             subq {t3}, {t3}, 1;
             bqneq {t3}, 0, {mloop};
         );
-        // The method cache missed. Probe the open-addressed dispatch table.
-        // Generics dispatching on more than two arguments have `rest` ids
-        // the probe does not compare, and stay on the Rust path.
+        // The method cache missed: probe the open-addressed dispatch table. `rest` ids of generics
+        // dispatching on more than two arguments are not compared, so those stay on the Rust path.
         masm.bind(fail);
         {
             use crate::runtime::objectmodel::class::generic::{
@@ -951,7 +900,6 @@ pub(crate) fn emit_generic_call(masm: &mut Masm, subr_call: Label) {
                 andq {t1}, {t1}, {t3};
                 jmp {probe};
             );
-            // Eql bucket resolve.
             masm.bind(eqlcheck);
             let eql_at = masm
                 .assembler()
@@ -993,7 +941,6 @@ pub(crate) fn emit_generic_call(masm: &mut Masm, subr_call: Label) {
                 subq {t3}, {t3}, 1;
                 jmp {eqlloop};
             );
-            // Eql none matched.
             masm.bind(eqlnone);
             onlineasm!(*masm.assembler();
                 loadi {t3}, {flags_at};
@@ -1001,7 +948,6 @@ pub(crate) fn emit_generic_call(masm: &mut Masm, subr_call: Label) {
                 loadq {rv}, {tbody_at};
                 jmp {thit};
             );
-            // Single eql entry.
             masm.bind(eqlsingle);
             onlineasm!(*masm.assembler();
                 loadq {t2}, {entry0_word_at};
@@ -1015,7 +961,6 @@ pub(crate) fn emit_generic_call(masm: &mut Masm, subr_call: Label) {
                 loadq {rv}, {tbody_at};
                 jmp {thit};
             );
-            // Enter NO_NEXT body.
             masm.bind(thit);
             onlineasm!(*masm.assembler();
                 move {t1}, {ac};
@@ -1046,72 +991,42 @@ pub(crate) fn emit_generic_call(masm: &mut Masm, subr_call: Label) {
     }
 }
 
-/// One generated call IC stub. Its site's `stub` word points into the
-/// image. Owned by the stub's [`CodeImage`]
+/// A generated call IC stub, owned by its `CodeImage`; the site's `stub` word points into it.
 pub(crate) struct CallIcStub {
     pub(crate) image: LoadedImage,
     /// Machine-code bytes, charged to the `Stub` partition.
     pub(crate) bytes: usize,
 }
 
-/// Serializes the writers of call sites: stub generation and case fills.
-/// Readers (the stubs themselves) take no lock.
+/// Serializes the writers of call sites' case fills. Readers take no lock.
 static SITE_WRITES: Mutex<()> = Mutex::new(());
-
-/// The bases of the stubs alive, for tests.
-#[cfg(test)]
-static LIVE_STUBS: std::sync::LazyLock<Mutex<std::collections::HashSet<Address>>> =
-    std::sync::LazyLock::new(Default::default);
 
 impl Drop for CallIcStub {
     fn drop(&mut self) {
-        #[cfg(test)]
-        LIVE_STUBS.lock().remove(&self.image.base());
         super::cache::release(super::cache::Partition::Stub, self.bytes);
     }
 }
 
-/// Whether the stub at `base` is still loaded, for tests.
-#[cfg(test)]
-pub fn stub_alive(base: Address) -> bool {
-    super::reclaim::drain();
-    LIVE_STUBS.lock().contains(&base)
-}
-
-/// Call IC misses taken, for tests asserting a site stays off the miss path.
-#[cfg(test)]
-static IC_MISSES: AtomicU64 = AtomicU64::new(0);
-
-/// The `call` miss path: a link miss in compiled code. The template staged
-/// `argc` in `ThreadContext::ac`, `frame` is the callee frame and `link` the site.
-/// Enters through the shared control core like `capy_call_slow`, and grows
-/// the site from monomorphic to polymorphic to megamorphic.
+/// The `call` miss path of compiled code: `argc` is staged in `ThreadContext::ac`, `frame`
+/// is the callee frame, `link` the site. Grows the site from mono- to poly- to megamorphic.
 pub(crate) unsafe extern "C" fn capy_ic_miss_call(
     th: *const (),
     frame: Slot<'static>,
     link: *const CallLinkInfo,
 ) -> *const u8 {
-    unsafe { ic_miss(th, frame, link, true) }
+    unsafe { ic_miss(th, frame, link) }
 }
 
-/// The `tail-call` miss path: like [`capy_ic_miss_call`], with the frame in
-/// `SFP` instead of a dedicated register.
+/// The `tail-call` miss path: like [`capy_ic_miss_call`], with the frame in `SFP`.
 pub(crate) unsafe extern "C" fn capy_ic_miss_tcall(
     th: *const (),
     frame: Slot<'static>,
     link: *const CallLinkInfo,
 ) -> *const u8 {
-    unsafe { ic_miss(th, frame, link, false) }
+    unsafe { ic_miss(th, frame, link) }
 }
 
-unsafe fn ic_miss(
-    th: *const (),
-    frame: Slot<'static>,
-    link: *const CallLinkInfo,
-    is_call: bool,
-) -> *const u8 {
-    #[cfg(test)]
-    IC_MISSES.fetch_add(1, Relaxed);
+unsafe fn ic_miss(th: *const (), frame: Slot<'static>, link: *const CallLinkInfo) -> *const u8 {
     unsafe {
         let mutator = MutationContext::from_ptr(th);
         let tc: &ThreadContext<'static> = mutator.tc();
@@ -1124,84 +1039,21 @@ unsafe fn ic_miss(
         let callee = *frame.add(1);
         let buffer = link.buffer().map(Value::from_gc);
 
-        // Lazy stub generation is on. Set this to false if it causes bugs.
-        const LAZY: bool = true;
-        if !LAZY && let (Some(buffer), true) = (buffer, callee.is::<Closure>()) {
-            let block = Value::from_gc(Closure::code_block(Closure::from_value(callee)));
-            let current = link.callee.bits();
-            if current != 0 && current != block.bits() && !link.is_megamorphic() {
-                ensure_poly(mutator, link, buffer, block, is_call);
-            }
-        }
         let site = buffer.map(|buffer| slow::EnterLink { link, buffer });
         debug_assert!(site.is_some(), "JIT call site without its buffer");
         stage_ic_control(th, slow::control_enter(mutator, frame, callee, argc, site))
     }
 }
 
-/// A distinct callee arrived at a linked site: generate the site's stub
-/// when the second one arrives, then record its code block as a case,
-/// marking the site megamorphic when the cases are full. Idempotent: races
-/// only re-record what is already there.
-fn ensure_poly<'gc>(
-    mutator: MutationContext<'gc>,
-    link: &CallLinkInfo,
-    buffer: Value<'gc>,
-    block: Value<'gc>,
-    is_call: bool,
-) {
-    super::reclaim::drain_if_needed();
-    if link.stub.load(Acquire).is_zero() {
-        match generate_stub(mutator, link, is_call) {
-            Ok(built) => publish_or_free(link, buffer, built, mutator),
-            Err(err) => {
-                log::warn!(target: crate::heap::logging::JIT_LOG_TARGET, "call IC stub: {err}");
-                return;
-            }
-        }
-    }
-    let _writes = SITE_WRITES.lock();
-    if link.stub.load(Relaxed).is_zero() {
-        return;
-    }
-    let barrier = Gc::write(mutator, buffer.downcast::<CodeBuffer>());
-    if insert_case(barrier, link, block) == CaseInsert::Full {
-        link.polymorphic.store(LINK_MEGA, Relaxed);
-    }
-}
-
-/// How [`insert_case`] resolved a code block.
 #[derive(PartialEq, Eq, Debug)]
 enum CaseInsert {
-    /// Already a case.
     Present,
-    /// Stored into an empty slot.
     Added,
-    /// No empty slot left, so the site is megamorphic.
     Full,
 }
 
-/// Record `block` in the site's cases, or report them full. The first
-/// empty slot is seeded with `link.callee` first, so the monomorphic
-/// callee stays served once the stub takes over. The caller holds
-/// `SITE_WRITES`, so writers serialize. The stub's plain loads may lag a fill, which only misses
-/// to the slow path and re-records.
-fn insert_case(
-    barrier: &Write<CodeBuffer<'_>>,
-    link: &CallLinkInfo,
-    block: Value<'_>,
-) -> CaseInsert {
-    let mut result = CaseInsert::Full;
-    let callee = link
-        .callee
-        .get_value()
-        .filter(|callee| !callee.downcast::<CodeBlock>().is_retired());
-    for wanted in [callee, Some(block)].into_iter().flatten() {
-        result = insert_one(barrier, link, wanted);
-    }
-    result
-}
-
+/// Record `block` in the site's cases, taking an empty slot or one that
+/// [`replaces`] allows. The caller holds `SITE_WRITES`.
 fn insert_one(
     barrier: &Write<CodeBuffer<'_>>,
     link: &CallLinkInfo,
@@ -1234,9 +1086,8 @@ fn insert_one(
     }
 }
 
-/// Whether the case of `old`, a code block, may be given to `new`. That holds when a reload
-/// retired `old`, and both are the same kind of record procedure or neither
-/// is one, which is what the site's stub was generated for.
+/// Whether `new` may take the case of code block `old`: a reload retired `old`, and both are
+/// the same kind of record procedure or neither is one.
 fn replaces(old: Value<'_>, new: Value<'_>) -> bool {
     let record_kind =
         |block: Gc<'_, CodeBlock<'_>>| record_op_from_meta(block.metadata.get()).map(|op| op.kind);
@@ -1244,8 +1095,6 @@ fn replaces(old: Value<'_>, new: Value<'_>) -> bool {
     old.is_retired() && record_kind(old) == record_kind(new.downcast::<CodeBlock>())
 }
 
-/// Record `block` in a lazy call site's case array, marking the site
-/// megamorphic when no slot is left.
 pub(crate) fn note_call_case<'gc>(
     mutator: MutationContext<'gc>,
     link: &CallLinkInfo,
@@ -1261,78 +1110,6 @@ pub(crate) fn note_call_case<'gc>(
     }
 }
 
-/// A generated but unpublished stub, with the owner that holds it.
-struct BuiltStub<'gc> {
-    base: Address,
-    owner: Gc<'gc, CodeImage<'gc>>,
-}
-
-/// Generate the `call`/`tail-call` stub for the site at `link`.
-fn generate_stub<'gc>(
-    mutator: MutationContext<'gc>,
-    link: &CallLinkInfo,
-    is_call: bool,
-) -> io::Result<BuiltStub<'gc>> {
-    let mut masm = Masm::new();
-    let start = masm.label();
-    masm.bind(start);
-    let miss = masm.declare_rust_fn(if is_call {
-        RuntimeExtern::IcMissCall
-    } else {
-        RuntimeExtern::IcMissTcall
-    });
-    emit_call_ic_stub(&mut masm, miss, is_call);
-    let name = if is_call {
-        "call_ic_stub"
-    } else {
-        "tcall_ic_stub"
-    };
-    let loaded = StubBuilder::new(masm, name, start, SymbolKind::Stub)
-        .with_cfi(sabi::SCHEME_ENTRY_CFA_OFFSET as u32)
-        .finish()?
-        .load_with(&|key| match key {
-            ImportKey::CallLink => Some(link as *const CallLinkInfo as u64),
-            _ => None,
-        })?;
-    let base = loaded.base();
-    let bytes = loaded.code_size();
-    #[cfg(test)]
-    LIVE_STUBS.lock().insert(base);
-    // The owner is a non-moving object that holds the stub and is
-    // finalized to release it.
-    super::cache::charge(super::cache::Partition::Stub, bytes);
-    let owner = CodeImage::alloc(
-        mutator,
-        PublishedCode::Stub(CallIcStub {
-            image: loaded,
-            bytes,
-        }),
-        &[],
-    );
-    Ok(BuiltStub { base, owner })
-}
-
-/// Publish a generated stub at its site, or drop it when a racing thread
-/// published first.
-fn publish_or_free<'gc>(
-    link: &CallLinkInfo,
-    buffer: Value<'gc>,
-    built: BuiltStub<'gc>,
-    mutator: MutationContext<'gc>,
-) {
-    let writes = SITE_WRITES.lock();
-    if !link.stub.load(Relaxed).is_zero() {
-        // The loser's owner is unreferenced, so the collector finds it dead.
-        return;
-    }
-    let base = built.base;
-    drop(writes);
-    let barrier = Gc::write(mutator, buffer.downcast::<CodeBuffer>());
-    link.stub_owner.set(barrier, Some(built.owner));
-    link.stub.store(base, Release);
-}
-
-/// Emit a saturating bump of the 32-bit counter `offset` bytes into `base`.
 pub(crate) fn emit_bump_counter(
     masm: &mut Masm,
     base: onlineasm::VReg,
@@ -1351,92 +1128,20 @@ pub(crate) fn emit_bump_counter(
     masm.bind(done);
 }
 
-/// Emit one call IC stub for the site at `link`. Entered by a jump carrying
-/// the callee's code block in `T3`, the closure in `CP` and `argc` in `AC`,
-/// plus the callee frame in `T1` for `call` (`SFP` already points at it for
-/// `tail-call`). Compares the block against each traced case slot of the site,
-/// a hit enters the block's compiled code directly when it has some, else
-/// goes through `closure.code`. Anything else misses to `miss`.
-pub fn emit_call_ic_stub(masm: &mut Masm, miss: Extern, is_call: bool) {
-    let (cp, ac, sfp) = (regs::CP, regs::AC, regs::SFP);
-    let (t0, t1, t2, t3) = (tmp::T0, tmp::T1, tmp::T2, tmp::T3);
-    let hit = masm.label();
-    let cases = core::mem::offset_of!(CallLinkInfo, cases);
-    let case_hits = core::mem::offset_of!(CallLinkInfo, case_hits);
-    let hits = core::mem::offset_of!(CallLinkInfo, hits);
-    let entered: Vec<_> = (0..CALL_IC_CASES).map(|_| masm.label()).collect();
-    masm.load_import(t0, ImportKey::CallLink);
-    for (index, &entered) in entered.iter().enumerate() {
-        let slot = masm.assembler().mem(t0, (cases + index * 8) as i32);
-        onlineasm!(*masm.assembler();
-            loadq {t2}, {slot};
-            bqeq {t2}, {t3}, {entered};
-        );
-    }
-    // On a miss, store `argc` in its `ThreadContext` slot, then call the miss path as
-    // `(th, frame, link)`. The link moves first because it is baked, and
-    // the frame before `save_scheme_state`, which repoints `SFP` on x86-64.
-    let ac_slot = masm.assembler().mem(regs::TC, sabi::TC_AC as i32);
-    let (a0, a1, a2) = arg_regs();
-    let frame = if is_call { t1 } else { sfp };
-    masm.load_import(a2, ImportKey::CallLink);
-    onlineasm!(*masm.assembler();
-        storeq {ac_slot}, {ac};
-        move {a1}, {frame};
-        move {a0}, {regs::TC};
-    );
-    masm.save_scheme_state();
-    onlineasm!(*masm.assembler();
-        call {miss};
-    );
-    masm.restore_scheme_state();
-    emit_control_tail(masm);
-
-    for (index, entered) in entered.into_iter().enumerate() {
-        masm.bind(entered);
-
-        emit_bump_counter(masm, t0, case_hits + index * 4, t2);
-        emit_bump_counter(masm, t0, hits, t2);
-
-        onlineasm!(*masm.assembler();
-            jmp {hit};
-        );
-    }
-    // On a hit, point `SFP` at the callee frame (a `tail-call` already does), then
-    // enter the block's best compiled code (optimized, else baseline; the
-    // entries are 0 before compiling and all ones when they never will be),
-    // otherwise the closure's machine entry, like `enter_callee`.
-    masm.bind(hit);
-    if is_call {
-        onlineasm!(*masm.assembler();
-            move {sfp}, {t1};
-        );
-    }
-    let generic = masm.label();
-    let code_at = masm.assembler().mem(cp, sabi::CLOSURE_CODE as i32);
-    super::jit::emit_jump_compiled_entry(masm, t3, t2, generic);
-    masm.bind(generic);
-    onlineasm!(*masm.assembler();
-        jmp {code_at};
-    );
-}
-
 unsafe fn stage_ic_control(th: *const (), control: slow::Control<'static>) -> *const u8 {
     // SAFETY: forwarded from the caller.
     unsafe { super::slow::stage_control_with(th, control, Some(Value::undefined())) }
 }
 
-/// Which sparse switch table [`emit_switch_search`] searches: `(key:i32,
-/// disp:i32)` pairs for `switch-fixnum`/`switch_char`, `(hash_lo, hash_hi,
-/// disp)` triples for `switch-symbol`.
+/// Which sparse table [`emit_switch_search`] searches: `(key:i32, disp:i32)` pairs for
+/// `switch-fixnum`/`switch_char`, `(hash_lo, hash_hi, disp)` triples for `switch-symbol`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SwitchSearchKind {
     Int,
     Sym,
 }
 
-/// A sparse switch-table search, emitted at the current position and
-/// entered with `call`
+/// A sparse switch-table search, emitted in place and entered with `call`.
 pub fn emit_switch_search(masm: &mut Masm, kind: SwitchSearchKind) {
     let (search, hit, miss, greater) = (masm.label(), masm.label(), masm.label(), masm.label());
     masm.bind(search);

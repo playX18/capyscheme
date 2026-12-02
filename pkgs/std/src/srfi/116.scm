@@ -1,18 +1,8 @@
-;;; SRFI 116: Immutable list library.
-;;;
-;;; An ipair is a record with an immutable car and cdr, and an ilist is '() or a chain of ipairs.
-;;; The record type is disjoint from pairs, so `ipair?` is false for ordinary pairs. Procedures
-;;; that build lists allocate fresh ipairs and share the tail where the SRFI allows it. The
-;;; traversals use fixnum counters, and the procedures with one ilist argument call no
-;;; procedures other than the one they are given.
-;;;
-;;; Deviations from the specification:
-;;; - `ilist-tabulate` and `iiota` are built from the usual loops; the element order of the
-;;;   calls to `init-proc` is the reverse of the list order.
-;;; - `gtree->itree`, `gtree->tree`, `ipair-comparator`, `ilist-comparator` and the comparator
-;;;   constructors are not provided: they need SRFI 128 comparator objects built around ilists.
-;;; - The `iq` reader syntax is not provided (Capy's reader cannot be extended).
-;;; - `ilist?` is true for proper and dotted ilists.
+;;; SRFI 116: Immutable lists. An ipair is a record, disjoint from pairs.
+;;; Deviations: `ilist-tabulate` and `iiota` call `init-proc` in the reverse of list order;
+;;; `gtree->itree`, `gtree->tree`, `ipair-comparator`, `ilist-comparator` and the comparator
+;;; constructors are not provided (they need SRFI 128 comparators over ilists); no `iq` reader
+;;; syntax; `ilist?` is true for proper and dotted ilists.
 (library (srfi 116)
   (export ipair xipair ipair* ilist make-ilist ilist-tabulate ilist-copy iiota
           proper-ilist? ilist? dotted-ilist? ipair? null-ilist? not-ipair? ilist=
@@ -159,7 +149,6 @@
     (let ([n (ilength-of-prefix dilist i)])
       (itake dilist n)))
 
-  ;; The number of ipairs of DILIST left after dropping I of them from the end.
   (define (ilength-of-prefix dilist i)
     (fx- (ilength-dotted dilist) i))
 

@@ -1,18 +1,14 @@
 //! Hash table values and hash/equality adapters.
 
+use crate::runtime::objectmodel::class::builtin::builtin_header_word;
 use std::{
     cell::Cell,
     hash::{Hash, Hasher},
 };
 
 use crate::heap::{
-    Gc, Trace,
-    alloc::array::Array,
-    barrier,
-    cell::Lock,
-    collection::Visitor,
-    object::{ClassId, builtin_class_ids, class_header_word},
-    sync::monitor::Monitor,
+    Gc, Trace, alloc::array::Array, barrier, cell::Lock, collection::Visitor,
+    object::builtin_class_ids, sync::monitor::Monitor,
 };
 
 use crate::runtime::MutationContext;
@@ -20,7 +16,6 @@ use crate::runtime::MutationContext;
 use super::*;
 #[derive(Debug, Clone, PartialEq, Eq, Copy, Trace)]
 #[collect(no_drop)]
-/// Equality and hashing mode for a Scheme hash table.
 pub enum HashTableType<'gc> {
     Eq,
     Eqv,
@@ -90,7 +85,6 @@ impl<'gc> HashTableType<'gc> {
 }
 
 #[repr(C, align(8))]
-/// A Scheme hash table value.
 pub struct HashTable<'gc> {
     pub(crate) inner: Monitor<InnerHashTable<'gc>>,
 }
@@ -102,31 +96,26 @@ fn hashtable_header_word(immutable: bool) -> u64 {
         builtin_class_ids::HASHTABLE
     };
 
-    class_header_word(ClassId::new(class_id).expect("builtin class id is nonzero"))
+    builtin_header_word(class_id)
 }
 
 pub type HashTableRef<'gc> = Gc<'gc, HashTable<'gc>>;
 
-// SAFETY: `gc` for `HashTable` upholds all trait invariants
 unsafe impl<'gc> Trace for HashTable<'gc> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, visitor: &mut Visitor) {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             self.inner.get_mut().trace(visitor);
         }
     }
 
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, weak_processor: &mut crate::heap::WeakProcessor) {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             self.inner.get_mut().process_weak_refs(weak_processor);
         }
     }
 }
 
-/// Hash adapter implementing `eqv?` number semantics.
+/// `eqv?` number semantics.
 pub struct EqvHash<'gc>(pub Value<'gc>);
 
 impl<'gc> Hash for EqvHash<'gc> {
@@ -146,7 +135,7 @@ impl<'gc> Hash for EqvHash<'gc> {
     }
 }
 
-/// Hash adapter implementing structural `equal?` semantics.
+/// Structural `equal?` semantics.
 pub struct EqualHash<'gc>(pub Value<'gc>);
 
 impl<'gc> Hash for EqualHash<'gc> {
@@ -197,7 +186,7 @@ type MaybeEntry<'gc> = Option<Gc<'gc, Entry<'gc>>>;
 
 #[derive(Trace)]
 #[collect(no_drop)]
-/// Mutable hash table storage guarded by the table monitor.
+/// Guarded by the table monitor.
 pub struct InnerHashTable<'gc> {
     table: Lock<Gc<'gc, Array<Lock<MaybeEntry<'gc>>>>>,
     count: Cell<usize>,
@@ -208,61 +197,6 @@ pub struct InnerHashTable<'gc> {
 }
 
 impl<'gc> HashTable<'gc> {
-    #[allow(dead_code)]
-    // SAFETY: Caller must ensure preconditions are met (see fn docs)
-    pub(crate) unsafe fn at_object(
-        ctx: MutationContext<'gc>,
-
-        obj: GcObject,
-        typ: HashTableType<'gc>,
-        kvs: Vec<(Value<'gc>, Value<'gc>)>,
-    ) {
-        if let HashTableType::Generic(_) = typ {
-            let inner = InnerHashTable {
-                table: Lock::new(Array::new(ctx, 0, |_, _| Lock::new(None))),
-                count: Cell::new(0),
-                threshold: Cell::new(0),
-                load_factor: 0.75,
-                mod_count: Cell::new(0),
-                typ,
-            };
-
-            // SAFETY: Preconditions verified by the surrounding code
-            unsafe {
-                obj.to_address().to_mut_ptr::<Self>().write(HashTable {
-                    inner: Monitor::new(inner),
-                });
-            }
-            return;
-        }
-
-        let size = kvs.len().max(8);
-        let table = Array::new(ctx, size, |_, _| Lock::new(None));
-        let threshold = (size as f64 * 0.75).ceil() as usize;
-
-        let inner = InnerHashTable {
-            table: Lock::new(table),
-            count: Cell::new(0),
-            threshold: Cell::new(threshold),
-            load_factor: 0.75,
-            mod_count: Cell::new(0),
-            typ,
-        };
-
-        // SAFETY: Preconditions verified by the surrounding code
-        unsafe {
-            obj.to_address().to_mut_ptr::<Self>().write(HashTable {
-                inner: Monitor::new(inner),
-            });
-
-            let ht: Gc<'gc, Self> = Gc::from_gc_object(obj);
-
-            for (k, v) in kvs {
-                ht.put(ctx, k, v);
-            }
-        }
-    }
-
     pub fn new(
         mc: MutationContext<'gc>,
         typ: HashTableType<'gc>,
@@ -270,7 +204,6 @@ impl<'gc> HashTable<'gc> {
         load_factor: f64,
     ) -> Gc<'gc, Self> {
         if let HashTableType::Generic(_) = typ {
-            // generic hashtable: no table, handled separately.
             let table = Array::new(mc, 0, |_, _| Lock::new(None));
             return mc.allocate_with(
                 Self {
@@ -321,7 +254,6 @@ impl<'gc> HashTable<'gc> {
         load_factor: f64,
     ) -> Gc<'gc, Self> {
         if let HashTableType::Generic(_) = typ {
-            // generic hashtable: no table, handled separately.
             let table = Array::new(mc, 0, |_, _| Lock::new(None));
             return mc.allocate_with(
                 Self {
@@ -465,7 +397,7 @@ impl<'gc> HashTable<'gc> {
         }
 
         Self::add_entry(
-            // SAFETY: The guard provides exclusive write access, no aliasing references
+            // SAFETY: the table guard is held, so no other reference writes the entry.
             unsafe { Write::assume(&*guard) },
             ctx,
             hash,
@@ -571,7 +503,7 @@ impl<'gc> HashTable<'gc> {
         let default = default(ctx);
 
         Self::add_entry(
-            // SAFETY: The guard provides exclusive write access, no aliasing references
+            // SAFETY: the table guard is held, so no other reference writes the entry.
             unsafe { Write::assume(&*guard) },
             ctx,
             hash,
@@ -601,11 +533,7 @@ impl<'gc> HashTable<'gc> {
         false
     }
 
-    /// Iterates over the entries in the hash table.
-    ///
-    /// Returns an iterator that yields tuples of (key, value). All modifications
-    /// to the hash table during iteration are not guaranteed to be reflected in the
-    /// iterator.
+    /// Modifications made during iteration may or may not be observed.
     pub fn iter(self: Gc<'gc, Self>) -> impl Iterator<Item = (Value<'gc>, Value<'gc>)> {
         let guard = self.inner.lock();
 
@@ -721,23 +649,10 @@ impl<'gc> Iterator for HashTableValues<'gc> {
     }
 }
 
-// SAFETY: `gc` for `HashTable` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for HashTable<'gc> {
     const CLASS_IDS: &'static [u32] = &[
         crate::heap::object::builtin_class_ids::HASHTABLE,
         crate::heap::object::builtin_class_ids::IMMUTABLE_HASHTABLE,
     ];
     const TYPE_NAME: &'static str = "#<hashtable>";
-}
-
-pub const fn u64_hash(mut key: u64) -> u64 {
-    key = (!key).wrapping_add(key << 21); // key = (key << 21) - key - 1;
-    key = key ^ (key >> 24);
-    key = (key + (key << 3)) + (key << 8); // key * 265
-    key = key ^ (key >> 14);
-    key = (key + (key << 2)) + (key << 4); // key * 21
-    key = key ^ (key >> 28);
-    key = key.wrapping_add(key << 31);
-    key >>= 2;
-    key
 }

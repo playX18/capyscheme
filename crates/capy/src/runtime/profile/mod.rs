@@ -1,10 +1,6 @@
-//! The SIGPROF sampling profiler (P3a).
-//!
-//! To arm a profiler you can use two triggers: `CAPY_PROFILE_OUT`
-//! set at first mutator bind (whole-run profiling), and
-//! `%profile-start` (interval control). The aggregator rewrites the
-//! output every drain, so a crash loses at most one interval, a final
-//! dump runs at `%profile-stop` and at process exit.
+//! The `SIGPROF` sampling profiler, armed by `CAPY_PROFILE_OUT` (at first mutator bind) or
+//! `%profile-start`. The aggregator rewrites the output every drain, so a crash loses at
+//! most one interval; a final dump runs at `%profile-stop` and at exit.
 
 pub mod capture;
 pub mod maps;
@@ -23,28 +19,23 @@ use crate::prelude::scheme;
 use crate::runtime::MutationContext;
 use crate::runtime::service::{self, ServiceCtl, ServiceHandle, ServiceThread};
 
-/// Whether capture is armed
 pub(crate) static ARMED: AtomicBool = AtomicBool::new(false);
 
 pub fn armed() -> bool {
     ARMED.load(Relaxed)
 }
 
-/// Sampling rate: 100Hz
 const PROFILE_HZ: u64 = 100;
-/// Aggregator cadence
 const DRAIN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 const REAP_EVERY_DRAINS: u64 = 30;
 
 static OUT_PATH: OnceLock<PathBuf> = OnceLock::new();
-/// Serializes arm/disarm/finalize transitions.
+/// Serializes arm, disarm and finalize.
 static CONTROL: Mutex<()> = Mutex::new(());
-/// Saved signal state, restored on disarm. Only touched under `CONTROL`.
+/// Previous signal state; only touched under `CONTROL`.
 static SAVED: Mutex<(Option<libc::sigaction>, Option<libc::itimerval>)> = Mutex::new((None, None));
-/// The aggregator thread while armed.
 static AGGREGATOR: Mutex<Option<std::sync::Arc<ServiceHandle>>> = Mutex::new(None);
 
-/// Periodically drains the mutator rings and rewrites the output.
 struct Aggregator;
 
 impl ServiceThread for Aggregator {
@@ -83,9 +74,7 @@ fn out_path() -> PathBuf {
     }
 }
 
-/// Arm the profiler: install the handler, start the 100Hz timer,
-/// allocate rings for live mutators, and spawn the aggregator.
-/// Idempotent, returns the output path.
+/// Idempotent; returns the output path.
 pub fn arm() -> Result<PathBuf, String> {
     let _guard = CONTROL.lock().unwrap();
     if ARMED.load(Relaxed) {
@@ -107,8 +96,7 @@ pub fn arm() -> Result<PathBuf, String> {
         if libc::sigaction(libc::SIGPROF, &action, &mut saved) != 0 {
             return Err(String::from("sigaction(SIGPROF) failed"));
         }
-        // SAFETY: installing our handler while saving the old one, the
-        // handler itself only runs on armed mutator threads.
+        // SAFETY: saves the old handler; ours only runs on armed mutator threads.
         let interval = libc::timeval {
             tv_sec: 0,
             tv_usec: (1_000_000 / PROFILE_HZ) as libc::suseconds_t,
@@ -129,8 +117,8 @@ pub fn arm() -> Result<PathBuf, String> {
         }
         *SAVED.lock().unwrap() = (Some(saved), Some(saved_timer));
     }
-    // Armed before enumerating: threads binding concurrently either
-    // join the enumeration or allocate at bind
+    // Arm before enumerating: a thread binding concurrently is either enumerated or
+    // allocates at bind.
     ARMED.store(true, Relaxed);
     for thread in live_mutators() {
         ensure_ring(&thread);
@@ -145,8 +133,6 @@ pub fn arm() -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Disarm: stop the timer, join the aggregator, and write the final
-/// dump.
 pub fn disarm() -> PathBuf {
     finalize_inner();
     OUT_PATH.get().cloned().unwrap_or_else(out_path)
@@ -181,8 +167,7 @@ fn finalize_inner() {
     write_output();
 }
 
-/// Live mutator threads, each `Arc` keeping its thread (and ring)
-/// alive past unbind.
+/// Each `Arc` keeps its thread (and ring) alive past unbind.
 fn live_mutators() -> Vec<std::sync::Arc<Thread>> {
     GarbageCollector::get()
         .threads
@@ -192,7 +177,6 @@ fn live_mutators() -> Vec<std::sync::Arc<Thread>> {
         .collect()
 }
 
-/// Allocate `thread`'s ring if
 fn ensure_ring(thread: &Thread) {
     use std::sync::atomic::Ordering;
     if thread.prof_ring.load(Ordering::Relaxed).is_null() {
@@ -213,17 +197,14 @@ fn ensure_ring(thread: &Thread) {
     }
 }
 
-/// Bind hook (from [`Thread::register`]):
-/// mutators binding while armed get a ring.
+/// Called by [`Thread::register`]; threads binding while armed get a ring.
 pub(crate) fn note_thread_bound(thread: &Thread) {
     if ARMED.load(Relaxed) && thread.is_mutator_thread() {
         ensure_ring(thread);
     }
 }
 
-/// Unbind hook (from [`Thread::unregister`], before the manager
-/// remove): fold this thread's remaining samples while its ring is
-/// still reachable.
+/// Called before the manager removes the thread, while its ring is still reachable.
 pub(crate) fn note_thread_unbinding(thread: &Thread) {
     use std::sync::atomic::Ordering;
     let ring = thread.prof_ring.load(Ordering::Relaxed);
@@ -249,7 +230,6 @@ pub(crate) fn maybe_arm_from_env() {
     }
 }
 
-/// Drain every live mutator's ring into the fold.
 fn drain_all() {
     let mut samples = Vec::new();
     for thread in live_mutators() {
@@ -258,8 +238,7 @@ fn drain_all() {
         if ring.is_null() {
             continue;
         }
-        // SAFETY: the snapshot's `Arc` keeps the thread (and ring)
-        // alive through this drain.
+        // SAFETY: the snapshot's `Arc` keeps the thread and ring alive.
         let ring = unsafe { &*ring };
         let _drain = ring.drain_lock.lock();
         ring.drain_into(&mut samples);
@@ -348,8 +327,7 @@ pub mod profile_ops {
 
     use super::{arm, disarm, make_profile_error};
 
-    /// Arm the profiler, writing folded stacks to `CAPY_PROFILE_OUT`
-    /// (or a pid-unique default).
+    /// Starts profiling; writes folded stacks to `CAPY_PROFILE_OUT` or a pid-unique default.
     #[scheme(name = "%profile-start")]
     pub fn profile_start() -> Value<'gc> {
         match arm() {
@@ -358,7 +336,7 @@ pub mod profile_ops {
         }
     }
 
-    /// Disarm the profiler after a final dump.
+    /// Stops profiling after a final dump.
     #[scheme(name = "%profile-stop")]
     pub fn profile_stop() -> Value<'gc> {
         let path = disarm();
@@ -378,7 +356,6 @@ fn make_profile_error<'gc>(
     )
 }
 
-/// Register the profiler primitives.
 pub(crate) fn init_profile<'gc>(ctx: MutationContext<'gc>) {
     profile_ops::register(ctx);
 }

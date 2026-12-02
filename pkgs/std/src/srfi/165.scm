@@ -1,13 +1,6 @@
-;;; SRFI 165: The Environment Monad.
-;;;
-;;; A computation is a procedure of an environment, or a value that `execute` coerces to one.
-;;; An environment is a vector holding a global association list, a local association list,
-;;; and one cell per predefined variable. Variables are compared with eq?. Each binding holds
-;;; a box, from the builtin SRFI 111 procedures.
-;;;
-;;; Deviations from the specification:
-;;; - The immutable flag of a predefined variable is recorded but not enforced: an update of
-;;;   an immutable variable succeeds.
+;;; SRFI 165: The Environment Monad. A computation is a procedure of an environment, or a value that
+;;; `execute` coerces to one. Variables are compared with eq?.
+;;; Deviations: the immutable flag of a predefined variable is recorded but not enforced.
 (define-library (srfi 165)
   (import (scheme base) (only (core primitives) box unbox set-box!))
   (export make-computation-environment-variable

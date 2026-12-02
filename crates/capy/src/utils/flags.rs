@@ -2,7 +2,6 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-/// One declared flag.
 #[derive(Debug)]
 pub struct FlagDef {
     pub env: &'static str,
@@ -54,14 +53,12 @@ pub struct Flags {
 
 impl Flags {
     fn parse() -> Self {
-        // Pure: warnings stay buffered in `errors` (see `parse_errors`),
-        // the logger emits them once it is up. Parsing runs before any
-        // logging exists, so nothing here may write to stderr itself.
+        // Warnings stay buffered in `errors` (see `parse_errors`): parsing runs before
+        // logging exists, so nothing here may write to stderr.
         Self::parse_from(&|name| var(name), &|name| var_os(name))
     }
 
-    /// Parse every flag from the given readers (the environment in
-    /// production, a fixed map in tests). Pure: no stderr, no globals.
+    /// Parses every flag from the given readers. Pure: no stderr, no globals.
     fn parse_from(
         get: &dyn Fn(&str) -> Option<String>,
         get_os: &dyn Fn(&str) -> Option<OsString>,
@@ -763,7 +760,6 @@ pub fn var_os(name: &str) -> Option<OsString> {
     std::env::var_os(name)
 }
 
-/// Every UTF-8 variable of the process.
 #[allow(clippy::disallowed_methods)]
 pub fn vars() -> Vec<(String, String)> {
     std::env::vars().collect()
@@ -780,7 +776,6 @@ pub fn home_dir() -> Option<String> {
     var("HOME")
 }
 
-/// The user's home directory
 #[allow(clippy::disallowed_methods)]
 pub fn home_directory() -> Option<PathBuf> {
     std::env::home_dir()

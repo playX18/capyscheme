@@ -1,26 +1,7 @@
-;;; What the whole-program shaker knows about the system, as tables.
-;;;
-;;; The shaker (capy compiler static shake) decides which top-level bindings of a linked program
-;;; can be dropped. For that it has to know which operations have no effect, which only change
-;;; their first argument, and which procedures of the libraries behave like one of those.
-;;;
-;;; Two kinds of table
-;;; ------------------
-;;;   * Tables of PRIMITIVES (`pure-prims`, `mutator-prims`, `fresh-prims`,
-;;;     `expander-state-prims`) are not written here. They are built from `(primitive-effects)`,
-;;;     the effect of each native primitive as the Rust runtime defines it (see
-;;;     crates/capy/src/runtime/linklet/effects.rs), which is the one source. They are keyed by
-;;;     the name of a variable of `(#%capy)`. A reference to one is a reference to the native
-;;;     primitive, whatever a program calls its own variables, so the name is enough. A primitive
-;;;     that is not in the table is impure.
-;;;
-;;;   * Tables of LIBRARY PROCEDURES (`library-mutators`, `constructor-procs`, `raising-procs`,
-;;;     `formatter-procs`, `parameter-makers` and `record-factories`) are keyed by the name of a
-;;;     binding of a linklet. A name alone is not an identity: a program (or a library like
-;;;     `(capy intrusive dlist)`, which defines its own `make-list`) may define a procedure
-;;;     that is called `make-list` or `add-hook!` and does something else. These tables
-;;;     are therefore only consulted through `system-ref` and `system-binding?`, which look at
-;;;     the owner of the binding too and only trust the linklets of the runtime.
+;;; Effect tables for the whole-program shaker, (capy compiler static shake). Primitive tables come
+;;; from `(primitive-effects)` (crates/capy/src/runtime/linklet/effects.rs), keyed by `(#%capy)`
+;;; variable name; a primitive not listed is impure. Library tables are keyed by binding name, which
+;;; user code may reuse: consult them only via `system-ref`/`system-binding?`, which check the owner.
 
 (library (capy compiler static effects)
   (export pure-prims
@@ -41,17 +22,14 @@
     (rnrs hashtables)
     (only (capy) primitive-effects))
 
-
-  ;; The heads of the keys of the linklets that belong to the runtime: the boot linklets
-  ;; (`(boot ...)`), the core libraries (`(core ...)`) and the standard ones (`(rnrs ...)`). A
-  ;; program is `(%program <file>)` and any other library is the user's.
+  ;; Heads of the keys of the runtime's linklets; a program is `(%program <file>)` and any other
+  ;; library is the user's.
   (define system-owner-heads '(boot core rnrs scheme))
 
   (define (system-owner? owner)
     (and (pair? owner) (memq (car owner) system-owner-heads) #t))
 
-  ;; The entry of TABLE for the binding ID of the linklet OWNER, #f when there is none or when
-  ;; OWNER is not the runtime's.
+  ;; TABLE's entry for ID, #f when there is none or OWNER is not the runtime's.
   (define (system-ref table owner id)
     (and (system-owner? owner) (hashtable-ref table id #f)))
 
@@ -63,10 +41,7 @@
       (for-each (lambda (s) (hashtable-set! t s #t)) syms)
       t))
 
-  ;; The primitives, from the table of the runtime (`primitive-effects`, crates/capy/src/runtime/
-  ;; linklet/effects.rs): the one place their effects are written down. An entry is
-  ;; `(name . effect)`, where the effect is `pure`, `fresh`, `(mutates . index)` or
-  ;; `expander-state`.
+  ;; Entries are `(name . effect)`: `pure`, `fresh`, `(mutates . index)` or `expander-state`.
   (define primitive-entries (primitive-effects))
 
   (define (entries-named pred)
@@ -85,26 +60,22 @@
         primitive-entries)
       t))
 
-  ;; Primitives with no effect when the result is unused: the pure ones, and the ones that make
-  ;; a new object.
+  ;; No effect when the result is unused.
   (define pure-prims
     (entries-where (lambda (e) (and (memq e '(pure fresh)) #t))))
 
-  ;; Primitives that change one argument and nothing else, with the index of the argument.
   (define mutator-prims
     (entries-where (lambda (e) (and (pair? e) (eq? (car e) 'mutates) (cdr e)))))
 
-  ;; Primitives that make a new object that nothing else refers to.
+  ;; The new object is referred to by nothing else.
   (define fresh-prims
     (entries-where (lambda (e) (eq? e 'fresh))))
 
-  ;; Primitives whose effect only the loader and the expander can observe: it changes what
-  ;; they do when they run.
+  ;; Only the loader and the expander observe the effect.
   (define expander-state-prims
     (entries-named (lambda (e) (eq? e 'expander-state))))
 
-  ;; Procedures of the libraries that mutate an argument. The key is the name of the binding
-  ;; and the index of the argument that is the object.
+  ;; (name . index of the mutated argument).
   (define library-mutators
     (let ([t (make-eq-hashtable)])
       (for-each (lambda (p) (hashtable-set! t (car p) (cdr p)))
@@ -115,10 +86,8 @@
           (env-add! . 0) (env-define! . 0) (env-export! . 0) (set-setter! . 0)))
       t))
 
-  ;; Procedures of the libraries that only make a new object (a record type, a table, an
-  ;; enumeration, a parameter, ...), and so have no effect, whatever they are called with.
-  ;; `record-type-rtd` and `%record-field-offset` only read a record type: `define-record-type`
-  ;; binds their results to its hidden "%rec" variables, which must not keep an unused type alive.
+  ;; Only make a new object, so have no effect. `record-type-rtd` and `%record-field-offset` only read
+  ;; a type: `define-record-type` binds them to hidden "%rec" variables, which must not keep it alive.
   (define constructor-procs
     (symbol-table
       '(record-constructor record-predicate record-accessor record-mutator
@@ -127,19 +96,17 @@
         make-eq-hashtable make-eqv-hashtable make-equal-hashtable make-hashtable
         make-string-hashtable make-condition-type make-list list-copy)))
 
-  ;; Procedures that signal an error: a call that is not used did nothing but fail, like a
-  ;; primitive applied to the wrong arguments, so it counts as no effect.
+  ;; Signal an error, so an unused call counts as no effect, like a primitive given wrong arguments.
   (define raising-procs
     (symbol-table '(assertion-violation error raise syntax-violation)))
 
-  ;; Procedures that format into a string when their first argument is #f.
+  ;; Format into a string when the first argument is #f.
   (define formatter-procs '(format $format))
 
-  ;; Procedures that make a parameter: calling the result with no argument reads it.
+  ;; Calling the parameter with no argument reads it.
   (define parameter-makers '(make-parameter))
 
-  ;; Procedures that make the procedures of a record. A call of a constructor, a predicate or an
-  ;; accessor has no effect, a mutator changes its first argument.
+  ;; Record constructors, predicates and accessors have no effect; mutators change argument one.
   (define record-factories
     (let ([t (make-eq-hashtable)])
       (for-each (lambda (p) (hashtable-set! t (car p) (cdr p)))
@@ -147,7 +114,7 @@
           (record-mutator . mutator)))
       t))
 
-  ;; Every name the tables mention, for the check against the system.
+  ;; For the check of the table names against the system.
   (define (effect-table-names)
     (define (keys t) (vector->list (hashtable-keys t)))
     (list

@@ -1,4 +1,3 @@
-;;; Ported from the old SRFI 60 smoke test, with the SRFI 60 examples.
 (import (rnrs) (srfi 64) (srfi 60))
 
 (test-begin "srfi 60")

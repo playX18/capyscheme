@@ -6,7 +6,7 @@
     make-stage-analysis stage-analysis-function recursive-functions)
   (import (core) (capy) (core compiler cps graph))
 
-  ;; usize::MAX stand-in.
+  ;; Larger than any real stage.
   (define stage-max (- (expt 2 60) 1))
 
   (define-record-type (stages make-stages stages?)

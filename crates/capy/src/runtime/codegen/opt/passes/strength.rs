@@ -1,52 +1,13 @@
-//! Strength reduction
-//!
-//! Five rewrites:
-//!
-//! 1. Multiply by a constant. A total `mul.i64` by `2` becomes `x + x`, and
-//!    by a larger `2^k` a left shift; by `-2^k` it is `k` doublings and a
-//!    negation; by `0`, `1` or `-1` it becomes a constant, the operand
-//!    itself, or a subtraction. A checked `mul.i32.ovf` by `2^k` becomes a
-//!    total `shl.i32` when the operand's range keeps the product inside
-//!    `i32`, and the checked `shl.i32.ovf` (with the multiply's frame)
-//!    otherwise.
-//!
-//! 2. Quotient, remainder and modulo by a constant. `quot` by `1` is the
-//!    operand; by `-1` is a negation when the range excludes `MIN`; by a
-//!    constant larger than the operand's magnitude it is zero. `rem` by `+-1`
-//!    is zero and by a larger constant it is the operand. `mod` by `+-1` is
-//!    zero, and when the operand's range lies inside one period
-//!    `[k*d, (k+1)*d)` the modulo is `x + (-k*d)`, a single add. By a power
-//!    of two `2^k`, `mod` is a mask; `quot` is an arithmetic shift, with a
-//!    bias for a negative operand unless the range proves it non-negative,
-//!    and `rem` of a non-negative operand is a mask.
-//!
-//! 3. Constant reassociation. The total `add.i64`/`sub.i64` wrap like the
-//!    machine, so `(x + c1) + c2` is `x + (c1 + c2)` exactly, and the pair
-//!    becomes one add (or `x` itself when the constants cancel). A compare
-//!    `(x + c) cmp k` becomes `x cmp (k - c)` when `x`'s range proves that
-//!    neither the sum nor the new constant wraps. The checked adds are left
-//!    alone: they deopt on overflow, which the rewrite would move.
-//!
-//! 4. Induction-variable products. In a natural loop, a header parameter that
-//!    every back edge updates by the same constant is a counter. A
-//!    `mul.i64(counter, C)` in the loop becomes a new header parameter holding
-//!    `counter * C`, fed once on every entry and advanced by `step * C` on
-//!    every back edge. The multiply then runs once per entry instead of once
-//!    per iteration. Index arithmetic such as `(* i 8)` in a vector loop is
-//!    the target.
-//!
-//! 5. Floor shifts. The builder computes `fxdiv`/`div` by `2^k` as
-//!    `(x - (x & (2^j - 1))) >> k` with `j == k`. Clearing low bits that the
-//!    shift drops anyway changes nothing, so for `j <= k` this is `x >> k`.
-//!    `fxdiv` of a length by a power of two is then one shift, which
-//!    [`bce`](super::bce) reads as the length scaled down.
+//! Strength reduction using range facts: multiplication by a power of two,
+//! division by a constant, reassociation of constant adds and compares,
+//! loop-counter products turned into carried values, and the floor shift
+//! `(x - (x & (2^j - 1))) >> k`, which is `x >> k` for `j <= k`.
 
 use std::collections::HashMap;
 
 use super::loops::Loop;
 use super::loops::{canon, find_loops, induction_step, int_const};
 use super::range;
-use super::simplify::edges_mut;
 use super::{PassOutcome, Subst, replace_uses};
 use crate::runtime::codegen::opt::ir::frame_state::{FrameState, FrameStateData, VirtualObject};
 use crate::runtime::codegen::opt::ir::func::{Block, Func, Value, ValueDef};
@@ -54,14 +15,10 @@ use crate::runtime::codegen::opt::ir::inst::{BitOp, Constant, Inst, Op, ShiftKin
 use crate::runtime::codegen::opt::ir::types::Type;
 use cranelift_entity::{EntityList, SecondaryMap};
 
-/// How an instruction's result is recomputed.
 #[derive(Clone, Copy)]
 enum Rep {
-    /// The result is an existing value.
     Value(Value),
-    /// The result is an i32 immediate.
     Int32(i32),
-    /// The result is an i64 immediate.
     Int64(i64),
     /// The result is `base + delta`, or `0 - base` when `op` is a subtraction.
     AddConst {
@@ -77,10 +34,8 @@ enum Rep {
         constant: i64,
         constant_first: bool,
     },
-    /// A `mod`, `rem` or `quot` by the constant `2^shift`, in the lane of
-    /// the result: a mask, or a shift of the operand biased toward zero.
-    /// `nonneg` says the operand is never negative, so the quotient needs no
-    /// bias.
+    /// `mod`, `rem` or `quot` by `2^shift`: a mask, or a shift biased toward zero
+    /// that a `nonneg` operand does not need.
     PowerOfTwo {
         base: Value,
         shift: u8,
@@ -105,7 +60,6 @@ enum Rep {
     },
 }
 
-/// A planned rewrite.
 struct Plan {
     inst: Inst,
     block: Block,
@@ -113,9 +67,8 @@ struct Plan {
 }
 
 pub(super) fn run(func: &mut Func) -> PassOutcome {
-    // Induction-variable products first: a local power-of-two rewrite would
-    // otherwise replace the multiply with doublings before the loop param is
-    // available, even though one loop-carried add per iteration is cheaper.
+    // Induction products first: a local rewrite would replace the multiply with
+    // doublings before it can become one loop-carried add per iteration.
     let mut changed = induction_reduce(func);
     let analysis = range::analyze(func);
     let rpo = func.reverse_postorder();
@@ -161,7 +114,6 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
     PassOutcome { changed, work }
 }
 
-/// The rewrite for one instruction, if its operands make one exact.
 fn classify(func: &Func, analysis: &range::Analysis<'_>, block: Block, inst: Inst) -> Option<Rep> {
     let data = &func.insts[inst];
     let args = func.args(inst);
@@ -235,9 +187,8 @@ fn classify(func: &Func, analysis: &range::Analysis<'_>, block: Block, inst: Ins
     }
 }
 
-/// `(x - (x & (2^j - 1))) >> k` as `x >> k`, for `j <= k`. The subtraction
-/// clears the low `j` bits, which an arithmetic shift by `k` drops anyway.
-/// The total subtraction cannot wrap: it computes `x & !(2^j - 1)`.
+/// `(x - (x & (2^j - 1))) >> k` as `x >> k`, for `j <= k`: the total
+/// subtraction cannot wrap and clears only bits the shift drops.
 fn floor_shift_rep(func: &Func, op: Op, value: Value, shift: u8) -> Option<Rep> {
     let (sub, and) = match op {
         Op::ShiftI64(..) => (Op::SubI64, Op::BitI64(BitOp::And)),
@@ -297,9 +248,8 @@ fn offset_of(func: &Func, value: Value) -> Option<(Value, i64)> {
     }
 }
 
-/// `(x + c) cmp k` as `x cmp (k - c)`, when the range of `x` proves that
-/// `x + c` does not wrap (so the compare sees the true sum) and `k - c` is
-/// representable.
+/// `(x + c) cmp k` as `x cmp (k - c)`, when `x`'s range proves `x + c` does
+/// not wrap and `k - c` is representable.
 fn compare_shifted(
     func: &Func,
     analysis: &range::Analysis<'_>,
@@ -336,7 +286,6 @@ fn constant_operand(func: &Func, left: Value, right: Value) -> Option<(Value, i6
     }
 }
 
-/// The multiply rewrites for an `i64` operation.
 fn mul_rep(ty: Type, value: Value, constant: i64) -> Option<Rep> {
     if constant == 0 {
         return Some(match ty {
@@ -420,7 +369,6 @@ fn mul32_rep(
     })
 }
 
-/// The quotient, remainder and modulo rewrites.
 fn division_rep(
     func: &Func,
     analysis: &range::Analysis<'_>,
@@ -498,12 +446,9 @@ fn division_rep(
     }
 }
 
-/// `mod`, `quot` and `rem` (of a non-negative operand) by a positive power of
-/// two above one, in either lane. The divisor is positive, so `mod` is the
-/// low bits, and `quot` rounds toward zero by adding `2^k - 1` to a negative
-/// operand before the arithmetic shift. A `nonneg` operand needs no bias. The
-/// division's own frame is not needed: a nonzero constant divisor other than
-/// `-1` cannot fail.
+/// `mod`, `quot` and `rem` (non-negative operand) by a positive power of two
+/// above one. `quot` adds `2^k - 1` to negative operands before the shift. No
+/// frame is needed: such a divisor cannot fail.
 fn power_of_two_rep(op: Op, value: Value, constant: i64, nonneg: bool) -> Option<Rep> {
     if constant < 2 || constant & (constant - 1) != 0 {
         return None;
@@ -532,7 +477,6 @@ fn power_of_two_rep(op: Op, value: Value, constant: i64, nonneg: bool) -> Option
     }
 }
 
-/// Whether the range of `value` excludes every negative number.
 fn nonneg(analysis: &range::Analysis<'_>, block: Block, value: Value) -> bool {
     analysis
         .range_of(block, value)
@@ -553,7 +497,6 @@ fn negate_rep(value: Value, ty: Type, frame: Option<FrameState>) -> Rep {
     }
 }
 
-/// Whether the range of `value` excludes `MIN` for its type.
 fn excludes_min(
     analysis: &range::Analysis<'_>,
     _func: &Func,
@@ -600,7 +543,6 @@ fn period_offset(
     Some(delta)
 }
 
-/// Floor division of `a` by `b`, for a nonzero `b`.
 fn floor_div(a: i128, b: i128) -> i128 {
     let q = a / b;
     let r = a % b;
@@ -656,7 +598,6 @@ fn apply(func: &mut Func, plan: &Plan, ty: Type, subst: &mut Subst) -> Option<bo
                 None,
             )?;
             let value = if matches!(op, Op::SubI64 | Op::SubI32Ovf) {
-                // `0 - base`: the constant pushed above is unused.
                 let zero =
                     func.push_inst(block, Op::Const(constant_for(ty, 0)), &[], Some(ty), None)?;
                 let _ = constant;
@@ -788,7 +729,6 @@ fn apply(func: &mut Func, plan: &Plan, ty: Type, subst: &mut Subst) -> Option<bo
     }
 }
 
-/// The constant operand matching a result of type `ty`.
 fn constant_for(ty: Type, value: i64) -> Constant {
     if matches!(ty, Type::Int32) {
         Constant::Int32(value as i32)
@@ -812,7 +752,6 @@ fn move_new_insts(func: &mut Func, block: Block, start: usize, anchor: Inst) {
     }
 }
 
-/// Strength-reduces one induction-variable product in one loop.
 fn induction_reduce(func: &mut Func) -> bool {
     let dom = func.dom_tree();
     let mut loops = find_loops(func, &dom);
@@ -827,7 +766,6 @@ fn induction_reduce(func: &mut Func) -> bool {
     false
 }
 
-/// A planned induction-variable product.
 struct Induction {
     header: Block,
     /// `step * constant`, already checked to fit `i64`.
@@ -835,7 +773,6 @@ struct Induction {
     mul: Inst,
     mul_block: Block,
     constant: i64,
-    /// The counter parameter and its index.
     counter_index: usize,
     counter_type: Type,
     /// The edges into the header from outside the loop: predecessor and edge
@@ -876,7 +813,6 @@ fn plan_induction(func: &Func, lp: &Loop) -> Option<Induction> {
                 continue;
             }
         }
-        // Edges into the header from outside the loop.
         let mut outside: Vec<(Block, usize)> = Vec::new();
         for (pred, data) in func.blocks.iter() {
             if lp.member[pred] {
@@ -971,7 +907,6 @@ fn entry_frame_ok(
     true
 }
 
-/// Applies one induction-variable product.
 fn apply_induction(func: &mut Func, lp: &Loop, action: Induction) {
     let Induction {
         header,
@@ -1036,7 +971,11 @@ fn apply_induction(func: &mut Func, lp: &Loop, action: Induction) {
         args.push(seeded);
         let jump = func.edge(header, &args);
         func.set_terminator(seed, Terminator::Jump(jump));
-        retarget_edge(func, pred, k, seed);
+        func.edit_term(pred, |_, term| {
+            if let Some(edge) = term.edges_mut().into_iter().nth(k) {
+                edge.block = seed;
+            }
+        });
     }
 
     // Every back edge advances the product by `step * C`.
@@ -1084,36 +1023,14 @@ fn apply_induction(func: &mut Func, lp: &Loop, action: Induction) {
         .retain(|&candidate| candidate != mul);
 }
 
-/// Points edge `k` of `block` at `target`, keeping its arguments.
-fn retarget_edge(func: &mut Func, block: Block, k: usize, target: Block) {
-    let Some(mut term) = func.blocks[block].term.take() else {
-        return;
-    };
-    {
-        let mut edges = edges_mut(&mut term);
-        if let Some(edge) = edges.get_mut(k) {
-            edge.block = target;
-        }
-    }
-    func.blocks[block].term = Some(term);
-}
-
-/// Appends `arg` to edge `k` of `block`'s terminator.
 fn push_edge_arg(func: &mut Func, block: Block, k: usize, arg: Value) {
-    let Some(mut term) = func.blocks[block].term.take() else {
-        return;
-    };
-    {
-        let mut edges = edges_mut(&mut term);
-        let Some(edge) = edges.get_mut(k) else {
-            func.blocks[block].term = Some(term);
-            return;
-        };
-        let mut args = func.edge_args(edge).to_vec();
-        args.push(arg);
-        edge.args = EntityList::from_slice(&args, &mut func.pool);
-    }
-    func.blocks[block].term = Some(term);
+    func.edit_term(block, |func, term| {
+        if let Some(edge) = term.edges_mut().into_iter().nth(k) {
+            let mut args = func.edge_args(edge).to_vec();
+            args.push(arg);
+            edge.args = EntityList::from_slice(&args, &mut func.pool);
+        }
+    });
 }
 
 /// Clones a header frame state with each header parameter read as the matching

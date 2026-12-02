@@ -1,22 +1,8 @@
-;;; A small command line flag parser, for the entry points of the runtime (boot/cli.scm).
-;;;
-;;; A parser is a list of specs, made with `flag`, `option`, `multi-option` and `separator`:
-;;;
-;;;   (flag "r7rs" "Run in R7RS mode")                       --r7rs
-;;;   (flag "help" "Show help" 'abbr "h")                    --help, -h
-;;;   (option "script" "Run FILE" "FILE" 'abbr "s")          --script=FILE, --script FILE, -s FILE, -sFILE
-;;;   (multi-option "load-path" "Add DIR" "DIR" 'abbr "L")   given any number of times, values may be
-;;;                                                          comma separated
-;;;
-;;; Further attributes follow the positional arguments as 'name value pairs: `'abbr` (one
-;;; character), `'aliases` (more long names), `'allowed` (the values an option takes) and
-;;; `'hidden` (#t: left out of the usage text).
-;;;
-;;; `(parse-flags specs args)` reads ARGS: options may come anywhere, `--` ends them, and anything
-;;; that is not an option is a positional argument. It returns a flags object; `flag-ref` gives
-;;; the value of a flag (#t or #f), an option (a string or #f) or a multi-option (a list in the
-;;; order given), `flags-rest` the positional arguments. A mistake is an error whose message
-;;; says what is wrong.
+;;; A small command line flag parser, used by boot/cli.scm. Specs come from `flag`, `option`,
+;;; `multi-option` (values may be comma separated) and `separator`, with `'name value`
+;;; attributes `'abbr`, `'aliases`, `'allowed` and `'hidden`. `(parse-flags specs args)` takes
+;;; options anywhere, `--` ends them, and errors describe mistakes; read the result with
+;;; `flag-ref` and `flags-rest`.
 
 (library (core flags)
   (export flag
@@ -201,11 +187,10 @@
   ;; of an option that takes only some on the line after it.
   (define (flags-usage specs)
     (define (left spec)
-      (string-append (spec-long spec)
+      (string-append "--" (spec-name spec)
         (if (and (takes-value? spec) (spec-value-help spec))
           (string-append "=<" (spec-value-help spec) ">")
           "")))
-    (define (spec-long spec) (string-append "--" (spec-name spec)))
     (define visible
       (filter (lambda (spec) (and (option-spec? spec) (not (spec-attribute spec 'hidden)))) specs))
     (define width

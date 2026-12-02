@@ -93,6 +93,4 @@
     (test (output-port? (current-error-port)) #t)
     (test (binary-port? (current-error-port)) #f)
     (test (textual-port? (current-error-port)) #t)
-
-    ;;
     ))

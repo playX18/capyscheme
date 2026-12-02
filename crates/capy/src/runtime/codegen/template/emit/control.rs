@@ -85,7 +85,6 @@ pub fn op_jump_if_not_pair<C: TemplateContext>(masm: &mut Masm, context: &mut C)
     context.slow_jump(masm, taken, OpJumpIfNotPair::OPERAND_TARGET);
 }
 
-/// Jump to `not_pair` unless `val` is a pair. Clobbers `tmp`.
 fn pair_test(
     masm: &mut Masm,
     val: onlineasm::VReg,
@@ -220,7 +219,6 @@ macro_rules! numeric_jump {
                     masm.bind(lhs_flonum);
                     masm.branch_if_not_double(tmp::T1, tmp::T3, slow);
                     masm.branch_if_fixnum(tmp::T2, tmp::T3, rhs_fixnum);
-                    // As in `arith_op`: the rhs must be verified a double.
                     masm.branch_if_not_double(tmp::T2, tmp::T3, slow);
                     masm.maybe_or_profile_immediate(context.profiling(), tmp::T0, ARITH_FLON_FLON, tmp::T3);
                     masm.unbox_double_fpr(ftmp::F0, tmp::T1, tmp::T3);

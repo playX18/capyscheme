@@ -1,9 +1,3 @@
-//! ## The interpreter context
-//!
-//! [`InterpreterTemplateContext`] is the
-//! [`TemplateContext`](crate::runtime::codegen::template::TemplateContext)
-//! for the template interpreter.
-
 use bytecodegen::OperandWidth;
 use onlineasm::{Extern, Label, VReg, onlineasm};
 
@@ -21,14 +15,11 @@ use crate::runtime::codegen::template::{
 use crate::runtime::sabi::{self, CLOSURE_FREE, regs};
 use crate::utils::flags;
 
-/// The interpreter context
 pub struct InterpreterTemplateContext {
     pub width: OperandWidth,
     pub op: OpcodeId,
     pub map: Label,
-    /// The `interpreter_return`.
     pub interpreter_return: Label,
-    /// The `values_error` stub.
     pub values_error: Label,
     pub bail: Extern,
     pub paths: SlowPaths,
@@ -41,7 +32,6 @@ pub const MAP_ENTER_SLOT: usize = MAP_TABLE_SLOTS + 1;
 pub const MAP_ENTER_OFF: i32 = (MAP_ENTER_SLOT * 8) as i32;
 
 impl InterpreterTemplateContext {
-    /// Byte offset of operand `field` from `PC`.
     fn operand_offset(&self, field: usize) -> i32 {
         let header = match self.width {
             OperandWidth::Narrow => 1,
@@ -51,11 +41,8 @@ impl InterpreterTemplateContext {
         (header + field * self.width.bytes()) as i32
     }
 
-    /// Decode operand `field` into `dst`, sign- or zero-extended.
-    ///
-    /// The signed forms use the single-instruction extending loads
-    /// (`ldrsb`/`ldrsh`/`ldrsw` or `movsx`/`movsxd`); the unsigned forms rely
-    /// on the narrow load zero-extending into the 64-bit register.
+    /// Decode operand `field` into `dst`, sign- or zero-extended (narrow loads already
+    /// zero-extend into the 64-bit register).
     fn decode_into(&mut self, masm: &mut Masm, field: usize, signed: bool, dst: VReg) {
         let at = masm.assembler().mem(regs::PC, self.operand_offset(field));
         match (self.width, signed) {
@@ -153,9 +140,7 @@ impl Operands for InterpreterTemplateContext {
 
 impl Flow for InterpreterTemplateContext {
     fn next(&mut self, masm: &mut Masm) {
-        // The next opcode's address is `pc + len`, a per-handler constant,
-        // so load it before bumping `PC`: the opcode load no longer waits
-        // for the add.
+        // Load the next opcode before bumping `PC`, so the load does not wait for the add.
         let pc = regs::PC;
         let len = op_len(self.op, self.width) as i32;
         let op_at = masm.assembler().mem(pc, len);
@@ -261,8 +246,7 @@ impl Flow for InterpreterTemplateContext {
         self.load_register(masm, src, tmp::T1);
         let fallthrough = masm.label();
         masm.switch_int_key(tmp::T1, tmp::T2, tmp::T0, fallthrough, is_char);
-        // The table address: the code buffer's aux pool plus `4 * index`.
-        // `T2` holds the key.
+        // `T2` holds the key; the table is at aux pool + `4 * index`.
         self.decode_into(masm, table, false, tmp::T0);
         let pool_at = masm.assembler().mem(regs::CONSTANT_POINTER, -16);
         onlineasm!(*masm.assembler();
@@ -277,8 +261,7 @@ impl Flow for InterpreterTemplateContext {
             loadi {tmp::T3}, {count_at};
             bqaeq {tmp::T3}, {dense_flag}, {dense};
         );
-        // Sparse: search `(entries, count, key)`, a miss shares the
-        // default path below.
+        // Sparse: search `(entries, count, key)`; a miss shares the default path below.
         let (search, miss) = (masm.label(), masm.label());
         onlineasm!(*masm.assembler();
             move {tmp::T1}, {tmp::T3};
@@ -424,7 +407,6 @@ impl Flow for InterpreterTemplateContext {
             subq {tmp::T0}, {tmp::T0}, 1;
             jmp {fwd};
         );
-        // Store the boxed extras count in r[rest_cnt].
         masm.bind(done_move);
         let row_cnt_at = masm.assembler().mem(rv, 20);
         onlineasm!(*masm.assembler();

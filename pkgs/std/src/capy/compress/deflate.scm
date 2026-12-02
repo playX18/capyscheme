@@ -1,19 +1,8 @@
-;;; DEFLATE compression (RFC 1951).
-;;;
-;;; LZ77 over a 32 KiB window with hash chains on 3-byte prefixes, then Huffman coding. The
-;;; levels follow zlib's table: 1-3 take the first good match (greedy), 4-9 look one byte
-;;; ahead for a longer match (lazy), and the higher levels follow longer chains. Level 0 sends
-;;; stored blocks. Every 16 Ki tokens a block is sent in whichever of the three block types
-;;; (stored, fixed Huffman, dynamic Huffman) is smallest, counted exactly in bits.
-;;;
-;;; A deflater either compresses one bytevector in place (`deflate-bytevector`) or owns a
-;;; window buffer that `deflater-write!` appends to. In the second case, when the buffer is
-;;; full the deflater compresses what it can, sends the block, and slides the buffer down by a
-;;; multiple of 32 KiB so the last 32 KiB stay available for matches.
-;;;
-;;; The bit writer holds fewer than 16 bits between writes and writes two bytes at a time, so
-;;; every value stays a 31-bit fixnum. The hot loops carry their state as loop variables and
-;;; use macros rather than small procedures, which Tier 2 does not inline into large callers.
+;;; DEFLATE compression (RFC 1951): LZ77 with hash chains on 3-byte prefixes, levels as zlib's.
+;;; A deflater compresses one bytevector in place, or owns a window that `deflater-write!` appends
+;;; to and slides by multiples of 32 KiB. The bit writer holds under 16 bits between writes so
+;;; values stay fixnums. Hot loops use loop variables and macros: Tier 2 does not inline small
+;;; procedures into large callers.
 
 (library (capy compress deflate)
   (export make-deflater deflater-write! deflater-finish! deflater-take-output!
@@ -39,8 +28,6 @@
   (define level-table
     '#(#(0 0 0 0) #(4 4 8 4) #(4 5 16 8) #(4 6 32 32) #(4 4 16 16) #(8 16 32 32)
        #(8 16 128 128) #(8 32 128 256) #(32 128 258 1024) #(32 258 258 4096)))
-
-  ;; ---- Static code tables ----------------------------------------------------------------
 
   ;; Match length 3..258 -> length symbol - 257.
   (define length-code
@@ -74,12 +61,8 @@
         (vector-set! v s (cond [(fx<? s 144) 8] [(fx<? s 256) 9] [(fx<? s 280) 7] [else 8])))))
   (define fixed-dlens (make-vector 30 5))
 
-  ;; ---- Huffman code construction ---------------------------------------------------------
-
-  ;; Code lengths, at most LIMIT, of a prefix code for the N symbols with frequencies FREQS.
-  ;; Unused symbols get 0. At least two symbols always get a code (some decoders reject a
-  ;; code with one). A Huffman tree gives the depths; if one is too deep, zlib's fix moves
-  ;; leaves up until the Kraft sum fits, and the longest lengths go to the rarest symbols.
+  ;; Code lengths up to LIMIT; unused symbols get 0. At least two symbols get a code (some decoders
+  ;; reject one). If the Huffman tree is too deep, zlib's fix restores the Kraft sum.
   (define (code-lengths freqs n limit)
     (let* ([lens (make-vector n 0)]
            [used (let loop ([i (fx- n 1)] [acc '()])
@@ -103,8 +86,8 @@
                 [bl-count (make-vector 64 0)])
            (do ([i 0 (fx+ i 1)]) ((fx=? i m))
              (vector-set! weight i (vector-ref freqs (vector-ref sorted i))))
-           ;; Two queues: leaves [li, m) and internal nodes [qi, next), both in nondecreasing
-           ;; weight order.
+           ;; Two queues, leaves [li, m) and internal nodes [qi, next), both in nondecreasing weight
+           ;; order.
            (let loop ([li 0] [qi m] [next m])
              (when (fx>? (fx+ (fx- m li) (fx- next qi)) 1)
                (let*-values ([(a li qi) (if (and (fx<? li m)
@@ -173,13 +156,11 @@
   (define fixed-lcodes (canonical-codes fixed-llens))
   (define fixed-dcodes (canonical-codes fixed-dlens))
 
-  ;; The number of leading entries of LENS to send: trailing zeros dropped, at least MINIMUM.
   (define (trim-count lens minimum)
     (let loop ([k (vector-length lens)])
       (if (and (fx>? k minimum) (fx=? 0 (vector-ref lens (fx- k 1)))) (loop (fx- k 1)) k)))
 
-  ;; Run-length codes the code lengths LENS[0, n) with the symbols 16, 17 and 18, as zlib's
-  ;; scan_tree does. Returns a list of (symbol . extra-bits-value) in order.
+  ;; Run-length codes LENS[0, n) with symbols 16-18, as zlib's scan_tree: (symbol . extra) pairs.
   (define (rle-lengths lens n)
     (let loop ([i 0] [prev -1] [acc '()])
       (if (fx>=? i n)
@@ -194,15 +175,11 @@
             [(and (fx>? l 0) (fx=? l prev) (fx>=? run 3))
              (let ([k (fxmin run 6)]) (loop (fx+ i k) l (cons (cons 16 (fx- k 3)) acc)))]
             [(and (fx>? l 0) (fx>=? run 4))
-             ;; Send the length once, then repeat it.
              (let ([k (fxmin (fx- run 1) 6)])
                (loop (fx+ i (fx+ 1 k)) l (cons (cons 16 (fx- k 3)) (cons (cons l 0) acc))))]
             [else (loop (fx+ i 1) l (cons (cons l 0) acc))])))))
 
-  ;; ---- State -----------------------------------------------------------------------------
-
-  ;; A deflater for LEVEL 0..9 and STRATEGY default, fixed or huffman-only. WINDOW? makes it
-  ;; own a window buffer for `deflater-write!`.
+  ;; WINDOW? gives the deflater a window buffer for `deflater-write!`.
   (define (make-deflater level strategy window?)
     (let ([st (make-vector d:size 0)])
       (vector-set! st d:win (if window? (make-bytevector BUFSIZE 0) #f))
@@ -226,7 +203,7 @@
       (vector-set! st d:avail #f)
       st))
 
-  ;; The compressed bytes so far; empties the output buffer.
+  ;; Empties the output buffer.
   (define (deflater-take-output! st)
     (let* ([op (vector-ref st d:op)]
            [result (make-bytevector op)])
@@ -241,10 +218,8 @@
           (bytevector-copy! out 0 bigger 0 op)
           (vector-set! st d:out bigger)))))
 
-  ;; ---- Bit output ------------------------------------------------------------------------
-
-  ;; Adds the N low bits of V to the bit buffer (BB, BC) and writes two bytes to OUT at OP once
-  ;; it holds 16 bits; then evaluates BODY with BB, BC and OP rebound. OUT must have room.
+  ;; Adds the N low bits of V to (BB, BC), writing two bytes to OUT at OP once it holds 16 bits,
+  ;; then evaluates BODY with BB, BC and OP rebound. OUT must have room.
   (define-syntax put
     (syntax-rules ()
       [(_ (bb bc op) out v n body)
@@ -258,7 +233,7 @@
                (k (fxarithmetic-shift-right bb 16) (fx- bc 16) (fx+ op 2)))
              (k bb bc op))))]))
 
-  ;; The same for cold code, on the state.
+  ;; `put` for cold code, on the state.
   (define (put-bits! st v n)
     (let ([out (vector-ref st d:out)]
           [bb (vector-ref st d:bb)]
@@ -267,7 +242,6 @@
       (put (bb bc op) out v n
         (begin (vector-set! st d:bb bb) (vector-set! st d:bc bc) (vector-set! st d:op op)))))
 
-  ;; Pads the bit buffer to a byte boundary and writes it out.
   (define (align-bits! st)
     (let ([out (vector-ref st d:out)]
           [bb (vector-ref st d:bb)]
@@ -284,9 +258,7 @@
       (vector-set! st d:bb 0)
       (vector-set! st d:bc 0)))
 
-  ;; ---- Blocks ----------------------------------------------------------------------------
-
-  ;; Stored blocks for win[start, end); the last has BFINAL set if FINAL?.
+  ;; BFINAL is set on the last block if FINAL?.
   (define (send-stored! st win start end final?)
     (let loop ([pos start])
       (let* ([len (fxmin 65535 (fx- end pos))]
@@ -301,7 +273,6 @@
           (vector-set! st d:op (fx+ op (fx+ 4 len))))
         (unless last? (loop (fx+ pos len))))))
 
-  ;; Sends the tokens with the given codes.
   (define (send-tokens! st ntok lcodes llens dcodes dlens)
     (let ([out (vector-ref st d:out)]
           [toks (vector-ref st d:toks)]
@@ -334,8 +305,7 @@
     (let loop ([i 0] [sum 0])
       (if (fx=? i n) sum (loop (fx+ i 1) (fx+ sum (fx* (vector-ref freqs i) (vector-ref lens i)))))))
 
-  ;; Sends the pending tokens, which cover win[block-start, covered), as one block of the
-  ;; smallest type, and starts the next block at COVERED.
+  ;; Sends the pending tokens, covering win[block-start, covered), as the smallest block type.
   (define (flush-block! st win ntok covered final?)
     (let* ([lfreq (vector-ref st d:lfreq)]
            [dfreq (vector-ref st d:dfreq)]
@@ -389,7 +359,7 @@
       (vector-set! st d:ntok 0)
       (vector-set! st d:block-start covered)))
 
-  ;; A Huffman block. HEADER is #f for the fixed code, or the dynamic code's description.
+  ;; HEADER is #f for the fixed code, else the dynamic code's description.
   (define (send-huffman! st ntok final? lcodes llens dcodes dlens bits header)
     (ensure-output! st (fx+ 16 (fxarithmetic-shift-right bits 3)))
     (put-bits! st (if final? 1 0) 1)
@@ -415,8 +385,6 @@
     (send-tokens! st ntok lcodes llens dcodes dlens)
     (put-bits! st (vector-ref lcodes 256) (vector-ref llens 256)))
 
-  ;; ---- Matching --------------------------------------------------------------------------
-
   (define-syntax hash3
     (syntax-rules ()
       [(_ win i)
@@ -425,7 +393,7 @@
                             (bytevector-u8-ref win (fx+ i 2))))
               HMASK)]))
 
-  ;; Inserts position I into the hash chains and evaluates to the previous head of its chain.
+  ;; Evaluates to the previous head of I's chain.
   (define-syntax insert!
     (syntax-rules ()
       [(_ win head prev i)
@@ -435,7 +403,7 @@
          (vector-set! head h i)
          old)]))
 
-  ;; The number of equal bytes at A and B, at most LIMIT. Compares four bytes at a time.
+  ;; Equal bytes at A and B, at most LIMIT.
   (define-syntax match-length
     (syntax-rules ()
       [(_ win a b limit)
@@ -450,9 +418,8 @@
                (bytes (fx+ k 1))
                k))))]))
 
-  ;; The longest match for position I, longer than BEST, among the chain from CAND. Follows at
-  ;; most CHAIN links and stops at a match of NICE bytes. Returns (values length distance);
-  ;; the length is BEST if nothing longer was found.
+  ;; The longest match for I over BEST, following at most CHAIN links from CAND and stopping at
+  ;; NICE bytes. Returns (values length distance); length is BEST if nothing is longer.
   (define (longest-match win prev i cand best chain nice wend)
     (let ([limit (fxmin 258 (fx- wend i))])
       (if (fx>=? best limit)
@@ -471,10 +438,8 @@
                     [else (loop next (fx- chain 1) len (fx- i cand))]))
                 (loop next (fx- chain 1) best dist))))))))
 
-  ;; ---- Compression loops -----------------------------------------------------------------
-  ;;
-  ;; Each processes positions [strstart, limit) of win, with matches allowed up to wend, and
-  ;; saves its position (and the lazy match state) in the deflater.
+  ;; Each loop processes [strstart, limit), matches may extend to wend, and the position and lazy
+  ;; match state are saved in the deflater.
 
   (define-syntax add-literal
     (syntax-rules ()
@@ -493,7 +458,7 @@
          (let ([dc (dist->code ds dl dist)])
            (vector-set! dfreq dc (fx+ 1 (vector-ref dfreq dc)))))]))
 
-  ;; After adding a token: the token count, sending the block if it is full.
+  ;; Counts a token, sending the block if it is full.
   (define-syntax next-ntok
     (syntax-rules ()
       [(_ st win ntok covered)
@@ -570,7 +535,6 @@
                                                       (if (fx>=? plen good) (fxarithmetic-shift-right chain 2) chain)
                                                       nice wend)
                                        (values 2 0))])
-              ;; A found match is longer than plen; else len = plen (or 2) and dist = 0.
               (let ([len (if (or (fx=? dist 0) (and (fx=? len 3) (fx>? dist TOO-FAR))) 2 len)])
                 (cond
                   [(and (fx>=? plen 3) (fx<=? len plen))
@@ -596,8 +560,7 @@
             (add-literal toks lfreq ntok (bytevector-u8-ref win i))
             (loop (fx+ i 1) (next-ntok st win ntok (fx+ i 1))))))))
 
-  ;; Compresses win[strstart, limit). FINAL? finishes the stream: the last block, then
-  ;; padding to a byte boundary.
+  ;; FINAL? ends the stream: last block, then padding to a byte boundary.
   (define (compress! st win wend limit final?)
     (let ([level (vector-ref st d:level)]
           [strategy (vector-ref st d:strategy)])
@@ -625,8 +588,6 @@
                (flush-block! st win ntok i #t))))])
       (when final? (align-bits! st))))
 
-  ;; ---- Driving ---------------------------------------------------------------------------
-
   ;; Raw DEFLATE data for bv[start, end).
   (define (deflate-bytevector bv start end level strategy)
     (let ([st (make-deflater level strategy #f)])
@@ -635,7 +596,7 @@
       (compress! st bv end end #t)
       (deflater-take-output! st)))
 
-  ;; Moves the window down by a multiple of 32 KiB, keeping 32 KiB before strstart.
+  ;; Slides by a multiple of 32 KiB, keeping 32 KiB before strstart.
   (define (slide! st)
     (let* ([win (vector-ref st d:win)]
            [wend (vector-ref st d:wend)]
@@ -654,7 +615,6 @@
         (vector-set! st d:strstart (fx- strstart shift))
         (vector-set! st d:block-start (fx- (vector-ref st d:block-start) shift)))))
 
-  ;; Appends bv[start, end) to the stream.
   (define (deflater-write! st bv start end)
     (let loop ([start start])
       (when (fx<? start end)
@@ -674,7 +634,6 @@
             (slide! st))
           (loop (fx+ start n))))))
 
-  ;; Compresses the rest of the window and ends the stream.
   (define (deflater-finish! st)
     (let ([wend (vector-ref st d:wend)])
       (compress! st (vector-ref st d:win) wend wend #t))))

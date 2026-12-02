@@ -4,24 +4,12 @@
     (capy channel)
     (capy timer))
 
-  ;; Clauses (checked in this order; a `default` clause may appear anywhere):
-  ;;   ((recv ch) => proc)     proc is called with the received value and #t
-  ;;                           (or #f and #f once ch is closed and drained)
-  ;;   ((recv ch) body ...)    like above, with the values ignored
-  ;;   ((send ch v) body ...)  runs body after v is sent. Sending on a
-  ;;                           channel that is closed raises a violation.
-  ;;   ((timeout secs) body ...) runs body if nothing else is ready within
-  ;;                           secs seconds
-  ;;   (default body ...)      runs body if no other clause is ready now
-  ;;
-  ;; Channel and value expressions are evaluated once, in source order, when
-  ;; the select is entered. When several clauses are ready one is picked at
-  ;; random. If none is ready and there is no default, the thread blocks
-  ;; until one becomes ready (no polling).
+  ;; Clauses: ((recv ch) => proc) gets value and #t (#f #f once drained), ((recv ch) body ...),
+  ;; ((send ch v) body ...) (closed ch raises), ((timeout secs) body ...), (default body ...).
+  ;; Expressions are evaluated once in order; ready clauses are chosen at random, else it blocks.
 
-  ;; Called by the expansion. `cases` holds #(kind channel value) vectors. For
-  ;; a timeout case the value slot holds its timer, which is stopped once the
-  ;; select is over so that its sleeping thread does not outlive it.
+  ;; `cases` holds #(kind channel value); a timeout's value slot holds its timer, stopped after the
+  ;; select so its sleeping thread does not outlive it.
   (define (run-select cases handlers default?)
     (let-values ([(i v ok?) (channel-select cases default?)])
       (let loop ([k 0])

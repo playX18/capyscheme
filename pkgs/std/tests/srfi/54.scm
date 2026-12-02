@@ -1,4 +1,3 @@
-;;; Ported from the old SRFI 54 smoke test, with the SRFI examples.
 (import (rnrs) (srfi 64) (srfi 54) (only (scheme base) open-output-string))
 
 (test-begin "srfi 54")

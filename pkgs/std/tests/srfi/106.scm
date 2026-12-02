@@ -1,5 +1,4 @@
-;;; Tests for SRFI 106 (basic socket interface). The servers listen on 127.0.0.1
-;;; with port 0, so no external network is used. Ported from the old smoke test.
+;;; The servers listen on 127.0.0.1 with port 0, so no external network is used.
 (import (rnrs) (srfi 64) (srfi 106))
 
 (test-begin "srfi 106")

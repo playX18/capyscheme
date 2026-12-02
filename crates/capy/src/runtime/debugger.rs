@@ -1,13 +1,7 @@
-//! Breakpoints, by patching bytecode.
-//!
-//! A breakpoint writes the `trap` opcode over the first byte of the instruction
-//! at a stop point and remembers that byte. The Rust engine runs `trap` by
-//! calling the debug hook and then the instruction the byte began. Code that is
-//! not being debugged is untouched, so it costs nothing.
-//!
-//! Only code compiled with `-g` at level 0 or 1 has stop points, and only a
-//! runtime started with `--debuggable` tracks it: that flag selects the Rust
-//! engine, so no compiled code can skip a trap.
+//! Breakpoints by patching bytecode: `trap` replaces the first byte at a stop point, and the
+//! Rust engine calls the debug hook, then runs the replaced instruction. Only code compiled
+//! with `-g` at level 0 or 1 has stop points, and only `--debuggable` tracks it (selecting
+//! the Rust engine, so no compiled code can skip a trap). Other code costs nothing.
 
 use std::cell::Cell as ThreadCell;
 use std::collections::HashMap;
@@ -33,7 +27,6 @@ crate::global!(
 
 /// A stop point that has been armed at least once.
 struct Site {
-    /// The byte the trap replaces.
     original: u8,
     /// The pool index of the registers live there.
     mask: u32,
@@ -48,7 +41,6 @@ struct State {
     sites: HashMap<usize, Site>,
     /// The requested breakpoints, as a file and a line.
     breakpoints: Vec<(String, i32)>,
-    /// Whether every stop point is armed.
     stepping: bool,
 }
 
@@ -67,7 +59,6 @@ fn same_file(a: &str, b: &str) -> bool {
         || (long.ends_with(short) && long.as_bytes()[long.len() - short.len() - 1] == b'/')
 }
 
-/// The file and line of the instruction at `pc`.
 fn line_at<'gc>(code_block: Gc<'gc, CodeBlock<'gc>>, pc: u32) -> Option<(String, i32)> {
     let source = code_block.source_at_exact(pc as usize)?.span;
     let source = source.try_as::<Vector>()?;
@@ -104,9 +95,8 @@ fn apply<'gc>(state: &mut State, code_block: Gc<'gc, CodeBlock<'gc>>, resolved: 
                 }
             }
         }
-        // SAFETY: `pc` is a stop point, so an instruction of the block starts
-        // there. The code buffer does not move, and engines read opcodes one
-        // byte at a time.
+        // SAFETY: `pc` is a stop point, so an instruction starts there. The code buffer does not
+        // move, and engines read opcodes one byte at a time.
         let byte = unsafe { &*(code_block.buffer.entry().add(pc as usize) as *const AtomicU8) };
         let address = byte as *const AtomicU8 as usize;
         let current = byte.load(Ordering::Relaxed);
@@ -144,8 +134,8 @@ fn apply_all<'gc>(ctx: MutationContext<'gc>, state: &mut State) -> Vec<bool> {
     resolved
 }
 
-/// Track a new code block: when it has stop points and the runtime is
-/// debuggable, breakpoints and stepping apply to it from the start.
+/// Tracks a new code block: in a debuggable runtime, breakpoints and stepping apply to its
+/// stop points from the start.
 pub(crate) fn note_code_block<'gc>(ctx: MutationContext<'gc>, code_block: Gc<'gc, CodeBlock<'gc>>) {
     if !flags::debuggable() || !DebugInfo::keeps_frames(code_block) {
         return;
@@ -180,7 +170,6 @@ pub(crate) fn set_breakpoints<'gc>(
     apply_all(ctx, state)
 }
 
-/// Arm every stop point, or only the breakpoints.
 pub(crate) fn set_stepping<'gc>(ctx: MutationContext<'gc>, stepping: bool) {
     let mut guard = STATE.lock();
     let state = guard.get_or_insert_with(State::default);
@@ -190,7 +179,6 @@ pub(crate) fn set_stepping<'gc>(ctx: MutationContext<'gc>, stepping: bool) {
     }
 }
 
-/// The byte the trap at `ip` replaced.
 pub(crate) fn original_byte(ip: *const u8) -> u8 {
     STATE
         .lock()
@@ -231,13 +219,9 @@ pub(crate) fn trap_mask(ip: Ip) -> u32 {
         .expect("a frame parked in the debugger is at a known stop point")
 }
 
-/// Run the debug hook for the trap at `ip` in the frame `fp`. Returns the
-/// opcode byte the trap replaced and the frame, to go on with.
-///
+/// Runs the debug hook for the trap at `ip`; returns the replaced opcode byte and the frame.
 /// # Safety
-///
-/// `ip` is a `trap` that `fp`'s code block is about to run, between two
-/// instructions: only the registers of the stop point's mask are live.
+/// `ip` is a `trap` `fp`'s code is about to run: only the stop mask's registers are live.
 pub(crate) unsafe fn trap<'gc>(
     ctx: MutationContext<'gc>,
     fp: Slot<'gc>,
@@ -270,11 +254,8 @@ pub(crate) unsafe fn trap<'gc>(
     }
 }
 
-/// Park the frame `fp` at the stop point `ip`: the collector scans it with the
-/// stop's mask, and a nested activation goes above the whole frame.
-///
+/// Parks `fp` at stop point `ip`: scanned with the stop's mask, nested activations go above.
 /// # Safety
-///
 /// `fp` is the running frame and `STATE` knows `ip`.
 unsafe fn park<'gc>(ctx: MutationContext<'gc>, fp: Slot<'gc>, ip: Ip) {
     unsafe {
@@ -287,14 +268,9 @@ unsafe fn park<'gc>(ctx: MutationContext<'gc>, fp: Slot<'gc>, ip: Ip) {
     }
 }
 
-/// Park the frame `fp`, which is raising at `ip`, as a debugger's stop: its
-/// registers can then be read across allocations. `false` when the runtime is
-/// not debuggable or `ip` is not a stop point with a mask. Undo with `unpark`.
-///
+/// Parks a frame raising at `ip` like a debugger stop; `false` if unavailable. See `unpark`.
 /// # Safety
-///
-/// `ip` is the instruction of the running frame `fp`, and nothing of the frame
-/// has been overwritten.
+/// `ip` is the instruction of the running frame `fp`, none of which has been overwritten.
 pub(crate) unsafe fn park_raising<'gc>(ctx: MutationContext<'gc>, fp: Slot<'gc>, ip: Ip) -> bool {
     if !flags::debuggable() {
         return false;
@@ -312,7 +288,7 @@ pub(crate) unsafe fn park_raising<'gc>(ctx: MutationContext<'gc>, fp: Slot<'gc>,
             let mut guard = STATE.lock();
             let state = guard.get_or_insert_with(State::default);
             state.sites.entry(ip as usize).or_insert_with(|| Site {
-                // an address without a site has never been patched
+                // An address without a site has never been patched.
                 original: *ip,
                 mask,
                 breakpoint: false,
@@ -323,7 +299,6 @@ pub(crate) unsafe fn park_raising<'gc>(ctx: MutationContext<'gc>, fp: Slot<'gc>,
     }
 }
 
-/// End a `park` or `park_raising`.
 pub(crate) fn unpark<'gc>(ctx: MutationContext<'gc>) {
     ctx.tc().stack.top_ip.set(std::ptr::null());
 }

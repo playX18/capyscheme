@@ -424,9 +424,7 @@
     syntax-case
     include
     include-ci
-    ; eval
     eval
-    ; arith flonum
     flonum?
     real->flonum
     fl=?
@@ -469,7 +467,6 @@
     flabs
     flsqrt
     fixnum->flonum
-    ; arith fixnum
     fixnum?
     fixnum-width
     least-fixnum
@@ -512,7 +509,6 @@
     &no-nans
     make-no-nans-violation
     no-nans-violation?
-    ; arith bitwise
     bitwise-not
     bitwise-and
     bitwise-ior
@@ -521,7 +517,6 @@
     bitwise-first-bit-set
     bitwise-length
     bitwise-bit-count
-    ; r6rs syntax-case
     make-variable-transformer
     identifier?
     bound-identifier=?
@@ -531,7 +526,6 @@
     generate-temporaries
     syntax-violation
     psyntax-violation
-    ; r6rs lists
     memq
     memv
     member
@@ -541,11 +535,9 @@
     cons*
     list-head
     list-sort
-    ; r6rs exceptions
     raise
     raise-continuable
     with-exception-handler
-    ; r6rs records
     record?
     record-rtd
     record-type-name
@@ -567,7 +559,6 @@
     record-type?
     record-type-rtd
     record-type-rcd
-    ; r6rs conditions
     condition
     simple-conditions
     condition?
@@ -645,19 +636,14 @@
     make-marks-condition
     marks-condition?
     condition-marks
-    ; r6rs mutable-pairs
     set-car!
     set-cdr!
-    ; r6rs mutable-strings
     string-set!
     string-fill!
-    ; r6rs r5rs
     quotient
     remainder
     modulo
-    ; r6rs unicode
     char-whitespace?
-    ; r6rs i/o simple
     display
     write
     format
@@ -666,7 +652,6 @@
     newline
     read-char
     write-char
-    ; r6rs i/o ports
     make-custom-binary-input-port
     make-custom-binary-input/output-port
     make-custom-binary-output-port
@@ -785,16 +770,12 @@
     binary-port?
     textual-port?
     port-transcoder
-    ; r6rs files
     file-exists?
     delete-file
-    ; r6rs hashtables
     string-hash
     symbol-hash
     equal-hash
-    ; r6rs programs
     exit
-    ; r6rs bytevector
     native-endianness
     bytevector?
     make-bytevector
@@ -878,8 +859,6 @@
     close-output-port
     close-input-port
     transcoder-codec
-
-    ; extensions
 
     unspecified
     unspecified?
@@ -1253,11 +1232,8 @@
     string->uninterned-symbol
     uninterned-symbol?
 
-    ; socket
-
     port-closed?
 
-    ; ffi
     string->utf8/nul
 
     getenv
@@ -1441,7 +1417,6 @@
     %process-exec
     %search-load-path
 
-    ;; threading
     %native-fork-thread
     %native-thread-join
     %native-thread-id
@@ -1521,7 +1496,6 @@
     capture-lookup
     datum
     define-property
-    ;define-macro
     unsyntax
     unsyntax-splicing)
   (import (capy))

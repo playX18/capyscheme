@@ -1,4 +1,3 @@
-;;; Ported from the old smoke test for SRFI 51 (rest-values and the checking conditionals).
 (import (rnrs) (srfi 64) (srfi 51))
 
 (test-begin "srfi 51")

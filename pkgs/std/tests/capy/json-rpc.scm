@@ -15,7 +15,6 @@
       (string->utf8 (string-append "Content-Length: " (number->string (bytevector-length body)) "\r\n\r\n"))
       body)))
 
-;; A binary port that hands out at most N bytes per read.
 (define (trickle-port bv n)
   (let ([pos 0])
     (make-custom-binary-input-port "trickle"

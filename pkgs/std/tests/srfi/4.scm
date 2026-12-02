@@ -1,5 +1,3 @@
-;;; SRFI 4 tests: every type round-trips, rejects out-of-range values and is disjoint from
-;;; the others.
 (import (rnrs) (srfi 64) (srfi 4))
 
 (test-begin "srfi 4")

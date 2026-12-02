@@ -934,32 +934,12 @@ fn transform_while(
     let join = make_join(rest, ret_ty, tail)?;
     let cond = &w.cond;
     let body_ts = transform_stmts_in_loop(&w.body.stmts, ret_ty)?;
-
-    Ok(quote! {
-        {
-            let __cps_after = ::capy_sni::__cps::new_slot();
-            let __cps_header = ::capy_sni::__cps::new_slot();
-            let __cps_after2 = __cps_after.clone();
-            let __cps_header2 = __cps_header.clone();
-            ::capy_sni::__cps::set_slot(
-                &__cps_after,
-                ::std::boxed::Box::new(move |env, c| {
-                    #join
-                }),
-            );
-            ::capy_sni::__cps::set_slot(
-                &__cps_header,
-                ::std::boxed::Box::new(move |env, c| {
-                    if !(#cond) {
-                        return ::capy_sni::__cps::yield_to::<#ret_ty>(c, &__cps_after2);
-                    }
-                    #body_ts
-                    return ::capy_sni::__cps::yield_to::<#ret_ty>(c, &__cps_header2);
-                }),
-            );
-            return ::capy_sni::__cps::yield_to::<#ret_ty>(c, &__cps_header);
+    let exit_check = quote! {
+        if !(#cond) {
+            return ::capy_sni::__cps::yield_to::<#ret_ty>(c, &__cps_after2);
         }
-    })
+    };
+    Ok(loop_slots(join, exit_check, body_ts, ret_ty))
 }
 
 fn transform_loop(
@@ -970,8 +950,17 @@ fn transform_loop(
 ) -> Result<TokenStream, TokenStream> {
     let join = make_join(rest, ret_ty, tail)?;
     let body_ts = transform_stmts_in_loop(&l.body.stmts, ret_ty)?;
+    let capture_after = quote! { let _ = &__cps_after2; };
+    Ok(loop_slots(join, capture_after, body_ts, ret_ty))
+}
 
-    Ok(quote! {
+fn loop_slots(
+    join: TokenStream,
+    prelude: TokenStream,
+    body_ts: TokenStream,
+    ret_ty: &TokenStream,
+) -> TokenStream {
+    quote! {
         {
             let __cps_after = ::capy_sni::__cps::new_slot();
             let __cps_header = ::capy_sni::__cps::new_slot();
@@ -986,14 +975,14 @@ fn transform_loop(
             ::capy_sni::__cps::set_slot(
                 &__cps_header,
                 ::std::boxed::Box::new(move |env, c| {
-                    let _ = &__cps_after2;
+                    #prelude
                     #body_ts
                     return ::capy_sni::__cps::yield_to::<#ret_ty>(c, &__cps_header2);
                 }),
             );
             return ::capy_sni::__cps::yield_to::<#ret_ty>(c, &__cps_header);
         }
-    })
+    }
 }
 
 fn transform_stmts_in_loop(

@@ -1,12 +1,11 @@
 //! Shared closure environment records (`EnvRecord`).
 
 use crate::heap::Space;
+use crate::runtime::objectmodel::class::builtin::builtin_header_word;
 use std::ops::Index;
 
 use crate::IndexWrite;
-use crate::heap::object::{
-    AllocationHooks, ClassId, GcObject, builtin_class_ids, class_header_word,
-};
+use crate::heap::object::{AllocationHooks, GcObject, builtin_class_ids};
 use crate::heap::{Gc, cell::Lock, collection::Visitor};
 use crate::runtime::MutationContext;
 use crate::runtime::objectmodel::{ClassTagged, Value};
@@ -18,9 +17,7 @@ pub struct EnvRecord<'gc> {
 }
 
 extern "C" fn trace_env_record(obj: GcObject, visitor: &mut Visitor) {
-    // SAFETY: `obj` is guaranteed by the GC to point to a valid `EnvRecord`
-    // allocated with an env-record class header. We iterate exactly `length`
-    // trailing slots.
+    // SAFETY: the GC passes an `EnvRecord` with `length` trailing slots.
     unsafe {
         let record = obj.to_address().as_mut_ref::<EnvRecord>();
         for i in 0..record.length {
@@ -36,9 +33,7 @@ extern "C" fn trace_env_record(obj: GcObject, visitor: &mut Visitor) {
     }
 }
 
-extern "C" fn process_weak(_obj: GcObject, _weak_processor: &mut crate::heap::WeakProcessor) {
-    // No weak references in EnvRecord, so do nothing.
-}
+extern "C" fn process_weak(_obj: GcObject, _weak_processor: &mut crate::heap::WeakProcessor) {}
 
 extern "C" fn compute_env_record_size(obj: GcObject) -> usize {
     // SAFETY: `obj` is a valid `EnvRecord` allocated by the GC with an
@@ -70,24 +65,16 @@ impl<'gc> EnvRecord<'gc> {
         Self::new(ctx, &slots)
     }
 
-    /// Allocate an env record holding exactly `slots` values.
-    ///
-    /// `length` is written before anything else so the GC never observes an
-    /// uninitialized trace length (same discipline as `Closure::nfree`).
+    /// `length` is written first, so the GC never traces with an uninitialized length.
     pub fn new(ctx: MutationContext<'gc>, slots: &[Value<'gc>]) -> Gc<'gc, Self> {
         let length = slots.len();
         let size = size_of::<Self>() + std::mem::size_of_val(slots);
-        // SAFETY: We raw-allocate an `EnvRecord` + trailing slot array via the
-        // GC allocator. The env-record class hooks ensure proper tracing. We
-        // initialize all fields before returning the Gc handle.
+        // SAFETY: raw GC allocation of the record and trailing slots; all initialized before return.
         unsafe {
             let ptr = ctx.allocate_raw(
                 size,
                 align_of::<Self>(),
-                class_header_word(
-                    ClassId::new(builtin_class_ids::ENV_RECORD)
-                        .expect("builtin class id is nonzero"),
-                ),
+                builtin_header_word(builtin_class_ids::ENV_RECORD),
                 Space::Default,
             );
             let this = ptr.to_address().as_mut_ref::<Self>();
@@ -109,10 +96,8 @@ impl<'gc> EnvRecord<'gc> {
         record[index].get()
     }
 
-    /// Store slot `index` of `record`
     pub(crate) fn slot_set(record: Gc<'gc, Self>, index: usize, value: Value<'gc>) {
-        // SAFETY: `record[index]` is the in-range slot (bounds
-        // debug-checked by the `Index` impl), `as_ptr` only re-exposes it
+        // SAFETY: `record[index]` is bounds debug-checked; `as_ptr` only re-exposes the slot.
         // for the store.
         unsafe { record[index].as_ptr().write(value) }
     }

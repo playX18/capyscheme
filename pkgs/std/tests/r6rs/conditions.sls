@@ -17,8 +17,6 @@
          (test ((record-predicate (record-type-descriptor &parent)) (make arg ...)) #t)
          (test (record-type-parent (record-type-descriptor &c)) (record-type-descriptor &parent)))]))
 
-  ;; ----------------------------------------
-
   (define-record-type (&cond1 make-cond1 real-cond1?)
     (parent &condition)
     (fields
@@ -72,8 +70,6 @@
   (define v4 (condition v1 v2))
 
   (define v5 (condition v2 v3))
-
-  ;; ----------------------------------------
 
   (define (run-conditions-tests)
 
@@ -187,8 +183,6 @@
                (make-undefined-violation)
                undefined-violation?)
 
-    ;; These tests really belong in io/ports.ss:
-
     (test-cond &i/o &error
                (make-i/o-error)
                i/o-error?)
@@ -247,7 +241,5 @@
                i/o-encoding-error?
                i/o-error-port
                i/o-encoding-error-char)
-    
-    ;;
     ))
 

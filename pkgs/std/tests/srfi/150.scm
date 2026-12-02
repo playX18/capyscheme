@@ -1,4 +1,3 @@
-;;; SRFI 150 tests: define-record-type with inheritance and omitted parts.
 (import (rnrs) (srfi 64) (srfi 150))
 
 (test-begin "srfi 150")

@@ -1,11 +1,5 @@
-;;; SRFI 66: Octet Vectors.
-;;;
-;;; An octet vector is a bytevector, as in (srfi 4), so the u8vector procedures come from
-;;; (srfi 4) and the rest are the R6RS bytevector builtins under their SRFI names. Only
-;;; u8vector-compare is defined here, since R6RS has no lexicographic bytevector comparison.
-;;;
-;;; Deviations from the specification:
-;;; - make-u8vector takes an optional fill, as the R6RS make-bytevector does.
+;;; SRFI 66: Octet vectors are bytevectors, with the u8vector procedures from (srfi 4).
+;;; Deviation: make-u8vector takes an optional fill, like make-bytevector.
 (library (srfi 66)
   (export u8vector? make-u8vector u8vector
           u8vector->list list->u8vector

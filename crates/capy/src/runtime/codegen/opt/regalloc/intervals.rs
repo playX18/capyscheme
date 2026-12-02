@@ -35,23 +35,20 @@ pub(crate) struct Built {
     pub vreg_children: SecondaryMap<VReg, Vec<usize>>,
     /// Fixed occupancy of each physical register, sorted and merged.
     pub fixed: BTreeMap<PhysReg, Vec<(u32, u32)>>,
-    /// The use positions of each vreg by an instruction or edge proper, sorted.
-    /// A frame value of an exit or a safepoint is not one: it is only read
-    /// from wherever the vreg lives.
+    /// Use positions of each vreg by instructions or edges, sorted. Frame values of
+    /// exits and safepoints do not count: they are read wherever the vreg lives.
     pub uses: SecondaryMap<VReg, Vec<u32>>,
     /// Coalescing hints: the copy partners of a vreg, with the position where
     /// each side holds the value.
     pub hints: SecondaryMap<VReg, Vec<Hint>>,
-    /// Positions at which a vreg is a frame value of a non-collecting call:
-    /// a piece that covers one may only use a call-preserved register, or be
-    /// spilled.
+    /// Positions where a vreg is a frame value of a non-collecting call: a piece
+    /// covering one needs a call-preserved register or a spill slot.
     pub call_safe: SecondaryMap<VReg, Vec<u32>>,
 }
 
-/// One coalescing hint. `vreg` holds at `pos` the value its `partner` holds
-/// at `partner_pos`, because an edge or an explicit move copies one to the
-/// other. If the partner is already placed in a register that stays free for
-/// the whole piece, the allocator prefers it and the copy disappears.
+/// `vreg` at `pos` holds what `partner` holds at `partner_pos` (an edge or
+/// move copies it). The allocator prefers the partner's register, if free, so
+/// the copy disappears.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Hint {
     pub pos: u32,
@@ -129,11 +126,9 @@ pub(crate) fn inst_ops(func: &LirFunc, inst: &LirInst) -> Vec<OpInfo> {
     out
 }
 
-/// The frame values of a poll's lazy exit, which the poll carries as operands
-/// so they stay live to it. Like any exit's they are read from wherever the
-/// vreg lives, not used: counting them would reload every value the deopt
-/// needs at every poll, which sits in loops. A call's lazy exit shares the
-/// call's safepoint values and adds no operands, so it has none here.
+/// Frame values of a poll's lazy exit, kept live to it as operands, not uses:
+/// counting them would reload them at every poll in loops. A call's lazy exit
+/// shares the call's safepoint values.
 pub(crate) fn poll_lazy_frame(func: &LirFunc, inst: &LirInst) -> Vec<VReg> {
     match inst {
         LirInst::Poll {
@@ -143,7 +138,6 @@ pub(crate) fn poll_lazy_frame(func: &LirFunc, inst: &LirInst) -> Vec<VReg> {
     }
 }
 
-/// The operands of a terminator.
 pub(crate) fn term_ops(func: &LirFunc, term: &LirTerm) -> Vec<OpInfo> {
     plain_ops(term.operands(func))
 }
@@ -186,10 +180,9 @@ pub(crate) fn legalize(func: &mut LirFunc) {
                         *arg = copy;
                     }
                 }
-                // `IntArith` computes through the emitter's scratch register,
-                // so `dst` is an ordinary definition when slot coloring is on.
-                // `FloatArith` really does accumulate in the left operand's
-                // register and keeps its copy.
+                // `IntArith` computes through the emitter's scratch register, so `dst` is an
+                // ordinary def under slot coloring. `FloatArith` accumulates in the left
+                // operand's register and keeps its copy.
                 LirInst::IntArith { .. } => {}
                 LirInst::FloatArith { dst, lhs, .. } => {
                     out.push(LirInst::Move {
@@ -355,10 +348,8 @@ pub(crate) fn copy_hints(
                     partner_pos: tpos,
                 });
             }
-            // A value that is live into the target without being one of its
-            // parameters is copied from its predecessor piece to its target
-            // piece. Bias both halves to one register, so a loop-carried value
-            // does not rotate on every back edge.
+            // A value live into the target but not a parameter is copied between its
+            // pieces. Bias both to one register so a loop-carried value does not rotate.
             for i in live.live_in[s].iter() {
                 let v = VReg::new(i);
                 if params.contains(&v) {
@@ -432,7 +423,6 @@ pub(crate) fn build(
         let data = &func.blocks[b];
         let from = num.from(b);
         let to = num.to(b);
-        // Vregs live at the current point, with the end of their open segment.
         let mut open: HashMap<VReg, u32> = live.live_out[b]
             .iter()
             .map(|i| (VReg::new(i), to))
@@ -471,10 +461,9 @@ pub(crate) fn build(
                         hi,
                         assign: Assign::Reg(reg),
                     });
-                    // Linear scan only sees a pre-assigned piece through
-                    // `fixed`. Without this, a dead block parameter defined
-                    // at the same position can take the same register, and
-                    // its edge move then overwrites the returned value.
+                    // Linear scan sees pre-assigned pieces only through `fixed`; without this a
+                    // dead block parameter at the same position could take the register, and its
+                    // edge move would overwrite the returned value.
                     fixed.entry(reg).or_default().push((lo, hi));
                 }
             }
@@ -585,7 +574,6 @@ pub(crate) fn build(
             }
         }
 
-        // Parameters are defined at the block start.
         let mut flushed = HashSet::new();
         for &p in &data.params {
             let hi = open.remove(&p).unwrap_or(from + 1);

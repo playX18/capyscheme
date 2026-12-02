@@ -8,10 +8,10 @@
     generator->list
     list->generator)
   (import
-    (srfi 259) ; procedure tags
+    (srfi 259)
     (rnrs)
     (rnrs syntax-case)
-    (only (capy) syntax-parameterize define-syntax-parameter)) ; syntax parameters
+    (only (capy) syntax-parameterize define-syntax-parameter))
 
   (define-procedure-tag generator-fn! generator? generator-fn-acc)
 

@@ -6,8 +6,6 @@
           (tests r6rs test)
           (prefix (tests r6rs contrib helper1) L:))
 
-  ;; Definitions ----------------------------------------
-
   ;; from Derick Eddington:
   (define-syntax my-letrec
     (syntax-rules ()
@@ -17,8 +15,6 @@
          (define v (let ([v (car t)]) (set! t (cdr t)) v))
          ...
          . b)]))
-
-  ;; Expressions ----------------------------------------
 
   (define (run-contrib-tests)
 
@@ -30,6 +26,4 @@
 
     ;; from Derick Eddington:
     (test (L:s L:x) 'ok)
-
-    ;;;
     ))

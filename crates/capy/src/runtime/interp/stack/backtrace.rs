@@ -7,8 +7,8 @@ use crate::runtime::objectmodel::CodeBlock;
 /// One logical frame of a backtrace.
 #[derive(Clone, Copy)]
 pub struct BacktraceFrame<'gc> {
-    /// The procedure of the frame, or `#f` for a procedure inlined into its
-    /// caller, which has no procedure object on the stack.
+    /// The frame's procedure, or `#f` for a procedure inlined into its caller,
+    /// which has no procedure object on the stack.
     pub procedure: Value<'gc>,
     /// The bytecode of the frame, absent when its slot holds no closure.
     pub code_block: Option<Gc<'gc, CodeBlock<'gc>>>,
@@ -21,9 +21,7 @@ pub struct BacktraceFrame<'gc> {
 }
 
 /// The unit of the optimizing tier that `ret` returns into, with its image.
-///
 /// # Safety
-///
 /// `ret` is a return address on the Scheme stack.
 #[cfg(all(not(windows), any(target_arch = "x86_64", target_arch = "aarch64")))]
 unsafe fn optimized_owner<'gc>(
@@ -57,11 +55,8 @@ unsafe fn optimized_owner<'gc>(
 /// The fault of a raise frame that no instruction stands for.
 pub const NO_FAULT: u64 = 0;
 
-/// The instruction the bytecode frame `fp`, the running one, is failing at, or
-/// `NO_FAULT`.
-///
+/// The instruction the running bytecode frame `fp` is failing at, or `NO_FAULT`.
 /// # Safety
-///
 /// `fp` is a live frame.
 pub unsafe fn raise_fault<'gc>(ctx: MutationContext<'gc>, fp: Slot<'gc>) -> u64 {
     let ip = ctx.tc().ip.get();
@@ -93,9 +88,7 @@ impl<'gc> Frames<'gc> {
     }
 
     /// Push the frame at `fp`, resuming at `resume`.
-    ///
     /// # Safety
-    ///
     /// Slot 1 of `fp` holds the frame's procedure.
     unsafe fn push(&mut self, fp: Slot<'gc>, resume: Ip) {
         let procedure = unsafe { *fp.add(1) };
@@ -110,17 +103,9 @@ impl<'gc> Frames<'gc> {
         });
     }
 
-    /// Push the frames that the return address `ret` of the frame at `fp`
-    /// returns into. `caller` is that physical frame.
-    ///
-    /// `fp[-1]` holds the bytecode return point of an interpreted or baseline
-    /// caller. Optimized code does not write it: its unit records the frames,
-    /// inlined ones included, of each of its return addresses.
-    ///
+    /// Push the frames `ret` returns into (`caller` is the physical one), inlined ones included.
     /// # Safety
-    ///
-    /// `fp` is a live frame whose return address `ret` returns into
-    /// `caller`.
+    /// `fp` is a live frame whose return address `ret` returns into `caller`.
     unsafe fn push_caller(&mut self, fp: Slot<'gc>, ret: Ra, caller: Slot<'gc>) {
         unsafe {
             if ret == markers::subr_ret() {
@@ -182,13 +167,9 @@ impl<'gc> Frames<'gc> {
         }
     }
 
-    /// Push the frames below `fp`, whose return address is `ret`, down to
-    /// the bottom of its segment. Returns the return address that ended the
-    /// walk.
-    ///
+    /// Push the frames below `fp` to the bottom of its segment; returns the ending return address.
     /// # Safety
-    ///
-    /// `fp` is a live frame and the frames below it are intact.
+    /// `fp` is a live frame returning to `ret`, and the frames below it are intact.
     unsafe fn below(&mut self, mut fp: Slot<'gc>, mut ret: Ra) -> Ra {
         unsafe {
             while !self.full() {
@@ -205,9 +186,7 @@ impl<'gc> Frames<'gc> {
     }
 
     /// Push the frames of the continuation `k` and of those it links to.
-    ///
     /// # Safety
-    ///
     /// `k` is a stack link: a continuation, or `#f`.
     unsafe fn continuations(&mut self, mut k: Value<'gc>) {
         unsafe {
@@ -240,16 +219,9 @@ impl<'gc> Frames<'gc> {
     }
 }
 
-/// The frames of the thread, innermost first, at most `limit` of them. For
-/// backtraces.
-///
-/// The walk covers the live segment, the continuations below it and every
-/// outer activation.
-///
+/// At most `limit` frames of the thread, innermost first, across all activations.
 /// # Safety
-///
-/// Called by the thread that owns the stack, with the stack state's `fp`
-/// either null or a live frame whose return-address chain is intact.
+/// Called by the owning thread; the stack state's `fp` is null or an intact live frame.
 pub unsafe fn backtrace<'gc>(ctx: MutationContext<'gc>, limit: usize) -> Vec<BacktraceFrame<'gc>> {
     unsafe { backtrace_from(ctx, None, limit) }
 }

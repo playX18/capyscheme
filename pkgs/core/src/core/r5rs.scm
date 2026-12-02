@@ -30,4 +30,4 @@
   (define-syntax delay
     (syntax-rules ()
       ((delay expression)
-        (make-promise (lambda () expression)))))) ;[end]
+        (make-promise (lambda () expression))))))

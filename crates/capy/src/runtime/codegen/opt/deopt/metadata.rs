@@ -1,16 +1,7 @@
-//! Deopt metadata: where each value of an exit is written when the frame is
-//! rebuilt, and how the save area that `deopt_common` writes is laid out.
+//! Deopt metadata, and the save area `deopt_common` builds on the native stack
+//! (8-byte words, word 0 at sp; `G` = `gprs.len()`; temporaries are unread):
 //!
-//! Save area, as `deopt_common` builds it on the native stack (word index,
-//! 8 bytes each, word 0 at the stack pointer):
-//!
-//! - word 0: `SFP`, the fp of the optimized frame.
-//! - word `1 + i`: the `i`-th GPR of [`RegFile::gprs`].
-//! - word `1 + G + SAVE_TEMPS + j`: the `j`-th FPR of [`RegFile::fprs`], raw
-//!   f64 bits. `G` is `gprs.len()`.
-//!
-//! The words between the GPRs and the FPRs are temporaries that the runtime
-//! does not read.
+//! | 0: SFP | 1+i: GPR i | 1+G: SAVE_TEMPS | 1+G+SAVE_TEMPS+j: FPR j (f64 bits) |
 
 use std::sync::OnceLock;
 
@@ -25,13 +16,19 @@ pub(crate) const SAVE_TEMPS: usize = 8;
 /// Where a value of a deopt exit is written when the frame is rebuilt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DeoptDest {
-    /// The closure of frame `frame`, in the frame's slot 1.
-    Closure { frame: u32 },
-    /// Bytecode register `reg` of frame `frame`.
-    Register { frame: u32, reg: u32 },
+    Closure {
+        frame: u32,
+    },
+    Register {
+        frame: u32,
+        reg: u32,
+    },
     /// The rest vector of a variadic procedure: its elements go to the rest
     /// area `r[base..]` of frame `frame`.
-    RestArea { frame: u32, base: u32 },
+    RestArea {
+        frame: u32,
+        base: u32,
+    },
     /// Extra argument `index` of a scalar-mode variadic procedure: it goes to
     /// `r[base + index]` of frame `frame` when `index` is below the count in
     /// register `cnt`.
@@ -51,9 +48,8 @@ pub(crate) enum DeoptDest {
     },
 }
 
-/// The destinations of the values of `frame`, in the order of
-/// [`Func::frame_values`]: the innermost frame first, each frame's closure
-/// before its registers. Frame index 0 is the outermost frame of the unit.
+/// Destinations of the values of `frame`, in [`Func::frame_values`] order:
+/// innermost frame first, closure before registers. Frame 0 is the outermost.
 pub(crate) fn deopt_dests(func: &Func<'_>, frame: FrameState) -> Vec<DeoptDest> {
     let mut chain = Vec::new();
     let mut cur = Some(frame);
@@ -96,7 +92,6 @@ pub(crate) fn deopt_dests(func: &Func<'_>, frame: FrameState) -> Vec<DeoptDest> 
     dests
 }
 
-/// The register file of this host, which fixes the save area's order.
 pub(crate) fn regfile() -> &'static RegFile {
     static REGS: OnceLock<RegFile> = OnceLock::new();
     REGS.get_or_init(|| emit::register_file().0)
@@ -110,9 +105,7 @@ pub(crate) struct SaveArea {
 
 impl SaveArea {
     /// # Safety
-    ///
-    /// `words` points at the save area of a live `deopt_common` call, which
-    /// holds the words the layout above names.
+    /// `words` is the save area of a live `deopt_common` call, laid out as above.
     pub(crate) unsafe fn new(words: *const u64) -> Self {
         Self { words }
     }
@@ -122,19 +115,16 @@ impl SaveArea {
         unsafe { *self.words.add(index) }
     }
 
-    /// The optimized frame's fp (`SFP` when the exit was taken).
     pub(crate) fn sfp(self) -> u64 {
         self.word(0)
     }
 
-    /// The saved word of GPR `reg`, if `reg` is in the pool.
     pub(crate) fn gpr(self, reg: PhysReg) -> Option<u64> {
         let regs = regfile();
         let index = regs.gprs.iter().position(|&r| r == reg)?;
         Some(self.word(1 + index))
     }
 
-    /// The saved word of FPR `reg`, if `reg` is in the pool.
     pub(crate) fn fpr(self, reg: PhysReg) -> Option<u64> {
         let regs = regfile();
         let index = regs.fprs.iter().position(|&r| r == reg)?;
@@ -149,13 +139,8 @@ pub(crate) enum DeoptRegClass {
     Fpr,
 }
 
-/// The raw word of a value in `loc`, with `fp` the optimized frame and
-/// `frame_size` its bytecode size in words. Spill slot `s` is word
-/// `frame_size + s`, and a home slot is the entry parameter's own word (see
-/// [`slot_word`]).
-///
+/// The raw word of `loc`; spill slot `s` is word `frame_size + s` of `fp`.
 /// # Safety
-///
 /// `fp` is the optimized frame, and `save` the save area of its exit.
 pub(crate) unsafe fn raw_at(
     loc: Loc,

@@ -1,8 +1,6 @@
-//! Scheme-visible record type and record constructor descriptor primitives.
-//!
-//! These are the native counterparts of `pkgs/core/src/boot/records.scm`. Record
-//! instances are still tuples `[rtd, field...]`; only the descriptors are
-//! native objects.
+//! Scheme primitives for record type and constructor descriptors, the native side of
+//! `pkgs/core/src/boot/records.scm`. Records are tuples `[rtd, field...]`; only the
+//! descriptors are native objects.
 
 use crate::heap::{Gc, barrier};
 use crate::prelude::*;
@@ -20,14 +18,13 @@ pub(crate) const RECORD_KIND_MUTATOR: i32 = 2;
 pub(crate) const RECORD_KIND_PREDICATE: i32 = 3;
 pub(crate) const RECORD_KIND_CONSTRUCTOR: i32 = 4;
 
-/// The descriptor a record procedure's code block metadata carries.
+/// Carried in a record procedure's code block metadata.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RecordOp<'gc> {
     pub kind: i32,
     pub rtd: Value<'gc>,
     pub offset: i32,
-    /// Depth of `rtd` in its ancestry tuple. `u32::MAX` means "exact
-    /// identity only"
+    /// Depth of `rtd` in its ancestry; `u32::MAX` means exact identity only.
     pub depth: i32,
 }
 
@@ -58,8 +55,7 @@ fn record_rtd_of<'gc>(obj: Value<'gc>) -> Option<Gc<'gc, Rtd<'gc>>> {
 }
 
 fn captured<'gc>(call: &NativeCall<'_, 'gc>) -> Option<(Gc<'gc, Rtd<'gc>>, Option<usize>)> {
-    // SAFETY: a native procedure is only entered through a closure, whose
-    // rator slot holds it.
+    // SAFETY: a native procedure is only entered through a closure, held in the rator slot.
     let closure = unsafe { call.rator.downcast_unchecked::<Closure>() };
     if closure.nfree < 2 {
         return None;
@@ -215,7 +211,6 @@ extern "C" fn record_predicate_proc<'gc>(ctx: MutationContext<'gc>, sfp: Slot<'g
     })
 }
 
-/// The descriptor alist a record procedure's closure and code block carry.
 fn record_meta<'gc>(
     ctx: MutationContext<'gc>,
     kind: i32,
@@ -238,9 +233,8 @@ fn record_meta<'gc>(
     meta
 }
 
-/// Raises an assertion violation attributed to `who`, the way the Scheme
-/// `assertion-violation` helper does.
-fn violation<'gc>(
+/// Like the Scheme `assertion-violation` helper.
+pub(crate) fn violation<'gc>(
     call: &NativeCall<'_, 'gc>,
     who: &str,
     message: &str,
@@ -251,8 +245,7 @@ fn violation<'gc>(
     call.raise_assertion_violation(ctx.intern(who), message, irritant)
 }
 
-/// The default parent constructor descriptor for `rtd`: `#f` for a root type,
-/// otherwise a default descriptor for the parent, itself built the same way.
+/// `#f` for a root type, else a default descriptor built over the parent's.
 fn default_parent_rcd<'gc>(ctx: MutationContext<'gc>, rtd: Gc<'gc, Rtd<'gc>>) -> Value<'gc> {
     match rtd.parent() {
         Some(parent) => {
@@ -265,7 +258,6 @@ fn default_parent_rcd<'gc>(ctx: MutationContext<'gc>, rtd: Gc<'gc, Rtd<'gc>>) ->
 
 const MAKE_RTD: &str = "make-record-type-descriptor";
 
-/// Whether `obj` is a tuple whose slot 0 is a record type descriptor.
 fn is_record_value(obj: Value<'_>) -> bool {
     obj.is::<Tuple>() && {
         let tuple = obj.downcast::<Tuple>();
@@ -312,7 +304,7 @@ pub mod record_ops {
             return violation(call, MAKE_RTD, "expected a symbol or #f for uid", uid);
         }
 
-        // Validate every field spec before allocating anything.
+        // Validate every field spec before allocating.
         let field_specs = fields.downcast::<Vector>();
         let field_specs = field_specs.as_slice();
         let mutable_sym = ctx.intern("mutable");
@@ -322,7 +314,7 @@ pub mod record_ops {
             }
         }
 
-        // Normalize to `(mutable? . name)` pairs, in declaration order.
+        // `(mutable? . name)` pairs in declaration order.
         let mut fields_list = Value::null();
         for spec in field_specs.iter().rev() {
             let mutable = spec.car() == mutable_sym;
@@ -427,13 +419,13 @@ pub mod record_ops {
         rtd.is_opaque()
     }
 
-    /// The fields this type declares, not including inherited ones.
+    /// Excludes inherited fields.
     #[scheme(name = "rtd-fields")]
     pub fn rtd_fields(rtd: Gc<'gc, Rtd<'gc>>) -> Value<'gc> {
         rtd.fields
     }
 
-    /// The total number of fields, including inherited ones.
+    /// Includes inherited fields.
     #[scheme(name = "rtd-field-count")]
     pub fn rtd_field_count(rtd: Gc<'gc, Rtd<'gc>>) -> usize {
         rtd.field_count as usize
@@ -452,7 +444,6 @@ pub mod record_ops {
         Value::undefined()
     }
 
-    /// Whether `rtd` is `parent` or one of its descendants.
     #[scheme(name = "rtd-ancestor?")]
     pub fn rtd_ancestor(parent: Gc<'gc, Rtd<'gc>>, rtd: Value<'gc>) -> bool {
         rtd.is::<Rtd>() && rtd.downcast::<Rtd>().is_subtype_of(parent)
@@ -517,14 +508,13 @@ pub mod record_ops {
         rcd.prcd
     }
 
-    /// The custom protocol, or `#f` when the descriptor uses the default.
+    /// The custom protocol, or `#f` for the default.
     #[scheme(name = "rcd-protocol")]
     pub fn rcd_protocol(rcd: Gc<'gc, Rcd<'gc>>) -> Value<'gc> {
         rcd.protocol
     }
 
-    /// Whether `obj` is a record instance: a tuple whose slot 0 is a record
-    /// type descriptor. Opaque types count, as in `pkgs/core/src/boot/records.scm`.
+    /// Whether `obj` is a record instance; opaque types count.
     #[scheme(name = "record?")]
     pub fn is_record(obj: Value<'gc>) -> bool {
         is_record_value(obj)
@@ -568,7 +558,7 @@ pub mod record_ops {
         }
     }
 
-    /// The slow path of an inline record mutator, see `%record-ref-slow`.
+    /// See `%record-ref-slow`.
     #[scheme(name = "%record-set-slow!")]
     pub fn record_set_slow(
         obj: Value<'gc>,
@@ -598,7 +588,6 @@ pub mod record_ops {
         }
     }
 
-    /// A record accessor closure for `(rtd, flat-offset)`.
     #[scheme(name = "%make-record-accessor")]
     pub fn make_record_accessor(rtd: Gc<'gc, Rtd<'gc>>, offset: i32) -> Value<'gc> {
         let depth = rtd.depth() as i32;
@@ -613,7 +602,6 @@ pub mod record_ops {
         closure.into()
     }
 
-    /// A record mutator closure
     #[scheme(name = "%make-record-mutator")]
     pub fn make_record_mutator(rtd: Gc<'gc, Rtd<'gc>>, offset: i32) -> Value<'gc> {
         let depth = rtd.depth() as i32;
@@ -628,7 +616,7 @@ pub mod record_ops {
         closure.into()
     }
 
-    /// A record constructor closure taking exactly `argc` fields
+    /// Takes exactly `argc` fields.
     #[scheme(name = "%make-record-constructor")]
     pub fn make_record_constructor(rtd: Gc<'gc, Rtd<'gc>>, argc: i32) -> Value<'gc> {
         let depth = rtd.depth() as i32;
@@ -643,7 +631,6 @@ pub mod record_ops {
         closure.into()
     }
 
-    /// A record predicate closure for `rtd`
     #[scheme(name = "%make-record-predicate")]
     pub fn make_record_predicate(rtd: Gc<'gc, Rtd<'gc>>) -> Value<'gc> {
         let depth = rtd.depth() as i32;

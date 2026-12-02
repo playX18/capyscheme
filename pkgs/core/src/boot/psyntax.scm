@@ -2646,7 +2646,6 @@
               (psyntax-violation 'syntax/auxiliary-syntax (auxiliary-transformer-name transformer)
                 "invalid use of auxiliary syntax" (source-wrap e w s mod)))
             (else (psyntax-violation 'macro/invalid-transformer #f "invalid transformer" p #f))))
-        ;(lambda () (rebuild-macro-output (p (source-wrap e (anti-mark w) s mod)) (new-mark)))
         (lambda () (fluid-set! transformer-environment old)))))
 
   (define (expand-macro-with-frame p e r w s rib mod k)

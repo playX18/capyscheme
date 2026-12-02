@@ -1,8 +1,7 @@
 //! Bytecode verifier.
 //!
-//! This verifier helps us avoid interpreter doing checked accesses.
-//! We simply establish safety of bytecode during FASL load times. This verifier
-//! is best effort to verify safety of programs.
+//! Bytecode verifier: safety is established at FASL load time so the interpreter needs no checked
+//! accesses. Verification is best effort.
 
 use super::def::{self, Instruction, OpcodeId};
 use crate::runtime::prims::def::Primitive;
@@ -168,6 +167,25 @@ pub fn verify(shape: &CodeShape<'_>) -> Result<(), String> {
             fail(pc, format!("unknown primitive {id}"))
         }
     };
+    let call_frame = |pc: usize, base: u32, argc: u32, next: Option<usize>| -> Result<(), String> {
+        if base == 0 {
+            return fail(pc, "call with base 0 has no reserved r[base-1] slot");
+        }
+        if base as u64 + 1 + argc as u64 >= shape.frame_size as u64 {
+            return fail(pc, "call frame outside the frame");
+        }
+        match next.map(at) {
+            Some(Instruction::OpReturnPoint(next)) if next.frame.0 == base => Ok(()),
+            Some(Instruction::OpReturnPointForward(next)) if next.frame.0 == base => Ok(()),
+            _ => fail(pc, "call is not followed by its return point"),
+        }
+    };
+    let tail_args = |pc: usize, argc: u32| -> Result<(), String> {
+        if 1 + argc as u64 >= shape.frame_size as u64 {
+            return fail(pc, "tail call arguments outside the frame");
+        }
+        Ok(())
+    };
 
     for index in 0..order.len() {
         let pc = order[index];
@@ -193,12 +211,8 @@ pub fn verify(shape: &CodeShape<'_>) -> Result<(), String> {
             _ => {}
         }
         if pc != order[0] && opcode.is_entry() {
-            // A `case-lambda` block concatenates clause bodies behind one
-            // `enter_case`, so clause entries legitimately sit in the middle
-            // of the block. They are only reachable through the dispatch
-            // table (ordinary jumps may not target entries) and every entry
-            // re-checks its own arity and frame, so this is safe even for a
-            // corrupt block that falls into one.
+            // `case-lambda` clause entries sit mid-block behind one `enter_case`: ordinary jumps may not
+            // target entries and each rechecks arity and frame, so falling into one is safe.
             let _ = previous;
         }
 
@@ -263,10 +277,8 @@ pub fn verify(shape: &CodeShape<'_>) -> Result<(), String> {
                     Instruction::OpReturnPointValuesRest(op) => (op.nvals.0, op.frame.0),
                     _ => unreachable!("matched above"),
                 };
-                // The values arrive in the callee's frame at `r[frame+2..]`,
-                // which the callee sized. Reading them out is a `mov`, and
-                // each `mov` is range-checked on its own. A frame cannot hold
-                // more values than the frame limit, so a larger count is malformed.
+                // The values arrive at `r[frame+2..]` of the callee's frame; each `mov` reading them is
+                // range-checked. A count at or over the frame limit is malformed.
                 if nvals as u64 >= 1 << 16 {
                     return fail(pc, format!("value count {nvals} exceeds the frame limit"));
                 }
@@ -405,66 +417,22 @@ pub fn verify(shape: &CodeShape<'_>) -> Result<(), String> {
             Instruction::OpLoopHint(op) => {
                 mask(pc, op.mask.0, shape.frame_size as u32)?;
             }
-            Instruction::OpCall(op) => {
-                if op.base.0 == 0 {
-                    return fail(pc, "call with base 0 has no reserved r[base-1] slot");
-                }
-                if op.base.0 as u64 + 1 + op.argc.0 as u64 >= shape.frame_size as u64 {
-                    return fail(pc, "call frame outside the frame");
-                }
-                match next.map(at) {
-                    Some(Instruction::OpReturnPoint(next)) if next.frame.0 == op.base.0 => {}
-                    Some(Instruction::OpReturnPointForward(next)) if next.frame.0 == op.base.0 => {}
-                    _ => return fail(pc, "call is not followed by its return point"),
-                }
-            }
-            Instruction::OpTailCall(op) => {
-                if 1 + op.argc.0 as u64 >= shape.frame_size as u64 {
-                    return fail(pc, "tail call arguments outside the frame");
-                }
-            }
+            Instruction::OpCall(op) => call_frame(pc, op.base.0, op.argc.0, next)?,
+            Instruction::OpTailCall(op) => tail_args(pc, op.argc.0)?,
             Instruction::OpApply(op) => {
                 if op.argc.0 == 0 {
                     return fail(pc, "apply without a list argument");
                 }
-                if op.base.0 == 0 {
-                    return fail(pc, "call with base 0 has no reserved r[base-1] slot");
-                }
-                if op.base.0 as u64 + 1 + op.argc.0 as u64 >= shape.frame_size as u64 {
-                    return fail(pc, "call frame outside the frame");
-                }
-                match next.map(at) {
-                    Some(Instruction::OpReturnPoint(next)) if next.frame.0 == op.base.0 => {}
-                    Some(Instruction::OpReturnPointForward(next)) if next.frame.0 == op.base.0 => {}
-                    _ => return fail(pc, "call is not followed by its return point"),
-                }
+                call_frame(pc, op.base.0, op.argc.0, next)?;
             }
             Instruction::OpTailApply(op) => {
                 if op.argc.0 == 0 {
                     return fail(pc, "apply without a list argument");
                 }
-                if 1 + op.argc.0 as u64 >= shape.frame_size as u64 {
-                    return fail(pc, "tail call arguments outside the frame");
-                }
+                tail_args(pc, op.argc.0)?;
             }
-            Instruction::OpCallSelf(op) => {
-                if op.base.0 == 0 {
-                    return fail(pc, "call with base 0 has no reserved r[base-1] slot");
-                }
-                if op.base.0 as u64 + 1 + op.argc.0 as u64 >= shape.frame_size as u64 {
-                    return fail(pc, "call frame outside the frame");
-                }
-                match next.map(at) {
-                    Some(Instruction::OpReturnPoint(next)) if next.frame.0 == op.base.0 => {}
-                    Some(Instruction::OpReturnPointForward(next)) if next.frame.0 == op.base.0 => {}
-                    _ => return fail(pc, "call is not followed by its return point"),
-                }
-            }
-            Instruction::OpTailCallSelf(op) => {
-                if 1 + op.argc.0 as u64 >= shape.frame_size as u64 {
-                    return fail(pc, "tail call arguments outside the frame");
-                }
-            }
+            Instruction::OpCallSelf(op) => call_frame(pc, op.base.0, op.argc.0, next)?,
+            Instruction::OpTailCallSelf(op) => tail_args(pc, op.argc.0)?,
             Instruction::OpReturn(op) => {
                 register(pc, op.src.0)?;
                 register(pc, 2)?;
@@ -787,18 +755,7 @@ fn verify_int_switch(
     let Some(count_word) = shape.pool.get(table + 1).copied() else {
         return fail(pc, "switch table outside the pool");
     };
-    let check = |pc: usize, disp: u32| {
-        let destination = pc as i64 + disp as i32 as i64;
-        if destination < 0 || !landing.contains(&(destination as usize)) {
-            fail(
-                pc,
-                format!("switch target {destination} is not a jump target"),
-            )
-        } else {
-            Ok(())
-        }
-    };
-    check(pc, shape.pool[table])?;
+    check_switch_target(landing, pc, shape.pool[table])?;
     if def::switch_table_is_dense(count_word) {
         let span = def::switch_table_len(count_word);
         if table as u64 + 3 + span as u64 > shape.pool.len() as u64 {
@@ -808,7 +765,7 @@ fn verify_int_switch(
             return fail(pc, "switch table outside the pool");
         }
         for entry in 0..span {
-            check(pc, shape.pool[table + 3 + entry])?;
+            check_switch_target(landing, pc, shape.pool[table + 3 + entry])?;
         }
     } else {
         let count = count_word as usize;
@@ -816,7 +773,7 @@ fn verify_int_switch(
             return fail(pc, "switch table runs past the pool");
         }
         for case in 0..count {
-            check(pc, shape.pool[table + 2 + 2 * case + 1])?;
+            check_switch_target(landing, pc, shape.pool[table + 2 + 2 * case + 1])?;
         }
     }
     Ok(())
@@ -838,22 +795,23 @@ fn verify_sym_switch(
     if shape.pool.get(table + 3).is_none() {
         return fail(pc, "switch table outside the pool");
     }
-    let check = |pc: usize, disp: u32| {
-        let destination = pc as i64 + disp as i32 as i64;
-        if destination < 0 || !landing.contains(&(destination as usize)) {
-            fail(
-                pc,
-                format!("switch target {destination} is not a jump target"),
-            )
-        } else {
-            Ok(())
-        }
-    };
-    check(pc, shape.pool[table])?;
+    check_switch_target(landing, pc, shape.pool[table])?;
     for case in 0..count as usize {
-        check(pc, shape.pool[table + 4 + 3 * case + 2])?;
+        check_switch_target(landing, pc, shape.pool[table + 4 + 3 * case + 2])?;
     }
     Ok(())
+}
+
+fn check_switch_target(landing: &Landing, pc: usize, disp: u32) -> Result<(), String> {
+    let destination = pc as i64 + disp as i32 as i64;
+    if destination < 0 || !landing.contains(&(destination as usize)) {
+        fail(
+            pc,
+            format!("switch target {destination} is not a jump target"),
+        )
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

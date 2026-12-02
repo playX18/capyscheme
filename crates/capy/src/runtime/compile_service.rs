@@ -1,8 +1,6 @@
-//! Compile threads
-//!
-//! Compile threads take a TreeIL and compile it to bytecode. Until we fully self-host the compiler
-//! we have to rely on this, because thread stack size is rather small and can't grow for Rust stack,
-//! so we instead run a few native threads that do the job for us with sufficiently large stack.
+//! Compile threads turn TreeIL into bytecode. Until the compiler is self-hosted it needs
+//! more stack than a Scheme thread's fixed Rust stack, so native threads with large stacks
+//! run it.
 
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
@@ -34,9 +32,7 @@ thread_local! {
 
 #[derive(Clone)]
 pub(crate) enum JobInput<'gc> {
-    /// Expanded Scheme handed to `%compile-seed`.
     Expanded(ExpandedJob<'gc>),
-    /// A source file compiled by the Rust expander.
     Source(SourceJob),
 }
 

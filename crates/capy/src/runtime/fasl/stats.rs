@@ -1,6 +1,4 @@
-//! Stats for FASL files
-//!
-//! Allows us measure the memory usage of specific files for profiling.
+//! Size statistics of FASL files, for measuring their memory cost.
 
 use std::io::{self, Read, Write};
 
@@ -8,7 +6,6 @@ use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 
 use super::*;
 
-/// Sections of FASL image
 pub const SECTION_NAMES: [&str; 8] = [
     "block header",
     "metadata",
@@ -28,7 +25,6 @@ pub struct Section {
 }
 
 pub struct Stats {
-    /// The file as given
     pub file: usize,
     /// The lites table and the payload, uncompressed.
     pub uncompressed: usize,
@@ -76,7 +72,6 @@ impl<'a> Cursor<'a> {
         Ok(())
     }
 
-    /// Skips one serialized value.
     fn value(&mut self) -> io::Result<()> {
         match self.u8()? {
             FASL_TAG_T | FASL_TAG_F | FASL_TAG_NIL => Ok(()),
@@ -128,7 +123,6 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    /// A count followed by that many values.
     fn values(&mut self) -> io::Result<()> {
         let count = self.u32()?;
         (0..count).try_for_each(|_| self.value())

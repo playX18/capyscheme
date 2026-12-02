@@ -1,4 +1,4 @@
-//! Capture for profiler using `SIGPROF`
+//! `SIGPROF` stack capture for the profiler.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -10,17 +10,15 @@ use crate::runtime::interp::markers;
 use crate::runtime::interp::stack;
 use crate::runtime::sabi::{self, Ra};
 
-/// Ring slots per thread
 pub const RING_SAMPLES: usize = 512;
 const RING_MASK: u64 = (RING_SAMPLES - 1) as u64;
-/// Frames per sample, running frame included.
+/// Includes the running frame.
 pub const MAX_FRAMES: usize = 64;
 
-/// Set when the walk stopped early
+/// The walk stopped early.
 pub const SAMPLE_TRUNCATED: u32 = 0x01;
 
-/// One walked frame: the return address, the `fp[-1]` resume slot, and
-/// the `fp[1]` value bits.
+/// Return address, `fp[-1]` resume slot and `fp[1]` value bits.
 #[derive(Clone, Copy, Default)]
 pub struct FrameSample {
     pub ra: u64,
@@ -28,7 +26,7 @@ pub struct FrameSample {
     pub closure: u64,
 }
 
-/// One captured stack, as the handler fills it on its own stack.
+/// Filled by the handler on its own stack.
 pub struct Sample {
     pub sfp: u64,
     pub pcreg: u64,
@@ -51,7 +49,6 @@ impl Sample {
     }
 }
 
-/// One ring slot
 pub struct SampleSlot {
     seq: AtomicU64,
     sfp: u64,
@@ -80,28 +77,23 @@ impl SampleSlot {
     }
 }
 
-/// What [`SampleSlot::read_sealed`] found.
-// The sample is returned by value once per read: boxing it would allocate on
-// every sample the aggregator drains.
+// Returned by value: boxing would allocate for every drained sample.
 #[allow(clippy::large_enum_variant)]
 pub enum SealOutcome {
-    /// A complete sample of the expected generation.
     Sample(Sample),
-    /// The slot is being written, the caller retries or drops.
+    /// Being written; retry or drop.
     Torn,
-    /// The slot holds a different (newer) sample, ours was evicted.
+    /// A newer sample took the slot.
     Evicted,
 }
 
-/// The per-thread sample ring: single-writer (the sampled thread's
-/// handler), single logical reader (the aggregator, serialized per ring
-/// with unbind drains through [`ProfileRing::drain_lock`]).
+/// Single writer (the sampled thread's handler), single logical reader: drains are
+/// serialized by [`ProfileRing::drain_lock`].
 pub struct ProfileRing {
     head: AtomicU64,
     tail: AtomicU64,
     slots: Box<[SampleSlot; RING_SAMPLES]>,
-    /// Serializes drains of this ring (aggregator vs thread unbind).
-    /// The handler never touches it.
+    /// Serializes aggregator and unbind drains; the handler never takes it.
     pub drain_lock: parking_lot::Mutex<()>,
 }
 
@@ -123,22 +115,18 @@ impl ProfileRing {
         })
     }
 
-    /// Record `sample`, evicting the oldest on a full ring. Runs on the
-    /// owning thread only. Returns whether a sample was evicted.
+    /// Owning thread only. Evicts the oldest when full and returns whether it did.
     pub fn push(&self, sample: &Sample) -> bool {
         let tail = self.tail.load(Relaxed);
         let head = self.head.load(Relaxed);
         let evicted = head.wrapping_sub(tail) >= RING_SAMPLES as u64;
         if evicted {
-            // The aggregator may be reading this slot, its seqlock check
-            // rejects the torn generation.
+            // A concurrent reader rejects the torn slot by its seqlock check.
             self.tail.fetch_add(1, Relaxed);
         }
         let slot = &self.slots[(head & RING_MASK) as usize] as *const SampleSlot as *mut SampleSlot;
 
-        // SAFETY: the owning thread's handler is the only writer of
-        // this slot, readers validate the seqlock generations around
-        // their copies.
+        // SAFETY: the handler is the only writer; readers validate the seqlock generations.
         unsafe {
             (*slot)
                 .seq
@@ -157,7 +145,6 @@ impl ProfileRing {
         evicted
     }
 
-    /// Copy the sample at `tail` when its seal is intact.
     fn read_sealed(&self, tail: u64) -> SealOutcome {
         let slot = &self.slots[(tail & RING_MASK) as usize];
         let expected = tail.wrapping_mul(2).wrapping_add(2);
@@ -166,8 +153,7 @@ impl ProfileRing {
             let observed = slot.seq.load(Relaxed);
             if observed == expected {
                 let mut sample = Sample::empty();
-                // SAFETY: the slot outlives the ring, which outlives the
-                // aggregator's borrow, torn values are rejected by the
+                // SAFETY: the slot outlives the aggregator's borrow; torn reads are rejected by the
                 // generation check below.
                 unsafe {
                     sample.sfp = std::ptr::addr_of!(slot.sfp).read();
@@ -183,7 +169,7 @@ impl ProfileRing {
                 continue;
             }
             if observed == expected.wrapping_sub(1) {
-                // Our sample, mid-write: spin briefly, then give up.
+                // Mid-write: spin briefly, then give up.
                 spins += 1;
                 if spins > 100 {
                     return SealOutcome::Torn;
@@ -191,14 +177,12 @@ impl ProfileRing {
                 std::hint::spin_loop();
                 continue;
             }
-            // Any other generation: a newer sample reused the slot.
             return SealOutcome::Evicted;
         }
     }
 
-    /// Drain newly recorded samples into `out`. The caller holds
-    /// [`ProfileRing::drain_lock`], progress is a compare-exchange so a
-    /// racing handler evict cannot skip a sample.
+    /// The caller holds [`ProfileRing::drain_lock`]. Progress is a compare-exchange so a
+    /// racing handler eviction cannot skip a sample.
     pub fn drain_into(&self, out: &mut Vec<Sample>) {
         loop {
             let tail = self.tail.load(Relaxed);
@@ -218,20 +202,18 @@ impl ProfileRing {
                 .compare_exchange(tail, tail.wrapping_add(1), Relaxed, Relaxed)
                 .is_err()
             {
-                // A handler evict advanced past us, re-read positions.
+                // A handler eviction advanced past us.
                 continue;
             }
         }
     }
 }
 
-// SAFETY: the ring is written by its owning thread's handler and read
-// by the aggregator through atomics and the drain lock.
+// SAFETY: the writer and reader share the ring only through atomics and the drain lock.
 unsafe impl Send for ProfileRing {}
 unsafe impl Sync for ProfileRing {}
 
-/// Capture counters, all handler-safe `Relaxed` atomics, snapshotted
-/// into the output header.
+/// Handler-safe `Relaxed` counters, snapshotted into the output header.
 pub static SAMPLES: AtomicU64 = AtomicU64::new(0);
 pub static DROPPED_UNBOUND: AtomicU64 = AtomicU64::new(0);
 pub static DROPPED_NOT_IN_SCHEME: AtomicU64 = AtomicU64::new(0);
@@ -243,23 +225,20 @@ pub static TRUNCATED: AtomicU64 = AtomicU64::new(0);
 pub static OVERWRITTEN: AtomicU64 = AtomicU64::new(0);
 pub static TORN: AtomicU64 = AtomicU64::new(0);
 
-/// Machine registers captured from `ucontext`: the Scheme frame pointer
-/// (`SFP`: `rbp`/`x20`), the interpreter pc register when live (`PC`:
-/// `r8`/`x23`), and the interrupted instruction pointer.
+/// Scheme frame pointer (`rbp`/`x20`), interpreter pc when live (`r8`/`x23`) and the
+/// interrupted instruction pointer.
 pub struct InterruptedRegs {
     pub sfp: u64,
     pub pcreg: u64,
     pub rip: u64,
 }
 
-/// Read the sampled thread's registers from its `ucontext`. `None`
-/// when the platform exposes no layout
+/// `None` when the platform exposes no register layout.
 pub fn interrupted_regs(uctx: *mut libc::c_void) -> Option<InterruptedRegs> {
     if uctx.is_null() {
         return None;
     }
-    // SAFETY: `uctx` is the kernel-built context for `SIGPROF` with
-    // `SA_SIGINFO`, each branch reads its own platform layout only.
+    // SAFETY: `uctx` is the kernel's `SA_SIGINFO` context; each branch reads its platform layout.
     unsafe { interrupted_regs_platform(uctx) }
 }
 
@@ -327,7 +306,6 @@ unsafe fn interrupted_regs_platform(_uctx: *mut libc::c_void) -> Option<Interrup
     None
 }
 
-/// Whether this platform can capture registers
 pub fn platform_supported() -> bool {
     cfg!(any(
         all(target_vendor = "apple", target_arch = "aarch64"),
@@ -337,22 +315,16 @@ pub fn platform_supported() -> bool {
     ))
 }
 
-/// Walk the live stack from `sfp`, recording up to `frames.len()`
-/// frames.
-///
 /// # Safety
 ///
-/// The caller guarantees `sfp` passed the same segment bounds (the
-/// walk re-checks per step) and `frames` is a live caller buffer,
-/// headers and return points validate themselves.
+/// `[stack_lo, stack_hi)` must be a mapped stack segment and `frames` a live buffer.
 pub unsafe fn walk_stack(
     sfp: u64,
     stack_lo: u64,
     stack_hi: u64,
     frames: &mut [FrameSample],
 ) -> (usize, bool) {
-    // SAFETY: every slot, header, and
-    // return point read below is mapped, each step re-checks.
+    // SAFETY: every slot, header and return point read is bounds-checked each step.
     unsafe {
         let in_segment = |fp: u64| {
             stack_lo <= fp && fp < stack_hi && fp & 0x7 == 0 && fp.wrapping_add(16) <= stack_hi
@@ -399,10 +371,8 @@ pub unsafe fn walk_stack(
                 }
                 size / size_of::<u64>()
             } else if ra == subr_ret {
-                // A native continuation's frame: return address and
-                // closure, `SUBR_RET_FRAME_SIZE` by construction on
-                // both markers (the static slot and the
-                // generated stub emit the same constant).
+                // A native continuation frame (return address and closure): `SUBR_RET_FRAME_SIZE`
+                // on both markers.
                 markers::SUBR_RET_FRAME_SIZE as usize / size_of::<u64>()
             } else {
                 let Some((base, _)) = maps::handler_code_span(ra) else {
@@ -411,8 +381,7 @@ pub unsafe fn walk_stack(
                 if ra.saturating_sub(8) < base {
                     return (count, true);
                 }
-                // SAFETY: `[ra - 8, ra)` is inside the span (bound
-                // above), so the discriminator word is mapped.
+                // SAFETY: `[ra - 8, ra)` is inside the span (checked above).
                 let compact = sabi::is_entry_compact(ra as Ra);
                 let header_len = if compact {
                     sabi::SIZE_RP_COMPACT_HEADER as u64
@@ -422,8 +391,7 @@ pub unsafe fn walk_stack(
                 if ra.saturating_sub(header_len) < base {
                     return (count, true);
                 }
-                // SAFETY: the selected header lies inside the span
-                // (bound above).
+                // SAFETY: the header lies inside the span (checked above).
                 let frame_bytes = sabi::entry_frame_size(ra as Ra);
                 if frame_bytes == sabi::INTERPRETER_FRAME_SIZE || frame_bytes <= 0 {
                     return (count, true);
@@ -443,8 +411,7 @@ pub unsafe fn walk_stack(
     }
 }
 
-/// Frame size of the return point at `return-point`, or `None` when it does
-/// not decode to one.
+/// `None` when the return point does not decode.
 unsafe fn decode_return_point_size(retpt: stack::Ip) -> Option<usize> {
     unsafe {
         if retpt.is_null() {
@@ -467,14 +434,12 @@ unsafe fn decode_return_point_size(retpt: stack::Ip) -> Option<usize> {
     }
 }
 
-/// The `SIGPROF` handler
 pub(crate) unsafe extern "C" fn sigprof_handler(
     _sig: libc::c_int,
     _info: *mut libc::siginfo_t,
     uctx: *mut libc::c_void,
 ) {
-    // SAFETY: signal context, every access below is bounds-checked,
-    // validated, or a lock-free atomic.
+    // SAFETY: signal context; every access is bounds-checked, validated or lock-free.
     unsafe {
         let Some(thread) = Thread::try_current_thread() else {
             DROPPED_UNBOUND.fetch_add(1, Relaxed);
@@ -532,8 +497,7 @@ pub(crate) unsafe extern "C" fn sigprof_handler(
     }
 }
 
-/// Block `SIGPROF` on the calling thread: worker and aggregator
-/// threads never sample, so they opt out at spawn.
+/// For worker and aggregator threads, which never sample.
 pub fn block_sigprof_for_worker() {
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();

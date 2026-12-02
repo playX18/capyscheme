@@ -1,14 +1,7 @@
-;;; PNG (ISO/IEC 15948) decoding and encoding for (capy image).
-;;;
-;;; Decoding takes every PNG: color types 0 (gray), 2 (RGB), 3 (palette), 4 (gray and
-;;; alpha) and 6 (RGBA), every bit depth they allow (1, 2, 4, 8, 16), the five filters,
-;;; Adam7 interlacing and tRNS transparency. 16-bit samples keep their high byte; samples
-;;; below 8 bits are scaled to 0-255. Chunk CRCs are checked; ancillary chunks other than
-;;; tRNS are skipped, and an unknown critical chunk is an error.
-;;;
-;;; Encoding writes 8-bit, non-interlaced PNGs. #:color-type auto (the default) picks the
-;;; smallest of gray, gray-alpha, rgb and rgba that holds the image exactly; each row gets
-;;; the filter with the smallest sum of absolute residuals.
+;;; PNG (ISO/IEC 15948) for (capy image). Decodes all color types and bit depths, filters, Adam7
+;;; and tRNS; 16-bit samples keep the high byte. CRCs are checked; unknown critical chunks are
+;;; errors. Encodes 8-bit non-interlaced; #:color-type auto picks the smallest exact type, and
+;;; each row gets the filter with the smallest sum of absolute residuals.
 
 (library (capy image png)
   (export png->image image->png png-bytes?)
@@ -19,7 +12,6 @@
 
   (define signature #vu8(137 80 78 71 13 10 26 10))
 
-  ;; Whether BV starts with the PNG signature.
   (define (png-bytes? bv)
     (and (bytevector? bv)
          (>= (bytevector-length bv) 8)
@@ -29,8 +21,6 @@
 
   (define (bad message . irritants)
     (apply image-format-error 'png->image message irritants))
-
-  ;; ---- Decoding --------------------------------------------------------------------------
 
   (define (chunk-type bv pos)
     (let ([s (make-string 4)])
@@ -53,7 +43,6 @@
             (bytevector-copy! bv (caar rs) out pos len)
             (loop (cdr rs) (+ pos len)))))))
 
-  ;; The image of the PNG file BV.
   (define (png->image bv)
     (unless (png-bytes? bv) (bad "not a PNG file: bad signature"))
     (let loop ([pos 8] [ihdr #f] [palette #f] [trns #f] [idat '()])
@@ -103,7 +92,7 @@
              [bits (* depth (channels-of ctype))]
              [bpp (max 1 (div bits 8))])
         (define (pass! offset x0 y0 dx dy)
-          ;; One (sub)image: returns the offset after its rows.
+          ;; One (sub)image; returns the offset after its rows.
           (let ([pw (div (+ (- w x0) (- dx 1)) dx)]
                 [ph (div (+ (- h y0) (- dy 1)) dy)])
             (if (or (= pw 0) (= ph 0))
@@ -124,8 +113,7 @@
                      '((0 0 8 8) (4 0 8 8) (0 4 4 8) (2 0 4 4) (0 2 2 4) (1 0 2 2) (0 1 1 2))))
         img)))
 
-  ;; The palette as 256 RGBA entries of 4 bytes, alpha from tRNS. Indices past the
-  ;; palette are transparent black.
+  ;; 256 RGBA entries, alpha from tRNS; indices past the palette are transparent black.
   (define (palette-rgba bv palette trns)
     (let* ([start (car palette)] [n (div (cdr palette) 3)]
            [out (make-bytevector (* 4 256) 0)])
@@ -137,7 +125,7 @@
                             (if (and trns (< i (cdr trns))) (bytevector-u8-ref bv (+ (car trns) i)) 255)))
       out))
 
-  ;; The transparent sample values (at the image's bit depth) of a gray or RGB image.
+  ;; Transparent sample values of a gray or RGB image, at its bit depth.
   (define (trns-key bv trns ctype)
     (let ([n (if (= ctype 0) 1 3)])
       (when (< (cdr trns) (* 2 n)) (bad "tRNS is too short"))
@@ -155,8 +143,8 @@
             [(fx<=? pb pc) b]
             [else c])))
 
-  ;; Reverses the filters of ROWS rows of ROWBYTES bytes, each after its filter byte, starting
-  ;; at raw[start]. In place: each row's prior row is already reconstructed.
+  ;; ROWS rows of ROWBYTES bytes, each after its filter byte, in place from raw[start]: each
+  ;; row's prior row is already reconstructed.
   (define (unfilter! raw start rows rowbytes bpp)
     (let ([stride (fx+ rowbytes 1)])
       (do ([r 0 (fx+ r 1)]) ((fx=? r rows))
@@ -190,7 +178,7 @@
                  (bytevector-u8-set! raw i (fxand 255 (fx+ (bytevector-u8-ref raw i) (paeth a b c))))))]
             [else (bad "unknown filter type" (bytevector-u8-ref raw pos))])))))
 
-  ;; Sample I of a row at raw[rs] of DEPTH-bit samples, at its own depth.
+  ;; Sample I of the row at raw[rs], at its own depth.
   (define-syntax sample
     (syntax-rules ()
       [(_ raw rs i depth)
@@ -203,7 +191,6 @@
                  [shift (fx- (fx- 8 depth) (fxand bit 7))])
             (fxand (fxarithmetic-shift-right byte shift) (fx- (fxarithmetic-shift-left 1 depth) 1)))])]))
 
-  ;; A sample scaled to 8 bits.
   (define-syntax to8
     (syntax-rules ()
       [(_ v depth)
@@ -214,7 +201,6 @@
          [(2) (fx* v 85)]
          [else (fx* v 17)])]))
 
-  ;; Writes the PW pixels of the row at raw[rs] to out[o], o + step, ...
   (define (convert-row! raw rs pw ctype depth pal key out o step)
     (case ctype
       [(0)
@@ -254,9 +240,7 @@
            (do ([c 0 (fx+ c 1)]) ((fx=? c 4))
              (bytevector-u8-set! out (fx+ o c) (to8 (sample raw rs (fx+ c (fx* 4 i)) depth) depth)))))]))
 
-  ;; ---- Encoding --------------------------------------------------------------------------
-
-  ;; The smallest color type that holds every pixel of DATA exactly.
+  ;; The smallest color type holding every pixel exactly.
   (define (auto-color-type data)
     (let ([n (bytevector-length data)])
       (let loop ([o 0] [gray? #t] [opaque? #t])
@@ -270,12 +254,11 @@
   (define (ctype-code type)
     (case type [(gray) 0] [(rgb) 2] [(gray-alpha) 4] [else 6]))
 
-  ;; Rows of the image packed as TYPE, without filter bytes.
+  ;; Without filter bytes.
   (define (packed img type)
     (image->bytevector img #:channels (case type [(gray) 1] [(gray-alpha) 2] [(rgb) 3] [else 4])))
 
-  ;; The filtered scanlines: each row is a filter byte and the residuals of FILTER, or with
-  ;; filter adaptive, of whichever filter gives the smallest sum of absolute residuals.
+  ;; Each row is a filter byte and residuals; adaptive picks the smallest sum of absolute values.
   (define (filter-rows px rows rowbytes bpp filter)
     (let* ([stride (fx+ rowbytes 1)]
            [out (make-bytevector (fx* rows stride) 0)]
@@ -334,12 +317,9 @@
           (begin (bytevector-copy! (car ps) 0 out pos (bytevector-length (car ps)))
                  (loop (cdr ps) (+ pos (bytevector-length (car ps)))))))))
 
-  ;; The PNG file of IMG.
-  ;;
-  ;;   #:level       the zlib level, 0-9 (default 6)
-  ;;   #:color-type  auto (default), gray, gray-alpha, rgb or rgba; gray from a color image
-  ;;                 is its luma, and a type without alpha drops it
-  ;;   #:filter      adaptive (default), none, sub, up, average or paeth
+  ;; #:level zlib 0-9 (6); #:color-type auto (default), gray, gray-alpha, rgb or rgba (gray is
+  ;; the luma; types without alpha drop it); #:filter adaptive (default), none, sub, up,
+  ;; average or paeth.
   (define (image->png img #:level [level 6] #:color-type [color-type 'auto] #:filter [filter 'adaptive])
     (unless (image? img) (assertion-violation 'image->png "expected an image" img))
     (unless (memq color-type '(auto gray gray-alpha rgb rgba))

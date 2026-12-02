@@ -1,3 +1,5 @@
+use crate::heap::object::builtin_class_ids;
+use crate::runtime::objectmodel::class::builtin::builtin_header_word;
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{Arc, LazyLock, Mutex},
@@ -7,7 +9,6 @@ use crate::heap::{
     finalizer::FinalizerQueue,
     mmtk::util::{Address, ObjectReference},
 };
-pub(crate) use crate::runtime::objectmodel::ffi::cif_header_word;
 pub use crate::runtime::objectmodel::ffi::{Cif, Pointer, pointer_header_word};
 
 use crate::{
@@ -28,10 +29,8 @@ use libffi::{
     raw::{ffi_arg, ffi_type},
 };
 
-// Not supported: `long double` and `__int128`. Neither has a `ForeignType` code, and
-// libffi's `longdouble` needs a 16-byte scalar path that the Scheme number conversions
-// do not provide. Callers can still move those values as byte vectors through
-// `pointer-ref`/`pointer-set!` and an opaque struct type such as `#(uint8 16)`.
+// Not supported: `long double` and `__int128` (no `ForeignType` code). Callers can move
+// such values as byte vectors through `pointer-ref`/`pointer-set!` and e.g. `#(uint8 16)`.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
@@ -132,9 +131,8 @@ static_symbols!(
     SYM_TYPED_ARGUMENT = "%typed-argument"
 );
 
-/// Rounds `len` up to a multiple of `align` (a power of two, or 0 for "no alignment").
-/// Wraps instead of panicking; callers that size user-controlled types use
-/// `checked_round_up`.
+/// Rounds `len` up to a multiple of `align` (a power of two, or 0 for none). Wraps;
+/// use `checked_round_up` for user-controlled sizes.
 const fn round_up(len: usize, align: usize) -> usize {
     if align != 0 {
         len.wrapping_add(align - 1) & !(align - 1)
@@ -143,7 +141,6 @@ const fn round_up(len: usize, align: usize) -> usize {
     }
 }
 
-/// `round_up` that reports overflow instead of wrapping.
 fn checked_round_up(len: usize, align: usize) -> Option<usize> {
     if align == 0 {
         return Some(len);
@@ -181,7 +178,6 @@ fn null_pointer_error<'gc>(call: &NativeCall<'_, 'gc>, who: &str) -> Value<'gc> 
     call.raise_undefined_violation(who, "null-pointer dereference", &[])
 }
 
-/// `pointer + offset`, or `None` when the sum would wrap around the address space.
 fn address_plus(pointer: Gc<'_, Pointer<'_>>, offset: usize) -> Option<usize> {
     (pointer.value() as usize).checked_add(offset)
 }
@@ -242,7 +238,6 @@ impl Drop for CallbackOwner {
     }
 }
 
-// SAFETY: Correct `pop` semantics for the finalization queue
 unsafe impl FinalizerQueue for PointerWithFinalizers {
     fn mark_ready_to_run(&self, object: ObjectReference) {
         self.queue
@@ -335,7 +330,7 @@ pub mod ffi_ops {
         // SAFETY: mapping an arbitrary address is the caller's responsibility, as with
         // `pointer-ref`.
         let bvec = ByteVector::new_mapping(ctx, unsafe { Address::from_usize(at) }, length);
-        (bvec).into()
+        bvec.into()
     }
 
     #[scheme(name = "bytevector->pointer")]
@@ -352,8 +347,7 @@ pub mod ffi_ops {
             );
         }
 
-        // Expose a stable address: copy movable owned BVs into NonMoving.
-        // Mapped BVs already reference external memory.
+        // Expose a stable address: movable owned bytevectors are copied into NonMoving.
         let bv = if bv.is_mapping() || bv.is_nonmoving(&ctx) {
             bv
         } else {
@@ -363,11 +357,10 @@ pub mod ffi_ops {
         };
 
         let ptr = bv.contents() + offset;
-        // The pointer owns the (NonMoving) bytevector, keeping it alive with `p`.
         let p = Pointer::with_owner(ptr.to_mut_ptr(), bv.into());
         let p = ctx.allocate_with(p, pointer_header_word());
 
-        (p).into()
+        p.into()
     }
 
     /// If `len` is -1 or None then string is null-terminated
@@ -382,7 +375,7 @@ pub mod ffi_ops {
 
         if length < 0 {
             // null-terminated string
-            // SAFETY: Preconditions verified by the surrounding code
+            // SAFETY: a negative length means the caller passed a NUL-terminated string.
             let cstr = unsafe { std::ffi::CStr::from_ptr(value.cast::<std::ffi::c_char>()) };
             let string = match cstr.to_str() {
                 Ok(s) => s,
@@ -400,7 +393,6 @@ pub mod ffi_ops {
             let str_obj = Str::from_str(ctx, string);
             str_obj.into()
         } else {
-            // fixed length string
             if length < 0 {
                 return call.wrong_argument_violation(
                     "pointer->string",
@@ -411,7 +403,6 @@ pub mod ffi_ops {
                     &[pointer.into(), Value::new(length as i32)],
                 );
             }
-            // SAFETY: Pointer is valid for the given element count
             let slice = unsafe { std::slice::from_raw_parts(value.cast::<u8>(), length as usize) };
             let string = match std::str::from_utf8(slice) {
                 Ok(s) => s,
@@ -450,7 +441,7 @@ pub mod ffi_ops {
                 p.as_gc_object()
                     .to_object_reference()
                     .expect("gc object has object reference"),
-                // SAFETY: Source and destination types have compatible layouts and sizes
+                // SAFETY: the caller supplies a C function of type `void (*)(void *)`.
                 unsafe {
                     std::mem::transmute::<*mut libc::c_void, extern "C" fn(*mut libc::c_void)>(
                         finalizer.value(),
@@ -465,7 +456,6 @@ pub mod ffi_ops {
         if p.value().is_null() {
             return null_pointer_error(call, "dereference-pointer");
         }
-        // SAFETY: Preconditions verified by the surrounding code
         let ptr = unsafe { *(p.value() as *const *mut std::ffi::c_void) };
         let new_ptr = Pointer::new(ptr);
         let new_ptr = ctx.allocate_with(new_ptr, pointer_header_word());
@@ -617,7 +607,6 @@ pub mod ffi_ops {
 
     #[scheme(name = "ioctl/pointer")]
     pub fn ioctl(fd: i32, request: u64, argp: Gc<'gc, Pointer<'gc>>) -> Value<'gc> {
-        // SAFETY: Preconditions verified by the surrounding code
         unsafe {
             let res = libc::ioctl(fd, request as _, argp.value());
             Value::new(res)
@@ -636,7 +625,6 @@ pub mod ffi_ops {
         Value::undefined()
     }
 
-    /// Reads a scalar of `ftype` at `pointer + offset`.
     #[scheme(name = "pointer-ref")]
     pub fn pointer_ref(
         ftype: ForeignType,
@@ -676,7 +664,6 @@ pub mod ffi_ops {
         }
     }
 
-    /// Writes `value` as a scalar of `ftype` at `pointer + offset`.
     #[scheme(name = "pointer-set!")]
     pub fn pointer_set(
         ftype: ForeignType,
@@ -779,7 +766,6 @@ pub mod ffi_ops {
         Value::undefined()
     }
 
-    /// Allocates `size` zeroed bytes with `calloc`. Release with `foreign-free`.
     #[scheme(name = "foreign-alloc")]
     pub fn foreign_alloc(size: usize) -> Value<'gc> {
         // SAFETY: calloc has no preconditions; a null result is surfaced as #f.
@@ -791,7 +777,6 @@ pub mod ffi_ops {
             .into()
     }
 
-    /// Frees memory from `foreign-alloc` (or any C `malloc`-family allocation).
     #[scheme(name = "foreign-free")]
     pub fn foreign_free(pointer: Gc<'gc, Pointer<'gc>>) -> Value<'gc> {
         // SAFETY: the caller owns `pointer` and does not use it afterwards.
@@ -1353,7 +1338,6 @@ fn make_cif<'gc>(
         walk = walk.cdr();
     }
 
-    // `try_new` reports libffi's preparation failures; `new` would panic on them.
     let prepared = if !variadic {
         libffi::middle::Cif::try_new(args, rtype)
     } else {
@@ -1373,10 +1357,9 @@ fn make_cif<'gc>(
         return_type,
     };
 
-    Ok(ctx.allocate_with(cif, cif_header_word()))
+    Ok(ctx.allocate_with(cif, builtin_header_word(builtin_class_ids::CIF)))
 }
 
-/// Raise `condition` as a Scheme exception so `guard` and handlers see it.
 fn raise_condition<'gc>(
     call: &NativeCall<'_, 'gc>,
     ctx: MutationContext<'gc>,
@@ -1401,7 +1384,6 @@ fn foreign_call<'gc>(
     let mut args: Vec<usize> = Vec::with_capacity(cif.nargs as usize);
     let mut arg_size = 0;
 
-    // SAFETY: Preconditions verified by the surrounding code
     unsafe {
         let raw = cif.cif.as_raw_ptr();
 
@@ -1410,8 +1392,7 @@ fn foreign_call<'gc>(
                 + (*(*raw).arg_types.add(i).read()).alignment as usize
                 - 1;
         }
-        // Types of the variadic arguments: explicit for `(typed TYPE VALUE)`
-        // wrappers, guessed from the value otherwise.
+        // Variadic argument types: explicit for `(typed TYPE VALUE)`, else guessed.
         let mut guessed: Vec<*mut ffi_type> = Vec::new();
         let mut variadic_values: Vec<Value<'gc>> = Vec::new();
         if cif.variadic {
@@ -1476,9 +1457,8 @@ fn foreign_call<'gc>(
             size_of::<usize>().max((*(*raw).rtype).alignment as usize),
         ) as *mut ();
 
-        // The prepared CIF only describes the fixed parameters. A variadic call needs one
-        // describing every argument actually passed, prepared with `ffi_prep_cif_var` so the
-        // platform's variadic convention (stack slots on Apple arm64) is used.
+        // The prepared CIF describes only fixed parameters; a variadic call needs one for every
+        // argument, via `ffi_prep_cif_var` so the platform convention (stack slots on Apple arm64) applies.
         let mut var_types: Vec<*mut ffi_type> = Vec::new();
         let mut var_cif: libffi::low::ffi_cif = std::mem::zeroed();
         let raw = if cif.variadic {
@@ -1511,12 +1491,10 @@ fn foreign_call<'gc>(
         if cif.blocking {
             let target: *mut () = pointer.cast();
             let mut args = args;
-            // Capture errno on this thread right after the foreign call; leaving native
-            // mode and packing the result may overwrite it.
+            // Capture errno right after the call: leaving native mode and packing may overwrite it.
             let errno_after_call = ctx.call_in_native(|| {
                 libffi::raw::ffi_call(
                     raw,
-                    // SAFETY: Invariants are upheld at this call site
                     Some(std::mem::transmute::<*mut (), unsafe extern "C" fn()>(
                         target,
                     )),
@@ -1537,7 +1515,6 @@ fn foreign_call<'gc>(
             raw,
             Some(std::mem::transmute::<
                 *mut libc::c_void,
-                // SAFETY: Invariants are upheld at this call site
                 unsafe extern "C" fn(),
             >(pointer)),
             rvalue.cast(),
@@ -1554,10 +1531,8 @@ fn foreign_call<'gc>(
     }
 }
 
-/// Foreign type and value of one variadic argument.
-///
-/// `(%typed-argument TYPE VALUE)`, as built by `typed` in `(core foreign)`, names the
-/// C type explicitly. Any other value has its type guessed by `guess_ffi_type`.
+/// Foreign type and value of one variadic argument: `(%typed-argument TYPE VALUE)` (from
+/// `typed` in `(core foreign)`) names the C type, any other value is guessed.
 fn variadic_argument<'gc>(
     ctx: MutationContext<'gc>,
     val: Value<'gc>,
@@ -1579,8 +1554,7 @@ fn variadic_argument<'gc>(
     Ok((guess_ffi_type(ctx, val)?, val))
 }
 
-/// libffi type for an explicitly typed variadic argument. Only scalar codes and `'*`
-/// are accepted; the returned types are libffi's static descriptors.
+/// Only scalar codes and `'*` are accepted; the result is a libffi static descriptor.
 fn typed_argument_ffi_type<'gc>(
     ctx: MutationContext<'gc>,
     ftype: Value<'gc>,
@@ -1614,7 +1588,6 @@ fn typed_argument_ffi_type<'gc>(
     Ok(typ.as_raw_ptr())
 }
 
-/// Given a value, try to guess its foreign type. Used for variadic functions.
 fn guess_ffi_type<'gc>(
     ctx: MutationContext<'gc>,
     val: Value<'gc>,
@@ -1646,8 +1619,6 @@ fn guess_ffi_type<'gc>(
     ))
 }
 
-/// Exact integer value of `n`, or `None` when it is not an exact integer
-/// or does not fit in 64 bits of magnitude.
 pub(crate) fn exact_integer_to_i128(n: Number<'_>) -> Option<i128> {
     match n {
         Number::Fixnum(i) => Some(i as i128),
@@ -1665,7 +1636,6 @@ pub(crate) fn exact_integer_to_i128(n: Number<'_>) -> Option<i128> {
     }
 }
 
-/// Inclusive range of values representable by the integer `ffi_type` `t`.
 fn integer_range(t: u16) -> Option<(&'static str, i128, i128)> {
     // SAFETY: the libffi `types` statics are initialized descriptors that are only read
     unsafe {
@@ -1691,16 +1661,15 @@ fn integer_range(t: u16) -> Option<(&'static str, i128, i128)> {
     }
 }
 
-/// `val` as an f64 when it is a real number. Complex numbers with a nonzero imaginary
-/// part are rejected here; `Number::real_to_f64` would panic on them.
+/// Rejects complex numbers with nonzero imaginary part, which `Number::real_to_f64` would
+/// panic on.
 pub(crate) fn real_argument<'gc>(ctx: MutationContext<'gc>, val: Value<'gc>) -> Option<f64> {
     let n = val.number()?;
     n.is_real_valued().then(|| n.real_to_f64(ctx))
 }
 
-/// Address passed for a pointer-typed argument. Accepts a Pointer (NULL included),
-/// `#f` for NULL, and a bytevector whose storage cannot move while the call runs
-/// (mapped, or allocated NonMoving).
+/// Accepts a Pointer (NULL included), `#f` for NULL, or a bytevector whose storage cannot
+/// move during the call (mapped or NonMoving).
 fn pointer_argument<'gc>(
     ctx: MutationContext<'gc>,
     val: Value<'gc>,
@@ -1735,8 +1704,7 @@ fn pointer_argument<'gc>(
     ))
 }
 
-/// Source bytes for a struct passed by value of `size` bytes: a non-NULL Pointer, or a
-/// bytevector at least `size` bytes long.
+/// A struct passed by value: a non-NULL Pointer, or a bytevector of at least `size` bytes.
 fn struct_argument<'gc>(
     ctx: MutationContext<'gc>,
     val: Value<'gc>,
@@ -1781,7 +1749,6 @@ fn struct_argument<'gc>(
     ))
 }
 
-// SAFETY: Caller must ensure preconditions are met (see fn docs)
 unsafe fn unpack<'gc>(
     ctx: MutationContext<'gc>,
     typ: *const ffi_type,
@@ -1790,17 +1757,14 @@ unsafe fn unpack<'gc>(
     return_value: bool,
 ) -> Result<(), Value<'gc>> {
     let orig = typ;
-    // SAFETY: Preconditions verified by the surrounding code
     let t = unsafe { (*typ).type_ };
 
-    // SAFETY: Preconditions verified by the surrounding code
     unsafe {
         if t == types::void.type_ {
             return Ok(());
         }
 
-        // Reject out-of-range integers up front so the per-type branches
-        // below can truncate safely.
+        // Reject out-of-range integers up front so the branches below can truncate.
         if let Some((name, min, max)) = integer_range(t) {
             let in_range = val
                 .number()
@@ -2037,14 +2001,12 @@ unsafe fn unpack<'gc>(
     Ok(())
 }
 
-// SAFETY: Caller must ensure preconditions are met (see fn docs)
 unsafe fn pack<'gc>(
     ctx: MutationContext<'gc>,
     typ: *mut ffi_type,
     loc: *mut (),
     return_value: bool,
 ) -> Result<Value<'gc>, Value<'gc>> {
-    // SAFETY: Preconditions verified by the surrounding code
     unsafe {
         let t = (*typ).type_;
 
@@ -2158,9 +2120,8 @@ unsafe extern "C" fn scheme_callback(
     use crate::heap::sync::thread::{Thread, ThreadState, current_thread};
     use crate::runtime::sni::LocalFrame;
 
-    // Use the mutator of whichever thread the callback fires on: it can differ
-    // from the one that created the callback (workers migrate, qsort may run on a
-    // blocking thread). A thread Capy never registered has no mutator at all.
+    // Use the mutator of the thread the callback fires on, which may differ from the
+    // creator's. A thread Capy never registered has none.
     if !crate::heap::sync::thread::is_current_thread_registed() {
         crate::heap::logging::ensure_max_level(log::LevelFilter::Error);
         log::error!(
@@ -2211,8 +2172,7 @@ unsafe extern "C" fn scheme_callback(
         let arg = match unsafe { pack(ctx, arg_type, arg_loc, false) } {
             Ok(arg) => arg,
             Err(err) => {
-                // An exception cannot unwind through C frames, and the callback has no
-                // way to return one. Report it and return zeroes to the caller.
+                // An exception cannot unwind through C frames: report it and return zeroes.
                 crate::heap::logging::ensure_max_level(log::LevelFilter::Error);
                 log::error!(
                     target: "capy::ffi",
@@ -2236,8 +2196,7 @@ unsafe extern "C" fn scheme_callback(
         match crate::runtime::sni::call_function(ctx, proc, scheme_args) {
             ExecutionResult::Ok(value) => value,
             ExecutionResult::Err(err) => {
-                // An exception cannot unwind through C frames. Report it rather than
-                // silently returning 0 to the foreign caller.
+                // An exception cannot unwind through C frames: report it rather than silently return 0.
                 crate::heap::logging::ensure_max_level(log::LevelFilter::Error);
                 log::error!(
                     target: "capy::ffi",
@@ -2267,9 +2226,8 @@ unsafe extern "C" fn scheme_callback(
             target: "capy::ffi",
             "FFI callback returned a value of the wrong type: {err}"
         );
-        // Return zeroes rather than whatever libffi left in the slot. libffi sizes the slot
-        // to at least `ffi_arg`, and to the aggregate's size for struct returns.
-        // SAFETY: see above; the slot covers `len` bytes.
+        // SAFETY: zero the slot rather than keep libffi's contents; it covers `len` bytes (at least
+        // `ffi_arg`, or the aggregate size for struct returns).
         unsafe {
             let len = (*cif.rtype).size.max(size_of::<ffi_arg>());
             std::ptr::write_bytes(result as *mut ffi_arg as *mut u8, 0, len);

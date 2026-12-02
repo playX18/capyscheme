@@ -41,11 +41,6 @@
               (set-cdr! l a)
               (loop x l)))])))
 
-  (define-syntax cte-length
-    (lambda (stx)
-      (syntax-case stx ()
-        [(_ (expr ...))
-          (datum->syntax stx (length (syntax->datum '(expr ...))))])))
   (define-syntax case-lambda-aux
     (lambda (x)
       (define (construct args formals clause*)
@@ -90,8 +85,6 @@
 
   (define-syntax case-lambda
     (lambda (x)
-      ;; A proper list of identifiers is a fixed-arity formals list. Anything
-      ;; else (a dotted list, e.g.) keeps the legacy arity dispatch.
       (define (fixed-formals? f)
         (syntax-case f ()
           (() #t)
@@ -107,18 +100,13 @@
         ;; One clause is exactly a lambda, variadic or not.
         [(_ (fmls b1 b2 ...))
           #'(lambda fmls b1 b2 ...)]
-        ;; Several clauses (fixed, variadic or mixed) lower to one multi-entry
-        ;; procedure. `%case-lambda` is a core form in both front ends. The
-        ;; multi-entry lowering is on by default (`CAPY_CASE_LAMBDA=1`); set
-        ;; the variable to 0 to keep the legacy expansion. Both paths must
-        ;; behave identically.
+        ;; Several clauses lower to one multi-entry procedure (the `%case-lambda` core form).
         [(_ (fmls b1 b2 ...) ...)
           (let ((clauses? (pair? (syntax->datum #'((fmls b1 b2 ...) ...))))
                 (multi-entry? #t))
             (if (and clauses? multi-entry?)
               #'(|#%case-lambda| (lambda fmls b1 b2 ...) ...)
-              ;; A zero-clause case-lambda has no body to lower; the legacy
-              ;; expansion raises on every call.
+              ;; A zero-clause case-lambda has no body to lower; this expansion raises on every call.
               #'(lambda args
                   (let ((n (length args)))
                     (case-lambda-aux args n (fmls b1 b2 ...) ...)))))])))

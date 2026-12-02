@@ -40,15 +40,11 @@
     (only (capy) syntax-sourcev tuple tuple? tuple-ref tuple-set! tuple-size
       rtd-ancestor? rtd-field-count rtd-fields %record-ref-slow %record-set-slow!))
 
-  ;; The procedures `define-record-type` expands to. The fast path of an accessor, a mutator or
-  ;; a predicate is inline code: the object is a tuple whose slot 0 is the type itself. The
-  ;; slow path is the native `%record-ref-slow` / `%record-set-slow!` (record_ops.rs), which
-  ;; keep the behaviour and error conditions of the native `record-accessor` and `record-mutator`.
-  ;;
-  ;; The type and the field indices live in variables named "%rec rtd NAME LAYOUT" and
-  ;; "%rec off NAME K LAYOUT": a library exports them from its linklet although its export spec does
-  ;; not list them (`inline-exposed-name?` in boot/units.scm), so that the inline body of an
-  ;; accessor can refer to them in the libraries that import the accessor.
+  ;; `define-record-type` accessors, mutators and predicates are inline (slot 0 of the tuple
+  ;; is the type); the slow path is `%record-ref-slow` / `%record-set-slow!` (record_ops.rs).
+
+  ;; Libraries export the "%rec rtd ..." and "%rec off ..." variables though their specs do not
+  ;; list them (`inline-exposed-name?` in boot/units.scm), so inlined accessors reach them.
 
   ;; #f, or a procedure that gives the type to use for a definition in place of a new one, or
   ;; #f. `(core reload)` keeps the type a library had when its definition did not change.
@@ -317,4 +313,4 @@
 
   (define-syntax parent-rtd
     (lambda (x)
-      (syntax-violation #f "misplaced auxiliary syntactic keyword" x)))) ;[end]
+      (syntax-violation #f "misplaced auxiliary syntactic keyword" x))))

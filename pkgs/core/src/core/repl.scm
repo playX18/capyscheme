@@ -7,16 +7,11 @@
     (core exceptions)
     (core suggest))
 
-  ;; Whether the port is a terminal.
   (define (tty? port)
     (let ([fd (port-fileno port)])
       (and fd (raw-isatty? fd))))
 
   (define dump-condition (make-parameter #f))
-  (define self-evaluating-vector-constants (make-parameter #t))
-  (define ellipsis/underscore-in-literal (make-parameter #t))
-  (define right-arrow-in-case (make-parameter #t))
-  (define repl-startup-version (make-parameter #f))
 
   (install-import-suggestions)
 

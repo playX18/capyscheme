@@ -18,7 +18,6 @@ use std::{
     },
 };
 
-/// Offset from allocation to the actual object
 pub const OBJECT_REF_OFFSET: isize = 8;
 pub const OBJECT_HEADER_OFFSET: isize = -OBJECT_REF_OFFSET;
 pub const HASHCODE_OFFSET: isize = -(OBJECT_REF_OFFSET + size_of::<u64>() as isize);
@@ -33,8 +32,7 @@ pub mod builtin_class_ids {
     pub const PAIR: u32 = 1;
     pub const VARIABLE: u32 = 2;
     pub const CLOSURE: u32 = 3;
-    /// Shared closure environment records. Each closure at a shared site
-    /// stores one pointer to such a record.
+    /// Closures at a shared site each store one pointer to such a record.
     pub const ENV_RECORD: u32 = 4;
     pub const VECTOR: u32 = 5;
     pub const TUPLE: u32 = 7;
@@ -77,9 +75,8 @@ pub mod builtin_class_ids {
     pub const NATIVE_PROCEDURE: u32 = 44;
     pub const NATIVE_CONTINUATION: u32 = 45;
     pub const CODE_BLOCK: u32 = 46;
-    /// Instruction stream and constant pool of a code block.
     pub const CODE_BUFFER: u32 = 47;
-    // 48 was the module class. The id stays unused so the numbering of the others is stable.
+    // 48 stays unused so the numbering of the others is stable.
     pub const ENVIRONMENT: u32 = 49;
     pub const SYNTAX: u32 = 50;
     pub const SYNTAX_TRANSFORMER: u32 = 51;
@@ -93,7 +90,6 @@ pub mod builtin_class_ids {
     pub const CONDITION: u32 = 59;
     pub const ANNOTATION: u32 = 60;
     pub const CONTINUATION_MARKS: u32 = 61;
-    /// A captured run of stack frames.
     pub const CONTINUATION: u32 = 62;
     pub const GENERIC: u32 = 63;
     pub const METHOD: u32 = 64;
@@ -103,43 +99,26 @@ pub mod builtin_class_ids {
     pub const PERSISTENT_MAP: u32 = 68;
     pub const PERSISTENT_SET: u32 = 69;
     pub const HAMT_NODE: u32 = 70;
-    /// Owner of a piece of machine code (a compiled procedure or a call
-    /// IC stub).
     pub const CODE_IMAGE: u32 = 71;
-    /// A linklet: immutable code plus its import/export signature.
     pub const LINKLET: u32 = 72;
-    /// A linklet instance: a namespace mapping symbols to variables.
     pub const INSTANCE: u32 = 73;
-    /// A library registry: library keys to instances, plus the expander's per-registry tables.
+    /// Library keys to instances, plus the expander's per-registry tables.
     pub const REGISTRY: u32 = 74;
-    /// A record type descriptor (`rtd`).
     pub const RTD: u32 = 75;
-    /// A record constructor descriptor (`rcd`).
     pub const RCD: u32 = 76;
-    /// Root of the metaobject classes (`<metaobject>`).
+    /// Root of the metaobject classes.
     pub const METAOBJECT: u32 = 77;
-    /// `<specializer>`, the superclass of classes and eql specializers.
     pub const SPECIALIZER: u32 = 78;
-    /// `<eql-specializer>`.
     pub const EQL_SPECIALIZER: u32 = 79;
-    /// `<method-combination>`.
     pub const METHOD_COMBINATION: u32 = 80;
-    /// `<funcallable-standard-object>`.
     pub const FUNCALLABLE_OBJECT: u32 = 81;
-    /// `<funcallable-standard-class>`.
     pub const FUNCALLABLE_CLASS: u32 = 82;
-    /// `<standard-reader-method>`.
     pub const READER_METHOD: u32 = 83;
-    /// `<standard-writer-method>`.
     pub const WRITER_METHOD: u32 = 84;
-    /// `<standard-direct-slot-definition>`.
     pub const DIRECT_SLOT_DEFINITION: u32 = 85;
-    /// `<standard-effective-slot-definition>`.
     pub const EFFECTIVE_SLOT_DEFINITION: u32 = 86;
-    /// `<forward-referenced-class>`.
     pub const FORWARD_REFERENCED_CLASS: u32 = 87;
 
-    /// An ordered collection of linklets.
     pub const LINKLET_DIRECTORY: u32 = 88;
 
     pub const MAX: u32 = LINKLET_DIRECTORY;
@@ -190,9 +169,7 @@ impl AllocationHooks {
     }
 }
 
-/// Allocation hooks for fixed-size traced Rust types.
-///
-/// Types with trailing data, such as arrays, must provide explicit hook records
+/// Fixed-size types only: types with trailing data need explicit hooks with dynamic sizing.
 /// with dynamic sizing rather than using this helper.
 pub struct AllocationHooksOf<'gc, T: Trace>(PhantomData<&'gc T>);
 
@@ -214,8 +191,7 @@ impl<'gc, T: Trace> AllocationHooksOf<'gc, T> {
 
 type ClassIdBits = BitField<u64, u32, 0, 24, false>;
 type PrivateVariantFlag = BitField<u64, bool, { ClassIdBits::NEXT_BIT }, 1, false>;
-/// Set on closure headers whose free-var slot 0 is a shared `EnvRecord`
-/// pointer instead of a captured value.
+/// Free-var slot 0 is a shared `EnvRecord` pointer instead of a captured value.
 type EnvSharedFlag = BitField<u64, bool, { PrivateVariantFlag::NEXT_BIT }, 1, false>;
 type HashBits = BitField<u64, u8, 57, 2, false>;
 type FinalizationState = BitField<u64, bool, { HashBits::NEXT_BIT }, 1, false>;
@@ -365,44 +341,11 @@ impl<T> ClassIdOf<T> {
         self.0.store(id.bits(), Ordering::Relaxed);
     }
 }
-/*
-pub(crate) fn type_class_header_word<'gc, T>(ctx: MutationContext<'gc>, hooks: AllocationHooks) -> u64 {
-    let _ = PhantomData::<fn() -> T>;
-    let key = hooks.registry_key();
-    let id = {
-        let mut registry = type_class_registry().lock().unwrap();
-        if let Some(&id) = registry.get(&key) {
-            id
-        } else {
-            let id = allocate_class_id();
-            registry.insert(key, id);
-            record_pending_type_class(id, hooks);
-            id
-        }
-    };
-    register_type_class_with_context(ctx, id, hooks);
-    class_header_word(id)
-}*/
 
 pub(crate) fn type_class_header_word<'gc, T>(
     ctx: MutationContext<'gc>,
     hooks: AllocationHooks,
 ) -> u64 {
-    /*let _ = PhantomData::<fn() -> T>;
-    let key = hooks.registry_key();
-    let id = {
-        let mut registry = type_class_registry().lock().unwrap();
-        if let Some(&id) = registry.get(&key) {
-            id
-        } else {
-            let id = allocate_class_id();
-            registry.insert(key, id);
-            record_pending_type_class(id, hooks);
-            id
-        }
-    };
-    register_type_class_with_context(ctx, id, hooks);
-    class_header_word(id)*/
     let _ = PhantomData::<fn() -> T>;
 
     let addr = ClassIdRegistry::generic_static::<ClassIdOf<T>>();
@@ -453,8 +396,7 @@ pub fn class_header_word_with_private_variant_flag(class_id: ClassId) -> u64 {
     PrivateVariantFlag::update(true, class_header_word(class_id))
 }
 
-/// Header word for a closure whose slot 0 is a shared `EnvRecord` pointer
-/// (`EnvSharedFlag`, bit 25).
+/// Sets `EnvSharedFlag` (bit 25).
 pub fn class_header_word_with_env_shared_flag(class_id: ClassId) -> u64 {
     EnvSharedFlag::update(true, class_header_word(class_id))
 }
@@ -514,7 +456,6 @@ impl HeapObjectHeader {
         self.word.update::<PrivateVariantFlag>(value);
     }
 
-    /// Whether this closure's free-var slot 0 is a shared `EnvRecord` pointer.
     pub(crate) fn env_shared_flag(&self) -> bool {
         self.word.read::<EnvSharedFlag>()
     }
@@ -525,11 +466,6 @@ impl HeapObjectHeader {
 
     pub fn finalization_state(&self) -> bool {
         self.word.read::<FinalizationState>()
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn set_finalization_state(&self, state: bool) {
-        self.word.update::<FinalizationState>(state)
     }
 }
 
@@ -592,7 +528,6 @@ impl GcObject {
         self.0.offset(-OBJECT_REF_OFFSET)
     }
 
-    /// Marks the object's identity hash as stored in front of its header.
     pub(crate) fn mark_hash_stored(self) {
         self.header().set_hash_state(HASH_HASHED_AND_MOVED);
     }
@@ -771,10 +706,6 @@ impl ObjectModel {
 
         let from_address = from_obj.to_address() + (-obj_ref_offset);
 
-        /*if let MoveTarget::ToAddress(ref mut addr) = to {
-            *addr += HASHCODE_BYTES;
-        }*/
-
         unsafe {
             std::ptr::copy(
                 from_address.to_ptr::<u8>(),
@@ -819,7 +750,7 @@ impl mmtk::vm::ObjectModel<MemoryManager> for ObjectModel {
     const UNIFIED_OBJECT_REFERENCE_ADDRESS: bool = false;
 
     fn dump_object(_object: mmtk::util::ObjectReference) {
-        // MMTk debug hook, no object pretty-printer yet (CAPY-43).
+        // MMTk debug hook; there is no object pretty-printer.
     }
 
     fn get_type_descriptor(_reference: ObjectReference) -> &'static [i8] {

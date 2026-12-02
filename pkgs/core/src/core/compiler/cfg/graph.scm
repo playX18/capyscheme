@@ -51,7 +51,7 @@
         blocks)
 
       (hashtable-clear! seen)
-      ;; `order' is already last-finished-first, i.e. `order.iter().rev()'.
+      ;; `order' is already in reverse post-order.
       (for-each
         (lambda (b)
           (unless (hashtable-contains? seen b)

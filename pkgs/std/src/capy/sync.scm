@@ -39,10 +39,10 @@
   (import (rnrs)
     (core thread))
 
-  ;; Every primitive here is built on a (core thread) mutex and condition.
-  ;; Threads park on the condition, so nothing blocks the scheduler.
+  ;; Primitives are built on (core thread) mutexes and conditions, so parked threads do not block
+  ;; the scheduler.
 
-  ;; WaitGroup, as Go's sync.WaitGroup.
+  ;; As Go's sync.WaitGroup.
   (define-record-type (wait-group make-wait-group* wait-group?)
     (fields
       lock
@@ -87,8 +87,7 @@
             thunk
             (lambda () (wait-group-done! wg))))))
 
-  ;; Once, as Go's sync.Once. Concurrent callers wait until the first call
-  ;; returns. If the thunk raises, the once still counts as done.
+  ;; As Go's sync.Once. Concurrent callers wait for the first call; a raising thunk still counts.
   (define-record-type (once make-once* once?)
     (fields
       lock
@@ -120,10 +119,8 @@
               (once-state-set! o 'done)
               (condition-variable-broadcast (once-cv o))))))))
 
-  ;; Read-write lock with writer preference: once a writer is waiting, new
-  ;; readers queue behind it, so writers cannot be starved. A thread holding
-  ;; a read lock must not take it again while a writer waits (it deadlocks,
-  ;; as with Go's RWMutex).
+  ;; Writer preference: new readers queue behind a waiting writer. Re-taking a read lock while a
+  ;; writer waits deadlocks, as with Go's RWMutex.
   (define-record-type (rw-mutex make-rw-mutex* rw-mutex?)
     (fields
       lock
@@ -183,9 +180,7 @@
       thunk
       (lambda () (rw-write-unlock! rw))))
 
-  ;; A hash table safe to share between threads. Keys are split over
-  ;; several shards, each with its own mutex, so unrelated keys rarely
-  ;; contend. Keys are compared with equal?.
+  ;; Thread-safe hash table sharded by mutex to limit contention; keys compare with equal?.
   (define-record-type cht-shard
     (fields
       lock
@@ -269,8 +264,7 @@
                                out))))))])
             (loop (+ i 1) (append entries acc)))))))
 
-  ;; Atomic cell. Without an atomics primitive in the runtime, every
-  ;; operation takes the cell's mutex.
+  ;; The runtime has no atomics primitive, so each operation takes the cell's mutex.
   (define-record-type (atomic make-atomic* atomic?)
     (fields
       lock
@@ -306,7 +300,6 @@
           (atomic-value-set! a new)
           #t))))
 
-  ;; Counting semaphore.
   (define-record-type (semaphore make-semaphore* semaphore?)
     (fields
       lock
@@ -349,9 +342,8 @@
       thunk
       (lambda () (semaphore-release! s))))
 
-  ;; Errgroup, as golang.org/x/sync/errgroup without a context. Threads
-  ;; started with errgroup-go are waited for by errgroup-wait, which returns
-  ;; the first condition raised by one of them (or #f).
+  ;; As golang.org/x/sync/errgroup without a context: errgroup-wait waits for errgroup-go threads
+  ;; and returns the first condition raised, or #f.
   (define-record-type (errgroup make-errgroup* errgroup?)
     (fields
       wg

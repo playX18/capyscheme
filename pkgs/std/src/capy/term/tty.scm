@@ -20,9 +20,7 @@
   (define (ansi-supported?)
     (not (equal? (getenv "TERM") "dumb")))
 
-  ;; A binary input port on the controlling terminal. The descriptor is
-  ;; non-blocking, so a read with nothing to read waits without holding up
-  ;; the collector or other threads.
+  ;; Non-blocking, so an empty read waits without holding up the collector or other threads.
   (define (open-tty-input-port)
     (let ([fd (raw-open-tty #t #f)])
       (raw-nonblocking! fd #t)

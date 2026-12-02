@@ -1,4 +1,4 @@
-//! The C-ABI for scheduler
+//! The scheduler's C ABI.
 use std::cell::RefCell;
 use std::ffi::{c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -10,43 +10,38 @@ use super::scheduler::{
 use crate::heap::mutator::Mutator;
 use crate::heap::sync::thread::try_current_native_data;
 
-/// Opaque thread handle. The C side sees only a pointer.
+/// Opaque to C.
 pub enum CapyThread {}
 
-/// Body of a C thread.
 type GoFn = unsafe extern "C" fn(arg: *mut c_void);
 
 const KILLED: c_int = 2;
 const CAPY_THREAD_READABLE: c_int = 1;
 const CAPY_THREAD_WRITABLE: c_int = 2;
 
-/// A collector binding with no root of its own.
 type AttachedMutator = Mutator<crate::Rootable!(())>;
 
 thread_local! {
-    /// The collector binding made by `capy_sched_attach` on this thread.
+    /// Set by `capy_sched_attach`.
     static ATTACHED: RefCell<Option<AttachedMutator>> = const { RefCell::new(None) };
 }
 
-/// Run `f`, mapping a panic to `fallback`. A kill payload also maps to
-/// `fallback`, since the C-ABI cannot unwind. Blocking calls report kills
-/// through their result instead, so this path should not see one.
+/// Maps a panic, including a kill payload, to `fallback`, since the C ABI cannot unwind.
 fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
 }
 
-/// Whether the calling thread may use the C-ABI: a thread, or an attached thread.
+/// A thread, or an attached OS thread.
 fn callable() -> bool {
     current().is_some() || try_current_native_data().is_some()
 }
 
-/// Record `code` in errno and return -1.
+/// Sets errno to `code`, returns -1.
 fn fail(code: c_int) -> c_int {
     errno::set_errno(errno::Errno(code));
     -1
 }
 
-/// Map a blocking call's outcome onto the C result code.
 fn killed_or(ok: c_int, outcome: Result<(), Killed>) -> c_int {
     match outcome {
         Ok(()) => ok,
@@ -54,14 +49,9 @@ fn killed_or(ok: c_int, outcome: Result<(), Killed>) -> c_int {
     }
 }
 
-/// Start a thread that runs `f(arg)` on `stack_kb` KiB of stack (0 for the
-/// default). Returns null on failure. Callable from a thread or an attached
-/// thread.
-///
+/// Runs `f(arg)` on a `stack_kb` KiB stack (0 = default); null on failure.
 /// # Safety
-///
-/// `f` must be a valid function that accepts `arg`, and `arg` must stay valid
-/// until `f` returns.
+/// `f` must accept `arg`, and `arg` must stay valid until `f` returns.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capy_thread_spawn(
     f: Option<GoFn>,
@@ -83,8 +73,7 @@ pub unsafe extern "C" fn capy_thread_spawn(
         let handle = builder.spawn(move |cx| {
             // SAFETY: the caller guarantees `f` and `arg` for the call.
             unsafe { f(arg as *mut c_void) };
-            // C returned. A kill that arrived meanwhile unwinds from here,
-            // where Rust frames can be unwound.
+            // A kill pending after C returned unwinds here, through Rust frames only.
             if cx.is_killed() {
                 Killed.unwind();
             }
@@ -98,13 +87,8 @@ fn fail_null<T>(code: c_int) -> *mut T {
     std::ptr::null_mut()
 }
 
-/// Wait for the thread `g` to finish. Parks when called from a thread,
-/// and blocks the OS thread otherwise. Returns 0 when it finished normally,
-/// 1 when it panicked, 2 when it was killed or the caller was killed, and -1
-/// on error (bad handle, not callable, or already joined).
-///
+/// Waits for `g`. Returns 0 finished, 1 panicked, 2 `g` or caller killed, -1 error.
 /// # Safety
-///
 /// `g` must be a live handle from `capy_thread_spawn`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capy_thread_join(g: *mut CapyThread) -> c_int {
@@ -131,10 +115,8 @@ pub unsafe extern "C" fn capy_thread_join(g: *mut CapyThread) -> c_int {
     })
 }
 
-/// Request that the thread `g` be killed. Idempotent, and does not wait.
-///
+/// Requests a kill without waiting; idempotent.
 /// # Safety
-///
 /// `g` must be a live handle from `capy_thread_spawn`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capy_thread_kill(g: *mut CapyThread) {
@@ -145,11 +127,9 @@ pub unsafe extern "C" fn capy_thread_kill(g: *mut CapyThread) {
     })
 }
 
-/// Release the handle `g`. The thread keeps running, detached.
-///
+/// Releases the handle; the thread keeps running.
 /// # Safety
-///
-/// `g` must be a handle from `capy_thread_spawn` that is not used afterwards.
+/// `g` must be a handle from `capy_thread_spawn`, not used afterwards.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn capy_thread_free(g: *mut CapyThread) {
     guard((), || {
@@ -160,14 +140,13 @@ pub unsafe extern "C" fn capy_thread_free(g: *mut CapyThread) {
     })
 }
 
-/// The id of the running thread, or 0 when the caller is not a thread.
+/// 0 when the caller is not a thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn capy_thread_id() -> u64 {
     guard(0, || current().map_or(0, |cx| cx.id().as_u64()))
 }
 
-/// Yield to other threads. Returns 0, 2 when killed, or -1 when the
-/// caller is not a thread.
+/// Returns 0, 2 when killed, -1 if the caller is not a thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn capy_thread_yield() -> c_int {
     guard(-1, || match current() {
@@ -176,8 +155,7 @@ pub extern "C" fn capy_thread_yield() -> c_int {
     })
 }
 
-/// Sleep for `ms` milliseconds. Returns 0, 2 when killed, or -1 when the
-/// caller is not a thread.
+/// Returns 0, 2 when killed, -1 if the caller is not a thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn capy_thread_sleep_ms(ms: u64) -> c_int {
     guard(-1, || match current() {
@@ -186,11 +164,8 @@ pub extern "C" fn capy_thread_sleep_ms(ms: u64) -> c_int {
     })
 }
 
-/// Wait until `fd` is ready. `events` is `CAPY_THREAD_READABLE` or
-/// `CAPY_THREAD_WRITABLE`, and not both. A negative `timeout_ms` waits forever.
-///
-/// Returns 0 when ready, 1 on timeout, 2 when killed, 3 when the fd was closed
-/// while waiting, and -1 with errno set on error.
+/// `events` is exactly one of `CAPY_THREAD_READABLE`/`WRITABLE`; negative `timeout_ms`
+/// waits forever. Returns 0 ready, 1 timeout, 2 killed, 3 fd closed, -1 (errno set).
 #[unsafe(no_mangle)]
 pub extern "C" fn capy_thread_await_fd(fd: c_int, events: c_int, timeout_ms: i64) -> c_int {
     guard(-1, || {
@@ -213,16 +188,14 @@ pub extern "C" fn capy_thread_await_fd(fd: c_int, events: c_int, timeout_ms: i64
     })
 }
 
-/// Whether the running thread has been killed or is unwinding. Returns 1
-/// or 0. A thread that is not running returns 0.
+/// 1 if the running thread is killed or unwinding, else 0 (also when not a thread).
 #[unsafe(no_mangle)]
 pub extern "C" fn capy_thread_is_killed() -> c_int {
     guard(0, || current().is_some_and(|cx| cx.is_killed()) as c_int)
 }
 
-/// Bind the calling OS thread to the collector so it may call the C-ABI and
-/// the SNI API. Idempotent. Returns 0, or -1 on failure. Call
-/// `capy_sched_detach` before the thread exits.
+/// Binds this OS thread to the collector for the C and SNI APIs; idempotent, 0 or -1.
+/// Call `capy_sched_detach` before the thread exits.
 #[unsafe(no_mangle)]
 pub extern "C" fn capy_sched_attach() -> c_int {
     guard(-1, || {
@@ -237,8 +210,7 @@ pub extern "C" fn capy_sched_attach() -> c_int {
     })
 }
 
-/// Unbind a thread bound by `capy_sched_attach`. Returns 0, or -1 if the
-/// thread was not attached by it.
+/// Returns -1 if the thread was not attached by `capy_sched_attach`.
 #[unsafe(no_mangle)]
 pub extern "C" fn capy_sched_detach() -> c_int {
     guard(-1, || {
@@ -257,6 +229,6 @@ pub extern "C" fn capy_sched_detach() -> c_int {
 ///
 /// `g` must be null or a live handle from `capy_thread_spawn`.
 unsafe fn handle_ref<'a>(g: *mut CapyThread) -> Option<&'a JoinHandle> {
-    // SAFETY: forwarded from the caller's contract.
+    // SAFETY: forwarded from this function's contract.
     unsafe { g.cast::<JoinHandle>().as_ref() }
 }

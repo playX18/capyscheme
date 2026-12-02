@@ -1,25 +1,6 @@
-;; Constant folding for graph CPS primitive calls.
-;;
-;; Port of crates/capy/src/compiler/cps/fold.rs.
-;;
-;; API:
-;;   (try-fold-values prim args) => the folded value, or `fold-none'
-;;       PRIM is the primitive name symbol (Primitive::name), ARGS the list of
-;;       literal operand values.  `fold-none' is a unique object, because #f is
-;;       a legitimate folded result; test it with (fold-none? x).
-;;
-;; Rust's table is keyed by Symbol Value and looked up only (never iterated);
-;; here it is an eq? hashtable used the same way.
-;;
-;; Differences from the Rust table, all of them cases where the Rust fold
-;; inspects representation details Scheme cannot see:
-;;   * "%class-id?" folds only for the string class id (28, the only id the
-;;     converter emits); any other class id is not folded.
-;;   * "usize->value" is never folded (its operand is a raw machine word, never
-;;     a literal in practice).
-;;   * ".is-cell" is the "is a heap object" test: everything except fixnums,
-;;     flonums, characters, booleans, '(), the unspecified value and eof.
-;;   * "immediate?" never folds in Rust; it is simply absent here.
+;; Constant folding for graph CPS primitive calls. `try-fold-values' returns the folded
+;; value or the unique `fold-none' (#f is a legitimate result). `%class-id?' folds only for
+;; the string class id, the only one the converter emits.
 (library (core compiler cps fold)
   (export try-fold-values fold-none fold-none?)
   (import (core) (capy) (core compiler cps primitives))
@@ -27,8 +8,7 @@
   (define fold-none (list 'fold-none))
   (define (fold-none? x) (eq? x fold-none))
 
-  ;; Number::compare(a, b) == Some(ordering): #f when either is not real
-  ;; (compare returns None for complex numbers and NaN).
+  ;; #f when an operand is not real.
   (define (compare-op op)
     (lambda (a b)
       (if (and (real? a) (real? b)) (op a b) #f)))

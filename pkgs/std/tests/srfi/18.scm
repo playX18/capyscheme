@@ -1,5 +1,3 @@
-;;; SRFI 18 tests: threads, mutex states and ownership, timeouts, condition variables,
-;;; termination and abandoned mutexes.
 (import (rnrs) (srfi 64) (srfi 18))
 
 (test-begin "srfi 18")

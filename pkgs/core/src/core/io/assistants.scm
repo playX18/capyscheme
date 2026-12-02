@@ -78,4 +78,4 @@
   (define port-reverse-lookup-eol-style-code (lambda (obj) (lookup obj flipped-eol-style-codes)))
   (define port-reverse-lookup-error-handling-mode-code (lambda (obj) (lookup obj flipped-error-handling-mode-codes)))
 
-  (define make-file-options (enum-set-constructor (make-enumeration (map car file-option-codes))))) ;[end]
+  (define make-file-options (enum-set-constructor (make-enumeration (map car file-option-codes)))))

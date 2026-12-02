@@ -107,8 +107,6 @@
                    (lambda () (close-port p))))
              v)]))
 
-  ;; ----------------------------------------
-
   (define (run-io-ports-tests)
 
     (test (enum-set->list (file-options)) '())
@@ -167,14 +165,10 @@
     (test (eqv? (eof-object) (eof-object)) #t)
     (test (eq? (eof-object) (eof-object)) #t)
 
-    ;; ----------------------------------------
-    ;; Check file creation and truncation:
-
     (test/unspec
      (if (file-exists? "io-tmp1")
          (delete-file "io-tmp1")))
 
-    ;; Don't create if 'no-create:
     (test/exn (open-file-output-port "io-tmp1"
                                      (file-options no-create))
               &i/o-file-does-not-exist)
@@ -188,7 +182,6 @@
                                      (file-options no-create no-fail no-truncate))
               &i/o-file-does-not-exist)
 
-    ;; Create:
     (let ([p (open-file-output-port "io-tmp1")])
       (test (file-exists? "io-tmp1") #t)
       (test (port? p) #t)
@@ -199,23 +192,14 @@
       (test/unspec (flush-output-port p))
       (test/unspec (close-port p)))
 
-    ;; Don't re-create:
-#;    (test/exn (open-file-output-port "io-tmp1")
-              &i/o-file-already-exists)
-#;    (test/exn (open-file-output-port "io-tmp1" (file-options no-truncate))
-              &i/o-file-already-exists)
-
-    ;; Re-open if 'no-create is specified:
     (let ([p (open-file-output-port "io-tmp1"
                                     (file-options no-create))])
       (test/unspec (close-port p)))
     
-    ;; Re-open if 'no-fail is specified:
     (let ([p (open-file-output-port "io-tmp1"
                                     (file-options no-fail))])
       (test/unspec (close-port p)))
 
-    ;; Create if 'no-fail is specified and it doesn't exist:
     (test/unspec (delete-file "io-tmp1"))
     (let ([p (open-file-output-port "io-tmp1"
                                     (file-options no-fail no-truncate))])
@@ -226,7 +210,6 @@
       (test/unspec (put-bytevector p #vu8(99 101 98 100)))
       (test/unspec (close-port p)))
 
-    ;; Check content:
     (let ([p (open-file-input-port "io-tmp1")])
       (test (port? p) #t)
       (test (binary-port? p) #t)
@@ -237,7 +220,6 @@
       (test (port-eof? p) #t)
       (test/unspec (close-port p)))
 
-    ;; Check that 'no-truncate doesn't truncate:
     (let ([p (open-file-output-port "io-tmp1"
                                     (file-options no-fail no-truncate))])
       (test/unspec (put-bytevector p #vu8(97)))
@@ -267,7 +249,6 @@
       (test (get-bytevector-n p 2) #vu8(102))
       (test/unspec (close-port p)))
 
-    ;; Otherwise, truncate:
     (let ([p (open-file-output-port "io-tmp1"
                                     (file-options no-fail))])
       (test/unspec (close-port p)))
@@ -275,7 +256,6 @@
       (test (port-eof? p) #t)
       (test/unspec (close-port p)))
 
-    ;; ----------------------------------------
     ;; Check buffer modes? Just make sure they're accepted:
 
     (let ([p (open-file-output-port "io-tmp1" (file-options no-create) 'line)])
@@ -295,9 +275,6 @@
     (let ([p (open-file-input-port "io-tmp1" (file-options) 'none)])
       (close-port p))
     
-    ;; ----------------------------------------
-    ;; Transcoders
-
     (let ([p (open-file-output-port "io-tmp1" (file-options no-create) 
                                     'block (make-transcoder (latin-1-codec)))])
       (when (port-has-port-position? p)
@@ -425,21 +402,16 @@
                                           (file-options no-fail no-truncate)
                                           'none
                                           (make-transcoder (latin-1-codec)))])
-#;      (test (get-string-n p 4) "berr")
       (test/unspec (put-string p "apple"))
       (test/unspec (close-port p)))
     (let ([p (open-file-input/output-port "io-tmp1"
                                           (file-options no-fail no-truncate)
                                           'none
                                           (make-transcoder (latin-1-codec)))])
-#;      (test (get-string-n p 10) "berrapple")
       (test/unspec (close-port p)))
 
     (test/unspec (delete-file "io-tmp1"))
     
-    ;; ----------------------------------------
-    ;; bytevector ports
-
     (let ([p (open-bytevector-input-port #vu8(0 1 2 3))])
       (test (input-port? p) #t)
       (test (binary-port? p) #t)
@@ -496,9 +468,6 @@
       (test-transcoders bytevector->string-via-port
                         string->bytevector-via-port))
 
-    ;; ----------------------------------------
-    ;; string ports
-
     (let ([p (open-string-input-port "app\x3BB;e\r\nban")])
       (test (input-port? p) #t)
       (test (binary-port? p) #f)
@@ -525,9 +494,6 @@
              (test/unspec (put-string p "app\x3BB;y"))))
           "app\x3BB;y")
     
-    ;; ----------------------------------------
-    ;; custom ports
-
     (let* ([pos 0]
            [p (make-custom-binary-input-port
                "custom in"
@@ -688,9 +654,6 @@
                         (make-custom-textual-input/output-port
                          id r/w r/w get set close)))
 
-    ;; ----------------------------------------
-    ;; stdin, stderr, stdout
-
     (let ([p (standard-input-port)])
       (test (input-port? p) #t)
       (test (output-port? p) #f)
@@ -721,8 +684,6 @@
     (test (output-port? (current-output-port)) #t)
     (test (binary-port? (current-output-port)) #f)
     (test (textual-port? (current-output-port)) #t)
-
-    ;; ----------------------------------------
 
     (test-rw 10)
     (test-rw 10.0)
@@ -767,8 +728,4 @@
     (test-rw '#(a))
     (test-rw '#())
     (test-rw '#(a 1/2 "str" #vu8(1 2 7)))
-
-    ;; ----------------------------------------
-    
-    ;;
     ))

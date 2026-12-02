@@ -1,5 +1,3 @@
-;;; Adapted from the SRFI 37 smoke test (old Capy port). The old option-ref cases are dropped
-;;; because option-ref is not part of the SRFI.
 (import (scheme base) (scheme cxr)
   (srfi 64)
   (srfi 37))

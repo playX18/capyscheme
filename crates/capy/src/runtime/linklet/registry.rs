@@ -1,13 +1,9 @@
 use super::*;
 
-/// A registry of library instances, keyed by library name.
-///
-/// A namespace owns one, so libraries imported in different registries are
-/// instantiated separately. The process has a single root registry, see
-/// [`root_registry`]; the Rust runtime only ever looks things up in that one.
+/// Library instances keyed by library name. Each namespace owns one, so registries instantiate
+/// separately; the Rust runtime only looks things up in [`root_registry`].
 #[repr(C)]
 pub struct LibraryRegistry<'gc> {
-    /// The registry's name, for display.
     name: Lock<Value<'gc>>,
     instances: Gc<'gc, HashTable<'gc>>,
     /// Placeholder instances for keys that are referenced before their linklet
@@ -21,21 +17,13 @@ pub struct LibraryRegistry<'gc> {
     /// Maps library key to `(meta . instance)` for libraries that have no environment yet,
     /// owned by environments.scm.
     lazy_envs: Gc<'gc, HashTable<'gc>>,
-    /// The in-progress/done load state, owned by library-manager.scm.
-    /// `#f` if the registry is sealed (an unknown library is an error), otherwise a
-    /// procedure that loads the library of a key.
+    /// Load state owned by library-manager.scm: `#f` if sealed (an unknown library is an error),
+    /// otherwise a procedure that loads the library of a key.
     resolver: Lock<Value<'gc>>,
 }
 
-fn registry_header_word() -> u64 {
-    class_header_word(
-        ClassId::new(builtin_class_ids::REGISTRY).expect("builtin class id is nonzero"),
-    )
-}
-
 unsafe impl<'gc> Trace for LibraryRegistry<'gc> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`, the caller
-    // guarantees the visitor outlives this call.
+    // SAFETY: every GC-reachable field is traced.
     unsafe fn trace(&mut self, visitor: &mut crate::heap::Visitor) {
         unsafe {
             self.name.trace(visitor);
@@ -61,12 +49,10 @@ unsafe impl<'gc> ClassTagged for LibraryRegistry<'gc> {
 
 type RootedRegistry = crate::Rootable!(Gc<'_, LibraryRegistry<'_>>);
 
-/// The process-wide root registry. Stored as a [`Global`](crate::heap::Global) root so the
-/// collector keeps it and everything reachable from it alive. Set once by
-/// [`init_linklets`].
+/// The process-wide root, a [`Global`](crate::heap::Global) so the collector keeps it alive.
+/// Set once by [`init_linklets`].
 static ROOT_REGISTRY: OnceLock<crate::heap::Global<RootedRegistry>> = OnceLock::new();
 
-/// The root registry: the one the Rust runtime and the main namespace use.
 pub fn root_registry<'gc>(ctx: MutationContext<'gc>) -> Gc<'gc, LibraryRegistry<'gc>> {
     *ROOT_REGISTRY
         .get()
@@ -74,7 +60,6 @@ pub fn root_registry<'gc>(ctx: MutationContext<'gc>) -> Gc<'gc, LibraryRegistry<
         .fetch(ctx)
 }
 
-/// Whether `key` names a boot library, `(boot ...)`.
 fn is_boot_key(key: Value<'_>) -> bool {
     key.is_pair()
         && key.car().is::<Symbol>()
@@ -82,10 +67,8 @@ fn is_boot_key(key: Value<'_>) -> bool {
 }
 
 impl<'gc> LibraryRegistry<'gc> {
-    /// The name of every variable cell bound in an instance of this
-    /// registry, as `name in (library)`, keyed by the cell's bits. Logs use
-    /// it to name the cells they print. It walks every binding, so it is for
-    /// diagnostics only.
+    /// `name in (library)` for every variable bound in this registry, keyed by the cell's bits.
+    /// Walks every binding, so for diagnostics only.
     pub(crate) fn variable_names(&self) -> std::collections::HashMap<u64, String> {
         let mut names = std::collections::HashMap::new();
         for table in [self.instances, self.pending] {
@@ -105,9 +88,8 @@ impl<'gc> LibraryRegistry<'gc> {
         names
     }
 
-    /// Allocates an empty registry. With a `parent`, it starts out with `(#%capy)` and every
-    /// `(boot ...)` instance of the parent registered. These are immutable core instances
-    /// that every registry shares. `resolver` is `#f` for a sealed registry.
+    /// With a `parent`, starts with its `(#%capy)` and `(boot ...)` instances, immutable core
+    /// instances every registry shares. `resolver` is `#f` for a sealed registry.
     pub fn new(
         ctx: MutationContext<'gc>,
         name: Value<'gc>,
@@ -124,7 +106,7 @@ impl<'gc> LibraryRegistry<'gc> {
                 lazy_envs: HashTable::new(ctx, HashTableType::Equal, 0, 0.75),
                 resolver: Lock::new(resolver),
             },
-            registry_header_word(),
+            builtin_header_word(builtin_class_ids::REGISTRY),
         );
 
         if let Some(parent) = parent {
@@ -141,7 +123,6 @@ impl<'gc> LibraryRegistry<'gc> {
         reg
     }
 
-    /// The registry's name.
     pub fn name(&self) -> Value<'gc> {
         self.name.get()
     }
@@ -156,7 +137,6 @@ impl<'gc> LibraryRegistry<'gc> {
         self.lazy_envs
     }
 
-    /// The library resolver, `#f` when the registry is sealed.
     pub fn resolver(&self) -> Value<'gc> {
         self.resolver.get()
     }
@@ -171,7 +151,6 @@ pub fn variable_origin<'gc>(
     reg.origins.get(ctx, var)
 }
 
-/// Finds the library instance registered under `key`.
 pub fn registry_lookup<'gc>(
     ctx: MutationContext<'gc>,
     reg: Gc<'gc, LibraryRegistry<'gc>>,
@@ -180,10 +159,8 @@ pub fn registry_lookup<'gc>(
     reg.instances.get(ctx, key).map(|inst| inst.downcast())
 }
 
-/// The registered library instance for `key`, or else the pending placeholder
-/// for it, created on first use. The placeholder is empty and its variables are
-/// created on demand by [`LibraryInstance::ensure_variable`]. The linklet for `key` takes
-/// the placeholder over when it is instantiated.
+/// The instance for `key`, or its empty pending placeholder (created on first use), whose
+/// variables importers create on demand and which instantiation of the linklet takes over.
 pub fn registry_ensure_placeholder<'gc>(
     ctx: MutationContext<'gc>,
     reg: Gc<'gc, LibraryRegistry<'gc>>,
@@ -200,7 +177,6 @@ pub fn registry_ensure_placeholder<'gc>(
     inst
 }
 
-/// Removes and returns the pending placeholder for `key`, if there is one.
 pub fn registry_take_pending<'gc>(
     ctx: MutationContext<'gc>,
     reg: Gc<'gc, LibraryRegistry<'gc>>,
@@ -211,9 +187,7 @@ pub fn registry_take_pending<'gc>(
     Some(inst.downcast())
 }
 
-/// Whether `inst` is the pending placeholder of its key, not a registered instance.
-///
-/// The comparison is by identity: another instance with the same name is not the placeholder.
+/// Whether `inst` is, by identity, the pending placeholder of its key.
 pub fn registry_is_pending<'gc>(
     ctx: MutationContext<'gc>,
     reg: Gc<'gc, LibraryRegistry<'gc>>,
@@ -228,20 +202,14 @@ pub fn registry_is_pending<'gc>(
 pub enum RegisterError {
     /// Another instance is registered under the key already.
     Registered,
-    /// A different instance is the pending placeholder of the key: importers hold its variables,
-    /// so replacing it would orphan them.
+    /// Another instance is the key's pending placeholder; replacing it would orphan the variables
+    /// importers hold.
     OtherPlaceholder,
 }
 
-/// Registers `inst` as the library instance for `key`.
-///
-/// A key has one instance, so it is an error when another instance is registered under it
-/// already. Registering the same instance again records the variables it gained since, which
-/// is what a reload of the library does after running its new body in the instance. The one
-/// thing `inst` may replace is its own pending placeholder.
-///
-/// Every variable of `inst` is also recorded with its origin, see [`variable_origin`].
-/// Each variable is recorded once, and its first registration wins.
+/// Registers `inst` for `key`; it may replace only its own pending placeholder. Re-registering
+/// records variables gained since (a reload). Each variable's [`variable_origin`] is recorded
+/// once: the first registration wins.
 pub fn registry_register<'gc>(
     ctx: MutationContext<'gc>,
     reg: Gc<'gc, LibraryRegistry<'gc>>,
@@ -285,8 +253,7 @@ pub fn registry_register_new<'gc>(
     }
 }
 
-/// The bound variable of the native primitive `sym` in the `(#%capy)` instance. A name that is
-/// declared there but not defined yet (a boot file defines it later) is not found.
+/// The native primitive `sym` in `(#%capy)`; a name a boot file has yet to define is not found.
 pub fn capy_variable<'gc>(
     ctx: MutationContext<'gc>,
     sym: Value<'gc>,
@@ -297,8 +264,7 @@ pub fn capy_variable<'gc>(
         .filter(|var| var.is_bound())
 }
 
-/// Parses a space-separated library name such as `"capy syntax"` into the list of
-/// symbols `(capy syntax)`.
+/// Parses a space-separated name such as `"capy syntax"` into the list `(capy syntax)`.
 pub fn library_name<'gc>(ctx: MutationContext<'gc>, name: &str) -> Value<'gc> {
     let mut result = Value::null();
     for part in name.split(' ').rev() {
@@ -307,7 +273,6 @@ pub fn library_name<'gc>(ctx: MutationContext<'gc>, name: &str) -> Value<'gc> {
     result
 }
 
-/// Removes the registry entry for `key`, if present.
 pub fn registry_remove<'gc>(
     ctx: MutationContext<'gc>,
     reg: Gc<'gc, LibraryRegistry<'gc>>,
@@ -316,7 +281,6 @@ pub fn registry_remove<'gc>(
     reg.instances.remove(ctx, key);
 }
 
-/// The keys of every registered library instance, as a list.
 pub fn registry_keys<'gc>(
     ctx: MutationContext<'gc>,
     reg: Gc<'gc, LibraryRegistry<'gc>>,
@@ -325,15 +289,9 @@ pub fn registry_keys<'gc>(
     Value::list_from_slice(ctx, keys)
 }
 
-/// Builds the slot vector for running `linklet` against the given imports and
-/// target. Each import group `i` is resolved in `import_instances[i]`, then
-/// every export symbol is ensured in `target`. Placeholders are the pending
-/// instances of `reg`.
-///
-/// The result holds one [`Variable`] per slot, in the order the linklet body
-/// expects. On failure the error is returned as a value: the imported symbol
-/// that has no variable, or the linklet's name when `import_instances` does not
-/// line up with the import groups. Callers should check the arity first.
+/// Builds the body's argument vector: each import group `i` from `import_instances[i]` (pending
+/// placeholders create variables), then the exports ensured in `target`. The error value is the
+/// missing symbol, or the linklet name on a group count mismatch; check arity first.
 pub fn instantiate_linklet<'gc>(
     ctx: MutationContext<'gc>,
     reg: Gc<'gc, LibraryRegistry<'gc>>,
@@ -350,8 +308,7 @@ pub fn instantiate_linklet<'gc>(
             return Err(linklet.name);
         };
 
-        // A placeholder creates the variables its importers ask for. The linklet
-        // that defines them fills them in later.
+        // A placeholder creates requested variables; the defining linklet fills them in later.
         let placeholder = registry_is_pending(ctx, reg, *inst);
         let mut syms = groups.car().cdr();
         while syms.is_pair() {
@@ -386,7 +343,6 @@ pub fn instantiate_linklet<'gc>(
     Ok(slots)
 }
 
-/// The Scheme value of an effect, see `primitive-effect`.
 fn effect_value<'gc>(ctx: MutationContext<'gc>, effect: PrimitiveEffect) -> Value<'gc> {
     match effect {
         PrimitiveEffect::Pure => Symbol::from_str(ctx, "pure").into(),
@@ -406,12 +362,11 @@ static NATIVE_PRIMITIVES: OnceLock<Vec<String>> = OnceLock::new();
 
 /// Registers the `(#%capy)` library instance in the root registry, the one the native
 /// primitives are defined in.
-///
 /// Call after all native primitives are installed.
 pub fn install_capy_primitive_instance<'gc>(ctx: MutationContext<'gc>) {
     let inst = ctx.globals().capy_instance();
-    // Boot files assign some of these variables (`(define (null? x) ...)`), so remember which
-    // ones the runtime itself bound, see `native-primitive-names`.
+    // Boot files assign some of these (`(define (null? x) ...)`), so remember which the runtime
+    // itself bound, for `native-primitive-names`.
     NATIVE_PRIMITIVES.get_or_init(|| {
         let mut names = inst
             .vars
@@ -425,8 +380,6 @@ pub fn install_capy_primitive_instance<'gc>(ctx: MutationContext<'gc>) {
     registry_register_new(ctx, root_registry(ctx), inst.name(), inst);
 }
 
-/// Creates the root library registry. Called once from
-/// [`crate::runtime::init`].
 pub fn init_linklets<'gc>(mc: MutationContext<'gc>) {
     let root = LibraryRegistry::new(mc, Value::new(false), None, Value::new(false));
     let _ = ROOT_REGISTRY.set(crate::heap::Global::new(root));
@@ -449,7 +402,6 @@ fn instance_list<'gc>(list: Value<'gc>) -> Result<Vec<Gc<'gc, LibraryInstance<'g
     Ok(out)
 }
 
-/// Number of `(key sym ...)` import groups in `imports`.
 fn import_group_count(imports: Value<'_>) -> usize {
     let mut count = 0;
     let mut ls = imports;
@@ -506,10 +458,8 @@ pub mod linklet_ops {
             .unwrap_or(Value::new(false))
     }
 
-    /// Whether `name` is a primitive the compiler can lower. The expander's
-    /// name table also lists native procedures (`string-set!`, the wide
-    /// bytevector accessors, `make-syntax-transformer`), and emitting a
-    /// primitive call for one of those panics with "undefined primitive".
+    /// Whether `name` is a primitive the compiler can lower. The expander's name table also lists
+    /// native procedures (`string-set!`), and emitting a primitive call for one panics.
     #[scheme(name = "compiler-primitive?")]
     pub fn compiler_primitive_p(name: Value<'gc>) -> bool {
         name.try_as::<Symbol>().is_some_and(|sym| {

@@ -1,42 +1,9 @@
-//! # Global Value Numbering
-//!
-//! ## Pure values
-//!
-//! An instruction in [`numbered`] computes its result from its
-//! operands alone. A dominating instruction with the same operation and
-//! operands already computed it, and SSA values never change, so its result
-//! replaces this one. The guards in the list (overflow, char, length) are
-//! numbered too. A dominating guard on the same operands either passed, so
-//! this one passes, or deopted before anything here ran. The checks that
-//! typeprop already dedupes (`CheckInt32`, `CheckDouble`, `CheckClass`,
-//! `CheckCode`, `CheckIndex`) are left to it. Immediate constants are
-//! numbered too. Lowering rebuilds each one in the block that uses it, so
-//! sharing one does not lengthen a live range.
-//!
-//! Constant operands are compared by their constant, not by the instruction
-//! that made them, so `eq.bits x rtd` matches another `eq.bits x rtd` whose
-//! `rtd` is a second copy of the same table constant.
-//!
-//! ## Known branches
-//!
-//! A block whose only incoming edge is an arm of a branch
-//! knows the branch condition. A branch on the same condition in a block
-//! that block dominates takes the known arm. A `check.class` that passed
-//! decides a later `test.class` of the same object and class the same way.
-//!
-//! ## Loads
-//!
-//! A load ([`is_load`]) reuses an earlier load of the same operation
-//! and operands when nothing in between may write its region. The scope is an
-//! extended basic block. A block whose only incoming edge comes from block
-//! `p` inherits the loads of the end of `p`. Every path to such a block passes
-//! through `p`, so the path between the two loads is unique and its writes can
-//! be checked exactly. A block with several predecessors starts with no loads.
-//!
-//! Inside a scope, an instruction that clobbers memory drops
-//! the loads whose region it overlaps. A call clobbers every region; a
-//! safepoint clobbers none. Allocations are never merged, and neither
-//! are instructions with other effects.
+//! Global value numbering. Pure values and guards in [`numbered`] are replaced by
+//! a dominating identical one (constants compare by value; typeprop handles the
+//! other checks). A branch decided by a dominating one takes the known arm.
+//! Loads ([`is_load`]) are reused only within an extended basic block, until a
+//! write to their region; a call clobbers all regions, a safepoint none.
+//! Allocations and other effects are never merged.
 
 use std::collections::{HashMap, HashSet};
 
@@ -47,20 +14,16 @@ use crate::runtime::codegen::opt::ir::func::{Block, Func, Value, ValueDef};
 use crate::runtime::codegen::opt::ir::inst::{Constant, Inst, MemoryRanges, Op, Repr, Terminator};
 use crate::runtime::codegen::opt::ir::types::{ClassRef, Type};
 
-/// A pure operation and its operands, after replacements.
 type PureKey = (Op, Vec<Value>);
 
-/// A load and its operands, after replacements.
 type LoadKey = (Op, Vec<Value>);
 
-/// A step of a walk over a tree of blocks.
 #[derive(Clone, Copy)]
 enum Visit {
     Enter(Block),
     Exit(Block),
 }
 
-/// Whether `op` computes a value from its operands alone.
 fn numbered(op: Op) -> bool {
     matches!(
         op,
@@ -197,8 +160,6 @@ fn fold_known_branches(func: &mut Func) -> bool {
     let mut rewrites: Vec<(Block, Terminator)> = Vec::new();
     let mut stack = vec![Visit::Enter(func.entry)];
     let mut pushed: SecondaryMap<Block, Option<Value>> = SecondaryMap::new();
-    // The (class, object) pairs a dominating `check.class` proved, with the
-    // log that takes them back when the walk leaves a block.
     let same = Subst::default();
     let mut checked: HashSet<(ClassRef, Value)> = HashSet::new();
     let mut checked_log: Vec<(ClassRef, Value)> = Vec::new();
@@ -229,9 +190,8 @@ fn fold_known_branches(func: &mut Func) -> bool {
                     }
                 }
                 if let Some((cond, value)) = learned(func, block) {
-                    // A dominator's fact wins. A contradicting edge comes from an arm that is
-                    // already decided the other way, so this block is dead. Overwriting would
-                    // leak past this block's exit, because only fresh entries are undone.
+                    // A dominator's fact wins: a contradicting edge means this block is dead, and
+                    // overwriting would leak past its exit, since only fresh entries are undone.
                     if let std::collections::hash_map::Entry::Vacant(slot) = known.entry(cond) {
                         slot.insert(value);
                         pushed[block] = Some(cond);
@@ -306,7 +266,6 @@ pub(super) fn existing_writes(func: &Func, inst: Inst) -> MemoryRanges {
     }
 }
 
-/// Whether some instruction of `func` may write a fixed word.
 fn writes_fixed_words(func: &Func) -> bool {
     func.blocks.iter().any(|(_, data)| {
         data.insts
@@ -388,19 +347,15 @@ fn number_pure(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> usiz
             }
         }
     }
-    // The scan for fixed stores visits every instruction once more.
     work + func.blocks.len() + func.insts.len()
 }
 
 /// A change to the load table, undone when its block is left.
 enum Undo {
-    /// A load was added, so undoing removes it.
     Insert(LoadKey),
-    /// A load was dropped by a clobber, so undoing puts it back.
     Restore(LoadKey, Value, MemoryRanges),
 }
 
-/// Extended-basic-block numbering of loads.
 fn number_loads(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> usize {
     let reach = func.reverse_postorder();
 
@@ -517,23 +472,9 @@ mod tests {
         }
     }
 
-    /// The shape that miscompiled `pretty-print.scm`'s printer loop:
-    ///
-    /// ```text
-    /// entry: c = (x == K); branch c -> done else outer
-    /// outer: branch f1 -> inner else far
-    /// inner: c' = (x == K); branch c' -> yes else no     ; must fold to `no`
-    /// far:   branch f2 -> dead_head else exit
-    /// dead_head: c'' = (x == K); branch c'' -> dead else live
-    /// ```
-    ///
-    /// `dead_head` is reached only on the false arm of `c`, so its then-arm
-    /// `dead` is unreachable, yet its edge says `c` is true. That fact used to
-    /// overwrite the dominating `c == false` without being undone, and then
-    /// leaked into `inner`, folding it to `yes`.
-    ///
-    /// `inner_first` picks whether `inner` is created before `far`, which
-    /// decides the order the dominator tree visits them in.
+    /// `dead_head`, reached only on the false arm of `c == K`, has an edge claiming
+    /// `c` is true; that fact must not leak into `inner`, which folds to `no`.
+    /// `inner_first` picks the dominator tree visit order of `inner` and `far`.
     fn leaking_fact(inner_first: bool) -> (Func<'static>, Block, Block, Block) {
         let mut func: Func<'static> = Func::new();
         let entry = func.entry;

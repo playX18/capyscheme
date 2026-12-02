@@ -1,9 +1,6 @@
-;; The hash a symbol carries in the runtime: `Symbol.hash' of
-;; runtime/objectmodel/symbols.rs, which is simplehash's CityHasher64 over the
-;; symbol's characters, each written as a native-endian (little endian) u32.
-;; Compiled `switch-symbol' tables hold these hashes, so the Scheme compiler
-;; has to compute exactly the same u64.  (`symbol-hash' is a different
-;; function: a Murmur mix of this one.)
+;; The runtime's symbol hash, which compiled `switch-symbol' tables hold: must match
+;; `Symbol.hash' of crates/capy/src/runtime/objectmodel/symbols.rs (simplehash CityHasher64
+;; over the characters as little-endian u32). `symbol-hash' is a different function.
 
 (library (core compiler city-hash)
   (export symbol-raw-hash city-hash-64)
@@ -79,8 +76,7 @@
            [a (w+ a (w+ (rotate a 44) b))]
            [vf (w+ a d)]
            [vs (w+ c (rotate b 10))])
-      ;; the Rust version only takes this branch when the slice it is given
-      ;; has at least 40 bytes, i.e. for the whole input and not for the tail
+      ;; Needs 40 bytes from START: taken for the whole input, never for the tail.
       (if (and (> len 48) (>= (- (bytevector-length bv) start) 40))
         (let* ([vf (w+ vf (w+ (w* (shift-mix (w* (fetch64 bv (+ start 32)) k2)) k0) a))]
                [vs (w+ vs (w* (shift-mix (w+ c (fetch64 bv (+ start 8 32)))) k2))])

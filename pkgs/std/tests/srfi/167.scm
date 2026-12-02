@@ -1,5 +1,3 @@
-;;; Tests for SRFI 167 (ordered key-value store): pack and unpack round trips, the order
-;;; of packed integers, the engine interface, and range queries.
 (import (scheme base) (srfi 64) (srfi 167))
 
 (define (bytes<? a b)

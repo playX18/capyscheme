@@ -56,12 +56,10 @@ fn index(kind: RegAllocKind) -> usize {
     }
 }
 
-/// Whether statistics are being collected.
 pub(crate) fn enabled() -> bool {
     crate::utils::flags::jit_stats()
 }
 
-/// Records one completed allocation.
 pub(crate) fn record(kind: RegAllocKind, alloc: &Allocation, weights: &Weights, micros: u64) {
     let row = &ROWS[index(kind)];
     let mut reg = 0u64;

@@ -1,11 +1,8 @@
-//! Stackful context switch for threads.
-
 use mmtk::util::Address;
 
 use super::scheduler::virtual_thread_entry;
 use crate::heap::sync::thread::VirtualThread;
 
-/// The stack pointer of a suspended context.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct SavedContext {
@@ -63,7 +60,7 @@ core::arch::global_asm!(
     // First resume lands here with the thread pointer in r12.
     "mov rdi, r12",
     "and rsp, -16",
-    // Poisoned return address: if the entry ever returns, it jumps to 0.
+    // Poisoned return address: a return from the entry jumps to 0.
     "push 0",
     "jmp {entry}",
     entry = sym virtual_thread_entry,
@@ -122,26 +119,17 @@ unsafe extern "C" {
     fn raw_entry();
 }
 
-/// Save the callee-saved state of the running context into `old` and resume
-/// `new`. Returns when some context switches back to `old`.
-///
+/// Returns when something switches back to `old`.
 /// # Safety
-///
-/// `new` must hold a context made by [`context_init`] or saved by an earlier
-/// call here, on a stack that is still mapped. `old` must stay valid until
-/// the context is resumed.
+/// `new` is from [`context_init`] or an earlier switch, its stack still mapped; `old` stays valid until resumed.
 #[inline(never)]
 pub(crate) unsafe fn context_switch(old: *mut SavedContext, new: *const SavedContext) {
     unsafe { raw_context_switch(old, new) }
 }
 
-/// Prepare `ctx` so that the first switch to it calls the thread entry with
-/// `g`. `stack_top` is the high end of a mapped, unused stack.
-///
+/// The first switch to `ctx` calls the thread entry with `g`.
 /// # Safety
-///
-/// `stack_top` must be the end of at least 64 writable bytes that nothing
-/// else uses, and `g` must stay valid until the thread finishes.
+/// `stack_top` ends at least 64 unused writable bytes; `g` outlives the thread.
 pub(crate) unsafe fn context_init(
     ctx: *mut SavedContext,
     stack_top: *mut u8,

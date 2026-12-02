@@ -1,18 +1,15 @@
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
-//! The Tier 2 optimizing compiler.
-//!
-//! The pipeline is build (bytecode to SSA), lower (SSA to LIR), allocate
-//! (linear scan), and emit, then the unit's entry and
-//! re-heal stub are added and the image is linked.
+//! The Tier 2 optimizing compiler: build (bytecode to SSA), lower (SSA to LIR),
+//! allocate and emit, then add the unit's entry and re-heal stub and link.
 use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::AtomicU32;
 
 use super::addr::{BytecodePc, CodeOffset};
 use super::emission::{Emission, Layout, Linked};
-use super::masm::SymbolKind;
 use super::jit::compile::{BuiltUnit, CompileRequest, TierCompiler};
 use super::masm::Masm;
+use super::masm::SymbolKind;
 use super::template::tmp;
 use super::unit::{Annotation, CodeUnit, DeoptPoint, InlinedSite, OptInfo, ReturnedExit, Tier};
 use crate::bytecode::def::{self, Instruction};
@@ -46,7 +43,6 @@ pub(crate) fn file_safe(label: &str) -> String {
         .collect()
 }
 
-/// The Tier 2 compiler.
 pub(crate) struct OptimizingCompiler;
 
 impl TierCompiler for OptimizingCompiler {
@@ -59,8 +55,6 @@ impl TierCompiler for OptimizingCompiler {
         req: &CompileRequest<'a, 'gc>,
         masm: &mut Masm,
     ) -> io::Result<Option<BuiltUnit<'gc>>> {
-        // `CAPY_JIT_STATS` attributes the whole Tier 2 compile, and the
-        // register allocator inside it, as a fraction of an end-to-end run.
         let started = std::time::Instant::now();
         let result = self.build_inner(req, masm);
         if flags::jit_stats() {
@@ -363,9 +357,8 @@ impl OptimizingCompiler {
             dump_code(&name, image.finished.data());
         }
 
-        // The return addresses are patchable loads (AArch64, `LabelAddr`),
-        // which only link applies. Without them every call site jumps
-        // through the placeholder.
+        // Return addresses are patchable loads (AArch64 `LabelAddr`) applied only by
+        // link; without it every call site jumps through the placeholder.
         let mut emission = Emission::default();
         emission.relocs = relocs;
         // Dense switch tables are the optimizer's own data islands.
@@ -373,9 +366,8 @@ impl OptimizingCompiler {
             emission.data_range(start, len);
         }
         let labels = HashMap::new();
-        // The prologue, before the image is moved into the link. The body is
-        // emitted before the unit's entry jump, so a perf range that starts at
-        // the entry jump would miss almost all of the code.
+        // The body is emitted before the unit's entry jump, so a perf range starting
+        // at that jump would miss almost all the code.
         let prologue_off = image
             .finished
             .offset(entry)
@@ -491,14 +483,12 @@ fn annotate_inst(inst: &lir::LirInst, func: &lir::LirFunc) -> String {
     annotate_with_ir(inst.to_string(), func)
 }
 
-/// The listing text of one LIR terminator, with the same IR annotations.
 fn annotate_term(term: &lir::LirTerm, func: &lir::LirFunc) -> String {
     annotate_with_ir(term.to_string(), func)
 }
 
-/// Append the IR value behind each `vrN` the display names, once per
-/// register. Frame-state values are deliberately left out: they belong to
-/// the exit, not to the instruction's own semantics.
+/// Appends the IR value behind each `vrN`, once per register. Frame-state values
+/// are omitted: they belong to the exit.
 fn annotate_with_ir(text: String, func: &lir::LirFunc) -> String {
     use std::fmt::Write as _;
     let mut out = text.clone();
@@ -533,7 +523,6 @@ fn annotate_with_ir(text: String, func: &lir::LirFunc) -> String {
     out
 }
 
-/// The argument count of the procedure, from its leading `enter`.
 fn entry_argc(code: &[u8]) -> Option<u32> {
     match def::Instruction::decode_slice(code, 0)? {
         (Instruction::OpEnter(op), _, _) => Some(op.argc.0),
@@ -546,24 +535,20 @@ fn entry_argc(code: &[u8]) -> Option<u32> {
     }
 }
 
-/// Monotonic id so two units with the same procedure label (anonymous
-/// lambdas all render as `_unknown_procedure_`) do not overwrite each other's
-/// dump files.
+/// Monotonic id so units sharing a procedure label (anonymous lambdas) do not
+/// overwrite each other's dump files.
 static NEXT_DUMP_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 pub(crate) fn next_dump_id() -> usize {
     NEXT_DUMP_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
 
-/// The dump file name for a procedure label. `procedure_label` carries a
-/// name and a `file:line:col` span, so spaces, `:`, `/` and angle brackets
-/// are common; `file_safe` keeps them from changing the directory or making
-/// the open fail silently.
+/// `file_safe` keeps the spaces, `:`, `/` and angle brackets of a label from
+/// changing the directory or making the open fail silently.
 fn dump_file_name(name: &str) -> String {
     format!("opt-{:04}-{}.bin", next_dump_id(), file_safe(name))
 }
 
-/// Writes the raw machine code for `CAPY_OPT_DUMP=asm`, into `CAPY_JIT_DUMP_DIR`.
 fn dump_code(name: &str, code: &[u8]) {
     let Some(dir) = flags::jit_dump_dir() else {
         return;

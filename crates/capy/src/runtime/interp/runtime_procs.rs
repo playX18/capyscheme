@@ -43,11 +43,8 @@ type RootedRuntimeProcs = crate::Rootable!(RuntimeProcTable<'_>);
 static RUNTIME_PROCS: OnceLock<Global<RootedRuntimeProcs>> = OnceLock::new();
 
 /// The procedure for `id`, resolved in the root module on first use.
-///
 /// # Panics
-///
-/// When `id` is not a [`RuntimeProc`] or the procedure is not bound, which
-/// only happens before boot completed.
+/// If `id` is not a [`RuntimeProc`] or is unbound, as before boot completes.
 pub fn get<'gc>(ctx: MutationContext<'gc>, id: u32) -> Value<'gc> {
     let Some(proc) = RuntimeProc::from_id(id) else {
         panic!("unknown runtime procedure id {id}");

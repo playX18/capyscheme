@@ -1,15 +1,9 @@
-;;; URIs (RFC 3986) and `file://` URIs as the language server protocol uses them.
+;;; URIs (RFC 3986) and `file://` URIs as the language server protocol uses them. Parsed components
+;;; stay percent-encoded; an absent one is #f, not empty (`file:///x` has authority "", `file:/x`
+;;; none). Windows paths `C:\x` and `C:/x` become `file:///C:/x` and come back as `C:/x`.
 ;;;
-;;;   (uri->string (string->uri "http://u@h:80/a/b?q=1#f"))  => same string
-;;;   (uri-scheme (string->uri "file:///a/b"))               => "file"
 ;;;   (path->file-uri "/home/me/a b.scm")  => "file:///home/me/a%20b.scm"
-;;;   (file-uri->path "file:///C:/x/y")    => "C:/x/y"
 ;;;   (percent-encode "a b")  => "a%20b"      (percent-decode "a%20b") => "a b"
-;;;
-;;; The components of a parsed `uri` are kept as written (still percent-encoded); a component
-;;; that is absent is #f, which is not the same as an empty one (`file:///x` has the empty
-;;; authority "", `file:/x` has none). Paths are strings with `/` separators; a Windows path
-;;; (`C:\x` or `C:/x`) becomes `file:///C:/x` and comes back as `C:/x`.
 
 (library (capy uri)
   (export make-uri

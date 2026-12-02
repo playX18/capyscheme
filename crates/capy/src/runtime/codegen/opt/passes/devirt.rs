@@ -1,12 +1,6 @@
-//! Devirtualization of calls
-//!
-//! `CallGeneric` resolves the callee through the runtime's method cache at
-//! every call. When the callee operand is a closure whose code the IR already
-//! knows - the result of a `CheckCode` that passed, or a fresh
-//! `AllocClosure` - the call can name that code block directly. This is the
-//! case inlining leaves behind when it refuses a site (cold, over budget) or
-//! after a `procedure?`-style guard, so higher-order code keeps its dynamic
-//! call shape but loses the cache lookup.
+//! Devirtualization: a `CallGeneric` whose callee's code is known (a passed
+//! `CheckCode` or a fresh `AllocClosure`) names that block directly, skipping the
+//! method cache lookup that inlining leaves behind at refused sites.
 
 use super::PassOutcome;
 use crate::runtime::codegen::opt::ir::func::{Func, ValueDef};
@@ -29,9 +23,7 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
                 continue;
             };
             let code = match func.insts[def].op {
-                // The check passed, so the closure really runs this code.
                 Op::CheckCode(code) => code,
-                // A fresh closure's code is the one it was built for.
                 Op::AllocClosure(code) => code,
                 _ => continue,
             };

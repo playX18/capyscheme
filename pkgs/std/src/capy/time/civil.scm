@@ -1,7 +1,5 @@
-;; Proleptic Gregorian calendar arithmetic on day numbers.
-;;
-;; A day number counts days from 1970-01-01 (day 0); it is negative before. The conversions are
-;; Howard Hinnant's `days_from_civil` and `civil_from_days`, exact for every year.
+;; Proleptic Gregorian calendar arithmetic on day numbers (days since 1970-01-01, negative before).
+;; The conversions are Howard Hinnant's `days_from_civil` and `civil_from_days`.
 ;;
 ;;   (civil->days 2000 3 1)   => 11017
 ;;   (days->civil 11017)      => 2000 3 1   (three values)

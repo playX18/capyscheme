@@ -1,14 +1,7 @@
 //! Listings and dumps of compiled code: bytecode interleaved with native
-//! disassembly.
-//!
-//! [`listing_for`] renders one procedure for `%jit-disassembly`,
-//! [`maybe_dump`] writes its listing and ELF to `CAPY_JIT_DUMP_DIR`. Images
-//! embed data, the chunk header, return-point headers, switch tables,
-//! whose ranges the compiler retains
-//! ([`DataRange`](super::registry::DataRange)), the listing prints those
-//! as words and disassembles only the code between them, so embedded data
-//! never decodes as instructions. Bytes capstone still refuses print as
-//! raw bytes instead of failing the listing.
+//! disassembly. Data embedded in an image (see
+//! [`DataRange`](super::registry::DataRange)) prints as words so it never decodes
+//! as instructions.
 
 use capstone::Capstone;
 use std::fmt::Write;
@@ -24,12 +17,9 @@ use crate::runtime::gdb_jit::{JitSymbol, build_symfile};
 use crate::runtime::objectmodel::{CodeBlock, CodeBlockKind};
 use crate::utils::flags;
 
-/// The listing of `code_block`'s compiled code, or `None` when it has
-/// none: bytecode interleaved with native disassembly, with embedded
-/// data as words. Shows the installed optimizing-tier unit when there is
-/// one (whole-image, since its blocks have no per-bytecode ranges), else
-/// the baseline unit. Each machine instruction carries a `; LIR ...`
-/// comment when the unit was compiled with `CAPY_OPT_ANNOTATE`.
+/// The listing of `code_block`'s compiled code, preferring the installed optimized
+/// unit, or `None` when it has none. Instructions carry `; LIR ...` comments when
+/// compiled with `CAPY_OPT_ANNOTATE`.
 pub fn listing_for<'gc>(code_block: Gc<'gc, CodeBlock<'gc>>) -> Option<String> {
     if code_block.kind != CodeBlockKind::Bytecode {
         return None;
@@ -83,7 +73,13 @@ pub(crate) fn dump_to_dir(
         address: snapshot.base.as_usize() + entry,
         size: snapshot.bytes.len() - entry,
     }];
-    let elf = build_symfile(snapshot.base.as_usize(), &snapshot.bytes, &symbols, None, &[]);
+    let elf = build_symfile(
+        snapshot.base.as_usize(),
+        &snapshot.bytes,
+        &symbols,
+        None,
+        &[],
+    );
     std::fs::write(dir.join(format!("{stem}.elf")), elf)?;
 
     crate::heap::logging::ensure_max_level(log::LevelFilter::Info);

@@ -1,4 +1,3 @@
-;; Combined benchmark.
 (import (rnrs) (scheme time) (capy))
 
 (define-class <cb-a> () ())

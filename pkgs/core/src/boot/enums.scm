@@ -1,4 +1,3 @@
-;; Enumerations
 (|#%require| (boot prim) (boot control) (boot records) (boot conditions) (boot violations) (boot raise) (boot exceptions) (boot expand) (boot interpreter))
 (|#%provide| all-defined)
 

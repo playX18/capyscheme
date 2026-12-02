@@ -4,6 +4,8 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{FnArg, ItemFn, LitInt, ReturnType, Type, parse::Parser};
 
+use super::{is_env_ty, is_result_ty};
+
 pub fn expand_onload(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut frame_capacity: i32 = 32;
     if !attr.is_empty() {
@@ -118,23 +120,6 @@ fn onload_symbol() -> String {
     match std::env::var("CAPY_SNI_ONLOAD_SYMBOL") {
         Ok(symbol) if !symbol.is_empty() => symbol,
         _ => "SNI_OnLoad".to_string(),
-    }
-}
-
-fn is_env_ty(ty: &Type) -> bool {
-    let Type::Reference(r) = ty else {
-        return false;
-    };
-    match &*r.elem {
-        Type::Path(p) => p.path.segments.last().is_some_and(|s| s.ident == "Env"),
-        _ => false,
-    }
-}
-
-fn is_result_ty(ty: &Type) -> bool {
-    match ty {
-        Type::Path(p) => p.path.segments.last().is_some_and(|s| s.ident == "Result"),
-        _ => false,
     }
 }
 

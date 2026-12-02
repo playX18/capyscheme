@@ -10,4 +10,4 @@
     (core optargs)
     (core io)
     (core primitives)
-    (core bytevectors))) ;[end]
+    (core bytevectors)))

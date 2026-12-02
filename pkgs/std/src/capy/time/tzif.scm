@@ -1,14 +1,7 @@
-;; Time zone data: the TZif files of the tz database (RFC 8536) and POSIX TZ rule strings.
+;; Time zone data: TZif files of the tz database (RFC 8536) and POSIX TZ rule strings.
 ;;
 ;;   (define berlin (read-tzif "/usr/share/zoneinfo/Europe/Berlin"))
-;;   (tzdata-lookup berlin 1700000000)          => 3600 #f "CET"  (three values)
-;;   (tzdata-lookup (parse-posix-tz "EST5EDT,M3.2.0,M11.1.0") 1690000000)
-;;                                              => -14400 #t "EDT"
-;;
-;; A `tzdata` holds the transitions of the file (the 64-bit section when there is one) and the
-;; rule of its footer, which gives the offsets after the last transition. `tzdata-lookup` takes
-;; seconds since the epoch and returns the UTC offset in seconds (east positive), whether it is
-;; daylight saving time, and the abbreviation.
+;;   (tzdata-lookup berlin 1700000000)   => 3600 #f "CET"  (offset east, DST?, abbreviation)
 (library (capy time tzif)
   (export read-tzif bytevector->tzdata parse-posix-tz make-tzdata tzdata? tzdata-lookup tzdata-rule
           tzdata-transitions)
@@ -24,8 +17,6 @@
     ;; std and dst are #(offset dst? abbrev); dst is #f for a zone without daylight saving.
     ;; start and end are (date . seconds-after-local-midnight); date is (J n), (N n) or (M m w d).
     (fields std dst start end))
-
-  ;; ---- TZif ------------------------------------------------------------------------------
 
   (define (read-tzif path)
     (bytevector->tzdata (call-with-port (open-file-input-port path) get-bytevector-all)))
@@ -107,8 +98,6 @@
               (and (> i (+ start 1))
                    (guard (e [#t #f]) (posix-rule-of (latin1 bv (+ start 1) i))))]
              [else (loop (+ i 1))]))))
-
-  ;; ---- POSIX TZ strings ------------------------------------------------------------------
 
   ;; A tzdata with no transitions, only a rule, from a TZ string such as "CET-1CEST,M3.5.0,M10.5.0/3".
   (define (parse-posix-tz s)
@@ -210,8 +199,6 @@
               ;; Southern hemisphere: daylight time spans the new year.
               (if (or (>= t start) (< t end)) dst std)))))))
 
-  ;; ---- Lookup ----------------------------------------------------------------------------
-
   ;; The offset, DST flag and abbreviation in effect at T, seconds since the epoch.
   (define (tzdata-lookup tz t)
     (let* ([tr (tzdata-transitions tz)] [n (vector-length tr)]
@@ -223,7 +210,6 @@
                    [(and (>= t (vector-ref tr (- n 1))) (tzdata-rule tz))
                     (rule-lookup (tzdata-rule tz) t)]
                    [else
-                    ;; The last transition at or before t.
                     (let loop ([lo 0] [hi (- n 1)])
                       (if (= lo hi)
                         (vector-ref (tzdata-types tz) lo)

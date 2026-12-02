@@ -38,7 +38,5 @@
               x)
            (environment '(rnrs) '(for (rnrs eval) expand)))
           "ok")
-
-    ;;
     ))
 

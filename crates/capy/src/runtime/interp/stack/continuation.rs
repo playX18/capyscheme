@@ -1,24 +1,10 @@
 use super::*;
 
-/// Continuation object. Its frames are `[stack, stack +
-/// clength)` in `segment`, it is resumed by returning to `return_address`
-/// with `stack + clength` as the frame pointer of the returning frame.
-///
-/// `length` says how it may be resumed:
-///
-///  * `length == clength`: multi-shot. Its frames are never written and are
-///    copied onto the live stack when resumed.
-///  * `length > clength`: one-shot. It owns `[stack, stack + length)` and is
-///    resumed in place, which shoots it.
-///  * `OPPORTUNISTIC_1_SHOT_FLAG`: resumed in place only when its frames end
-///    at the base of the live stack, and treated as multi-shot otherwise.
-///  * `length == clength == SHOT_1_SHOT_FLAG`: shot, invoking it is an
-///    error.
-///
-/// For an interpreted frame (`return_address` is `INTERP_RETURN`) the
-/// bytecode resume point is `stack[clength - 1]`, the top slot of the
-/// frames, so it belongs to the object that owns them and travels with every
-/// copy of them.
+/// Frames are `[stack, stack + clength)`, resumed via `return_address`; how depends on `length`:
+///  * `== clength`: multi-shot, frames never written, copied onto the live stack on resume.
+///  * `> clength`: one-shot, owns `[stack, stack + length)`, resumed in place, which shoots it.
+///  * `OPPORTUNISTIC_1_SHOT_FLAG`: in place only if it ends at the live stack base, else multi-shot.
+///  * `SHOT_1_SHOT_FLAG` (`clength` equal to it): shot, invoking it is an error.
 #[repr(C)]
 pub struct Continuation<'gc> {
     /// The bytevector holding `stack`.
@@ -31,16 +17,13 @@ pub struct Continuation<'gc> {
     pub length: Cell<isize>,
     pub clength: Cell<isize>,
     pub return_address: Lock<Ra>,
-    /// The lazy-deopt epoch its frames were current with when they left the
-    /// live stack. Behind the global epoch, they may return into a unit
-    /// invalidated since, and a reinstatement patches them (see
-    /// `codegen::opt::deopt::lazy`).
+    /// Lazy-deopt epoch of the frames when they left the live stack. If stale, reinstatement
+    /// patches returns into units invalidated since (`codegen::opt::deopt::lazy`).
     pub lazy_epoch: Cell<u64>,
 }
 
 static FRAMES: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
-/// Hold the frames lock. See [`FRAMES`].
 #[inline]
 pub(super) fn frames_lock() -> parking_lot::MutexGuard<'static, ()> {
     FRAMES.lock()
@@ -91,12 +74,6 @@ extern "C" fn trace_continuation(obj: GcObject, visitor: &mut Visitor) {
 
 extern "C" fn process_weak_continuation(_obj: GcObject, _weak_processor: &mut WeakProcessor) {}
 
-fn continuation_header_word() -> u64 {
-    class_header_word(
-        ClassId::new(builtin_class_ids::CONTINUATION).expect("builtin class id is nonzero"),
-    )
-}
-
 impl<'gc> Continuation<'gc> {
     pub const HOOKS: AllocationHooks = AllocationHooks {
         alignment: align_of::<Continuation>(),
@@ -115,7 +92,7 @@ impl<'gc> Continuation<'gc> {
             let object = ctx.allocate_raw(
                 size_of::<Self>(),
                 align_of::<Self>(),
-                continuation_header_word(),
+                builtin_header_word(builtin_class_ids::CONTINUATION),
                 Space::Default,
             );
             object
@@ -198,11 +175,9 @@ pub fn promote_to_multishot<'gc>(mut k: Value<'gc>) {
 /// stack.
 unsafe fn split<'gc>(ctx: MutationContext<'gc>, k: Gc<'gc, Continuation<'gc>>, s: Slot<'gc>) {
     unsafe {
-        // set m to size of lower piece, n to size of upper piece
         let m = s.offset_from(k.stack.get());
         let n = k.clength.get() - m;
 
-        // insert a new continuation between k and link(k)
         let lower = Continuation::make(
             ctx,
             k.segment.get(),
@@ -213,7 +188,7 @@ unsafe fn split<'gc>(ctx: MutationContext<'gc>, k: Gc<'gc, Continuation<'gc>>, s
             return_address(s),
             Value::new(false),
         );
-        // The lower frames are `k`'s, no more current than they were.
+        // `lower` holds `k`'s frames, so it is no more current than they were.
         lower.lazy_epoch.set(k.lazy_epoch.get());
         // Before the stores: `k`'s frames below `s` move to `lower`, and a
         // snapshot-at-the-beginning barrier must see them still in `k`.
@@ -232,10 +207,8 @@ unsafe fn split<'gc>(ctx: MutationContext<'gc>, k: Gc<'gc, Continuation<'gc>>, s
     }
 }
 
-/// Before copying the multi-shot (or unresumable one-shot) continuation `k`
-/// and `value_count` values onto the live stack, this splits off its top
-/// frames when it exceeds the copy bound, promotes it if it was a one-shot,
-/// and gets a larger stack when they do not fit.
+/// Before copying `k` and `value_count` values onto the live stack: splits off its top
+/// frames past the copy bound (promoting a one-shot) and grows the stack if needed.
 pub(super) unsafe fn split_and_resize<'gc>(
     ctx: MutationContext<'gc>,
     k: Gc<'gc, Continuation<'gc>>,
@@ -248,15 +221,11 @@ pub(super) unsafe fn split_and_resize<'gc>(
 
             let guard = end_stack_ptr.sub(UNDERFLOW_LIMIT);
 
-            // set split point to base of top frame
             if let Some(frame_size) = caller_frame_size(end_stack_ptr, k.return_address.get()) {
                 let mut split_point = end_stack_ptr.sub(frame_size);
 
-                // split only if we have more than one frame
                 if split_point != front_stack_ptr {
-                    // walk the stack to set split_point at first frame above
-                    // guard, note that first frame may have put us below the
-                    // guard already
+                    // Move down to the first frame above the guard (the top frame alone may be below it).
                     loop {
                         let frame_size =
                             caller_frame_size(split_point, return_address(split_point))
@@ -268,17 +237,14 @@ pub(super) unsafe fn split_and_resize<'gc>(
                         split_point = p;
                     }
 
-                    // promote to multi-shot if necessary
                     promote_to_multishot(k.into());
 
-                    // split
                     split(ctx, k, split_point);
                 }
             }
         }
 
-        // Make sure the stack is big enough to hold the continuation. This is
-        // conservative. The 2 is the returning frame's header.
+        // Conservative; the 2 is the returning frame's header.
         let n = k.clength.get() as usize + 2 + value_count + STACK_SLOP;
         if n >= ctx.tc().stack.scheme_stack_size.get() {
             reset_scheme_stack(ctx, n, DEFAULT_STACK_SIZE);
@@ -286,24 +252,12 @@ pub(super) unsafe fn split_and_resize<'gc>(
     }
 }
 
-/// The number of frames in the continuation `k` and the continuations below
-/// it.
-///
-/// Terminates on a shot one-shot continuation (which the null continuation
-/// is) and at the end of the chain (`#f`). An empty segment, which
-/// reification makes to hide a link, holds no frames and is skipped.
-///
+/// Number of frames in `k` and below it, stopping at a shot continuation or `#f`.
 /// # Safety
-///
-/// `k` is a chain of [`Continuation`]s ending in `#f`, each with intact frames in
-/// `[stack, stack + clength)`: every return address the walk decodes (all
-/// but each segment's bottom frame) is a marker with an `RpHeader`, and
-/// every interpreted frame's `fp[-1]` is a return point, as in
-/// [`sweep_stack`].
+/// `k` chains [`Continuation`]s to `#f`, with decodable return addresses and return points.
 pub unsafe fn continuation_depth<'gc>(mut k: Value<'gc>) -> usize {
     unsafe {
         let mut n = 0;
-        // terminate on shot 1-shot, which could be null_continuation
         while let Some(continuation) = k.try_as::<Continuation>() {
             if continuation.length.get() == SHOT_1_SHOT_FLAG {
                 break;
@@ -331,25 +285,15 @@ pub unsafe fn continuation_depth<'gc>(mut k: Value<'gc>) -> usize {
     }
 }
 
-/// The continuation holding frame
-/// `n` of `k`, counting the top frame as 0 and linked to the frames below
-/// it, or `#f` when `k` holds fewer than `n + 1` frames.
-///
-/// Splits `k` above and below the frame, promoting to multi-shot first, so
-/// the returned object and the rest of `k` are ordinary multi-shot
-/// continuations, invoking any of them behaves as invoking `k` did.
-///
+/// The multi-shot continuation of frame `n` of `k` (top is 0), split out; `#f` if too few.
 /// # Safety
-///
-/// As [`continuation_depth`]: `k` is a chain of [`Continuation`]s ending in `#f`
-/// with intact frames.
+/// `k` is a chain of [`Continuation`]s ending in `#f` with intact frames.
 pub unsafe fn single_continuation<'gc>(
     ctx: MutationContext<'gc>,
     mut k: Value<'gc>,
     mut n: usize,
 ) -> Value<'gc> {
     unsafe {
-        // bug out on shot 1-shots, which could be null_continuation
         while let Some(continuation) = k.try_as::<Continuation>() {
             if continuation.length.get() == SHOT_1_SHOT_FLAG {
                 break;
@@ -367,8 +311,7 @@ pub unsafe fn single_continuation<'gc>(
                 .expect("a continuation frame above its base has a caller");
             loop {
                 if n == 0 {
-                    // promote to multi-shot if necessary, even if we don't end
-                    // up in split, since inspector assumes multi-shot
+                    // Promote even without a split: the inspector assumes multi-shot.
                     promote_to_multishot(k);
                     if stack_ptr != stack_top {
                         split(ctx, continuation, stack_ptr);

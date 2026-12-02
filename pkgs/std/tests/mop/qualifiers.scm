@@ -1,5 +1,3 @@
-;; mop/qualifiers: before, after and around methods, method-qualifiers and
-;; remove-method!.
 (import (srfi 64)
         (capy)
         (capy mop))

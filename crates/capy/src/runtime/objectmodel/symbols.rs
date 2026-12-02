@@ -1,5 +1,4 @@
-//! Symbols, interning, and keywords.
-
+use crate::runtime::objectmodel::class::builtin::builtin_header_word;
 use std::{
     borrow::Cow,
     cell::Cell,
@@ -8,21 +7,19 @@ use std::{
     sync::{Once, OnceLock, atomic::AtomicU64},
 };
 
-use crate::heap::object::{ClassId, builtin_class_ids, class_header_word};
+use crate::heap::object::builtin_class_ids;
 use crate::heap::{Gc, Global};
 use crate::runtime::{MutationContext, objectmodel::*};
 
 #[derive(Trace)]
 #[collect(no_drop)]
 #[repr(C, align(8))]
-/// A Scheme symbol backed by an immutable string buffer.
 pub struct Symbol<'gc> {
     pub(crate) stringbuf: Gc<'gc, Stringbuf>,
     pub(crate) hash: Cell<u64>,
     pub(crate) prefix_offset: u16,
 }
 
-// SAFETY: `gc` for `Symbol` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for Symbol<'gc> {
     const CLASS_IDS: &'static [u32] = &[crate::heap::object::builtin_class_ids::SYMBOL];
     const TYPE_NAME: &'static str = "symbol";
@@ -34,11 +31,6 @@ pub type RootedSymbol = crate::Rootable!(Gc<'_, Symbol<'_>>);
 pub static SYMBOL_TABLE: OnceLock<Global<RootedSymbolTable>> = OnceLock::new();
 
 static ONCE: Once = Once::new();
-
-#[allow(dead_code)]
-pub(crate) fn symbol_table<'gc>(mc: MutationContext<'gc>) -> Gc<'gc, WeakSet<'gc>> {
-    *SYMBOL_TABLE.get().expect("index in range").fetch(mc)
-}
 
 pub fn init_symbols<'gc>(mc: MutationContext<'gc>) {
     ONCE.call_once(|| {
@@ -97,12 +89,10 @@ fn symbool_lookup_predicate<'gc>(
 }
 
 impl<'gc> Symbol<'gc> {
-    /// Returns this symbol as an immutable string.
     pub fn to_str(&self, mc: MutationContext<'gc>) -> Gc<'gc, Str<'gc>> {
         self.substring(mc, 0, self.len())
     }
 
-    /// Interns a string and returns the canonical symbol for its contents.
     pub fn from_string(mc: MutationContext<'gc>, str: Gc<'gc, Str<'gc>>) -> Gc<'gc, Symbol<'gc>> {
         let mut hasher = simplehash::CityHasher64::new();
         str.hash(&mut hasher);
@@ -126,7 +116,6 @@ impl<'gc> Symbol<'gc> {
         }
     }
 
-    /// Allocates a fresh uninterned symbol from a string.
     pub fn from_string_uninterned(
         mc: MutationContext<'gc>,
         str: Gc<'gc, Str<'gc>>,
@@ -139,13 +128,11 @@ impl<'gc> Symbol<'gc> {
         Self::new::<false>(mc, str, hash, prefix_offset)
     }
 
-    /// Interns a UTF-8 string slice.
     pub fn from_str(mc: MutationContext<'gc>, str: &str) -> Gc<'gc, Symbol<'gc>> {
         let str = Str::new(mc, str, false);
         Self::from_string(mc, str)
     }
 
-    /// Allocates an uninterned symbol from a UTF-8 string slice.
     pub fn from_str_uninterned(
         mc: MutationContext<'gc>,
         str: &str,
@@ -155,7 +142,6 @@ impl<'gc> Symbol<'gc> {
         Self::from_string_uninterned(mc, str, prefix_offset)
     }
 
-    /// Generates a fresh symbol with an optional prefix.
     pub fn gensym(
         mc: MutationContext<'gc>,
         prefix: Option<Gc<'gc, Str<'gc>>>,
@@ -210,7 +196,7 @@ impl<'gc> Symbol<'gc> {
 
     pub fn as_str(&self) -> Cow<'gc, str> {
         if let Some(ascii) = self.chars() {
-            // SAFETY: The byte content is known to be valid UTF-8
+            // SAFETY: `ascii` holds only ASCII bytes.
             let s = unsafe { std::str::from_utf8_unchecked(ascii) };
             Cow::Borrowed(s)
         } else if let Some(wide) = self.wide_chars() {
@@ -225,7 +211,7 @@ impl<'gc> Symbol<'gc> {
 impl<'gc> Str<'gc> {
     pub fn as_str(&self) -> Cow<'gc, str> {
         if let Some(ascii) = self.chars() {
-            // SAFETY: The byte content is known to be valid UTF-8
+            // SAFETY: `ascii` holds only ASCII bytes.
             let s = unsafe { std::str::from_utf8_unchecked(ascii) };
             Cow::Borrowed(s)
         } else if let Some(wide) = self.wide_chars() {
@@ -258,7 +244,6 @@ impl<'gc> Str<'gc> {
 impl<'gc> std::fmt::Display for Symbol<'gc> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let Some(chars) = self.chars() {
-            // SAFETY: The byte content is known to be valid UTF-8
             unsafe {
                 f.write_str(std::str::from_utf8_unchecked(chars))?;
             }
@@ -331,32 +316,27 @@ macro_rules! static_symbols {
     };
 }
 
-/// A self-evaluating symbol wrapper.
+/// Self-evaluating.
 #[derive(Trace)]
 #[repr(C)]
 pub struct Keyword<'gc> {
     pub symbol: Gc<'gc, Symbol<'gc>>,
 }
 
-fn keyword_header_word() -> u64 {
-    class_header_word(
-        ClassId::new(builtin_class_ids::KEYWORD).expect("builtin class id is nonzero"),
-    )
-}
-
-// SAFETY: `gc` for `Keyword` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for Keyword<'gc> {
     const CLASS_IDS: &'static [u32] = &[crate::heap::object::builtin_class_ids::KEYWORD];
     const TYPE_NAME: &'static str = "keyword";
 }
 
 impl<'gc> Keyword<'gc> {
-    /// Allocates a keyword for `symbol`.
     pub fn from_symbol(
         mc: MutationContext<'gc>,
         symbol: Gc<'gc, Symbol<'gc>>,
     ) -> Gc<'gc, Keyword<'gc>> {
-        mc.allocate_with(Keyword { symbol }, keyword_header_word())
+        mc.allocate_with(
+            Keyword { symbol },
+            builtin_header_word(builtin_class_ids::KEYWORD),
+        )
     }
 
     pub fn to_symbol(&self) -> Gc<'gc, Symbol<'gc>> {

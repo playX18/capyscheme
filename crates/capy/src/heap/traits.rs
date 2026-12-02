@@ -14,53 +14,22 @@ use mmtk::{
     vm::SlotVisitor,
 };
 
-/// Indicates that a type can be traced by a garbage collector.
-///
+/// A type the garbage collector can trace.
 /// # Safety
-///
-/// Implementation of this trait must trace everything that could contain
-/// garbage collected pointers or other `Trace` items.
+/// The implementation must trace everything that may hold garbage collected pointers.
 pub unsafe trait Trace {
-    /// Trace each field in the type.
-    ///
     /// # Safety
-    ///
-    /// Types like [`Gc`], [`Weak`], [`Ephemeron`] need special actions when they're traced,
-    /// but those are usually handled by the GC on their own. This function essentially has to
-    /// trace *every* field type of which implements `Trace` and must not skip any garbage collected
-    /// pointers.
-    ///
-    /// There is also list of permitted and prohibited behaviors:
-    /// ### Permitted
-    /// - Reading memory of an object (aka accessing object immutably).
-    ///   - Interior mutation is undefined behavior, even when using [`Lock`] or similar types.
-    ///
-    /// - Calling [Visitor] methods.
-    /// ### Prohibited behavior
-    /// - Forgetting fields/elements to trace
-    ///   - If element/field is forgotten UB may result due to the fact that GC might move some objects around the memory or free them and forgotten pointers would be invalid after the GC cycle.
-    ///
-    /// - Mutation of any object data is undefined behavior. `&mut self` is here only so that GC can update pointers when necessary.
+    /// Trace every `Trace` field and only read the object (interior mutation, even through
+    /// [`Lock`], is UB); `&mut self` exists so the GC can update moved pointers.
     unsafe fn trace(&mut self, visitor: &mut Visitor);
 
-    /// Process weak references inside an object.
-    ///
-    /// This function can break simple weak references and also implement ephemerons,
-    /// resurrect objects, and so much more. To resurrect an object get a visitor by calling [`WeakProcessor::visitor`]
-    /// and trace the object with it.
-    ///
+    /// Breaks weak refs, makes ephemerons or resurrects; callers prefer [`Self::trace_weak`].
     /// # Safety
-    ///
-    /// All internal weak-refs must be processed by `weak_processor`. If there are any weak references
-    /// which are not processed UB might result.
-    ///
-    /// Prefer [`Self::trace_weak`] at call sites, the default is a no-op for types without weaks.
+    /// Every internal weak reference must go through `weak_processor`.
     unsafe fn process_weak_refs(&mut self, _weak_processor: &mut WeakProcessor) {}
 
-    /// Weak-reference processing during `VMRefClosure` (alias of [`Self::process_weak_refs`]).
-    ///
+    /// Alias of [`Self::process_weak_refs`] for `VMRefClosure`.
     /// # Safety
-    ///
     /// Same as [`Self::process_weak_refs`].
     unsafe fn trace_weak(&mut self, weak_processor: &mut WeakProcessor) {
         unsafe { self.process_weak_refs(weak_processor) }
@@ -236,11 +205,8 @@ unsafe impl<T: Trace> Trace for Box<T> {
     }
 }
 
-// Keys are traced through a cast to `*mut K`: the map is not resized or rehashed while tracing,
-// and a key never aliases a value because they are separate fields of one entry. A map keyed by
-// a `Gc` pointer hashes the address, so under a moving plan the key's bucket is stale after a
-// collection; such a map must be keyed by a stable id or rebuilt after
-// the collection. See docs/HEAP.md.
+// Tracing keys through `*mut K` is sound: the map is not rehashed meanwhile. Pointer-hashed
+// keys go stale under a moving plan, so use a stable id or rebuild after GC. See docs/HEAP.md.
 
 unsafe impl<K: Trace, V: Trace, S> Trace for std::collections::HashMap<K, V, S> {
     unsafe fn trace(&mut self, visitor: &mut Visitor) {

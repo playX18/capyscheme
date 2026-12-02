@@ -19,7 +19,6 @@
     (capy channel)
     (capy sync))
 
-  ;; A future is filled once, by the worker that runs its job.
   (define-record-type (future make-future* pool-future?)
     (fields
       lock
@@ -55,8 +54,7 @@
         (apply values (cdr state+result))
         (raise (cdr state+result)))))
 
-  ;; A pool of `n` worker threads taking jobs from one channel. Submitting
-  ;; blocks while every worker is busy.
+  ;; Submitting blocks while every worker is busy.
   (define-record-type (pool make-pool* pool?)
     (fields
       jobs

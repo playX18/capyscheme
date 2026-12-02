@@ -1,5 +1,3 @@
-;;; Package manifests.
-
 (library (capy pkg manifest)
   (export read-manifest
     read-manifest-tree
@@ -54,49 +52,45 @@
     workspace-covers?
     find-enclosing-workspace)
   (import (rnrs)
-    (only (capy) directory-list file-directory? canonicalize-path-string))
+    (only (capy) directory-list file-directory? canonicalize-path-string)
+    (only (capy path) path-directory)
+    (only (capy pkg util) directory? read-datums))
 
   (define-record-type manifest
     (fields name version edition provides source dependencies programs no-std? directory boot-expander source-only
       native metadata))
 
-  ;; True for the package of the runtime itself, the only one that declares `boot-expander`.
-  ;; A toolchain build gives that package the library key `core`; see `manifest-stage-key`.
+    ;; Only the runtime's own package declares `boot-expander`.
   (define (manifest-boot-package? manifest)
     (not (null? (manifest-boot-expander manifest))))
 
-  ;; The library key of a package while a toolchain is built: `core` for the boot package, `std`
-  ;; for every package that ships with it.
+    ;; The library key in a toolchain build.
   (define (manifest-stage-key manifest)
     (if (manifest-boot-package? manifest) 'core 'std))
 
-  ;; The metadata field KEY (description, license, homepage: a string; authors: a list of
-  ;; strings; dist: its clauses), or DEFAULT when the manifest does not have it.
+    ;; description, license, homepage are strings; authors a list; dist its clauses.
   (define (manifest-metadata-ref manifest key default)
     (let ([entry (assq key (manifest-metadata manifest))])
       (if entry (cdr entry) default)))
 
-  ;; KIND is `cargo`, `c` or `prebuilt`; FILES the directory of the crate, the C sources or the
-  ;; library (and the archive after it, for a `prebuilt` that has one); CFLAGS and LINK are lists of
-  ;; strings (for `c`).
+    ;; KIND is `cargo`, `c` or `prebuilt`; FILES the crate directory, C sources, or library (then
+    ;; the archive, if any); CFLAGS and LINK are string lists for `c`.
   (define-record-type extension
     (fields name kind files cflags link))
 
-  ;; The archive a `prebuilt` extension is linked from in a fully static executable, or #f.
   (define (extension-archive ext)
     (and (eq? (extension-kind ext) 'prebuilt) (pair? (cdr (extension-files ext))) (cadr (extension-files ext))))
 
   (define-record-type dependency
     (fields name clauses))
 
-  ;; DIRECTORY is the root of the workspace, PATH its package.scm. MEMBERS and EXCLUDE are the
-  ;; strings of the fields; VERSION and EDITION are #f when the workspace does not give them.
-  ;; ROOT-PACKAGE? says that the package.scm is also a package, a member of its own workspace.
+    ;; MEMBERS and EXCLUDE are the field strings; VERSION and EDITION may be #f. ROOT-PACKAGE?:
+    ;; the package.scm is also a package, a member of its own workspace.
   (define-record-type workspace
     (fields directory path members exclude version edition dependencies root-package?))
 
-  ;; A program is (NAME "FILE" OPTION ...), where an option is (static #t), (static #f) or
-  ;; (static native): an executable that has its native extensions linked into it.
+    ;; (NAME "FILE" OPTION ...); an option is (static #t), (static #f) or (static native), the
+    ;; last linking only the native extensions into the executable.
   (define (program-name program) (car program))
   (define (program-file program) (cadr program))
   (define (program-static? program)
@@ -109,12 +103,9 @@
   (define (manifest-error path message . irritants)
     (apply error 'manifest (string-append path ": " message) irritants))
 
-  ;;; Names and patterns
-
   (define (name-part? x) (or (symbol? x) (and (exact-integer? x) (>= x 0))))
 
-  ;; A library name is a non-empty list of symbols and non-negative integers; a pattern may
-  ;; end in `*`, which stands for every longer name with the same beginning.
+    ;; A pattern may end in `*`, which stands for every longer name with the same beginning.
   (define (library-name? x)
     (and (pair? x) (list? x) (for-all name-part? x)))
 
@@ -136,8 +127,7 @@
       [(and (pair? list) (equal? (car prefix) (car list))) (list-prefix? (cdr prefix) (cdr list))]
       [else #f]))
 
-  ;; Whether the library NAME is matched by PATTERN: `(srfi *)` matches `(srfi 1)`
-  ;; and `(srfi 1 lists)` but not `(srfi)`.
+    ;; `(srfi *)` matches `(srfi 1)` and `(srfi 1 lists)` but not `(srfi)`.
   (define (pattern-matches? pattern name)
     (if (prefix-pattern? pattern)
       (let ([base (pattern-base pattern)])
@@ -146,8 +136,6 @@
 
   (define (provides-match? provides name)
     (exists (lambda (pattern) (pattern-matches? pattern name)) provides))
-
-  ;;; Fields
 
   (define known-fields
     '(name version edition provides source dependencies programs no-std boot-expander source-only native
@@ -232,14 +220,13 @@
   (define (dependency-version dependency) (clause-string dependency 'version))
   (define (dependency-rev dependency) (clause-string dependency 'rev))
 
-  ;; The renames of a dependency as a list of (FROM . TO) pairs of library names.
+    ;; (FROM . TO) pairs of library names.
   (define (dependency-renames dependency)
     (let ([clause (assq 'rename (dependency-clauses dependency))])
       (if clause
         (map (lambda (pair) (cons (car pair) (cadr pair))) (normalize-renames (cadr clause)))
         '())))
 
-  ;; A list of ((FROM ...) (TO ...)) pairs, or one pair.
   (define (normalize-renames renames)
     (if (and (pair? renames) (pair? (car renames)) (not (pair? (car (car renames)))))
       (list renames)
@@ -249,28 +236,11 @@
     (let ([clause (assq 'path (dependency-clauses dependency))])
       (and clause (cadr clause))))
 
-  ;;; Files
-
   (define (join-path directory file)
     (if (and (> (string-length file) 0) (char=? (string-ref file 0) #\/))
       file
       (string-append directory "/" file)))
 
-  (define (directory-of path)
-    (let loop ([i (- (string-length path) 1)])
-      (cond
-        [(< i 0) "."]
-        [(char=? (string-ref path i) #\/) (if (= i 0) "/" (substring path 0 i))]
-        [else (loop (- i 1))])))
-
-  (define (read-datums path)
-    (call-with-input-file path
-      (lambda (port)
-        (let loop ([out '()])
-          (let ([x (read port)])
-            (if (eof-object? x) (reverse out) (loop (cons x out))))))))
-
-  ;; The datum of the root file PATH: `(package ...)` or `(workspace ...)`.
   (define (root-datum path)
     (unless (file-exists? path) (manifest-error path "no such file"))
     (let ([datums (read-datums path)])
@@ -307,11 +277,10 @@
                             (field-ref path fields 'dependencies '()))])
         (when (and (null? members) (not root-package?))
           (manifest-error path "a workspace needs members"))
-        (make-workspace (canonicalize-path-string (directory-of path)) path members exclude version
+        (make-workspace (canonicalize-path-string (path-directory path)) path members exclude version
           edition dependencies root-package?))))
 
-  ;; The workspace the file PATH declares, or #f when it declares none. The package in it, if any,
-  ;; is not checked.
+    ;; #f when the file declares no workspace; its package, if any, is not checked.
   (define (read-workspace-file path)
     (and (file-exists? path)
       (let ([datum (root-datum path)])
@@ -326,8 +295,7 @@
                 (file-directory? (join-path dir name))))
       (list-sort string<? (directory-list dir))))
 
-  ;; The directories PATTERN names below the root DIR: `D/*` is every D/X that has a package.scm,
-  ;; anything else the directory itself (which must have one when MUST-EXIST?).
+    ;; `D/*` is every D/X that has a package.scm; otherwise the directory itself.
   (define (expand-member ws pattern must-exist?)
     (let* ([dir (workspace-directory ws)]
            [n (string-length pattern)])
@@ -335,7 +303,7 @@
         [(or (string=? pattern "*")
              (and (>= n 2) (string=? (substring pattern (- n 2) n) "/*")))
           (let ([base (if (string=? pattern "*") dir (join-path dir (substring pattern 0 (- n 2))))])
-            (if (and (file-exists? base) (file-directory? base))
+            (if (directory? base)
               (filter (lambda (d) (file-exists? (join-path d "package.scm")))
                 (map (lambda (name) (join-path base name)) (sub-directories base)))
               '()))]
@@ -347,8 +315,7 @@
 
   (define (canonical dir) (if (file-exists? dir) (canonicalize-path-string dir) dir))
 
-  ;; The directories of the members of WS, in the order of `members` (the root package last), as
-  ;; joined to the root: not canonical, so that a tree given by a relative path stays relative.
+    ;; The root package is last. Joined to the root, not canonical, so relative trees stay so.
   (define (workspace-member-directories ws)
     (let* ([excluded (map canonical
                        (apply append (map (lambda (p) (expand-member ws p #f)) (workspace-exclude ws))))]
@@ -374,29 +341,26 @@
         (append members (list (workspace-directory ws)))
         members)))
 
-  ;; Whether DIR is a member of WS.
   (define (workspace-covers? ws dir)
     (let ([dir (canonical dir)])
       (exists (lambda (m) (string=? (canonical m) dir)) (workspace-member-directories ws))))
 
-  ;; The workspace whose members include the package in DIR: the nearest one above it. #f when
-  ;; there is none.
+    ;; The nearest workspace above DIR that has it as a member, or #f.
   (define (find-enclosing-workspace dir)
     (let ([dir (canonical dir)])
-      (let loop ([up (directory-of dir)])
+      (let loop ([up (path-directory dir)])
         (let ([ws (read-workspace-file (join-path up "package.scm"))])
           (cond
             [(and ws (workspace-covers? ws dir)) ws]
-            [(or (string=? up "/") (string=? up ".") (string=? (directory-of up) up)) #f]
-            [else (loop (directory-of up))])))))
+            [(or (string=? up "/") (string=? up ".") (string=? (path-directory up) up)) #f]
+            [else (loop (path-directory up))])))))
 
-  ;; The manifest in the file PATH, checked on its own. What it inherits is taken from its
-  ;; workspace.
+    ;; Checks the file on its own; inherited values come from its workspace.
   (define (read-manifest path)
     (let ([datum (root-datum path)])
       (when (eq? (car datum) 'workspace)
         (manifest-error path "this is a workspace, not a package; name a member with -p"))
-      (let ([fields (cdr datum)] [directory (directory-of path)])
+      (let ([fields (cdr datum)] [directory (path-directory path)])
         (for-each
           (lambda (field)
             (unless (and (pair? field) (memq (car field) known-fields))
@@ -434,8 +398,8 @@
   (define (format-name spec)
     (if (symbol? (car spec)) (symbol->string (car spec)) "?"))
 
-  ;; The spec SPEC `(NAME (workspace #t) [(rename ...)])` with the clauses of the dependency NAME of
-  ;; the workspace WS. A path is made absolute, since it is relative to the root of the workspace.
+    ;; Merges the workspace dependency into SPEC; paths become absolute, as they are relative to
+    ;; the workspace root.
   (define (inherit-dependency path spec ws)
     (let ([others (filter (lambda (c) (not (equal? c '(workspace #t)))) (cdr spec))])
       (unless (for-all (lambda (c) (and (pair? c) (eq? (car c) 'rename))) others)
@@ -497,12 +461,11 @@
               (when (memq (dependency-name (car deps)) seen)
                 (manifest-error path "dependency given twice" (dependency-name (car deps))))
               (loop (cdr deps) (cons (dependency-name (car deps)) seen))))
-          (unless (let ([dir (join-path directory source)]) (and (file-exists? dir) (file-directory? dir)))
+          (unless (directory? (join-path directory source))
             (manifest-error path "the source directory does not exist" source))
           (make-manifest name version edition provides source dependencies programs
             (and no-std #t) directory boot-expander source-only native metadata)))
 
-  ;; The metadata fields of FIELDS, as (KEY . VALUE): see `manifest-metadata-ref`.
   (define (parse-metadata path fields)
     (define (strings? x) (and (list? x) (for-all string? x)))
     (append
@@ -530,8 +493,7 @@
               dist)
             (list (cons 'dist dist))]))))
 
-  ;; The extensions of the `native` field: a list of (NAME SPEC). The files are not looked for
-  ;; here (the installed copy of a package, the toolchain's, has no sources to build from).
+    ;; (NAME SPEC) entries. Files are not looked for: installed packages have no sources.
   (define (parse-native path entries)
     (define (strings? x) (and (list? x) (for-all string? x)))
     (define (option spec key)
@@ -586,10 +548,7 @@
   (define (manifest-source-directory manifest)
     (join-path (manifest-directory manifest) (manifest-source manifest)))
 
-  ;;; Trees of packages
-
-  ;; The path dependencies of MANIFEST, resolved against the manifests MANIFESTS of the tree: a
-  ;; list of (dependency . manifest) pairs.
+    ;; (dependency . manifest) pairs.
   (define (manifest-path-dependencies manifest manifests)
     (let ([who (string-append (manifest-directory manifest) "/package.scm")])
       (let loop ([deps (manifest-dependencies manifest)] [out '()])
@@ -607,13 +566,11 @@
                   (loop (cdr deps) (cons (cons (car deps) found) out))))]
           [else (loop (cdr deps) out)]))))
 
-  ;; The members of the workspace DIR/package.scm, or every package DIR/*/package.scm when DIR
-  ;; has no workspace, dependencies first (in the order of the members otherwise). Checks the
-  ;; dependencies.
+    ;; Workspace members, or every DIR/*/package.scm without one; dependencies first.
   (define (read-manifest-tree dir)
     (let* ([ws (read-workspace-file (join-path dir "package.scm"))]
            [dirs (if ws
-                   ;; joined to DIR as it is given, not to the canonical root
+                                       ;; joined to DIR as it is given, not to the canonical root
                    (map (lambda (member)
                           (let ([root (workspace-directory ws)])
                             (if (and (> (string-length member) (string-length root))
@@ -621,7 +578,7 @@
                               (string-append dir (substring member (string-length root) (string-length member)))
                               member)))
                      (workspace-member-directories ws))
-                   ;; a workspace below DIR is a tree of its own
+                                       ;; a workspace below DIR is a tree of its own
                    (filter (lambda (d) (and (file-exists? (join-path d "package.scm"))
                                          (not (read-workspace-file (join-path d "package.scm")))))
                      (map (lambda (name) (string-append dir "/" name)) (list-sort string<? (directory-list dir)))))]
@@ -631,8 +588,7 @@
           (when (memq (manifest-name (car ms)) seen)
             (manifest-error dir "two packages have the same name" (manifest-name (car ms))))
           (loop (cdr ms) (cons (manifest-name (car ms)) seen))))
-      ;; Depth-first, so that a package comes after its dependencies; a package met again
-      ;; while it is being visited is a cycle.
+            ;; Depth-first; a package met again while being visited is a cycle.
       (let ([done '()] [visiting '()] [order '()])
         (define (visit m)
           (cond
@@ -648,8 +604,5 @@
               (set! order (cons m order))]))
         (for-each visit manifests)
         (reverse order))))
-
-  (define (remq x list)
-    (cond [(null? list) '()] [(eq? x (car list)) (remq x (cdr list))] [else (cons (car list) (remq x (cdr list)))]))
 
   (define (last-pair x) (if (pair? (cdr x)) (last-pair (cdr x)) x)))

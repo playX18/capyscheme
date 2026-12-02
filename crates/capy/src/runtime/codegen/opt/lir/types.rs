@@ -1,21 +1,16 @@
-use super::*;
 use std::fmt::{self, Display, Formatter};
 
-use cranelift_entity::{PrimaryMap, entity_impl};
+use cranelift_entity::entity_impl;
 
 use crate::runtime::codegen::opt::ir::frame_state::FrameState;
-use crate::runtime::codegen::opt::ir::func::{Block, Value};
-use crate::runtime::codegen::opt::ir::inst::{
-    Cmp, Constant, HelperRef, PrimRef, RematKind, ReturnValues, SwitchDensity,
-};
+use crate::runtime::codegen::opt::ir::func::Value;
+use crate::runtime::codegen::opt::ir::inst::{Constant, HelperRef, PrimRef, RematKind};
 use crate::runtime::codegen::opt::ir::types::{ClassRef, CodeRef, Type};
 
-/// A virtual register.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VReg(u32);
 entity_impl!(VReg, "vr");
 
-/// A LIR block.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LBlock(u32);
 entity_impl!(LBlock, "lbb");
@@ -38,7 +33,6 @@ entity_impl!(RematId, "remat");
 
 pub use crate::runtime::code::GuardKind;
 
-/// The register file a virtual register lives in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RegClass {
     Gpr,
@@ -54,10 +48,9 @@ impl Display for RegClass {
     }
 }
 
-/// What a virtual register holds. The representation decides its register
-/// class, whether a stack map reports it as a GC root, and how a deopt
-/// rebuilds it. Every vreg is created with one, and it never changes, except
-/// that a [`LirInst::Move`] copies its source's.
+/// What a virtual register holds: decides class, GC-root status and deopt
+/// rebuild. Fixed at creation, except that a
+/// [`LirInst::Move`](super::LirInst::Move) copies its source's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VRepr {
     /// A Scheme word, which is a GC root when spilled. Heap pointers and
@@ -65,17 +58,12 @@ pub enum VRepr {
     Tagged,
     /// An unboxed int32, held as a full word in a GPR. Not a GC root.
     RawInt,
-    /// An unboxed int64, held as a full word in a GPR. Not a GC root. A deopt
-    /// reboxes it. A value that fits `i32` becomes a fixnum, and a wider one
-    /// allocates a bignum during frame reconstruction.
+    /// An unboxed int64 in a GPR, not a GC root. Deopt reboxes it as a fixnum if it
+    /// fits `i32`, else allocates a bignum.
     RawInt64,
-    /// The low limb of an unboxed int128. A 128-bit value is lowered to a
-    /// pair of vregs. The low one has this representation and the high one is
-    /// an `RawInt64`. The two limbs are independent register-allocator
-    /// values (each spends an 8-byte slot when spilled, 16 bytes together),
-    /// and the wide instructions take them as explicit `lo`/`hi` operands
-    /// instead of relying on a register-pair constraint. Not a GC root, and
-    /// never a block parameter or a frame value.
+    /// The low limb of an int128 (the high one is `RawInt64`): independent
+    /// allocator values passed as explicit `lo`/`hi` operands. Not a GC root, never
+    /// a block parameter or frame value.
     RawInt128,
     /// A raw machine word in a GPR that is not an int32 or a Scheme value:
     /// a 0/1 flag from a comparison or a type test, or a word read from
@@ -86,9 +74,6 @@ pub enum VRepr {
 }
 
 impl VRepr {
-    /// The representation of an IR value of type `ty`. Booleans are 0/1
-    /// flags. Doubles are unboxed. Int32 is unboxed. Everything else is a
-    /// Scheme word.
     pub fn of_type(ty: Type) -> Self {
         match ty {
             Type::Int32 => VRepr::RawInt,
@@ -100,7 +85,6 @@ impl VRepr {
         }
     }
 
-    /// The representation of the value a constant holds.
     pub fn of_constant(constant: Constant) -> Self {
         match constant {
             Constant::Int32(_) => VRepr::RawInt,
@@ -112,7 +96,6 @@ impl VRepr {
         }
     }
 
-    /// The register class a value of this representation lives in.
     pub fn class(self) -> RegClass {
         match self {
             VRepr::Double => RegClass::Fpr,
@@ -147,16 +130,13 @@ impl Display for VRepr {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VRegData {
     pub repr: VRepr,
-    /// The IR value this register holds, if one maps to it.
     pub value: Option<Value>,
     /// A constant that frame states rebuild from the code: a tagged word, or
     /// an unboxed integer or double the deopt boxes. Such a register has no
     /// definition, no location and no live range.
     pub imm: Option<Constant>,
-    /// A rematerialization marker: the register has no runtime value and no
-    /// location. An exit whose frame state names it gets a `Materialize`
-    /// location and a descriptor, and its fields are the register's
-    /// `LirRematDesc`.
+    /// A rematerialization marker: no runtime value or location. An exit naming
+    /// it gets a `Materialize` location and a descriptor (`LirRematDesc` fields).
     pub remat: Option<RematId>,
 }
 
@@ -175,7 +155,6 @@ pub enum IntOp {
     Add,
     Sub,
     Mul,
-    /// Truncating quotient. Deopts on a zero divisor and on `MIN / -1`.
     Quot,
     /// Remainder with the sign of the dividend. Deopts on a zero divisor.
     Rem,
@@ -195,18 +174,13 @@ pub enum FloatOp {
     Max,
 }
 
-/// A shift of a two-limb integer by an immediate count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WideShiftOp {
-    /// Shift left, filling with zero.
     Shl,
-    /// Shift right, filling with zero.
     Shr,
-    /// Shift right, filling with the sign.
     Ashr,
 }
 
-/// A type test. A guard branches to its exit when the test fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Test {
     Fixnum,
@@ -222,13 +196,9 @@ pub enum Test {
     /// A number: a fixnum, flonum, or a heap object of class `BIGINT`,
     /// `RATIONAL` or `COMPLEX`.
     Number,
-    /// A heap object of the class.
     Class(ClassRef),
-    /// A mutable or an immutable bytevector.
     Bytevector,
-    /// Any heap object (a cell).
     Heap,
-    /// A closure running the code block.
     Code(CodeRef),
     /// The code block of an operand already known to be a closure.
     CodeOfClosure(CodeRef),
@@ -236,7 +206,6 @@ pub enum Test {
     NotInvalid,
 }
 
-/// The object an allocation creates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AllocLayout {
     Pair,
@@ -262,21 +231,19 @@ pub enum AllocLayout {
         class: u32,
         slots: u32,
     },
-    /// The slot storage of a class instance: header `header` (the registered
-    /// `SlotStorage` type class), then a word packing the layout `stamp` (low
-    /// 32 bits) and `len` (high 32 bits), then `len` values.
+    /// Slot storage: the `SlotStorage` type-class `header`, a word of layout `stamp`
+    /// (low 32 bits) and `len` (high 32 bits), then `len` values.
     SlotStorage {
         header: u64,
         stamp: u32,
         len: u32,
     },
-    /// An exact rational: class 23 with a 32-byte payload of two inline
-    /// `Number`s (numerator at 0, denominator at 16). The lowering writes
-    /// both components with [`LirInst::StoreNumberTagged`].
+    /// An exact rational: class 23, two inline `Number`s (numerator at 0,
+    /// denominator at 16), written by
+    /// [`LirInst::StoreNumberTagged`](super::LirInst::StoreNumberTagged).
     Rational,
 }
 
-/// How much a rational-component store knows about the value it writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NumberStoreKind {
     /// Any tagged value: test for a fixnum, then for the `BIGINT` class.
@@ -289,13 +256,9 @@ pub enum NumberStoreKind {
     Number,
 }
 
-/// What a call transfers control to.
-///
-/// For `Known`, `Generic` and `Prim`, the arguments are written to the
-/// callee's outgoing frame, starting at slot 1 (`fp[1]`, the closure). The
-/// emitter does this with a parallel move, so a tail call may read slots
-/// that it overwrites. `Helper` passes its arguments in [`PhysRole::OpArg`]
-/// registers instead, at most four.
+/// What a call transfers to. `Known`, `Generic` and `Prim` write arguments from
+/// `fp[1]` by parallel move, so a tail call may read slots it overwrites;
+/// `Helper` uses [`PhysRole::OpArg`], at most four.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CallTarget {
     Known(CodeRef),
@@ -306,20 +269,15 @@ pub enum CallTarget {
     PrimN(PrimRef),
 }
 
-/// An ABI role that a constraint names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PhysRole {
-    /// The return value register.
     Rv,
-    /// Argument `n` of a runtime helper.
     OpArg(u8),
 }
 
-/// A constraint on an operand's register.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Constraint {
     Any,
-    /// The operand must be in the register of this role.
     Fixed(PhysRole),
     /// A definition that shares the register of operand `n` of the same
     /// instruction. The allocator must honour it on two-address targets and
@@ -340,7 +298,6 @@ pub struct Operand {
     pub constraint: Constraint,
 }
 
-/// Which registers an instruction destroys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Clobbers {
     None,
@@ -351,17 +308,13 @@ pub enum Clobbers {
     /// A call or a safepoint. Every allocatable register is clobbered, and
     /// every live value is spilled before and reloaded after.
     All,
-    /// A call into an out-of-line Rust helper (`Helper`, `Prim` or `PrimN`).
-    /// The Rust ABI preserves the callee-saved registers, so those survive;
-    /// every caller-saved register is clobbered. A value that is a GC root
-    /// across a collecting call still needs its slot for the safepoint.
+    /// A Rust helper preserves callee-saved registers. A GC root live across a
+    /// collecting call still needs its safepoint slot.
     RustCall,
 }
 
-/// A frame value at a deopt exit or a safepoint, and where it lives.
-///
-/// `ty` tells the runtime how to rebuild the value. An unboxed `Int32` or
-/// `Double` is boxed during reconstruction.
+/// A frame value at a deopt exit or safepoint. `ty` tells the runtime how to
+/// rebuild it (unboxed `Int32` and `Double` are boxed).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameValue {
     pub ir: Value,
@@ -379,7 +332,6 @@ pub struct DeoptExitData {
     pub kind: GuardKind,
 }
 
-/// A safepoint's frame and the values that must survive it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SafePointData {
     pub frame: FrameState,
@@ -400,16 +352,14 @@ pub struct LiveMask {
     pub homes: Vec<u32>,
 }
 
-/// The general-purpose registers that hold a tagged GC root at a safepoint,
-/// one bit per allocator register id (see `regalloc::PhysReg`). Bit `i` names
-/// the register whose id is `i`, in the low bit of word 0.
+/// GPRs holding a tagged GC root at a safepoint; bit `i` is allocator register
+/// id `i` (see `regalloc::PhysReg`).
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct RegMask {
     pub words: Vec<u64>,
 }
 
 impl RegMask {
-    /// Adds register id `reg`.
     pub fn set(&mut self, reg: u16) {
         let (word, bit) = (reg as usize / 64, reg as usize % 64);
         if self.words.len() <= word {
@@ -418,7 +368,6 @@ impl RegMask {
         self.words[word] |= 1u64 << bit;
     }
 
-    /// Whether register id `reg` is named.
     pub fn get(&self, reg: u16) -> bool {
         self.words
             .get(reg as usize / 64)
@@ -426,7 +375,6 @@ impl RegMask {
     }
 }
 
-/// An edge to a block, with the values for its parameters.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LEdge {
     pub block: LBlock,

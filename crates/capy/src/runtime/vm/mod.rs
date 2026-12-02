@@ -50,35 +50,24 @@ fn is_continuation(value: Value<'_>) -> bool {
             .is_some_and(|closure| closure.is_continuation())
 }
 
-/// Perform a nested call into Scheme for `rator` with `args`.
-///
-/// Prefer CPS [`NativeCall::tail`] from `#[scheme]` leaves when
-/// possible (no nest). The **safe** nest API is [`crate::runtime::sni::call_function`].
+/// Nested call into Scheme; prefer [`NativeCall::tail`] or [`crate::runtime::sni::call_function`].
 ///
 /// # Safety
-///
-/// Increases [`State::nest_level`](crate::runtime::State::nest_level). While the
-/// nested Scheme activation runs, GC may occur at safepoints. The caller must
-/// keep every live [`Value`] rooted across this call (e.g. via
-/// [`crate::runtime::sni::LocalFrame`]), stack/`register` copies alone are not
-/// sufficient under a moving collector.
+/// GC may run during the call, so every live [`Value`] must be rooted (e.g. in a
+/// [`crate::runtime::sni::LocalFrame`]).
 pub unsafe fn call_scheme<'gc>(
     ctx: MutationContext<'gc>,
     rator: Value<'gc>,
     args: impl IntoIterator<Item = Value<'gc>>,
 ) -> ExecutionResult<'gc> {
-    // SAFETY: Caller upholds the same rooting contract as this function.
     unsafe { call_scheme_with_k(ctx, Value::current_k(), rator, args) }
 }
 
-/// Call Scheme code with an explicit return continuation.
-///
-/// `k` is either [`Value::current_k`], which returns the values to the
-/// Rust caller, or a native continuation closure, which receives them first.
+/// Call Scheme with continuation `k`: [`Value::current_k`] returns to the Rust caller,
+/// a native continuation closure receives the values first.
 ///
 /// # Safety
-///
-/// Same rooting / nest-level contract as [`call_scheme`].
+/// Same contract as [`call_scheme`].
 pub unsafe fn call_scheme_with_k<'gc>(
     ctx: MutationContext<'gc>,
     k: Value<'gc>,
@@ -95,14 +84,13 @@ pub unsafe fn call_scheme_with_k<'gc>(
         let _ = crate::runtime::codegen::template_image::ensure_loaded();
     }
     let args: smallvec::SmallVec<[Value<'gc>; 8]> = args.into_iter().collect();
-    // SAFETY: the activation record lives until `pop_activation` below, and
-    // the frames are built inside the room `push_activation` reserved.
+    // SAFETY: the activation record lives until `pop_activation`; frames are built in
+    // the room `push_activation` reserved.
     unsafe {
         let mut record = MaybeUninit::<stack::Activation<'gc>>::uninit();
         let mut fp = stack::push_activation(ctx, record.as_mut_ptr(), args.len() + 16);
         if !k.is_current_k() {
-            // The continuation gets a frame of its own, the callee returns
-            // to it through `subr_ret`.
+            // The continuation gets its own frame; the callee returns to it through `subr_ret`.
             *fp.add(1) = std::mem::transmute::<Value<'gc>, Value<'static>>(k);
             fp = fp.add(2);
             stack::set_return_address(fp, markers::subr_ret());
@@ -118,8 +106,7 @@ pub unsafe fn call_scheme_with_k<'gc>(
         stack_state.sp.set(fp.add(2 + args.len()));
 
         let old_nest_level = ctx.state().nest_level.fetch_add(1, Ordering::Relaxed);
-        // The instruction the caller is at, which the nested code replaces: an
-        // error raised after this call reads it for its backtrace.
+        // The caller's instruction, replaced by nested code; a later error reads it for its backtrace.
         let caller_ip = ctx.tc().ip.get();
         let val = run_activation(ctx, fp, args.len());
         ctx.tc().ip.set(caller_ip);
@@ -132,7 +119,6 @@ pub unsafe fn call_scheme_with_k<'gc>(
             ReturnCode::Continue => unreachable!("cannot continue into native code"),
             ReturnCode::Raise => unreachable!("Raise is handled inside the activation"),
             ReturnCode::ResumeTemplate => unreachable!("ResumeTemplate never escapes the bail"),
-            // `ReturnOne` never escapes a native
             ReturnCode::ReturnOne => unreachable!("ReturnOne escaped its native"),
             ReturnCode::EnterBody => unreachable!("EnterBody escaped its native"),
             ReturnCode::ReturnErr if crate::runtime::sched::scheduler::take_kill_exit() => {
@@ -147,23 +133,19 @@ pub unsafe fn call_scheme_with_k<'gc>(
 /// Like [`call_scheme`], for callers that already rooted args in local frames.
 ///
 /// # Safety
-///
 /// Same as [`call_scheme`].
 pub unsafe fn call_scheme_with_prepared<'gc>(
     ctx: MutationContext<'gc>,
     rator: Value<'gc>,
     args: impl IntoIterator<Item = Value<'gc>>,
 ) -> ExecutionResult<'gc> {
-    // SAFETY: caller rooted live Values for the nest.
     unsafe { call_scheme(ctx, rator, args) }
 }
 
-/// Continue execution by invoking a Scheme continuation.
+/// Continue by invoking a Scheme continuation.
 ///
 /// # Safety
-///
-/// `ctx` must be an active runtime context, `cont` must be a live continuation
-/// value for that context, and `args` must contain values valid in `ctx`.
+/// `ctx` must be an active runtime context, `cont` a live continuation of it, `args` valid in `ctx`.
 pub unsafe fn continue_to<'gc>(
     ctx: MutationContext<'gc>,
     cont: Value<'gc>,
@@ -174,7 +156,6 @@ pub unsafe fn continue_to<'gc>(
     }
     // A continuation closure is entered like a procedure, its stub hands it
     // the values.
-    // SAFETY: Caller upholds the rooting contract.
     unsafe { call_scheme_with_k(ctx, Value::current_k(), cont, args) }
 }
 
@@ -186,13 +167,11 @@ struct SchemeEnterArgs<'gc> {
     result: MaybeUninit<NativeReturn<'static>>,
 }
 
-/// C callback invoked under `setjmp` from [`capy_with_setjmp`].
+/// C callback invoked under `setjmp`.
 ///
 /// # Safety
-///
 /// `data` must point at a live [`SchemeEnterArgs`] for the duration of the call.
 unsafe extern "C" fn scheme_enter_callback(data: *mut std::ffi::c_void) {
-    // SAFETY: `data` is the `SchemeEnterArgs` stacked in `run_activation`.
     unsafe {
         let args = &mut *data.cast::<SchemeEnterArgs<'_>>();
         let ctx = MutationContext::from_ptr(args.ctx);
@@ -233,7 +212,6 @@ unsafe fn run_activation<'gc>(
         // SAFETY: `buf` and `args` live for this call.
         let rc = unsafe { capy_with_setjmp(buf_ptr, entry, std::ptr::from_mut(&mut args).cast()) };
         if rc == 0 {
-            // SAFETY: the callback returned normally, so it wrote a result.
             break unsafe {
                 std::mem::transmute::<NativeReturn<'static>, NativeReturn<'gc>>(
                     args.result.assume_init_read(),
@@ -244,8 +222,7 @@ unsafe fn run_activation<'gc>(
         match state.exit_code.get() {
             ReturnCode::Raise => {
                 let err = state.exit_value.replace(Value::undefined());
-                // SAFETY: whoever raised left the stack state at the frame
-                // the error belongs to.
+                // SAFETY: whoever raised left the stack at the frame the error belongs to.
                 args.fp =
                     unsafe { crate::runtime::interp::rust_interp::push_raise_frame(ctx, err) };
                 args.argc = 1;
@@ -268,12 +245,10 @@ unsafe fn run_activation<'gc>(
     result
 }
 
-/// Construct an Ok/Err/Raise result on `State` and `longjmp` back to the active Scheme entry.
+/// Stage an Ok/Err/Raise result and `longjmp` back to the active Scheme entry.
 ///
 /// # Safety
-///
-/// Must only be called while `state.exit_jmp` points at a live `setjmp` buffer installed
-/// by [`run_activation`].
+/// `state.exit_jmp` must point at a live `setjmp` buffer from [`run_activation`].
 pub unsafe fn scheme_longjmp<'gc>(
     ctx: MutationContext<'gc>,
     code: ReturnCode,
@@ -307,19 +282,15 @@ pub(crate) extern "C" fn default_exception_handler<'gc>(
             !call.args.is_empty(),
             "exception handler called with no arguments"
         );
-        // The condition is already in place at `sfp[2]`.
         ReturnCode::ReturnErr
     })
 }
 
 pub use crate::runtime::objectmodel::ExecutionResult;
 
-/// What a running `#[scheme]` body staged through `&NativeCall`, if anything.
-///
-/// Bodies return values directly, a body that must divert control instead
-/// stages the request here and returns an ignored [`Value::undefined`], and
-/// [`NativeCall::run`] honors the flag over the returned value. The flag lives on the stack-local handle rather
-/// than in `ThreadContext`, so a nested `call_scheme` activation cannot disturb it.
+/// What a `#[scheme]` body staged on `&NativeCall` to divert control; [`NativeCall::run`]
+/// honors it over the returned value. It lives on the handle, not `ThreadContext`, so a
+/// nested `call_scheme` cannot disturb it.
 #[derive(Debug, Clone, Copy)]
 enum Staged<'gc> {
     Call,
@@ -328,12 +299,8 @@ enum Staged<'gc> {
     Err(Value<'gc>),
 }
 
-/// An incoming native call, as seen by a `#[scheme]` body.
-///
-/// Bodies take `&NativeCall` and return values directly. The few bodies that must
-/// divert control (tail calls, calls with an explicit continuation,
-/// continuation resumes, throws, errors, multi-value returns) use the
-/// staging methods, which record the request, set the staged flag, and
+/// An incoming native call as seen by a `#[scheme]` body. Bodies that divert control
+/// (tail call, resume, throw, error, multiple values) use the staging methods, which
 /// return an ignored [`Value::undefined`].
 pub struct NativeCall<'a, 'gc> {
     pub ctx: MutationContext<'gc>,
@@ -343,8 +310,6 @@ pub struct NativeCall<'a, 'gc> {
     staged: Cell<Option<Staged<'gc>>>,
 }
 
-/// Report a native procedure's panic as a Scheme error raised above the
-/// native's frame.
 pub(crate) fn native_panic<'gc>(
     ctx: MutationContext<'gc>,
     payload: &Box<dyn std::any::Any + Send + 'static>,
@@ -363,16 +328,11 @@ pub(crate) fn native_panic<'gc>(
 }
 
 impl<'a, 'gc> NativeCall<'a, 'gc> {
-    /// A handle for the call on the frame `sfp`: the rator at `sfp[1]`,
-    /// the arguments at `sfp[2..]`, counted by `ThreadContext::ac`.
+    /// A handle for the call on frame `sfp` (rator at `sfp[1]`, arguments at `sfp[2..]`).
     ///
     /// # Safety
-    ///
-    /// `sfp` must be the call's live frame and `ThreadContext::ac` its argument count,
-    /// both hold at every native entry (the machine stub spills the count,
-    /// the driver sets it).
+    /// `sfp` must be the live frame and `ThreadContext::ac` its argument count, as at native entry.
     pub(crate) unsafe fn from_sfp(ctx: MutationContext<'gc>, sfp: Slot<'gc>) -> Self {
-        // SAFETY: upheld by the caller (see above).
         unsafe {
             let argc = ctx.tc().ac.get() as usize;
             Self {
@@ -385,10 +345,8 @@ impl<'a, 'gc> NativeCall<'a, 'gc> {
         }
     }
 
-    /// Run a whole native invocation under the panic boundary: `f` covers
-    /// argument conversion and the body, and a panic anywhere becomes a
-    /// Scheme error raised above the native's frame (`Raise`, with the
-    /// condition in `exit_value`).
+    /// Run a native invocation under the panic boundary: a panic in argument conversion
+    /// or the body raises a Scheme error above the native's frame.
     pub(crate) fn invoke<F>(ctx: MutationContext<'gc>, sfp: Slot<'gc>, f: F) -> ReturnCode
     where
         F: FnOnce(&NativeCall<'a, 'gc>) -> ReturnCode,
@@ -415,7 +373,6 @@ impl<'a, 'gc> NativeCall<'a, 'gc> {
         }
     }
 
-    /// Run `body` for this call and lower its outcome to a [`ReturnCode`].
     pub(crate) fn run<R, F>(&self, body: F) -> ReturnCode
     where
         R: TryIntoValues<'gc>,
@@ -475,16 +432,14 @@ impl<'a, 'gc> NativeCall<'a, 'gc> {
         let ctx = self.ctx;
         let argc = self.args.len();
         let extra = lead.is_some() as usize;
-        // SAFETY: a native owns its top frame, `fp[2..2 + argc]` are the
-        // arguments. `reserve` may relocate the frame, so `fp` is reloaded
-        // from the stack state before any write.
+        // SAFETY: a native owns its top frame. `reserve` may relocate it, so `fp` is
+        // reloaded before any write.
         unsafe {
             stack::reserve(ctx, argc + extra + 8);
             let stack_state = &ctx.tc().stack;
             let fp = stack_state.fp.get();
             if let Some(lead) = lead {
-                // Shift right by one first (`copy` tolerates the overlap):
-                // planting the lead first would destroy argument 0.
+                // Shift right first (`copy` tolerates overlap): planting the lead first would destroy argument 0.
                 std::ptr::copy(fp.add(2), fp.add(3), argc);
                 *fp.add(2) = lead;
             }
@@ -521,16 +476,13 @@ impl<'a, 'gc> NativeCall<'a, 'gc> {
         Value::undefined()
     }
 
-    /// Return `value` from the native
     pub(crate) fn return_one(&self, value: Value<'gc>) -> ReturnCode {
         self.write_single(value);
         ReturnCode::ReturnOne
     }
 
-    /// Write a single result or error value in place at `sfp[2]`.
     fn write_single(&self, value: Value<'gc>) {
-        // SAFETY: `sfp` is the call's live frame (`from_sfp` contract), so
-        // its value slot is writable for values of this call.
+        // SAFETY: `sfp` is the live frame (`from_sfp` contract), so its value slot is writable.
         unsafe {
             *(self.sfp).add(2) = value;
         }
@@ -542,9 +494,6 @@ impl<'a, 'gc> NativeCall<'a, 'gc> {
     }
 
     /// Stage a tail call of `proc` with `args` from this call's frame.
-    ///
-    /// Returns an ignored [`Value::undefined`], the trampoline honors the
-    /// staged request over the body's returned value.
     pub fn tail(&self, proc: Value<'gc>, args: &[Value<'gc>]) -> Value<'gc> {
         if !is_procedure(proc) {
             return self.wrong_argument_violation(
@@ -564,9 +513,6 @@ impl<'a, 'gc> NativeCall<'a, 'gc> {
 
     /// Stage a call of `proc` with `args` that returns to the native
     /// continuation `k` through `subr_ret`.
-    ///
-    /// Returns an ignored [`Value::undefined`], the trampoline honors the
-    /// staged request over the body's returned value.
     pub fn call_with(&self, proc: Value<'gc>, args: &[Value<'gc>], k: Value<'gc>) -> Value<'gc> {
         if !is_procedure(proc) {
             crate::runtime::builtins::debug::print_stacktraces_impl(self.ctx);
@@ -599,13 +545,8 @@ impl<'a, 'gc> NativeCall<'a, 'gc> {
     }
 
     /// Continue to a continuation `cont` with `args`.
-    ///
-    /// Returns an ignored [`Value::undefined`], the trampoline honors the
-    /// staged request over the body's returned value.
-    ///
     /// # Safety
-    ///
-    /// This function is unsafe because continuations can be misused easily.
+    /// `cont` must be a live continuation of this context.
     pub unsafe fn continue_to(&self, cont: Value<'gc>, args: &[Value<'gc>]) -> Value<'gc> {
         if !is_continuation(cont) {
             return self.wrong_argument_violation(
@@ -623,10 +564,6 @@ impl<'a, 'gc> NativeCall<'a, 'gc> {
         Value::undefined()
     }
 
-    /// Throw to the `throw` handler with `key` and `args`.
-    ///
-    /// Returns an ignored [`Value::undefined`], the trampoline honors the
-    /// staged request over the body's returned value.
     pub fn throw(&self, key: Value<'gc>, args: Value<'gc>) -> Value<'gc> {
         self.set_staged(Staged::Call);
         let ret = throw::throw(self.ctx, key, args);
@@ -635,20 +572,12 @@ impl<'a, 'gc> NativeCall<'a, 'gc> {
     }
 
     /// Fail this call with `err`, ending the activation with an error.
-    ///
-    /// Returns an ignored [`Value::undefined`], the trampoline honors the
-    /// staged request over the body's returned value.
     pub fn err(&self, err: Value<'gc>) -> Value<'gc> {
         self.set_staged(Staged::Err(err));
         Value::undefined()
     }
 
-    /// Return `vals` (any count) to this call's caller.
-    ///
-    /// Single values should be returned directly instead, this is for
-    /// dynamically-sized multi-value returns. Returns an ignored
-    /// [`Value::undefined`], the trampoline honors the staged request over
-    /// the body's returned value.
+    /// Return `vals` to the caller, for dynamically sized multi-value returns.
     pub fn values(&self, vals: &[Value<'gc>]) -> Value<'gc> {
         self.set_staged(Staged::Call);
         let ret = self.ctx.stage_return_values(vals);
@@ -918,7 +847,6 @@ impl<'a, 'gc> NativeCall<'a, 'gc> {
     }
 
     pub fn conversion_error(&self, who: &str, conv: ConversionError<'gc>) -> Value<'gc> {
-        // No flag of its own: the delegated violation below stages.
         let args = self.args;
         match conv {
             ConversionError::TypeMismatch {

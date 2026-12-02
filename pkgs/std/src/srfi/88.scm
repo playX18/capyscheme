@@ -1,19 +1,7 @@
-;;; SRFI 88: Keyword objects.
-;;;
-;;; A keyword is a symbol whose name ends in a colon and has at least one more
-;;; character before it. The keyword's name is the symbol's name without the colon.
-;;; `string->keyword' interns through `string->symbol', so keywords with the same
-;;; name are eq?.
-;;;
-;;; Deviations from the specification:
-;;; - Keywords are symbols, so `symbol?' is true of them, and `keyword?' is a
-;;;   name test.
-;;; - The `#:' and `:' prefix notations are not provided. Only the postfix form,
-;;;   which is what Capy's reader reads as a symbol, is recognized.
-;;; - A `foo:' in source is read as the plain symbol, and is not self-evaluating
-;;;   as the SRFI requires. Quote it when it is used as data.
-;;; - `string->keyword' of "" returns the symbol `:', which `keyword?' does not
-;;;   count as a keyword. The name of a keyword must be non-empty.
+;;; SRFI 88: Keywords are symbols of two or more characters ending in a colon, interned, so eq?.
+;;; Deviations: `symbol?' is true of them. There are no `#:' or `:' prefix notations. A `foo:' in
+;;; source is a plain symbol, not self-evaluating, so quote it as data. (string->keyword "")
+;;; returns `:', which `keyword?' rejects since keyword names must be non-empty.
 (define-library (srfi 88)
   (import (scheme base))
   (export keyword? keyword->string string->keyword)

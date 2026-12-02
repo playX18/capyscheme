@@ -9,7 +9,6 @@ use super::stubs;
 use super::template::tmp;
 use crate::runtime::sabi::regs;
 
-/// The function an operation call reaches.
 #[derive(Clone, Copy, Debug)]
 pub enum OpTarget {
     Runtime(RuntimeExtern),
@@ -41,7 +40,6 @@ pub enum OpArg {
     FrameSlot(i32),
 }
 
-/// Where the result goes.
 #[derive(Clone, Copy, Debug)]
 pub enum OpResult {
     None,
@@ -52,7 +50,6 @@ pub enum OpResult {
     FrameSlot(i32),
 }
 
-/// Where control goes after a successful call.
 #[derive(Clone, Copy, Debug)]
 pub enum OpContinue {
     /// Back into the template at `label`.
@@ -70,10 +67,9 @@ pub struct OperationCall {
     /// not collect if any of them holds a heap reference.
     pub preserve: SmallVec<[VReg; 8]>,
     pub result: OpResult,
-    /// Whether the operation returns `(value, error)`, a nonzero error
-    /// being a [`RaiseKind`](crate::runtime::vm::exceptions::RaiseKind)
-    /// code with the irritant in `state().exit_value`, as the prim
-    /// wrappers do.
+    /// Whether the operation returns `(value, error)`, a nonzero error being a
+    /// [`RaiseKind`](crate::runtime::vm::exceptions::RaiseKind) code with the irritant
+    /// in `state().exit_value`.
     pub checks_error: bool,
     pub cont: OpContinue,
 }
@@ -83,12 +79,9 @@ pub const ERROR_REG: VReg = tmp::T1;
 /// The register a slot result passes through.
 pub const RESULT_REG: VReg = tmp::T0;
 
-/// Spill `live` and the call's registers, stage and load the arguments,
-/// call, and restore. Afterwards the result is in the `OpResult::Reg`
-/// register, or in [`RESULT_REG`] for a slot result (the caller stores it,
-/// as only it can address a field), and the error code in [`ERROR_REG`]
-/// when the call checks errors. `load` lowers `Field` and `Slot`
-/// arguments into its register, reading only `PC` and `SFP`.
+/// Spill `live`, load the arguments (`load` lowers `Field` and `Slot`, reading only
+/// `PC` and `SFP`), call and restore. The result is in the `Reg` result or
+/// [`RESULT_REG`] for a slot, the error code in [`ERROR_REG`] if checked.
 pub(crate) fn emit_operation_call(
     masm: &mut Masm,
     call: &OperationCall,
@@ -230,7 +223,6 @@ pub(crate) fn emit_operation_call(
     }
     masm.restore_scheme_state();
 
-    // Restore.
     let (r0, r1) = stubs::ret_regs();
     let (ret0, ret1) = (at(masm, ret_base), at(masm, ret_base + 1));
     onlineasm!(*masm.assembler();

@@ -8,15 +8,11 @@ use crate::runtime::vm::ffi::Pointer;
 use super::env::{SCM_REF_NULL, ScmRef, SniEnv, env_mut, ref_value, safe_cstr};
 use super::util::make_pointer_value;
 
-/// C callback for SNI-registered native procedures.
 pub type SniNativeFn =
     unsafe extern "C" fn(env: *mut SniEnv<'static>, argc: i32, argv: *const ScmRef) -> ScmRef;
 
-/// Trampoline: Scheme NativeFn -> SniNativeFn stored in free[1] as Pointer.
-///
-/// Scheme code that the callback runs goes through `call_scheme`, which catches
-/// its raises. No raise unwinds this frame. The error is left as the pending
-/// exception, and it is checked once `fn_ptr` returns.
+/// Calls the `SniNativeFn` held by the closure. Scheme code it runs goes through `call_scheme`,
+/// which catches raises, so none unwinds this frame; the pending exception is checked after.
 extern "C" fn sni_native_trampoline<'gc>(ctx: MutationContext<'gc>, sfp: Slot<'gc>) -> ReturnCode {
     NativeCall::invoke(ctx, sfp, |call| {
         let closure = call.rator.downcast::<Closure>();

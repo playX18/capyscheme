@@ -1,25 +1,11 @@
-;; primitive / runtime-procedure tables for the bytecode lowering.
-;;
-;; Exports:
-;;   (prim-id prim)                -> the `Primitive::id()` discriminant (u16)
-;;   (prim-id? prim)               -> #t when prim is a known primitive
-;;   (id->prim id)                 -> symbol or #f
-;;   (prim-count)                  -> number of primitives (226)
-;;   (fused-jump-kinds prim arity) -> (yes . no) pair of branch-kind symbols
-;;                                    or #f
-;;   (runtime-proc-id name)        -> id of RuntimeProc: 'slot-ref 0, 'slot-set! 1
-;;   (runtime-proc-name id)        -> name symbol or #f
-;;   runtime-proc-count            -> 2
-;;
-;; The id table is a vector, the name->id lookup an eq hashtable used for
-;; lookup only (never iterated), so output stays deterministic.
+;; Primitive and runtime-procedure tables for the bytecode lowering. A primitive id is its
+;; position in `Primitive` of crates/capy/src/runtime/prims/def.rs, so the order must match.
 
 (library (core compiler bytecode prims)
   (export prim-id prim-id? id->prim prim-count fused-jump-kinds
           runtime-proc-id runtime-proc-name runtime-proc-count)
   (import (core) (capy))
 
-  ;; Primitive enum order of def.rs, as `Primitive::name()` prints them.
   (define prim-names
     '#(
       %class-id?
@@ -260,9 +246,7 @@
   (define (id->prim id)
     (and (>= id 0) (< id (vector-length prim-names)) (vector-ref prim-names id)))
 
-  ;; fused_jump_kinds: (prim, arity) -> (yes . no).  Branch kinds are the
-  ;; symbols null nnull pair npair fixnum nfixnum undefined nundefined eq neq
-  ;; lt le numeq ge gt nlt nle nnumeq nge ngt.
+  ;; (prim, arity) -> (yes . no), a pair of branch-kind symbols.
   (define (fused-jump-kinds prim arity)
     (case arity
       [(1)

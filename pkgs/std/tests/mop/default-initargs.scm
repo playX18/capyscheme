@@ -1,5 +1,3 @@
-;; mop/default-initargs: #:default-initargs fills initargs a caller leaves
-;; out, and class-prototype is built once.
 (import (srfi 64)
         (capy)
         (capy mop))

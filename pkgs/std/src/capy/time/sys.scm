@@ -1,12 +1,7 @@
-;; Clocks for (capy time): clock_gettime(2) through (core foreign).
-;;
-;; `clock-now` reads one of the four POSIX clocks as two exact integers, seconds and nanoseconds.
-;; The clock ids differ between systems and are listed here for macOS and Linux; elsewhere, and
-;; when a call fails, the real-time and monotonic clocks fall back on gettimeofday(2)
-;; (microseconds) and the CPU clocks on the process CPU time (milliseconds).
-;;
-;; The binding is written by hand rather than with c-include: it is one function and four
-;; constants, and it keeps the header parser out of the build of std.
+;; Clocks for (capy time): clock_gettime(2) through (core foreign). Clock ids are listed for macOS
+;; and Linux; elsewhere, and when a call fails, real-time and monotonic fall back on gettimeofday(2)
+;; and the CPU clocks on process CPU time. The binding is hand-written, not c-include, to keep
+;; the header parser out of the build of std.
 (library (capy time sys)
   (export clock-now)
   (import

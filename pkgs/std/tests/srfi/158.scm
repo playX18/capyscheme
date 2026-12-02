@@ -1,4 +1,4 @@
-;;; Adapted from the SRFI 158 test suite, with extra cases.
+;;; Adapted from the SRFI 158 test suite.
 (import (rnrs)
   (srfi 64)
   (srfi 158))

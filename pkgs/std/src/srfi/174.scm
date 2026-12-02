@@ -1,14 +1,7 @@
-;;; SRFI 174: POSIX Timespecs.
-;;;
-;;; A timespec is an immutable record holding an exact integer number of seconds and an exact
-;;; integer number of nanoseconds in [0, 10^9). Comparison and hashing work on the total
-;;; nanosecond count, so seconds may be negative.
-;;;
-;;; Deviations from the specification:
-;;; - `timespec` accepts nanoseconds outside [0, 10^9) and carries them into the seconds
-;;;   component instead of rejecting them.
-;;; - `timespec-hash` is the total nanosecond count, which is exact and non-negative only for
-;;;   non-negative seconds.
+;;; SRFI 174: POSIX Timespecs: exact seconds and nanoseconds in [0, 10^9). Comparison and hashing
+;;; use total nanoseconds, so seconds may be negative.
+;;; Deviations: `timespec` carries out-of-range nanoseconds into seconds instead of rejecting them;
+;;; `timespec-hash` is the total nanosecond count, negative for negative times.
 (library (srfi 174)
   (export timespec timespec? timespec-seconds timespec-nanoseconds
           inexact->timespec timespec->inexact
@@ -39,7 +32,6 @@
                            seconds nanoseconds))
     (%make-timespec (+ seconds (div nanoseconds billion)) (mod nanoseconds billion)))
 
-  ;; Total nanoseconds, used for comparison.
   (define (total ts)
     (+ (* (%ts-seconds ts) billion) (%ts-nanoseconds ts)))
 

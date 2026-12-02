@@ -1,4 +1,3 @@
-;;; Tests for SRFI 181 (custom ports, transcoders and codecs).
 (import (rnrs)
   (only (scheme base) string-set! file-error?)
   (srfi 64)

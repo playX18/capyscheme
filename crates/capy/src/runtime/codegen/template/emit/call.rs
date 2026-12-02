@@ -1,4 +1,4 @@
-//! Calls and returns: interpreter<->interpreter fast paths, link checks, value routing.
+//! Calls and returns.
 
 use core::mem::offset_of;
 
@@ -13,7 +13,7 @@ use crate::runtime::codegen::stubs;
 use crate::runtime::codegen::template::{
     Operand, SlowPath, TemplateContext, operand_register, operand_register_in, tmp,
 };
-use crate::runtime::interp::profile::{CallLinkInfo, LINK_MEGA};
+use crate::runtime::interp::profile::CallLinkInfo;
 use crate::runtime::objectmodel::CodeBlockKind;
 use crate::runtime::sabi::{TC_AC, builtin_class_ids, regs};
 
@@ -22,15 +22,9 @@ const _: () = {
     assert!(CodeBlockKind::NativeProc as u8 == 1);
 };
 
-/// The call-site link check both call shapes share: `code_block` (in `block`)
-/// against `link.callee`, then a megamorphic site's generic path, then the
-/// site's polymorphic stub, then the polymorphic fallback. `T2` is scratch
-/// below, the stub is entered with the link address in `T0`. Falls through
-/// with `block` intact, jumps to `miss` when the miss path must record the
-/// callee. Natives link like bytecode: their machine entry is `subr_call`,
-/// which `enter_callee` reaches through `closure.code`. Without
-/// [`link_checks`](TemplateContext::link_checks) the whole check goes and
-/// the caller enters directly, recording nothing.
+/// The call-site link check: the callee `code_block` against `link.callee`, then the
+/// polymorphic path and the fallback. Falls through with `block` intact; `miss` must record
+/// the callee. `T2` is scratch.
 fn link_check<C: TemplateContext>(
     masm: &mut Masm,
     context: &mut C,
@@ -39,10 +33,8 @@ fn link_check<C: TemplateContext>(
     block: onlineasm::VReg,
     miss: onlineasm::Label,
 ) {
-    // A lazy call site owns the whole dispatch: the materialized stub
-    // checks the callee cases (and can specialize a monomorphic callee the
-    // inline check would have entered first). Everything not matched falls
-    // back through the cell, which records the callee and grows the stub.
+    // A lazy call site owns the whole dispatch: its stub checks the callee cases, and unmatched
+    // calls fall back through the cell, which records the callee and grows the stub.
     if context.lazy_calls() {
         onlineasm!(*masm.assembler(); jmp {miss};);
         return;
@@ -53,24 +45,16 @@ fn link_check<C: TemplateContext>(
     let link_ok = masm.label();
     let mono_hit = masm.label();
     let poly_hit = masm.label();
-    let has_stub = masm.label();
     context.metadata(masm, kind, link_field, tmp::T0, tmp::T2);
     let callee_at = masm
         .assembler()
         .mem(tmp::T0, offset_of!(CallLinkInfo, callee) as i32);
-    let stub_at = masm
-        .assembler()
-        .mem(tmp::T0, offset_of!(CallLinkInfo, stub) as i32);
     let poly_at = masm
         .assembler()
         .mem(tmp::T0, offset_of!(CallLinkInfo, polymorphic) as i32);
     onlineasm!(*masm.assembler();
         loadq {tmp::T2}, {callee_at};
         bqeq {tmp::T2}, {block}, {mono_hit};
-        loadi {tmp::T2}, {poly_at};
-        bieq {tmp::T2}, {LINK_MEGA as i64}, {poly_hit};
-        loadq {tmp::T2}, {stub_at};
-        bqneq {tmp::T2}, 0, {has_stub};
         loadi {tmp::T2}, {poly_at};
         bqneq {tmp::T2}, 0, {poly_hit};
         jmp {miss};
@@ -91,24 +75,18 @@ fn link_check<C: TemplateContext>(
     onlineasm!(*masm.assembler();
         jmp {link_ok};
     );
-    masm.bind(has_stub);
-    onlineasm!(*masm.assembler();
-        jmp {tmp::T2};
-    );
     masm.bind(link_ok);
 }
 
-/// The miss path of a compiled call: the site in `link`, the callee frame
-/// in `frame`, `argc` in `AC`. Calls the `(th, frame, link)` miss path and
-/// continues where it says. Terminal.
+/// Miss path of a compiled call, with the site in `link`, the callee frame in `frame` and
+/// `argc` in `AC`. Terminal.
 fn jit_miss(masm: &mut Masm, miss: RuntimeExtern, link: onlineasm::VReg, frame: onlineasm::VReg) {
     let tc = regs::TC;
     let ac_slot = masm.assembler().mem(tc, TC_AC as i32);
     let (a0, a1, a2) = stubs::arg_regs();
     let path = masm.declare_rust_fn(miss);
-    // The link moves first: it shares its register with a C argument
-    // register on both targets, and the frame follows before
-    // `save_scheme_state` repoints `SFP` on x86-64.
+    // The link moves first: it shares a register with a C argument on both targets, and the
+    // frame follows before `save_scheme_state` repoints `SFP` on x86-64.
     onlineasm!(*masm.assembler();
         storeq {ac_slot}, {regs::AC};
         move {a2}, {link};
@@ -275,9 +253,8 @@ pub fn op_tail_call<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     }
 }
 
-/// `apply`: a `call` whose callee frame the slow path fills: the template only
-/// stages the return point and leaves, `capy_call_slow` spreads the list and
-/// enters the callee.
+/// `apply`: the template only stages the return point; `capy_call_slow` spreads the list
+/// into the callee frame and enters it.
 pub fn op_apply<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let sfp = regs::SFP;
     match context.operand(masm, OpApply::OPERAND_BASE, OpApply::SIGNED_BASE) {
@@ -302,7 +279,6 @@ pub fn op_apply<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.control(masm, SlowPath::CallSlow);
 }
 
-/// `tail-apply`: see [`op_apply`].
 pub fn op_tail_apply<C: TemplateContext>(_masm: &mut Masm, context: &mut C) {
     context.control(_masm, SlowPath::CallSlow);
 }
@@ -477,7 +453,6 @@ pub fn op_return<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
         move {ac}, 1;
     );
     context.resume_caller(masm, slow);
-    // A stub return address: jump to it, with the value in `RV` and `AC` 1.
     masm.bind(slow);
     let ra = masm.assembler().mem(sfp, 0);
     onlineasm!(*masm.assembler(); jmp {ra};);
@@ -504,18 +479,15 @@ pub fn op_return_values<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     );
     let stub = masm.label();
     context.resume_caller(masm, stub);
-    // One value to a stub return address: jump to it.
     masm.bind(stub);
     let ra = masm.assembler().mem(sfp, 0);
     onlineasm!(*masm.assembler(); jmp {ra};);
     masm.bind(many);
-    // Multiple values: an interpreted caller resumes inline with the count
-    // in `AC` (its return point validates it), anything else jumps to the
-    // `%mv-jump` target of its header. Nothing leaves generated code.
+    // Multiple values: an interpreted caller resumes inline with the count in `AC`, any other
+    // jumps to the `%mv-jump` target of its header.
     context.resume_caller_mv(masm);
 }
 
-/// Pop `frame` slots: `SFP -= 8*frame`
 fn pop_frame<C: TemplateContext>(masm: &mut Masm, context: &mut C, field: usize, signed: bool) {
     let sfp = regs::SFP;
     match context.operand(masm, field, signed) {
@@ -562,7 +534,6 @@ pub fn op_return_point<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     masm.bind(resume);
     context.next(masm);
     masm.bind(many);
-    // Route on the `mv` operand.
     match context.operand(masm, OpReturnPoint::OPERAND_MV, OpReturnPoint::SIGNED_MV) {
         Operand::Immediate(mv) if mv as u32 == MV_IGNORE => {
             onlineasm!(*masm.assembler();
@@ -615,8 +586,8 @@ pub fn op_return_point_values<C: TemplateContext>(masm: &mut Masm, context: &mut
 }
 
 pub fn op_return_point_values_rest<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
-    // Like `op_return_point_values`, but `count >= nvals`, and the extra count is boxed
-    // into `r[frame]` of the popped frame.
+    // Like `op_return_point_values`, but `count >= nvals`, and the extras are boxed into
+    // `r[frame]` of the popped frame.
     let slow = masm.label();
     let (sfp, ac) = (regs::SFP, regs::AC);
     pop_frame(

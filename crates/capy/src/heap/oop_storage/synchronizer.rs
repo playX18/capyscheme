@@ -1,11 +1,10 @@
-//! HotSpot `SingleWriterSynchronizer`. RCU-style reader critical sections
-//! with a single writer that waits for extant readers to finish.
+//! HotSpot `SingleWriterSynchronizer`: RCU-style reader critical sections with a single
+//! writer that waits for extant readers to finish.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use parking_lot::{Condvar, Mutex};
 
-/// Counting semaphore used by [`SingleWriterSynchronizer::synchronize`].
 struct Semaphore {
     count: Mutex<isize>,
     cv: Condvar,
@@ -44,10 +43,6 @@ impl Semaphore {
     }
 }
 
-/// Synchronization primitive inspired by RCU (HotSpot `SingleWriterSynchronizer`).
-///
-/// Any number of threads may enter critical sections. One writer at a time may
-/// wait for all critical sections that were extant when the wait started.
 pub struct SingleWriterSynchronizer {
     enter: AtomicU32,
     exit: [AtomicU32; 2],
@@ -70,13 +65,11 @@ impl SingleWriterSynchronizer {
         }
     }
 
-    /// Enter a critical section. Never blocks.
     #[inline]
     pub fn enter(&self) -> u32 {
         self.enter.fetch_add(2, Ordering::Relaxed).wrapping_add(2)
     }
 
-    /// Exit a critical section opened by [`Self::enter`].
     #[inline]
     pub fn exit(&self, enter_value: u32) {
         let exit_value = self.exit[(enter_value & 1) as usize]
@@ -87,8 +80,7 @@ impl SingleWriterSynchronizer {
         }
     }
 
-    /// Wait until all threads currently in a critical section have exited.
-    ///
+    /// Waits until all threads currently in a critical section have exited.
     /// # Precondition
     /// No other thread may be synchronizing on this object.
     pub fn synchronize(&self) {
@@ -143,7 +135,6 @@ impl Default for SingleWriterSynchronizer {
     }
 }
 
-/// RAII enter/exit for [`SingleWriterSynchronizer`].
 pub struct CriticalSection<'a> {
     synchronizer: &'a SingleWriterSynchronizer,
     enter_value: u32,

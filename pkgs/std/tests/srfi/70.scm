@@ -1,4 +1,3 @@
-;;; Ported from the SRFI 70 smoke test.
 (import (scheme base) (scheme complex) (scheme inexact) (srfi 64) (srfi 70))
 
 (test-begin "srfi 70")

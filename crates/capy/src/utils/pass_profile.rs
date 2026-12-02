@@ -55,10 +55,8 @@ impl ProfileScope {
             return;
         };
 
-        // Stays on stderr directly: the `;; PERF (capy)` line shape is
-        // shared with the Scheme emitter (`%profile-phase` in
-        // pkgs/core/src/boot/compiler.scm), and a logger prefix would break the
-        // uniform machine-readable format.
+        // Stderr directly: the `;; PERF (capy)` line format is shared with `%profile-phase` in
+        // pkgs/core/src/boot/compiler.scm, and a logger prefix would break it.
         eprintln!(
             "{}",
             format_line(

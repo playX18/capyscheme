@@ -1,22 +1,18 @@
-//! Block, ActiveArray, and AllocationList. HotSpot oopStorage internals.
-
 use std::alloc::{Layout, alloc, dealloc};
 use std::cell::UnsafeCell;
 use std::mem::{align_of, offset_of, size_of};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
+use mmtk::util::conversions::{raw_align_down, raw_align_up};
+
 use crate::runtime::objectmodel::Value;
 
-/// Number of Value slots per block (`BitsPerWord`).
 pub const SLOTS_PER_BLOCK: usize = usize::BITS as usize;
 
-/// Maximum bulk allocate request size (`bulk_allocate_limit`).
 pub const BULK_ALLOCATE_LIMIT: usize = SLOTS_PER_BLOCK;
 
-/// `BitsPerByte` section size used for block alignment / `block_for_ptr`.
 const SECTION_SIZE: usize = 8;
-/// `BytesPerWord` section count.
 const SECTION_COUNT: usize = size_of::<usize>();
 /// Block alignment: `sizeof(oop) * section_size`.
 pub const BLOCK_ALIGNMENT: usize = size_of::<Value>() * SECTION_SIZE;
@@ -34,7 +30,6 @@ pub fn is_empty_bitmask(bitmask: u64) -> bool {
     bitmask == 0
 }
 
-/// Intrusive allocation-list links embedded in each [`Block`].
 pub struct AllocationListEntry {
     prev: UnsafeCell<*const Block>,
     next: UnsafeCell<*const Block>,
@@ -73,7 +68,6 @@ impl AllocationListEntry {
     }
 }
 
-/// Doubly-linked list of blocks with free (or empty) entries.
 pub struct AllocationList {
     head: *const Block,
     tail: *const Block,
@@ -234,7 +228,6 @@ impl ActiveArray {
         debug_assert!(old < usize::MAX / 2);
     }
 
-    /// Returns true if the refcount reached zero.
     pub fn decrement_refcount(&self) -> bool {
         let prev = self.refcount.fetch_sub(1, Ordering::Release);
         debug_assert!(prev > 0);
@@ -247,11 +240,9 @@ impl ActiveArray {
         self.blocks[index]
     }
 
-    /// Add block to the end. Returns false if full.
     pub fn push(&mut self, block: *mut Block) -> bool {
         let index = self.block_count.load(Ordering::Relaxed);
         if index < self.size {
-            // SAFETY: block is a live Block owned by the storage.
             unsafe { (*block).set_active_index(index) };
             self.blocks[index] = block;
             self.block_count.store(index + 1, Ordering::Release);
@@ -264,7 +255,6 @@ impl ActiveArray {
     pub fn remove(&mut self, block: *mut Block) {
         let count = self.block_count.load(Ordering::Relaxed);
         debug_assert!(count > 0);
-        // SAFETY: block is in this array.
         let index = unsafe { (*block).active_index() };
         debug_assert!(self.blocks[index] == block);
         let last_index = count - 1;
@@ -288,8 +278,7 @@ impl ActiveArray {
 }
 
 /// Fixed-size array of Values plus bookkeeping (HotSpot `OopStorage::Block`).
-///
-/// `_data` / `data` must be the first field so aligning the block aligns slots.
+/// `data` must be the first field so aligning the block aligns slots.
 #[repr(C)]
 pub struct Block {
     data: [Value<'static>; SLOTS_PER_BLOCK],
@@ -308,13 +297,8 @@ unsafe impl Send for Block {}
 unsafe impl Sync for Block {}
 
 impl Block {
-    const fn data_offset() -> usize {
-        0
-    }
-
     pub fn allocation_size() -> usize {
-        // data must be first: aligning Block aligns data.
-        debug_assert_eq!(Self::data_offset(), offset_of!(Block, data));
+        debug_assert_eq!(offset_of!(Block, data), 0);
         size_of::<Block>() + BLOCK_ALIGNMENT - size_of::<*mut u8>()
     }
 
@@ -330,7 +314,7 @@ impl Block {
         if memory.is_null() {
             return None;
         }
-        let block_addr = align_up(memory as usize, BLOCK_ALIGNMENT);
+        let block_addr = raw_align_up(memory as usize, BLOCK_ALIGNMENT);
         debug_assert!(block_addr + size_of::<Block>() <= memory as usize + size_needed);
 
         let block_ptr = block_addr as *mut Block;
@@ -431,9 +415,8 @@ impl Block {
         if block.is_null() {
             return 0;
         }
-        // SAFETY: caller may have a false-positive block pointer, we only read
-        // a usize-sized field. Unlike HotSpot SafeFetchN we assume the address
-        // is mapped when used from allocation_status after validation paths.
+        // SAFETY: the pointer may be a false positive; only a usize field is read. Unlike
+        // HotSpot SafeFetchN this assumes the address is mapped after validation.
         let index_ptr =
             (block as usize + offset_of!(Block, active_index)) as *const UnsafeCell<usize>;
         unsafe { *(*index_ptr).get() }
@@ -470,7 +453,6 @@ impl Block {
         self.get_pointer(index)
     }
 
-    /// Allocate all remaining free entries, returns the bitmask of newly taken bits.
     pub fn allocate_all(&self) -> u64 {
         let new_allocated = !self.allocated_bitmask.load(Ordering::Acquire);
         debug_assert_ne!(new_allocated, 0);
@@ -478,10 +460,10 @@ impl Block {
         new_allocated
     }
 
-    /// Map a slot pointer to its containing block (may false-positive).
+    /// May return a false positive.
     pub fn block_for_ptr(owner: *const (), ptr: *const Value<'static>) -> *mut Block {
         debug_assert!(!ptr.is_null());
-        let section_start = align_down(ptr as usize, BLOCK_ALIGNMENT);
+        let section_start = raw_align_down(ptr as usize, BLOCK_ALIGNMENT);
         let section_size_in_bytes = size_of::<Value>() * SECTION_SIZE;
         let mut section = section_start - (section_size_in_bytes * (SECTION_COUNT - 1));
         let owner_addr = owner as usize;
@@ -497,10 +479,8 @@ impl Block {
         ptr::null_mut()
     }
 
-    /// Lock-free release of the bits in `releasing`.
-    ///
-    /// Returns `(transitioned_to_empty, claimed_deferred)` so the owner can
-    /// record cleanup / logging (HotSpot `Block::release_entries`).
+    /// Lock-free release of the bits in `releasing`. Returns
+    /// `(transitioned_to_empty, claimed_deferred)`.
     pub fn release_entries(
         &self,
         releasing: u64,
@@ -517,8 +497,7 @@ impl Block {
                 "releasing unallocated entries"
             );
             let new_value = old_allocated ^ releasing;
-            // Release: the caller cleared the entries just before, that store
-            // must be visible to whoever allocates them next.
+            // Release: the caller's clearing stores must be visible to the next allocator.
             match self.allocated_bitmask.compare_exchange_weak(
                 old_allocated,
                 new_value,
@@ -601,20 +580,9 @@ impl Block {
     }
 }
 
-/// Result of [`Block::release_entries`].
 #[derive(Debug, Clone, Copy)]
 pub struct ReleaseTransition {
     pub to_empty: bool,
     pub from_full: bool,
     pub claimed_deferred: bool,
-}
-
-#[inline]
-fn align_up(addr: usize, align: usize) -> usize {
-    (addr + (align - 1)) & !(align - 1)
-}
-
-#[inline]
-fn align_down(addr: usize, align: usize) -> usize {
-    addr & !(align - 1)
 }

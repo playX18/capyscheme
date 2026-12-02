@@ -1,34 +1,8 @@
 //! LIR to machine code for Tier 2.
-//!
-//! [`emit`] takes a [`LirFunc`] with its [`Allocation`] and writes one
-//! onlineasm image: the entry prologue, every block in allocation order with
-//! its sequenced moves, then the out-of-line slow blocks (yieldpoint polls,
-//! allocation and barrier slow paths, deopt exits) and `deopt_common`.
-//!
-//! Frame layout: `fp[0]` is the return address, `fp[1]` the
-//! closure, and bytecode registers `r` sit at `fp[r]`. Spill slot `s` is
-//! `fp[frame_size + s]`. The frame is `frame_size + spill_slots` words. An
-//! entry parameter may instead use its incoming word `fp[r]` as its spill slot
-//! (a home slot, see `regalloc::home_slot`). A call
-//! writes its callee frame at `fp[frame_words..]`, with its own return point
-//! header carrying the caller's livemask.
-//!
-//! Register names: the allocator works on [`PhysReg`] ids. [`arch::vreg`]
-//! maps them to onlineasm.
-//!
-//! Calls: `Known` and `Generic` build a callee frame. `Helper` runs through
-//! `emit_operation_call`. `Prim` calls the prim wrapper the way the baseline's
-//! `prim_direct` does, and an error deopts before the call.
-//!
-//! Relocations: an AArch64 label address is a [`Reloc::LabelAddr`] that the
-//! installer applies after load ([`Emitted::relocs`]). x86-64 uses `leap`.
-//!
-//! The deopt exit saves the frame's registers in the layout that
-//! [`SaveArea`](super::deopt::metadata::SaveArea) reads, and resumes at the
-//! address the runtime returns, with the registers reloaded. A constant-table slot is loaded through the owner import (the
-//! address of the code image) at a fixed offset into its inline references.
-//! [`HELPERS`] lists the runtime helpers that a `CallHelper` names by index. The
-//! builder emits those calls.
+//! A [`LirFunc`] with its [`Allocation`] to one onlineasm image. Frame: `fp[0]`
+//! return address, `fp[1]` closure, register `r` at `fp[r]`, spill slot `s` at
+//! `fp[frame_size + s]` (or a parameter's own word, a home slot). Callee frames
+//! start at `fp[frame_words]`. Constants load through the owner import.
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
@@ -77,8 +51,8 @@ use super::lir::{
 };
 use super::regalloc::{Allocation, Loc, Move, PhysReg, RegFile, Scratch};
 
-/// The runtime helpers the IR can call, by [`HelperRef`] index, in the order of
-/// [`Helper`]. Each returns `(value, status)`, and a nonzero status deopts.
+/// Runtime helpers by [`HelperRef`] index, in [`Helper`] order. Each returns
+/// `(value, status)`; a nonzero status deopts.
 const HELPERS: &[RuntimeExtern] = &[
     RuntimeExtern::OptRuntimeProc,
     RuntimeExtern::OptSwitchSymbol,
@@ -105,11 +79,8 @@ const HELPERS: &[RuntimeExtern] = &[
     RuntimeExtern::OptCharWhitespace,
 ];
 
-/// The `(loop, switch)` block alignment in bytes from `CAPY_OPT_ALIGN`.
-///
-/// Entries are `kindNN` pairs separated by commas, where `kind` is `loop` or
-/// `switch` and `NN` is the byte count. A count below 4 (or a malformed
-/// entry) is ignored; an empty string disables alignment.
+/// `(loop, switch)` alignment bytes from `CAPY_OPT_ALIGN`: comma-separated
+/// `loopNN`/`switchNN`; counts below 4 are ignored, empty disables.
 fn block_alignment() -> (u32, u32) {
     let mut loop_align = 0;
     let mut switch_align = 0;
@@ -137,7 +108,6 @@ fn block_alignment() -> (u32, u32) {
     (loop_align, switch_align)
 }
 
-/// Everything the emitter needs from the pipeline.
 pub(crate) struct Input<'a> {
     pub(crate) func: &'a LirFunc,
     pub(crate) alloc: &'a Allocation,
@@ -146,9 +116,7 @@ pub(crate) struct Input<'a> {
     /// The bytecode register of each entry parameter, in parameter order. A
     /// selector parameter, when there is one, follows them.
     pub(crate) entry_regs: &'a [u32],
-    /// The bytecode frame size, in words.
     pub(crate) frame_size: u32,
-    /// The argument count the entry takes.
     pub(crate) argc: u32,
     /// Words the prologue checks beyond the frame: the deepest deopt
     /// reconstruction.
@@ -165,9 +133,8 @@ pub(crate) struct Input<'a> {
     /// The table slot of each code block's `CodeBlock` pointer, by
     /// [`CodeRef`] index. `Test::Code` and `AllocLayout::Closure` read it.
     pub(crate) code_slots: &'a [u32],
-    /// The selector value of each OSR entry. Each gets a prologue that sets
-    /// the entry's selector parameter to it. Empty when there are none, and
-    /// then the entry has no selector parameter.
+    /// OSR selector values; each gets a prologue setting the entry's selector
+    /// parameter. Empty means no selector parameter.
     pub(crate) osr: &'a [u32],
     /// The variadic entry, if the procedure takes a rest argument.
     pub(crate) rest: Option<RestInfo>,
@@ -187,7 +154,6 @@ pub(crate) struct Input<'a> {
 /// The emitted image, not yet linked. The assembler stays with the caller
 /// (see [`emit`]) so it can be reused for the next compilation.
 pub(crate) struct Emitted {
-    /// The unit's entry: the prologue.
     pub(crate) entry: Label,
     /// The prologue of each OSR entry, as its selector value and label.
     pub(crate) osr: Vec<(u32, Label)>,
@@ -203,9 +169,7 @@ pub(crate) struct Emitted {
     /// each dense switch table. The registry prints them as words, never
     /// as instructions.
     pub(crate) data: Vec<(Label, usize)>,
-    /// A label bound before each LIR instruction, with its global index.
-    /// Sorted by the instruction's position in the block order; empty when
-    /// annotation is off.
+    /// A label before each LIR instruction with its global index, in block order.
     pub(crate) annotations: Vec<(Label, u32)>,
     /// Where the code of a frame state starts, and `None` where the code that
     /// follows no longer belongs to one, for native debuggers.
@@ -285,7 +249,6 @@ enum SlowSaves {
     },
 }
 
-/// A slow block, emitted after the code that jumps to it.
 /// How [`Deferred::BoxBigInt`] reads its word: the sign-magnitude of a
 /// signed i64, or the magnitude of a value whose sign is known.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -301,10 +264,8 @@ enum LimbMask {
 enum Deferred {
     /// A deopt exit: `move SITE_TMP, id; jmp deopt_common`.
     Exit { exit: DeoptExit, label: Label },
-    /// The multiple-value return of a forwarded return point: the callee
-    /// jumps here with the value count in `AC` and its frame at `SFP`. The
-    /// exit pops the frame, keeps the count in the thread context, and
-    /// deopts to the entry, where baseline reads both.
+    /// Multiple-value return of a forwarded return point (count in `AC`, callee
+    /// frame at `SFP`): pops it, keeps the count and deopts to the entry.
     Returned {
         exit: DeoptExit,
         label: Label,
@@ -319,10 +280,8 @@ enum Deferred {
         count: u32,
         rest: bool,
     },
-    /// The shadow return point of a call site: a copy of the site's return
-    /// header (`target` replacing the mv return address), then the same
-    /// exit as `Returned`. The lazy deopt of an invalidated unit writes the
-    /// shadow address over the frame's return address.
+    /// The shadow return point: the site's return header copy then the `Returned`
+    /// exit. Lazy deopt writes its address over a frame's return address.
     LazyReturn {
         exit: DeoptExit,
         shadow: Label,
@@ -339,9 +298,7 @@ enum Deferred {
         header: u64,
         saves: SlowSaves,
     },
-    /// The wide path of `Box(Repr::Int64)`: allocate a one-limb `BIGINT`,
-    /// write its payload and continue at `done`. The fixnum path falls
-    /// through and never reaches this block.
+    /// `Box(Repr::Int64)` out of the fixnum range: allocate a one-limb `BIGINT`.
     BoxBigInt {
         wide: Label,
         done: Label,
@@ -356,10 +313,8 @@ enum Deferred {
         header: u64,
         saves: SlowSaves,
     },
-    /// The two-limb path of `Box(Repr::Int128)`: allocate a 32-byte
-    /// sign-magnitude `BIGINT` with `count = 2`, write its payload and
-    /// continue at `done`. Both limbs are saved on the native stack across
-    /// the non-collecting allocation slow path.
+    /// Two-limb `Box(Repr::Int128)`: allocate a `BIGINT`, saving both limbs on the
+    /// native stack across the non-collecting slow path.
     BoxInt128Two {
         wide: Label,
         done: Label,
@@ -371,9 +326,8 @@ enum Deferred {
         header: u64,
         saves: SlowSaves,
     },
-    /// The barrier slow path, which logs `obj`.
-    /// `preserve` names emitter temporaries the code after the barrier
-    /// still reads, which the call would otherwise clobber.
+    /// The barrier slow path, logging `obj`. `preserve` names temporaries live
+    /// after the barrier that the call would clobber.
     Barrier {
         slow: Label,
         join: Label,
@@ -412,11 +366,8 @@ enum BoxSrc {
 /// A physical location, as a move endpoint.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum End {
-    /// A GPR, or the raw bits of a value routed through a GPR temp.
     G(MReg),
-    /// An FPR.
     F(MReg),
-    /// A spill slot.
     M(u32),
 }
 
@@ -473,7 +424,6 @@ struct Emitter<'a> {
     /// Dense switch tables: `(start label, byte length)`.
     data: Vec<(Label, usize)>,
     code_slots: &'a [u32],
-    /// The global index of the instruction being emitted.
     g: u32,
     /// The guards emitted so far, which `CAPY_OPT_STRESS_DEOPT` counts.
     guards: u64,
@@ -516,7 +466,6 @@ struct Emitter<'a> {
     return_sites: Vec<(Label, FrameState)>,
 }
 
-/// The GPR temporary that holds a spilled operand or an instruction result.
 const T0: MReg = tmp::T0;
 const T1: MReg = tmp::T1;
 const T2: MReg = tmp::T2;
@@ -526,8 +475,8 @@ impl<'a> Emitter<'a> {
     fn new(input: Input<'a>, masm: &'a mut Masm) -> Self {
         let frame_words = input.frame_size + input.alloc.spill_slots;
         masm.reset();
-        // The owner word comes first: the image starts with it, as baseline
-        // images do, so return points' toplinks reach the owner slot.
+        // The image starts with the owner word, as baseline images do, so return
+        // points' toplinks reach it.
         let owner = masm.import_inline(ImportKey::Owner);
         let entry = masm.label();
         let deopt_common = masm.label();
@@ -582,8 +531,7 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Bind a label at the current point and tie it to LIR instruction
-    /// `g`, when annotation is on.
+    /// Binds a label tied to LIR instruction `g`, when annotating.
     fn mark(&mut self) {
         if self.annotate {
             let label = self.masm.label();
@@ -616,7 +564,6 @@ impl<'a> Emitter<'a> {
         super::regalloc::pos::late(self.g)
     }
 
-    /// The machine register of an allocator register, which must be a GPR.
     fn gpr_of(&self, p: PhysReg) -> Result<MReg, String> {
         if p == self.scratch.gpr {
             return Ok(T2);
@@ -624,30 +571,23 @@ impl<'a> Emitter<'a> {
         arch::vreg(p).ok_or_else(|| format!("{p} has no onlineasm name"))
     }
 
-    /// The machine register of an allocator register, which must be an FPR.
     fn fpr_of(&self, p: PhysReg) -> Result<MReg, String> {
         arch::vreg(p).ok_or_else(|| format!("{p} has no onlineasm name"))
     }
 
-    /// The temporary for a spilled FPR operand or result. It is `xmm7` on
-    /// x86-64 and `v7` (v23) on AArch64; see each arch module.
+    /// The temporary for a spilled FPR operand or result.
     fn fpr_temp(&self) -> MReg {
         arch::FPR_TEMP
     }
 
-    /// `dst = &target`. Every label here lives in this function's own
-    /// buffer, far below the 1 MiB in either direction that an AArch64 `adr` reaches, so this is one
-    /// instruction rather than `adrp` + `add`. A function that did outgrow it
-    /// fails at `finish` and stays in baseline.
+    /// `dst = &target`, one `adr`: labels are within its 1 MiB reach. A larger
+    /// function fails at `finish` and stays in baseline.
     fn label_addr(&mut self, dst: MReg, target: Label) {
         self.masm.assembler().label_address_near(dst, target);
     }
 
-    /// Loads the value of constant-table slot `slot` into `dst`, using `tmp`
-    /// (which may be `dst`) for the image address. The table lives in the
-    /// code image, which the owner word next to the code points at, so the
-    /// collector's updates to it are seen. The slot offset rides in the load's
-    /// displacement.
+    /// Loads constant-table slot `slot` into `dst`. The table lives in the code
+    /// image reached through the owner word, so GC updates to it are seen.
     fn load_constant(&mut self, dst: MReg, tmp: MReg, slot: u32) -> Result<(), String> {
         if slot == 0 || slot > self.constants {
             return Err(format!("constant table slot {slot} is missing"));
@@ -659,9 +599,7 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// `dst = bits` from a shared, PC-relative constant island. One
-    /// instruction instead of `movabs` / `movz`+`movk*`, and identical on
-    /// both targets.
+    /// `dst = bits` from a shared PC-relative constant island.
     fn const_pool_load(&mut self, dst: MReg, bits: u64) {
         let label = self.masm.embed_u64(bits);
         self.data.push((label, 8));
@@ -669,7 +607,6 @@ impl<'a> Emitter<'a> {
         onlineasm!(*self.asm(); loadq {dst}, {at};);
     }
 
-    /// The constant-table slot of the `CodeBlock` pointer of `code`.
     fn code_slot(&self, code: CodeRef) -> Result<u32, String> {
         self.code_slots
             .get(code.index())
@@ -677,7 +614,6 @@ impl<'a> Emitter<'a> {
             .ok_or_else(|| format!("{code} has no code-block slot in the constant table"))
     }
 
-    /// The byte offset from `SFP` of a spill slot or a home slot.
     fn slot_disp(&self, slot: u32) -> i32 {
         (8 * super::regalloc::slot_word(slot, self.frame_size)) as i32
     }
@@ -748,8 +684,8 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// The register a result is written to: its own register, or the
-    /// temporary that [`Emitter::commit`] stores to its slot.
+    /// The register a result is written to; [`Emitter::commit`] stores a
+    /// temporary to its slot.
     fn write(&mut self, v: VReg) -> Result<Target, String> {
         let class = self.func.class(v);
         let temp = match class {
@@ -776,7 +712,6 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Stores a spilled result to its slot.
     fn commit(&mut self, t: Target) {
         if let Some(s) = t.slot {
             let mem = self.slot_mem(s);
@@ -785,19 +720,6 @@ impl<'a> Emitter<'a> {
                 RegClass::Fpr => onlineasm!(*self.asm(); stored {mem}, {t.reg};),
             }
         }
-    }
-
-    /// Opens the scope of an instruction that uses the FPR temporary. The
-    /// temporaries (`v7`, and `v6` for a second spilled operand) are
-    /// caller-saved and outside the pool, so scopes are empty.
-    fn fpr_scope_begin(&mut self, second: bool) {
-        // The temporaries are caller-saved registers outside the pool, so
-        // there is nothing to save.
-        let _ = second;
-    }
-
-    fn fpr_scope_end(&mut self, second: bool) {
-        let _ = second;
     }
 
     fn block_label(&mut self, b: LBlock) -> Label {
@@ -809,10 +731,8 @@ impl<'a> Emitter<'a> {
         label
     }
 
-    /// Boxes the two-limb value `T1:T0` into `dst`: a fixnum when it fits
-    /// i32, a one-limb `BIGINT` when its magnitude fits a word, otherwise a
-    /// two-limb one. All three allocations are deferred LAB bumps whose slow
-    /// path does not collect.
+    /// Boxes `T1:T0` into `dst` as a fixnum or a one- or two-limb `BIGINT`. The
+    /// allocations are deferred LAB bumps whose slow path does not collect.
     fn box_int128_t0_t1(&mut self, dst: VReg) -> Result<(), String> {
         let t = self.write(dst)?;
         let wide_check = self.masm.label();
@@ -821,8 +741,6 @@ impl<'a> Emitter<'a> {
         let negative = self.masm.label();
         let two = self.masm.label();
         let done = self.masm.label();
-        // Sign-extending the low 32 bits gives the value back exactly when it
-        // fits i32; the high limb must then be that sign.
         onlineasm!(*self.asm();
             sxi2q {T3}, {T0};
             bqneq {T3}, {T0}, {wide_check};
@@ -833,10 +751,8 @@ impl<'a> Emitter<'a> {
         self.commit(t);
         onlineasm!(*self.asm(); jmp {done};);
         self.masm.bind(wide_check);
-        // One limb holds the magnitude when the value fits i64, when the
-        // high limb is zero (`2^63..2^64`), or when it is all ones with a
-        // non-zero low limb (`-2^64+1..-2^63-1`). Only the rest needs two,
-        // so the two-limb object always has a non-zero high limb.
+        // One limb suffices when the high limb is zero or all ones with a nonzero low
+        // limb, so the two-limb object always has a nonzero high limb.
         onlineasm!(*self.asm();
             move {T3}, {T0};
             rshiftq {T3}, 63;
@@ -889,9 +805,8 @@ impl<'a> Emitter<'a> {
         label
     }
 
-    /// Counts the guard being emitted for `CAPY_OPT_STRESS_DEOPT`. When it
-    /// is the n-th, this emits an unconditional jump to `fail` and returns
-    /// true, and the caller emits nothing else for the guard.
+    /// Counts a guard for `CAPY_OPT_STRESS_DEOPT`. On the n-th, jumps to `fail`
+    /// and returns true; the caller then emits nothing else.
     fn stress_guard(&mut self, fail: Label) -> bool {
         let due = stress_deopt_due(self.guards);
         self.guards += 1;
@@ -901,10 +816,8 @@ impl<'a> Emitter<'a> {
         due
     }
 
-    /// The live mask of safepoint `sp` in header form: bit `i` for `fp[i + 1]`.
-    /// The closure is always live. A spill slot `s` is `fp[frame_size + s]`; a
-    /// home slot is the entry parameter's own word.
-    /// Returns the header word, or a mask block embedded in the image.
+    /// The live mask of safepoint `sp` in header form: bit `i` for `fp[i + 1]`, the
+    /// closure always live. Returns the header word or an embedded mask block.
     fn livemask(&mut self, sp: SafePoint) -> Result<Livemask, String> {
         let data = &self.func.safepoints[sp];
         let mask = data
@@ -927,7 +840,6 @@ impl<'a> Emitter<'a> {
             bits[bit / 64] |= 1 << (bit % 64);
         }
 
-        // A home slot is the frame word `fp[w]` of an entry parameter.
         for &w in &mask.homes {
             let bit = (w - 1) as usize;
             if bits.len() <= bit / 64 {
@@ -949,15 +861,12 @@ impl<'a> Emitter<'a> {
         Ok(self.masm.embed_mask(&words))
     }
 
-    /// Emits the return point header for `ra` (binding it) with `livemask`,
-    /// describing this frame.
     fn rp_header(&mut self, ra: Label, target: HeaderTarget, livemask: Livemask) {
         let bytes = (8 * self.frame_words) as isize;
         self.masm
             .emit_rp_header_at(ra, target, livemask, TOPLINK_TO_IMAGE_START, bytes);
     }
 
-    /// Runs a move list in order.
     fn sequence(&mut self, moves: &[Move], consts: &[Constant]) -> Result<(), String> {
         for m in moves {
             if let Some(u) = m.untag {
@@ -1003,8 +912,6 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// The machine endpoint of a location. The scratch GPR is `T2`, and the
-    /// scratch FPR is `T3` holding raw bits.
     fn endpoint(&self, loc: Loc) -> Result<End, String> {
         Ok(match loc {
             Loc::Slot(s) => End::M(s),
@@ -1069,11 +976,9 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// The prologues: the normal entry, then one per OSR entry. The normal
-    /// entry checks the argument count. An OSR entry runs in the baseline
-    /// frame that is already there, so it skips that check. The runtime
-    /// checks the frame room before it transfers (see `osr_entry` in
-    /// `interp/slow.rs`), so its own check traps.
+    /// The normal entry plus one per OSR entry. OSR runs in the existing baseline
+    /// frame, skipping the arity check; the runtime checks room before transfer,
+    /// so its own check traps.
     fn prologue(&mut self) -> Result<(), String> {
         let entry = self.entry;
         let arity_fail = self.masm.label();
@@ -1120,12 +1025,9 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// The prologue of a multi-entry `case-lambda`: one arity test per clause
-    /// row, then per-clause entrance code that checks room (the clause frame
-    /// plus its extras), collects a variadic clause's rest vector, and loads
-    /// the entry parameters. Each clause sets the entry's selector to its row
-    /// index; the entry block's `Switch` then passes the clause its
-    /// parameters.
+    /// Multi-entry `case-lambda`: per-clause arity test, room check, rest collection
+    /// and parameter loads. The entry selector is the clause row index, which the
+    /// entry block's `Switch` dispatches on.
     fn case_prologue(&mut self, fail: Label) -> Result<(), String> {
         let clauses = self.case_clauses.to_vec();
         let mut entrances = Vec::with_capacity(clauses.len());
@@ -1149,7 +1051,6 @@ impl<'a> Emitter<'a> {
         let frame_regs = self.entry_regs.len() - usize::from(self.rest_reg.is_some());
         for (index, clause) in clauses.iter().enumerate() {
             self.masm.bind(entrances[index]);
-            // Room: the frame (max over clauses) plus this clause's extras.
             let total = (self.frame_words + self.deopt_extent) as i64;
             if let Some(rest) = clause.rest {
                 let required = rest.required as i64;
@@ -1159,7 +1060,6 @@ impl<'a> Emitter<'a> {
                 );
                 self.masm.check_frame_limit(T0, T1, T2, fail);
             } else {
-                // The size is a constant, so the end of the frame is one add.
                 self.masm.check_frame_limit_const_at(
                     8 * total as i32,
                     T1,
@@ -1168,10 +1068,8 @@ impl<'a> Emitter<'a> {
                     crate::runtime::sabi::TC_ESP,
                 );
             }
-            // Only now, past the point that can fall back to baseline, replace
-            // r1 with this clause's closure: the clause body's free variables
-            // are the clause closure's, not the group's. Baseline's `enter_case`
-            // needs the group closure on the fallback path.
+            // Only past the baseline fallback may r1 become the clause closure (its free
+            // variables differ); baseline's `enter_case` needs the group closure there.
             {
                 let clo_at = self.masm.assembler().mem(SFP, 8);
                 let free = (sabi::CLOSURE_FREE + 8 * index) as i32;
@@ -1184,17 +1082,14 @@ impl<'a> Emitter<'a> {
                     storeq {clo_at}, {T2};
                 );
             }
-            // A variadic clause collects its extras first; its count lands in
-            // the frame slot the clause reads. A fixed clause leaves a valid
-            // dummy in the shared rest parameter (no clause it selects uses it).
+            // A fixed clause leaves a dummy in the shared rest parameter.
             if let Some(rest) = clause.rest {
                 self.collect_rest(rest)?;
             } else {
                 let empty = crate::runtime::objectmodel::Value::null().bits() as i64;
                 onlineasm!(*self.asm(); move {T0}, {empty};);
             }
-            // Load the union of the clauses' frame registers; the entry
-            // passes only this clause's subset on.
+            // Load the union of the clauses' frame registers.
             let params = self.func.blocks[self.func.entry].params.clone();
             let base = super::regalloc::pos::pre(self.alloc.base[self.func.entry]);
             for (i, &reg) in self.entry_regs[..frame_regs].iter().enumerate() {
@@ -1230,7 +1125,6 @@ impl<'a> Emitter<'a> {
                 let _ = rest_reg;
                 next_param += 1;
             }
-            // The selector parameter is last.
             let selector = *params
                 .get(next_param)
                 .ok_or("the entry has no selector parameter")?;
@@ -1252,8 +1146,6 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// Checks the frame room, loads the entry parameters from the frame, sets
-    /// the selector parameter to `selector`, and jumps to the entry block.
     fn enter_block(&mut self, selector: u32, fail: Label, count_entry: bool) -> Result<(), String> {
         let entry_block = self.func.entry;
         let total = (self.frame_words + self.deopt_extent) as i64;
@@ -1291,7 +1183,6 @@ impl<'a> Emitter<'a> {
         let mut cnt_param = None;
 
         if let Some(rest) = self.rest {
-            // The vector, or in scalar mode the tail vector.
             let vector_reg = match rest.scalars {
                 Some(n) => {
                     self.collect_rest_scalar(rest, n);
@@ -1306,8 +1197,7 @@ impl<'a> Emitter<'a> {
             rest_param = self.entry_regs.iter().position(|&reg| reg == vector_reg);
 
             if rest.scalars.is_some() {
-                // The count goes straight to its parameter. Both are moved
-                // before any other parameter load, which may use `T0`/`T1`.
+                // Move the count before other parameter loads, which may use `T0`/`T1`.
                 cnt_param = self.entry_regs.iter().position(|&reg| reg == rest.cnt);
             }
 
@@ -1351,7 +1241,6 @@ impl<'a> Emitter<'a> {
                     let to = self.gpr_of(q)?;
                     self.mov(to, CP);
                 }
-                // The closure already sits in `fp[1]`, which is its home.
                 Loc::Slot(s) if Self::is_home_of(s, 1) => {}
                 Loc::Slot(s) => {
                     let to = self.slot_mem(s);
@@ -1381,7 +1270,6 @@ impl<'a> Emitter<'a> {
                     let to = self.gpr_of(q)?;
                     onlineasm!(*self.asm(); loadq {to}, {from};);
                 }
-                // The parameter's home is the word it arrives in.
                 Loc::Slot(s) if Self::is_home_of(s, reg) => {}
                 Loc::Slot(s) => {
                     onlineasm!(*self.asm(); loadq {T0}, {from};);
@@ -1424,41 +1312,10 @@ impl<'a> Emitter<'a> {
         onlineasm!(*self.asm(); jmp {done};);
         self.masm.bind(slow);
 
-        let _first = 8 * (2 + rest.required) as i64;
-
         self.collect_rest_inline(rest);
         self.masm.bind(done);
 
         Ok(())
-        /*
-        onlineasm!(*self.asm();
-            subp {T2}, {AC}, {required};
-            addp {T3}, {SFP}, {first};
-        );
-        let call = OperationCall {
-            target: OpTarget::Runtime(RuntimeExtern::OptCollectRest),
-            args: smallvec::smallvec![OpArg::Reg(T3), OpArg::Reg(T2)],
-            preserve: smallvec::SmallVec::new(),
-            result: OpResult::Reg(T0),
-            checks_error: true,
-            cont: OpContinue::Next,
-        };
-        emit_operation_call(
-            self.masm,
-            &call,
-            &[],
-            &mut |_: &mut Masm, _: OpArg, _: MReg| {
-                unreachable!("the collect call's arguments are registers")
-            },
-        );
-        self.masm.box_int32(T2, ERROR_REG);
-        let cnt_at = self.masm.assembler().mem(SFP, 8 * rest.cnt as i32);
-        onlineasm!(*self.asm(); storeq {cnt_at}, {T2};);
-        if let Some(done) = done {
-            self.masm.bind(done);
-        }
-        Ok(())
-        */
     }
 
     fn collect_rest_scalar(&mut self, rest: RestInfo, n: u32) {
@@ -1523,7 +1380,6 @@ impl<'a> Emitter<'a> {
         });
         let length_at = self.masm.assembler().mem(T0, sabi::VECTOR_LENGTH as i32);
         onlineasm!(*self.asm(); storeq {length_at}, {T3};);
-        // Copy the extras: `AC` walks the frame, `T2` the vector data.
         let (top, done) = (self.masm.label(), self.masm.label());
         let from = self.masm.assembler().mem(AC, 0);
         let to = self.masm.assembler().mem(T2, 0);
@@ -1542,8 +1398,7 @@ impl<'a> Emitter<'a> {
             jmp {top};
         );
         self.masm.bind(done);
-        // The count goes to `r[cnt]` last, because that register may share a
-        // slot with an extra, which the loop above had to read first.
+        // `r[cnt]` last: it may share a slot with an extra the loop reads.
         onlineasm!(*self.asm(); loadq {T1}, {length_at};);
         if skip != 0 {
             onlineasm!(*self.asm(); addp {T1}, {T1}, {i64::from(skip)};);
@@ -1579,13 +1434,8 @@ impl<'a> Emitter<'a> {
             }
         }
         self.find_immediates();
-        // Alignment policy (`CAPY_OPT_ALIGN`). The placement of indirect-branch
-        // destinations and loop headers affects throughput. The opcode
-        // dispatch benchmark runs between 0.56 s and 0.87 s across register
-        // assignments with identical code, depending on where its 64
-        // handlers land. The defaults align loop headers to a cache line and
-        // switch targets to 16 bytes. Both are tunable because the best
-        // boundary depends on the microarchitecture.
+        // Placement of loop headers and indirect-branch targets affects throughput, and
+        // the best boundary depends on the microarchitecture, hence tunable.
         let (loop_align, switch_align) = block_alignment();
         let position: HashMap<LBlock, usize> = alloc
             .order
@@ -1631,8 +1481,7 @@ impl<'a> Emitter<'a> {
             self.t0_holds = None;
             let data = &func.blocks[b];
             let n = data.insts.len();
-            // A compare that only feeds this block's branch folds into it,
-            // when no move sits between the two.
+            // A compare only feeding this branch folds into it if no move intervenes.
             self.fused = None;
             if let (Some(last), Some(LirTerm::Branch { cond, .. })) =
                 (data.insts.last(), data.term.as_ref())
@@ -1688,7 +1537,6 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// The operand of `inst` that may be encoded as an immediate
     fn immediate_slot(inst: &LirInst) -> Option<VReg> {
         match inst {
             LirInst::Int64Wrapping {
@@ -1712,7 +1560,6 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Finds the constants that need no register
     fn find_immediates(&mut self) {
         let func = self.func;
         let mut defs: HashMap<VReg, u32> = HashMap::new();
@@ -1780,40 +1627,8 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn inst(&mut self, inst: &LirInst) -> Result<(), String> {
-        let uses_fpr = inst
-            .operands(self.func)
-            .iter()
-            .any(|op| self.func.class(op.vreg) == RegClass::Fpr);
-        let second = self.both_spilled(inst);
-        if uses_fpr {
-            self.fpr_scope_begin(second);
-        }
-        let result = self.inst_body(inst);
-        if uses_fpr {
-            self.fpr_scope_end(second);
-        }
-        result
-    }
-
-    /// Whether `inst` is a float operation whose two operands are both
-    /// spilled. It needs the second FPR temporary.
-    fn both_spilled(&self, inst: &LirInst) -> bool {
-        let (lhs, rhs) = match inst {
-            LirInst::FloatArith { lhs, rhs, .. } | LirInst::FloatCmp { lhs, rhs, .. } => {
-                (*lhs, *rhs)
-            }
-            _ => return false,
-        };
-        matches!(
-            (self.loc(lhs, self.use_pos()), self.loc(rhs, self.use_pos())),
-            (Ok(Loc::Slot(_)), Ok(Loc::Slot(_)))
-        )
-    }
-
-    /// `acc = lhs op rhs` with both operands spilled. The right operand goes
-    /// in a second FPR, `%xmm8` on x86-64 and `v6` on AArch64. Both are outside
-    /// the pool and caller-saved.
+    /// Both operands spilled: the right one goes in a second caller-saved FPR
+    /// outside the pool (`%xmm8` on x86-64, `v6` on AArch64).
     fn spilled_float_arith(&mut self, op: FloatOp, acc: MReg, lhs: u32, rhs: u32) {
         let (ml, mr) = (self.slot_mem(lhs), self.slot_mem(rhs));
         #[cfg(target_arch = "x86_64")]
@@ -1844,8 +1659,7 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// `d = lhs cmp rhs` with both operands spilled. See
-    /// [`Emitter::spilled_float_arith`] for the second FPR.
+    /// `d = lhs cmp rhs` with both operands spilled.
     fn spilled_float_cmp(&mut self, cmp: Cmp, d: MReg, acc: MReg, lhs: u32, rhs: u32) {
         let (ml, mr) = (self.slot_mem(lhs), self.slot_mem(rhs));
         #[cfg(target_arch = "x86_64")]
@@ -1875,14 +1689,13 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn inst_body(&mut self, inst: &LirInst) -> Result<(), String> {
+    fn inst(&mut self, inst: &LirInst) -> Result<(), String> {
         match inst {
             LirInst::Move { dst, src } => {
                 let s = self.loc(*src, self.use_pos())?;
                 let d = self.loc(*dst, self.def_pos())?;
                 self.move_loc(s, d)?;
             }
-            // Every user takes this constant as an immediate.
             LirInst::Const { dst, .. } if self.immediates.contains_key(dst) => {}
             LirInst::Const { dst, value } => {
                 let t = self.write(*dst)?;
@@ -1909,8 +1722,6 @@ impl<'a> Emitter<'a> {
                         }
                     }
                     Constant::Double(bits) => {
-                        // Raw IEEE bits through one island load, then move
-                        // them to the float register.
                         self.const_pool_load(T0, bits);
                         onlineasm!(*self.asm(); fq2d {t.reg}, {T0};);
                     }
@@ -1973,16 +1784,12 @@ impl<'a> Emitter<'a> {
             }
             LirInst::Guard { test, src, exit } => {
                 let fail = self.exit_label(*exit);
-                // Under CAPY_OPT_STRESS_DEOPT the guard jumps to its exit
-                // unconditionally instead of testing.
                 if !self.stress_guard(fail) {
                     match src {
                         Some(v) => {
                             let s = self.read(*v, T0)?;
                             self.branch_unless(*test, s, fail)?;
-                            // A guard's tests use `T1`/`T2` and leave the
-                            // operand alone, so a following untag of the same
-                            // spilled value can reuse `T0`.
+                            // Guard tests leave the operand alone, so a following untag can reuse `T0`.
                             if s == T0 {
                                 self.t0_pending = Some(*v);
                             }
@@ -2000,9 +1807,7 @@ impl<'a> Emitter<'a> {
                 if !self.stress_guard(fail) {
                     let i = self.read(*index, T0)?;
                     let n = self.read(*length, T1)?;
-                    // Branch to the exit when `index >= length` unsigned. A
-                    // negative fixnum payload is a huge unsigned word, so this
-                    // one comparison also rejects it.
+                    // A negative index is huge unsigned, so one comparison rejects it too.
                     onlineasm!(*self.asm(); bqaeq {i}, {n}, {fail};);
                 }
             }
@@ -2016,8 +1821,7 @@ impl<'a> Emitter<'a> {
                 if !self.stress_guard(fail) {
                     let l = self.read(*lhs, T0)?;
                     let r = self.read_rhs(*rhs, T1)?;
-                    // Branch to the exit when the comparison is false.
-                    self.cmp_branch_rhs(negate(*cmp), l, r, fail);
+                    self.cmp_branch_rhs(cmp.negated(), l, r, fail);
                 }
             }
             LirInst::TestTag { dst, src, test } => {
@@ -2038,14 +1842,12 @@ impl<'a> Emitter<'a> {
                 rhs,
                 exit,
             } => {
-                // The op runs on a copy, so the operands survive an overflow
-                // for the exit's frame.
+                // Operate on a copy: the exit's frame needs the operands after overflow.
                 let l = self.read(*lhs, T0)?;
                 let rhs_loc = self.read_rhs(*rhs, T1)?;
                 let fail = self.exit_label(*exit);
                 self.mov(T2, l);
                 if let Rhs::Imm(i) = rhs_loc {
-                    // Only an add or a subtract folds its right operand.
                     match op {
                         IntOp::Add => onlineasm!(*self.asm(); baddio {T2}, {T2}, {i}, {fail};),
                         _ => onlineasm!(*self.asm(); bsubio {T2}, {T2}, {i}, {fail};),
@@ -2097,7 +1899,6 @@ impl<'a> Emitter<'a> {
                         self.masm.bind(done);
                     }
                 }
-                // Normalize the int32 result to a full sign-extended word.
                 onlineasm!(*self.asm(); sxi2q {T2}, {T2};);
                 let t = self.write(*dst)?;
                 self.mov(t.reg, T2);
@@ -2146,8 +1947,6 @@ impl<'a> Emitter<'a> {
             LirInst::Bitwise {
                 op, dst, lhs, rhs, ..
             } => {
-                // Sign-extended int32 operands give a sign-extended result, so
-                // both lanes use the full-word instruction.
                 let l = self.read(*lhs, T0)?;
                 let r = self.read(*rhs, T1)?;
                 let t = self.write(*dst)?;
@@ -2173,8 +1972,6 @@ impl<'a> Emitter<'a> {
                     (ShiftKind::Sar, true) => onlineasm!(*self.asm(); rshiftq {T2}, {n};),
                     (ShiftKind::Shr, true) => onlineasm!(*self.asm(); urshiftq {T2}, {n};),
                     (ShiftKind::Rotr, true) => onlineasm!(*self.asm(); rrotateq {T2}, {n};),
-                    // The 32-bit forms work on the low word (zeroing the upper
-                    // one), and the result is sign-extended back to a word.
                     (ShiftKind::Shl, false) => {
                         onlineasm!(*self.asm(); lshifti {T2}, {n}; sxi2q {T2}, {T2};)
                     }
@@ -2198,9 +1995,8 @@ impl<'a> Emitter<'a> {
                 src,
                 exit,
             } => {
-                // The operand is a sign-extended int32, so a shift by less
-                // than 32 cannot overflow the word; the result fits int32
-                // exactly when sign-extending its low word gives it back.
+                // A shift below 32 cannot overflow the word; it fits int32 iff sign-extending
+                // the low word gives it back.
                 let s = self.read(*src, T0)?;
                 let fail = self.exit_label(*exit);
                 let n = i64::from(*amount);
@@ -2220,9 +2016,8 @@ impl<'a> Emitter<'a> {
                 src,
                 count,
             } => {
-                // The 32-bit forms read the low five bits of the count, as
-                // the primitives' `wrapping_shr` does. onlineasm moves the
-                // count to `cl` on x86-64; T2 is not `rcx`.
+                // The 32-bit forms read the low five count bits, like `wrapping_shr`. The count
+                // goes to `cl` on x86-64; T2 is not `rcx`.
                 let s = self.read(*src, T0)?;
                 let c = self.read(*count, T1)?;
                 self.mov(T2, s);
@@ -2243,10 +2038,8 @@ impl<'a> Emitter<'a> {
                 count,
                 exit,
             } => {
-                // A count in `0..32` (unsigned, so a negative one fails too)
-                // shifts a sign-extended int32 without overflowing the word;
-                // the result fits int32 when sign-extending its low word
-                // gives it back.
+                // The unsigned `0..32` test also rejects negatives; the result fits int32 iff
+                // sign-extending the low word gives it back.
                 let s = self.read(*src, T0)?;
                 let c = self.read(*count, T1)?;
                 let fail = self.exit_label(*exit);
@@ -2286,8 +2079,6 @@ impl<'a> Emitter<'a> {
                     (1, true, _) => onlineasm!(*self.asm(); loadbsq {T2}, {mem};),
                     (2, false, false) => onlineasm!(*self.asm(); loadh {T2}, {mem};),
                     (2, true, false) => onlineasm!(*self.asm(); loadhsq {T2}, {mem};),
-                    // A big-endian half: swap the word, which leaves the
-                    // half in the upper 16 bits of the low word.
                     (2, false, true) => onlineasm!(*self.asm();
                         loadh {T2}, {mem};
                         bswapi {T2}, {T2};
@@ -2299,7 +2090,6 @@ impl<'a> Emitter<'a> {
                         rshifti {T2}, 16;
                         sxi2q {T2}, {T2};
                     ),
-                    // A word is the raw 64-bit pattern either way.
                     (8, _, false) => onlineasm!(*self.asm(); loadq {T2}, {mem};),
                     (8, _, true) => onlineasm!(*self.asm(); loadq {T2}, {mem}; bswapq {T2}, {T2};),
                     (_, false, false) => onlineasm!(*self.asm(); loadi {T2}, {mem};),
@@ -2347,7 +2137,6 @@ impl<'a> Emitter<'a> {
                 let fail = self.exit_label(*exit);
                 self.mov(T2, l);
                 if let Rhs::Imm(i) = rhs_loc {
-                    // Only an add or a subtract folds its right operand.
                     match op {
                         IntOp::Add => onlineasm!(*self.asm(); baddqo {T2}, {T2}, {i}, {fail};),
                         _ => onlineasm!(*self.asm(); bsubqo {T2}, {T2}, {i}, {fail};),
@@ -2380,7 +2169,6 @@ impl<'a> Emitter<'a> {
                         onlineasm!(*self.asm(); remqs {T2}, {T2}, {r};);
                     }
                     IntOp::Mod => {
-                        // As the int32 modulo, but in 64 bits.
                         let negative = self.masm.label();
                         let adjust = self.masm.label();
                         let done = self.masm.label();
@@ -2404,10 +2192,7 @@ impl<'a> Emitter<'a> {
                 self.commit(t);
             }
             LirInst::BoxInt64 { dst, src } => {
-                // Tags a fixnum when the value fits i32 in the hot path, and
-                // branches to a cold block that allocates a one-limb
-                // sign-magnitude BigInt (class 22, 8-byte header and a
-                // 16-byte `{count, negative, pad, word}` payload) otherwise.
+                // Fixnum in the hot path, else a cold block allocates a one-limb BigInt.
                 let s = self.read(*src, T1)?;
                 let src_loc = self.loc(*src, self.use_pos())?;
                 let src = match src_loc {
@@ -2440,8 +2225,7 @@ impl<'a> Emitter<'a> {
                 exit,
                 unsigned: true,
             } => {
-                // The unsigned lane: a non-negative fixnum, or a non-negative
-                // BIGINT of at most one limb, whose word is the bit pattern.
+                // Unsigned lane: a non-negative fixnum or at-most-one-limb BIGINT.
                 let fail = self.exit_label(*exit);
                 let o = self.read(*obj, T0)?;
                 let t = self.write(*dst)?;
@@ -2490,11 +2274,8 @@ impl<'a> Emitter<'a> {
                 exit,
                 unsigned: false,
             } => {
-                // A fixnum's payload is already the value; sign-extend it.
-                // Anything else must be a one-limb sign-magnitude BIGINT:
-                // guard the class and the shape, and produce the signed
-                // 64-bit value. Every failure deopts before the bytecode
-                // instruction, so baseline runs it.
+                // A non-fixnum must be a one-limb BIGINT. Failures deopt before the bytecode
+                // instruction.
                 let fail = self.exit_label(*exit);
                 let o = self.read(*obj, T0)?;
                 let t = self.write(*dst)?;
@@ -2507,8 +2288,7 @@ impl<'a> Emitter<'a> {
                     onlineasm!(*self.asm(); jmp {done};);
                     self.masm.bind(bigint);
                     self.branch_unless(Test::Class(ClassRef::BIGINT), o, fail)?;
-                    // Pick scratch registers that are not the object (needed
-                    // for the limb load) or the destination.
+                    // Scratch must be neither the object (needed for the limb load) nor dst.
                     let temps = [T0, T1, T2, T3];
                     let w = *temps.iter().find(|&&r| r != o).expect("a scratch register");
                     let c = *temps
@@ -2523,7 +2303,6 @@ impl<'a> Emitter<'a> {
 
                     let word_at = self.masm.assembler().mem(o, 0);
                     onlineasm!(*self.asm(); loadq {w}, {word_at};);
-                    // count lives in the low 32 bits of the payload word.
                     onlineasm!(*self.asm(); andq {c}, {w}, 0xffffffff;);
                     onlineasm!(*self.asm(); bqa {c}, 1, {fail};);
                     let zero = self.masm.label();
@@ -2535,19 +2314,15 @@ impl<'a> Emitter<'a> {
                     self.masm.bind(zero);
                     onlineasm!(*self.asm(); move {c}, 0;);
                     self.masm.bind(have);
-                    // sign = bit 32 of the payload word.
                     onlineasm!(*self.asm();
                         move {m}, {w};
                         urshiftq {m}, 32;
                         andq {m}, {m}, 1;
                         negq {m};
-                        // value = (limb ^ mask) - mask.
                         xorq {c}, {c}, {m};
                         subq {c}, {c}, {m};
                     );
-                    // A positive magnitude above i64::MAX, or a negative one
-                    // above 2^63, wrapped the wrong way; reject it so
-                    // `try_as_i64` semantics hold.
+                    // Reject magnitudes that wrap, for `try_as_i64` semantics.
                     let nonnegative = self.masm.label();
                     let valid = self.masm.label();
                     onlineasm!(*self.asm(); bqeq {m}, 0, {nonnegative};);
@@ -2567,8 +2342,7 @@ impl<'a> Emitter<'a> {
                 self.commit(t);
             }
             LirInst::TruncateI64ToI32 { dst, src } => {
-                // The low 32 bits are already the int32 value; a register
-                // move keeps the same word and int32 ops ignore the top half.
+                // int32 ops ignore the top half.
                 let s = self.read(*src, T0)?;
                 let t = self.write(*dst)?;
                 self.mov(t.reg, s);
@@ -2583,9 +2357,6 @@ impl<'a> Emitter<'a> {
             LirInst::Int64ToDouble { dst, src } => {
                 let s = self.read(*src, T0)?;
                 let t = self.write(*dst)?;
-                // `ci2d` is the signed 64-bit to f64 conversion (the raw
-                // int32 form is sign-extended in its word, so it uses the
-                // same instruction).
                 onlineasm!(*self.asm(); ci2d {t.reg}, {s};);
                 self.commit(t);
             }
@@ -2624,8 +2395,7 @@ impl<'a> Emitter<'a> {
                 let x = self.read(*a, T1)?;
                 let y = self.read(*b, T3)?;
                 let t = self.write(*dst)?;
-                // The result register may be the one of an operand that dies
-                // here. In that case the select runs in T2, which no read used.
+                // The result register may belong to a dying operand; then select in T2.
                 let r = if t.reg == c || t.reg == x { T2 } else { t.reg };
                 if r != y {
                     self.mov(r, y);
@@ -2662,9 +2432,6 @@ impl<'a> Emitter<'a> {
                 self.commit(t);
             }
             LirInst::FloatArith { op, dst, lhs, rhs } => {
-                // The destination is tied to the left operand, so the op runs
-                // in the left operand's register, or in the FPR temporary when
-                // that operand is spilled.
                 let tmp = self.fpr_temp();
                 let acc = match (
                     self.loc(*lhs, self.use_pos())?,
@@ -2817,20 +2584,14 @@ impl<'a> Emitter<'a> {
                 kind,
                 exit,
             } => {
-                // Writes one inline Number of a fresh rational. The tag word
-                // is 0 with the sign-extended i32 payload for a fixnum, or 2
-                // with the Gc pointer for a one-limb BigInt; anything else
-                // deopts before the instruction. No barrier: the object is
-                // fresh and no safepoint runs between the allocation and this
-                // store. `kind` says what the lowering proved about `src`, so
-                // a fixnum constant or `box.int32` needs no test and
-                // `box.int64` needs no class test on its wide path.
+                // Tag 0 is a fixnum payload, 2 a one-limb BigInt pointer; else deopt. No barrier:
+                // the object is fresh with no safepoint since allocation. `kind` carries proofs
+                // that skip tests.
                 let o = self.read(*obj, T0)?;
                 let s = self.read(*src, T3)?;
                 let fail = self.exit_label(*exit);
                 if self.stress_guard(fail) {
-                    // The guard ordinal stays stable: a stress run deopts
-                    // here even though the proved cases cannot fail.
+                    // Count the guard anyway to keep stress ordinals stable.
                 } else {
                     match kind {
                         NumberStoreKind::Fixnum => {
@@ -2887,8 +2648,7 @@ impl<'a> Emitter<'a> {
                 offset,
                 exit,
             } => {
-                // Loads a rational's component. It guards the stable Number tag
-                // (0 for a fixnum), then sign-extends the low 32 bits of the payload.
+                // Guards the Number tag (0 = fixnum), then sign-extends the payload.
                 let o = self.read(*obj, T0)?;
                 let t = self.write(*dst)?;
                 let fail = self.exit_label(*exit);
@@ -2922,8 +2682,6 @@ impl<'a> Emitter<'a> {
                     onlineasm!(*self.asm(); bqneq {T1}, 2, {fail};);
                     let ptr_at = self.masm.assembler().mem(o, *offset as i32 + 8);
                     onlineasm!(*self.asm(); loadq {T3}, {ptr_at};);
-                    // `o` is dead now, so `T0` is free for the count and the
-                    // limb even when the object arrived in it.
                     let word_at = self.masm.assembler().mem(T3, 0);
                     onlineasm!(*self.asm(); loadq {T1}, {word_at}; zxi2q {T0}, {T1};);
                     onlineasm!(*self.asm(); bqa {T0}, 1, {fail};);
@@ -2933,7 +2691,6 @@ impl<'a> Emitter<'a> {
                     self.masm.bind(zero);
                     onlineasm!(*self.asm(); move {T0}, 0;);
                     self.masm.bind(have);
-                    // The sign bit is bit 32 of the payload word.
                     onlineasm!(*self.asm();
                         move {T3}, {T1};
                         urshiftq {T3}, 32;
@@ -2960,11 +2717,8 @@ impl<'a> Emitter<'a> {
                 lhs,
                 rhs,
             } => {
-                // Signed 64x64 to 128-bit multiply by magnitudes. It negates each operand
-                // into its unsigned magnitude, multiplies the magnitudes with the
-                // four 32-bit partial products (a 5-register algorithm), and
-                // negates the two-limb result when exactly one operand was
-                // negative. Every product of two magnitudes fits 126 bits.
+                // Signed 64x64 to 128: multiply magnitudes with four 32-bit partial products,
+                // negating when exactly one operand was negative.
                 let (fl, fh) = self.wide_enter();
                 let l = self.read(*lhs, T0)?;
                 let r = self.read(*rhs, T1)?;
@@ -2980,7 +2734,6 @@ impl<'a> Emitter<'a> {
                     xorq {T3}, {T3}, {fh};
                     subq {T3}, {T3}, {fh};
                     xorq {fl}, {fl}, {fh};
-                    // Unsigned 64x64 to 128-bit multiply.
                     move {fh}, {T2};
                     urshiftq {fh}, 32;
                     move {T0}, {T3};
@@ -2999,9 +2752,7 @@ impl<'a> Emitter<'a> {
                     addq {fh}, {fh}, {T3};
                     addq {fh}, {fh}, {T0};
                     lshiftq {T2}, 32;
-                    // `addqs` sets the carry on every target; the plain
-                    // `addq` does not set flags on AArch64, and `adcq`
-                    // consumes the carry.
+                    // `addqs` sets the carry on every target; plain `addq` does not on AArch64.
                     addqs {T1}, {T1}, {T2};
                     adcq {fh}, 0;
                 );
@@ -3014,9 +2765,7 @@ impl<'a> Emitter<'a> {
                     subq {fh}, {fh}, {T0};
                 );
                 self.masm.bind(positive);
-                // Copy both results onto the plain temporaries before the
-                // pair is restored (a destination may be one of its
-                // registers).
+                // Copy results out before restoring the pair: a destination may be in it.
                 onlineasm!(*self.asm(); move {T0}, {T1}; move {T3}, {fh};);
                 self.wide_leave();
                 self.write_wide(*dst_lo, *dst_hi, T0, T3)?;
@@ -3046,8 +2795,7 @@ impl<'a> Emitter<'a> {
                 }
                 self.read_wide4(*lhs_lo, *lhs_hi, *rhs_lo, *rhs_hi)?;
                 if is_add {
-                    // OF after the carry-propagating high add is exactly the
-                    // i128 signed overflow (the 129-bit sum).
+                    // OF after the carrying high add is the i128 signed overflow.
                     onlineasm!(*self.asm();
                         addqs {T2}, {T0}, {T2};
                         adcq {T3}, {T1};
@@ -3055,8 +2803,6 @@ impl<'a> Emitter<'a> {
                     );
                     self.write_wide(*dst_lo, *dst_hi, T2, T3)?;
                 } else {
-                    // The low subtraction leaves the borrow in CF, and the
-                    // high one is the two-address form: `T1 - T3 - CF`.
                     onlineasm!(*self.asm();
                         subqs {T2}, {T0}, {T2};
                         sbcq {T1}, {T3};
@@ -3076,8 +2822,7 @@ impl<'a> Emitter<'a> {
                 self.read_wide4(*lhs_lo, *lhs_hi, *rhs_lo, *rhs_hi)?;
                 let low = self.masm.label();
                 let done = self.masm.label();
-                // Different high limbs decide the comparison signed; equal
-                // high limbs leave an unsigned comparison of the low limbs.
+                // High limbs compare signed; if equal, low limbs compare unsigned.
                 onlineasm!(*self.asm(); bqeq {T1}, {T3}, {low};);
                 wide_cmp_set(self.masm, *cmp, false, T1, T1, T3);
                 onlineasm!(*self.asm(); jmp {done};);
@@ -3150,7 +2895,6 @@ impl<'a> Emitter<'a> {
                 self.box_int128_t0_t1(*dst)?;
             }
             LirInst::BoxUInt64 { dst, src } => {
-                // An unsigned word is the two-limb value with a zero high limb.
                 let lo = self.read(*src, T0)?;
                 if lo != T0 {
                     onlineasm!(*self.asm(); move {T0}, {lo};);
@@ -3182,8 +2926,7 @@ impl<'a> Emitter<'a> {
                 onlineasm!(*self.asm(); storeq {mem}, {s};);
             }
             LirInst::LoadReturned { dst, index, kind } => {
-                // The call popped its frame, so the callee's values sit
-                // above this frame's last word, at `fp[2 + index]` of it.
+                // The popped callee's values sit above this frame, at `fp[2 + index]`.
                 let t = self.write(*dst)?;
                 let disp = 8 * self.frame_words as i32 + 16 + 8 * *index as i32;
                 match kind {
@@ -3251,10 +2994,7 @@ impl<'a> Emitter<'a> {
                 let fail = self.exit_label(*exit);
                 let obj = self.read(*string, T0)?;
                 let idx = self.read(*index, T1)?;
-                // Payload word 0 is the stringbuf; its header's class says
-                // whether the data is one byte per character (narrow) or a
-                // four-byte `char` (wide). Both are read inline; only an
-                // unexpected class deopts.
+                // The stringbuf header's class says narrow (1 byte) or wide (4-byte `char`).
                 let sb_at = self.masm.assembler().mem(obj, 0);
                 onlineasm!(*self.asm(); loadq {T2}, {sb_at};);
                 let hdr_at = self.masm.assembler().mem(T2, -8);
@@ -3268,7 +3008,6 @@ impl<'a> Emitter<'a> {
                     bqeq {T3}, {builtin_class_ids::STRINGBUF_WIDE as i64}, {wide};
                     bqneq {T3}, {builtin_class_ids::STRINGBUF_NARROW as i64}, {fail};
                 );
-                // Narrow: data + start + index, one byte.
                 let start_at = self.masm.assembler().mem(obj, 8);
                 onlineasm!(*self.asm();
                     loadq {T0}, {start_at};
@@ -3281,8 +3020,7 @@ impl<'a> Emitter<'a> {
                     loadb {T3}, {mem};
                     jmp {ready};
                 );
-                // Wide: four-byte `char`; `start` and the index count characters,
-                // so both are scaled.
+                // Wide: `start` and the index count characters, so both are scaled.
                 self.masm.bind(wide);
                 onlineasm!(*self.asm();
                     loadq {T0}, {start_at};
@@ -3328,8 +3066,7 @@ impl<'a> Emitter<'a> {
                 let i = self.read(*index, T1)?;
                 let s = self.read(*src, T2)?;
                 let mem = self.masm.assembler().mem_indexed(b, i, 1, 0);
-                // A big-endian element is swapped in a scratch copy, so the
-                // source register keeps its value.
+                // Swap in a scratch copy so the source keeps its value.
                 let v = if elem.big_endian {
                     self.mov(T2, s);
                     match elem.bytes {
@@ -3360,7 +3097,6 @@ impl<'a> Emitter<'a> {
                 let s = self.read(*src, tmp)?;
                 let mem = self.masm.assembler().mem_indexed(b, i, 1, 0);
                 if *single {
-                    // Round in the temporary, so the source keeps its double.
                     onlineasm!(*self.asm(); cd2f {tmp}, {s}; storef {mem}, {tmp};);
                 } else {
                     onlineasm!(*self.asm(); stored {mem}, {s};);
@@ -3392,31 +3128,26 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// The fixed GPR pair the two-limb multiply computes in: `rax:rdx` on
-    /// x86-64 and `x0:x2` on AArch64 (both `t0:t2` in the portable table).
-    /// Both are pool registers, so [`Emitter::wide_enter`] saves them on the
-    /// native stack and [`Emitter::wide_leave`] restores them.
+    /// The fixed pair for the two-limb multiply (`t0:t2`). Both are pool registers,
+    /// saved by [`Emitter::wide_enter`].
     fn wide_pair(&self) -> (MReg, MReg) {
         (onlineasm::regs::t0, onlineasm::regs::t2)
     }
 
-    /// Pushes the fixed wide pair and returns it as `(low, high)`.
     fn wide_enter(&mut self) -> (MReg, MReg) {
         let (lo, hi) = self.wide_pair();
         onlineasm!(*self.asm(); push {lo}; push {hi};);
         (lo, hi)
     }
 
-    /// Restores the fixed wide pair. The stack usage is balanced on every
-    /// path that enters it: no wide operation that carries a deopt exit uses
-    /// the pair (see [`LirInst::WideAdd`](super::lir::LirInst::WideAdd)).
+    /// Restores the pair. Stack use balances because no wide operation with a deopt
+    /// exit uses it.
     fn wide_leave(&mut self) {
         let (lo, hi) = self.wide_pair();
         onlineasm!(*self.asm(); pop {hi}; pop {lo};);
     }
 
-    /// Reads four i64 words into `T0..T3`, in order. A spilled operand is
-    /// loaded into its temporary; a register operand is copied there.
+    /// Reads four i64 words into `T0..T3`, in order.
     fn read_wide4(&mut self, a_lo: VReg, a_hi: VReg, b_lo: VReg, b_hi: VReg) -> Result<(), String> {
         for (vreg, temp) in [(a_lo, T0), (a_hi, T1), (b_lo, T2), (b_hi, T3)] {
             let got = self.read(vreg, temp)?;
@@ -3427,9 +3158,8 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// Writes the two result words held in `lo`/`hi` into `dst_lo`/`dst_hi`.
-    /// `write`'s temporary is `T2`, so the low word is committed before the
-    /// high word is read; `hi` must not be `T2`.
+    /// `write`'s temporary is `T2`, so the low word is committed before the high one
+    /// is read; `hi` must not be `T2`.
     fn write_wide(&mut self, dst_lo: VReg, dst_hi: VReg, lo: MReg, hi: MReg) -> Result<(), String> {
         let t = self.write(dst_lo)?;
         self.mov(t.reg, lo);
@@ -3471,9 +3201,6 @@ impl<'a> Emitter<'a> {
                 self.masm.bind(ok);
             }
             Test::Number => {
-                // The baseline's `number?` chain: an inline number always
-                // matches; a heap object matches when its class is one of the
-                // three heap number classes.
                 let ok = self.masm.label();
                 let try_rational = self.masm.label();
                 let try_complex = self.masm.label();
@@ -3492,8 +3219,7 @@ impl<'a> Emitter<'a> {
                 self.masm.bind(ok);
             }
             Test::Code(code) | Test::CodeOfClosure(code) => {
-                // A closure first, so that its code-block field is a word
-                // to compare. Then the block must be the one in the table.
+                // Check for a closure first so its code-block field is a word to compare.
                 let slot = self.code_slot(code)?;
                 if matches!(test, Test::Code(_)) {
                     self.masm
@@ -3512,7 +3238,6 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// Branches to `fail` when the unit has been invalidated.
     fn branch_invalid(&mut self, fail: Label) {
         self.masm.load_import(T0, ImportKey::InvalidWord);
         let mem = self.masm.assembler().mem(T0, 0);
@@ -3543,9 +3268,7 @@ impl<'a> Emitter<'a> {
                 1 + len as usize,
                 Some(len as u64),
             ),
-            // A `SchemeInstance`: payload `[class descriptor, storage]`. The
-            // lowering stores both after the allocation, before any
-            // safepoint.
+            // Payload `[class descriptor, storage]`, stored before any safepoint.
             AllocLayout::Instance { class, slots } => {
                 if class == 0 || class > crate::heap::object::MAX_CLASS_ID {
                     return Err(format!("alloc.instance names class {class}"));
@@ -3553,17 +3276,14 @@ impl<'a> Emitter<'a> {
                 let _ = slots;
                 (header_word(class), 2, None)
             }
-            // The slot storage: the header names the registered `SlotStorage`
-            // type class; word 0 packs the layout stamp (low 32 bits) and the
-            // number of values (high 32 bits), which is what its GC hooks
-            // read before tracing the values.
+            // Word 0 packs the layout stamp (low 32) and value count (high 32), which the
+            // GC hooks read before tracing.
             AllocLayout::SlotStorage { header, stamp, len } => (
                 header,
                 1 + len as usize,
                 Some((u64::from(len) << 32) | u64::from(stamp)),
             ),
-            // Two inline `Number`s: 16 bytes each. There is no length word;
-            // the class header alone tells the collector how to trace it.
+            // No length word: the class header tells the collector how to trace.
             AllocLayout::Rational => (header_word(ClassRef::RATIONAL.class_id()), 4, None),
         };
         let bytes = sabi::OBJECT_HEADER_BYTES + 8 * payload_words;
@@ -3593,10 +3313,8 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// Writes the closure fields that the free variables do not cover: the
-    /// machine entry, the code block, its metadata and the free count, as the
-    /// baseline's `closure` template does. The `StoreFree`s that follow fill
-    /// every free variable before any safepoint.
+    /// Writes the non-free closure fields, as the baseline `closure` template does.
+    /// `StoreFree`s fill the free variables before any safepoint.
     fn init_closure(&mut self, obj: MReg, code: CodeRef, free: u32) -> Result<(), String> {
         let slot = self.code_slot(code)?;
         self.masm
@@ -3622,10 +3340,7 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// A call. `Known` and `Generic` build a callee frame, a runtime helper
-    /// takes its arguments in registers, and a primitive takes its arguments
-    /// in registers and deopts on error. `safepoint` is `None` for a tail
-    /// call, which only frame calls are.
+    /// `safepoint` is `None` for a tail call, which only frame calls can be.
     fn call(
         &mut self,
         target: CallTarget,
@@ -3652,10 +3367,8 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// The callee frame sits above this frame, at `fp[frame_words]`. It takes
-    /// the arguments, the return point and the closure. With no `safepoint`
-    /// the call is a tail call. It replaces this frame's arguments instead, so
-    /// the callee runs in place.
+    /// The callee frame goes at `fp[frame_words]`; with no `safepoint` it is a tail
+    /// call that replaces this frame's arguments.
     fn frame_call(
         &mut self,
         args: &[VReg],
@@ -3667,9 +3380,8 @@ impl<'a> Emitter<'a> {
         self.frame_call_common(None, args, safepoint, values, exit, false, lazy)
     }
 
-    /// A tail call. `checked` marks a profile-named entry: the emitter
-    /// compares the callee's code block and falls back to the generic tail
-    /// path on a mismatch, because a tail-call frame cannot deopt.
+    /// `checked` marks a profile-named entry: a code block mismatch falls back to
+    /// the generic tail path, since a tail-call frame cannot deopt.
     fn tail_call(
         &mut self,
         target: CallTarget,
@@ -3693,11 +3405,8 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// A call to the known code block `code` (IR `CallKnown`). The frame is
-    /// built exactly as a generic call's. Only the entry differs. The code
-    /// block's compiled entry is loaded from the constant table instead of
-    /// the closure's `code` field, which saves a dependent load and the
-    /// baseline entry's optimized-entry redirect on every call.
+    /// A call to known code block `code`: the entry comes from the constant table,
+    /// skipping the closure's `code` load and the baseline redirect.
     fn frame_call_known(
         &mut self,
         code: CodeRef,
@@ -3759,7 +3468,6 @@ impl<'a> Emitter<'a> {
                 None
             };
 
-            // Copy the new arguments down over this frame's own.
             for i in 0..args.len() as i32 {
                 let from = self.masm.assembler().mem(SFP, callee + 8 * (1 + i));
                 onlineasm!(*self.asm(); loadq {T0}, {from};);
@@ -3834,12 +3542,8 @@ impl<'a> Emitter<'a> {
         let state = self.func.safepoints[safepoint].frame;
         self.return_sites.push((ra, state));
         if let Some(exit) = lazy {
-            // The shadow return point: a copy of this header, so that every
-            // stack walker reads the same frame, before a deopt to the
-            // call's return point. A return of one value or of many arrives
-            // the same way, with the callee frame at `SFP` and the count in
-            // `AC`; only a single-value point that raises on many keeps its
-            // `values_error` target, which raises before any deopt.
+            // The shadow return point copies this header for stack walkers, then deopts.
+            // Only a single-value point that raises on many keeps `values_error`.
             let shadow = self.masm.label();
             let shadow_target = match target {
                 HeaderTarget::Runtime(sym) => HeaderTarget::Runtime(sym),
@@ -3920,7 +3624,6 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// A returning runtime helper.
     fn prim_n_call(
         &mut self,
         prim: PrimRef,
@@ -3985,10 +3688,8 @@ impl<'a> Emitter<'a> {
             operands.push(OpArg::Reg(self.gpr_of(reg)?));
         }
         if helper == crate::runtime::codegen::opt::ir::inst::Helper::VariableSet.helper_ref() {
-            // The owner word names the unit, so the helper can tell a write
-            // that broke this unit's own assumption, which must deopt. The
-            // argument register after `var` and `value` holds nothing live,
-            // because the call clobbers it.
+            // The owner word lets the helper spot a write breaking this unit's assumption.
+            // `a3` is free: the call clobbers it.
             let (_, _, _, a3, _) = stubs::arg_regs5();
             self.label_addr(a3, self.owner);
             operands.push(OpArg::Reg(a3));
@@ -4015,7 +3716,6 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// A primitive call
     fn prim_call(
         &mut self,
         prim: PrimRef,
@@ -4027,9 +3727,8 @@ impl<'a> Emitter<'a> {
         let (a0, a1, _, _, _) = stubs::arg_regs5();
         let id = prim.index() as u16;
         let ac_slot = self.masm.assembler().mem(regs::TC, sabi::TC_AC as i32);
-        // Optimized code has no bytecode position to give an error unwinding
-        // out of the primitive. Clear the thread's, so that no backtrace shows
-        // the line of an older one.
+        // Optimized code has no bytecode position; clear `ip` so backtraces do not show
+        // a stale line.
         let ip_slot = self.masm.assembler().mem(regs::TC, sabi::TC_IP as i32);
         onlineasm!(*self.asm(); storeq {ac_slot}, {AC}; move {a0}, 0; storep {ip_slot}, {a0};);
         let argc = args.len() as i64;
@@ -4041,7 +3740,6 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// The yieldpoint
     fn poll(&mut self, safepoint: SafePoint, lazy: Option<DeoptExit>) -> Result<(), String> {
         let livemask = self.livemask(safepoint)?;
         let lazy = lazy.map(|exit| self.exit_label(exit));
@@ -4063,8 +3761,6 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// Emits a two-limb shift of the value in `T0`/`T1` by the constant
-    /// `amount` (0..=127), leaving the result in `T2`/`T3`.
     fn emit_wide_shift(&mut self, op: WideShiftOp, amount: u32) {
         debug_assert!(amount < 128);
         let (k, complement) = (amount as i64, (64 - amount) as i64);
@@ -4122,7 +3818,6 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// [`cmp_branch`](Self::cmp_branch) against a register or an immediate.
     fn cmp_branch_rhs(&mut self, cmp: Cmp, l: MReg, r: Rhs, label: Label) {
         match r {
             Rhs::Reg(r) => self.cmp_branch(cmp, l, r, label),
@@ -4137,7 +3832,6 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Branches to `label` when `l cmp r` holds.
     fn cmp_branch(&mut self, cmp: Cmp, l: MReg, r: MReg, label: Label) {
         match cmp {
             Cmp::Eq => onlineasm!(*self.asm(); bqeq {l}, {r}, {label};),
@@ -4149,7 +3843,6 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// A dense int switch
     fn dense_switch(
         &mut self,
         value: VReg,
@@ -4172,7 +3865,6 @@ impl<'a> Emitter<'a> {
         let table = self.masm.label();
         let min = i64::from(min);
         let span = span as i64;
-        // T1 is the scaled index; T0 becomes the table base.
         onlineasm!(*self.asm();
             move {T1}, {v};
             subq {T1}, {T1}, {min};
@@ -4184,9 +3876,7 @@ impl<'a> Emitter<'a> {
         self.masm.bind(miss);
         onlineasm!(*self.asm(); jmp {fallback};);
 
-        // Case `i` is key `min + i`; anything absent is a hole and takes the
-        // default. The builder emits dense cases in key order, so the common
-        // path is a direct index.
+        // Case `i` is key `min + i`; holes take the default.
         let mut targets = Vec::with_capacity(cases.len());
         let mut next = 0;
         for index in 0..cases.len() {
@@ -4207,7 +3897,6 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// A sparse int switch: a balanced binary search over the sorted cases.
     fn sparse_switch(
         &mut self,
         value: VReg,
@@ -4250,7 +3939,6 @@ impl<'a> Emitter<'a> {
                     bqeq {v}, {key}, {hit};
                     bqlt {v}, {key}, {left};
                 );
-                // The right half is strictly greater than `key`.
                 self.sparse_tree(v, &cases[mid + 1..], miss);
                 self.masm.bind(left);
                 self.sparse_tree(v, &cases[..mid], miss);
@@ -4284,7 +3972,7 @@ impl<'a> Emitter<'a> {
                             let r = self.read_rhs(rhs, T1)?;
                             self.g = here;
                             if then_next && !else_next {
-                                self.cmp_branch_rhs(negate(cmp), l, r, else_label);
+                                self.cmp_branch_rhs(cmp.negated(), l, r, else_label);
                             } else {
                                 self.cmp_branch_rhs(cmp, l, r, then_label);
                                 if !else_next {
@@ -4333,16 +4021,12 @@ impl<'a> Emitter<'a> {
                 onlineasm!(*self.asm(); jmp {ra};);
             }
             LirTerm::ReturnMany { values } => {
-                // Find where the caller takes several values before anything
-                // is written. Every return address has an mv target, the
-                // interpreter's return glue (self-referential header) and
-                // the runtime markers included, so this never leaves the
-                // function.
+                // Find the mv target before writing anything. Every return address has one,
+                // including interpreter glue and runtime markers.
                 let ra_at = self.masm.assembler().mem(SFP, 0);
                 onlineasm!(*self.asm(); loadq {T1}, {ra_at};);
                 let values_error = ValuesError::Import;
                 self.masm.emit_mv_target(T1, T2, T3, values_error);
-                // `fp[2..]` is below every spill slot.
                 for (i, &value) in values.iter().enumerate() {
                     let src = self.read(value, RV_TEMP)?;
                     let dst = self.masm.assembler().mem(SFP, 16 + 8 * i as i32);
@@ -4372,9 +4056,8 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// The exit of a return that deopts. The callee frame is at `SFP` and the
-    /// value count is in `AC`. It pops the frame, keeps the count in the thread
-    /// context, and deopts to the return point, where baseline reads both.
+    /// Pops the callee frame, keeps the value count (`AC`) in the thread context and
+    /// deopts to the return point.
     fn returned_exit(&mut self, exit: DeoptExit, callee: i32) {
         self.masm.lea_disp(SFP, SFP, -callee);
         let ac_slot = self.masm.assembler().mem(regs::TC, sabi::TC_AC as i32);
@@ -4385,7 +4068,6 @@ impl<'a> Emitter<'a> {
         onlineasm!(*self.asm(); jmp {common};);
     }
 
-    /// The out-of-line blocks, after all the code.
     fn deferred(&mut self) -> Result<(), String> {
         let deferred = std::mem::take(&mut self.deferred);
         for item in deferred {
@@ -4458,11 +4140,8 @@ impl<'a> Emitter<'a> {
                     saves,
                 } => {
                     self.masm.bind(wide);
-                    // The raw i64 is either in a pool register or in a spill
-                    // slot. Spill it to the native stack before the LAB bump,
-                    // because the slow path calls the allocator and the bump uses
-                    // emitter temporaries. No safepoint runs before the
-                    // payload is written.
+                    // Save the raw i64 on the native stack: the slow path and bump clobber
+                    // temporaries. No safepoint runs before the payload is written.
                     let s = match src {
                         BoxSrc::Reg(reg) => reg,
                         BoxSrc::Slot(slot) => {
@@ -4483,21 +4162,18 @@ impl<'a> Emitter<'a> {
                     let (a, b) = (T0, T1);
                     let saved = self.masm.assembler().mem(onlineasm::regs::sp, 0);
                     onlineasm!(*self.asm(); loadq {a}, {saved}; addp sp, 16;);
-                    // mask: 0 or all ones, the sign of the value.
                     match mask {
                         LimbMask::Sign => onlineasm!(*self.asm(); move {b}, {a}; rshiftq {b}, 63;),
                         LimbMask::Zero => onlineasm!(*self.asm(); move {b}, 0;),
                         LimbMask::Ones => onlineasm!(*self.asm(); move {b}, {-1i64};),
                     }
-                    // limb = (value ^ mask) - mask, the magnitude.
                     onlineasm!(*self.asm();
                         xorq {a}, {a}, {b};
                         subq {a}, {a}, {b};
                     );
                     let limb_at = self.masm.assembler().mem(obj, 8);
                     onlineasm!(*self.asm(); storeq {limb_at}, {a};);
-                    // payload word: count = 1 in the low 32 bits, `negative`
-                    // at byte 4, pad zero, all in one 64-bit store.
+                    // count = 1 (low 32 bits), `negative` at byte 4.
                     onlineasm!(*self.asm();
                         andq {b}, {b}, 1;
                         lshiftq {b}, 32;
@@ -4563,8 +4239,6 @@ impl<'a> Emitter<'a> {
                         loadq {T1}, {saved_hi};
                         addp sp, 16;
                     );
-                    // Sign mask and the magnitude of the two-limb value:
-                    // `(hi:lo) ^ m - m` with the cross-word borrow.
                     onlineasm!(*self.asm();
                         move {T2}, {T1};
                         rshiftq {T2}, 63;
@@ -4614,8 +4288,7 @@ impl<'a> Emitter<'a> {
                     lazy,
                 } => {
                     self.masm.bind(slow);
-                    // The yield may move objects, so the registers are kept in
-                    // their slots, which the mask names for the tagged ones.
+                    // The yield may move objects, so registers go to slots named by the mask.
                     for &(r, s) in &saves {
                         let mem = self.slot_mem(s);
                         onlineasm!(*self.asm(); storeq {mem}, {r};);
@@ -4624,12 +4297,8 @@ impl<'a> Emitter<'a> {
                     self.label_addr(T0, ra);
                     let ra_slot = self.masm.assembler().mem(SFP, callee);
                     onlineasm!(*self.asm(); storeq {ra_slot}, {T0};);
-                    // The collector walks the parked callee frame as an entry
-                    // frame (`fp+1..sp`), and `sp` is not kept up to date for
-                    // compiled frames. Park it on the callee's `ra` for the
-                    // duration of the yield, because the caller's slots come from `ra`'s
-                    // header. The old `sp` waits in the callee's closure slot,
-                    // which the walk never reads, and goes back afterwards.
+                    // The GC walks the parked callee frame as an entry frame (`fp+1..sp`), so `sp`
+                    // parks on its `ra`; the old `sp` waits in the unwalked closure slot.
                     let next = self.masm.assembler().mem(SFP, callee + 8);
                     let sp_at = self
                         .masm
@@ -4642,16 +4311,13 @@ impl<'a> Emitter<'a> {
                         storep {next}, {T1};
                         leap {T1}, {next};
                         storep {sp_at}, {T1};
-                        // `ThreadContext.rv` is a GC root and compiled code keeps its own
-                        // live values in the save slots above, so never publish
-                        // the scratch register to the collector.
+                        // `rv` is a GC root; never publish the scratch register to the collector.
                         move {T1}, {undefined};
                         storeq {rv_at}, {T1};
                     );
                     self.masm.lea_disp(SFP, SFP, callee);
                     let (a0, a1, _, _, _) = stubs::arg_regs5();
                     onlineasm!(*self.asm(); move {a0}, {regs::TC};);
-                    // The owner word names the unit, for the stress knob.
                     self.label_addr(a1, self.owner);
                     let target = self.masm.declare_rust_fn(RuntimeExtern::OptYield);
                     let fprs: Vec<MReg> = self
@@ -4663,8 +4329,6 @@ impl<'a> Emitter<'a> {
                     self.save_fprs(&fprs);
                     self.masm.call_rust(target);
                     self.restore_fprs(&fprs);
-                    // `SFP` is the callee frame again here, so its closure slot
-                    // is `fp[1]`.
                     let saved_sp = self.masm.assembler().mem(SFP, 8);
                     onlineasm!(*self.asm();
                         loadp {T1}, {saved_sp};
@@ -4675,9 +4339,7 @@ impl<'a> Emitter<'a> {
                         let mem = self.slot_mem(s);
                         onlineasm!(*self.asm(); loadq {r}, {mem};);
                     }
-                    // Every register is back as it was at the poll. A unit
-                    // invalidated during the yield leaves here; its frames
-                    // below were patched by the same handshake.
+                    // A unit invalidated during the yield leaves here; the handshake patched frames.
                     if let Some(lazy) = lazy {
                         self.branch_invalid(lazy);
                     }
@@ -4685,9 +4347,7 @@ impl<'a> Emitter<'a> {
                     self.rp_header(ra, HeaderTarget::Label(ra), livemask);
                 }
                 Deferred::SwitchTable { label, targets } => {
-                    // This is data, not code. No path reaches it, since a switch
-                    // ends in a jump. Align before binding so the table's
-                    // offset is the label's.
+                    // Data, never reached. Align before binding so the offset is the label's.
                     self.masm.align(8);
                     self.masm.bind(label);
                     self.masm.reserve_words(targets.len() * 8);
@@ -4744,8 +4404,8 @@ impl<'a> Emitter<'a> {
         Ok(SlowSaves::Live { gprs, fprs })
     }
 
-    /// The allocation slow path. `operation.rs` spills what the helper
-    /// clobbers, so this saves the GPRs it names and the FPRs around it.
+    /// `operation.rs` spills what the helper clobbers; this saves the named GPRs and
+    /// FPRs around it.
     fn alloc_slow(
         &mut self,
         obj: MReg,
@@ -4847,7 +4507,6 @@ impl<'a> Emitter<'a> {
             header,
             saves: self.slow_saves(dst, &[fill])?,
         });
-        // The length word, then the fill. The fill consumes the count.
         onlineasm!(*self.asm();
             move {T0}, {T3};
             storeq [{obj}], {T0};
@@ -4907,8 +4566,6 @@ impl<'a> Emitter<'a> {
         onlineasm!(*self.asm(); jmp {join};);
     }
 
-    /// Saves FPRs in a native frame below `sp`. `save_fprs` and
-    /// `restore_fprs` pair with each other.
     fn save_fprs(&mut self, fprs: &[MReg]) {
         if fprs.is_empty() {
             return;
@@ -4948,7 +4605,6 @@ impl<'a> Emitter<'a> {
             .iter()
             .map(|&p| arch::vreg(p).ok_or_else(|| format!("{p} has no onlineasm name")))
             .collect::<Result<_, _>>()?;
-        // Temporaries that the runtime may read. The last word is reserved.
         let temps = [T0, T1, T2, T3, TC, regs::NUMBER_TAG, regs::NOT_CELL_MASK];
         let g = gprs.len();
         let words = 1 + g + SAVE_TEMPS + fprs.len();
@@ -4966,14 +4622,12 @@ impl<'a> Emitter<'a> {
             let at = slot(self.masm, 1 + g + i);
             onlineasm!(*self.asm(); storeq {at}, {r};);
         }
-        // The reserved temporary holds zero.
         let at = slot(self.masm, 1 + g + SAVE_TEMPS - 1);
         onlineasm!(*self.asm(); move {T2}, 0; storeq {at}, {T2};);
         for (j, &f) in fprs.iter().enumerate() {
             let at = slot(self.masm, 1 + g + SAVE_TEMPS + j);
             onlineasm!(*self.asm(); stored {at}, {f};);
         }
-        // C arguments: th, the exit id in SITE_TMP, the save area, the owner word.
         let (a0, a1, a2, a3, _) = stubs::arg_regs5();
         let save_area = self.masm.assembler().mem(sp, 0);
         onlineasm!(*self.asm();
@@ -4985,8 +4639,7 @@ impl<'a> Emitter<'a> {
         self.label_addr(a3, owner);
         let target = self.masm.declare_rust_fn(RuntimeExtern::OptDeopt);
         self.masm.call_rust(target);
-        // Resume at the returned address, as `emit_control_tail` does: park it,
-        // then reload the transient registers from the thread context.
+        // Resume as `emit_control_tail` does.
         let (fp_slot, ac_slot, rv_slot, cp_slot) = (
             self.masm.assembler().mem(TC, sabi::TC_STACK_FP as i32),
             self.masm.assembler().mem(TC, sabi::TC_AC as i32),
@@ -5006,7 +4659,6 @@ impl<'a> Emitter<'a> {
     }
 }
 
-/// The runtime helper of a [`HelperRef`].
 fn helper_extern(helper: HelperRef) -> Result<RuntimeExtern, String> {
     HELPERS
         .get(helper.index())
@@ -5014,13 +4666,10 @@ fn helper_extern(helper: HelperRef) -> Result<RuntimeExtern, String> {
         .ok_or_else(|| format!("{helper} is not in the helper table"))
 }
 
-/// `n` rounded up to a multiple of 16, which keeps a native frame aligned.
 fn round16(n: i64) -> i64 {
     (n + 15) & !15
 }
 
-/// The register a `return` reads its value into. It is `RV` itself, so the
-/// emitter needs no move.
 const RV_TEMP: MReg = T0;
 
 fn wide_cmp_set(masm: &mut Masm, cmp: Cmp, unsigned: bool, dst: MReg, a: MReg, b: MReg) {
@@ -5035,18 +4684,6 @@ fn wide_cmp_set(masm: &mut Masm, cmp: Cmp, unsigned: bool, dst: MReg, a: MReg, b
         (Cmp::Le, true) => onlineasm!(*masm.assembler(); cqbeq {dst}, {a}, {b};),
         (Cmp::Gt, true) => onlineasm!(*masm.assembler(); cqa {dst}, {a}, {b};),
         (Cmp::Ge, true) => onlineasm!(*masm.assembler(); cqaeq {dst}, {a}, {b};),
-    }
-}
-
-/// The comparison that holds exactly when `cmp` does not.
-fn negate(cmp: Cmp) -> Cmp {
-    match cmp {
-        Cmp::Eq => Cmp::Ne,
-        Cmp::Ne => Cmp::Eq,
-        Cmp::Lt => Cmp::Ge,
-        Cmp::Le => Cmp::Gt,
-        Cmp::Gt => Cmp::Le,
-        Cmp::Ge => Cmp::Lt,
     }
 }
 

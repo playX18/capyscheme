@@ -1,45 +1,26 @@
-;;; SRFI 152: String library (reduced).
-;;;
-;;; Index-based, R7RS-compatible. The loops run over fixnum indices with `string-ref` and
-;;; build results in a preallocated string, so they stay in the JIT's fast paths; nothing goes
-;;; through an intermediate list except where the result is a list.
-;;;
-;;; Deviations from the specification:
-;;;
-;;; - `string-unfold` and `string-unfold-right` accept a character or a string from MAPPER.
-;;; - `string-index`, `string-index-right`, `string-skip` and `string-skip-right` return #f when
-;;;   no character qualifies.
+;;; SRFI 152: String library (reduced), index-based over fixnum loops to stay on JIT fast paths.
+;;; Deviations: `string-unfold` and `string-unfold-right` accept a character or a string from MAPPER;
+;;; `string-index`, `string-index-right`, `string-skip` and `string-skip-right` return #f when no
+;;; character qualifies.
 (library (srfi 152)
   (export
-    ;; predicates
     string? string-null? string-every string-any
-    ;; constructors
     make-string string string-tabulate string-unfold string-unfold-right
-    ;; conversion
     string->vector string->list vector->string list->string reverse-list->string
-    ;; selection
     string-length string-ref substring string-copy
     string-take string-take-right string-drop string-drop-right
     string-pad string-pad-right string-trim string-trim-right string-trim-both
-    ;; replacement
     string-replace
-    ;; comparison
     string=? string<? string>? string<=? string>=?
     string-ci=? string-ci<? string-ci>? string-ci<=? string-ci>=?
-    ;; prefixes and suffixes
     string-prefix-length string-suffix-length string-prefix? string-suffix?
-    ;; searching
     string-index string-index-right string-skip string-skip-right
     string-contains string-contains-right
-    ;; the whole string
     string-concatenate string-concatenate-reverse string-join
     string-fold string-fold-right string-map string-for-each string-count
     string-filter string-remove
-    ;; replication and splitting
     string-replicate string-segment string-split
-    ;; input and output
     read-string write-string
-    ;; mutation
     string-set! string-fill! string-copy!)
   (import
     (except (rnrs) string->list string-copy string-for-each)
@@ -51,7 +32,6 @@
                  (fx<=? end (string-length s)))
       (assertion-violation who "invalid range" s start end)))
 
-  ;; The optional START END of S, checked.
   (define-syntax with-range
     (syntax-rules ()
       [(_ who s opts (start end) body ...)
@@ -73,8 +53,6 @@
       (let ([r (make-string end)]) (blit! r 0 s 0 end) r)
       (substring s start end)))
 
-  ;;; Predicates
-
   (define (string-null? s) (fx=? (string-length s) 0))
 
   (define (string-every pred s . opts)
@@ -91,8 +69,6 @@
         (and (fx<? i end)
              (or (pred (string-ref s i)) (loop (fx+ i 1)))))))
 
-  ;;; Constructors
-
   (define (string-tabulate proc len)
     (let ([r (make-string len)])
       (let loop ([i 0])
@@ -101,7 +77,6 @@
           (loop (fx+ i 1))))
       r))
 
-  ;; MAPPER's results, collected in a list of strings and characters.
   (define (piece->string x)
     (if (char? x) (string x) x))
 
@@ -120,8 +95,6 @@
         (if (stop? seed)
           (string-concatenate (cons (piece->string (make-final seed)) acc))
           (loop (successor seed) (cons (piece->string (mapper seed)) acc))))))
-
-  ;;; Conversion
 
   (define (string->list s . opts)
     (with-range 'string->list s opts (start end)
@@ -154,8 +127,6 @@
           r
           (begin (string-set! r i (car l)) (loop (cdr l) (fx- i 1)))))))
 
-  ;;; Selection
-
   (define (string-copy s . opts)
     (with-range 'string-copy s opts (start end)
       (let ([r (make-string (fx- end start))])
@@ -180,7 +151,6 @@
       (check-range 'string-drop-right s 0 (fx- len n))
       (%substring s 0 (fx- len n))))
 
-  ;; Pads on the left with CHAR, or drops characters on the left, to make LEN characters.
   (define (string-pad s len . opts)
     (let ([char (if (pair? opts) (car opts) #\space)]
           [opts (if (pair? opts) (cdr opts) '())])
@@ -230,9 +200,6 @@
         (let ([i (skip-left s pred start end)])
           (%substring s i (skip-right s pred i end))))))
 
-  ;;; Replacement
-
-  ;; S1 with [start1, end1) replaced by S2[start2, end2).
   (define (string-replace s1 s2 start1 end1 . opts)
     (check-range 'string-replace s1 start1 end1)
     (with-range 'string-replace s2 opts (start2 end2)
@@ -244,9 +211,6 @@
         (blit! r (fx+ start1 n2) s1 end1 n1)
         r)))
 
-  ;;; Prefixes and suffixes
-
-  ;; The optional START1 END1 START2 END2 of two strings.
   (define-syntax with-ranges
     (syntax-rules ()
       [(_ who s1 s2 opts (start1 end1 start2 end2) body ...)
@@ -298,8 +262,6 @@
         (and (fx<=? n1 (fx- end2 start2))
              (fx=? n1 (%suffix-length s1 start1 end1 s2 start2 end2))))))
 
-  ;;; Searching
-
   (define (string-index s pred . opts)
     (with-range 'string-index s opts (start end)
       (let loop ([i start])
@@ -332,7 +294,6 @@
           [(pred (string-ref s i)) (loop (fx- i 1))]
           [else i]))))
 
-  ;; Does S2[start2, end2) occur in S1 at I?
   (define (match-at? s1 i s2 start2 end2)
     (let loop ([j start2] [i i])
       (or (fx=? j end2)
@@ -365,8 +326,6 @@
             [(match-at? s1 i s2 start2 end2) i]
             [else (loop (fx- i 1))])))))
 
-  ;;; The whole string
-
   (define (string-concatenate strings)
     (let* ([n (let loop ([l strings] [n 0])
                 (if (null? l) n (loop (cdr l) (fx+ n (string-length (car l))))))]
@@ -378,7 +337,6 @@
             (blit! r at (car l) 0 len)
             (loop (cdr l) (fx+ at len)))))))
 
-  ;; (string-concatenate (reverse strings)) followed by FINAL[0, end).
   (define (string-concatenate-reverse strings . opts)
     (let* ([final (if (pair? opts) (car opts) "")]
            [end (if (and (pair? opts) (pair? (cdr opts))) (cadr opts) (string-length final))]
@@ -469,7 +427,6 @@
           (loop (fx+ i 1) (if (pred (string-ref s i)) (fx+ c 1) c))
           c))))
 
-  ;; The characters of S[start, end) for which (pred c) is KEEP?.
   (define (%filter who pred s opts keep?)
     (with-range who s opts (start end)
       (let ([buf (make-string (fx- end start))])
@@ -483,8 +440,6 @@
 
   (define (string-filter pred s . opts) (%filter 'string-filter pred s opts #t))
   (define (string-remove pred s . opts) (%filter 'string-remove pred s opts #f))
-
-  ;;; Replication and splitting
 
   ;; Characters FROM to TO of S[start, end) repeated infinitely in both directions.
   (define (string-replicate s from to . opts)
@@ -545,8 +500,6 @@
                  (let ([r (reverse parts)])
                    (if (string-null? (car r)) (reverse (cdr r)) parts))
                  parts))])))))
-
-  ;;; Mutation
 
   (define string-fill!
     (case-lambda

@@ -84,7 +84,7 @@
           syscall:close)
     (capy net sys))
 
-  ;; Deadlines are absolute values of (current-jiffy), or #f for none.
+  ;; Deadlines are absolute (current-jiffy) values, or #f for none.
   (define unspecified-value (if #f #f))
 
   (define (timeout->deadline secs)
@@ -92,10 +92,8 @@
          (+ (current-jiffy)
             (inexact->exact (round (* secs (jiffies-per-second)))))))
 
-  ;; Waits until `fd` is ready in direction `dir` ('read or 'write), parking
-  ;; only the calling thread. `deadline` is absolute (from timeout->deadline)
-  ;; or #f. A wait that ends because the descriptor was closed raises
-  ;; &net-closed; one that passes the deadline raises &net-timeout.
+  ;; Parks only the calling thread until `fd` is ready. Raises &net-closed if the descriptor was
+  ;; closed, &net-timeout past `deadline`.
   (define (await-fd who fd dir deadline)
     (let* ([events (if (eq? dir 'read) 1 2)]
            [ms (and deadline
@@ -114,9 +112,8 @@
   (define (numeric-address? host)
     (or (parse-ipv4 host) (parse-ipv6 host)))
 
-  ;; Addresses for host and port. Numeric hosts are not looked up. An empty
-  ;; host means the wildcard address when listening and the loopback address
-  ;; when connecting.
+  ;; Numeric hosts are not looked up. An empty host is the wildcard address when listening, else
+  ;; loopback.
   (define (resolve-addresses who host port socktype passive?)
     (cond
       [(string=? host "")
@@ -141,8 +138,6 @@
           (encode-sockaddr (net-address-family resolved)
                            (net-address-host resolved)
                            (net-address-port resolved)))))
-
-  ;; Addresses
 
   (define (parse-address s)
     (define n (string-length s))
@@ -208,14 +203,10 @@
         [(member (net-address-host (car addrs)) acc) (loop (cdr addrs) acc)]
         [else (loop (cdr addrs) (cons (net-address-host (car addrs)) acc))])))
 
-  ;; Socket setup
-
   (define (configure-accepted! fd)
     (term/nonblocking! fd #t)
     (when BSD-SOCKETS?
       (set-int-option! fd SOL_SOCKET SO_NOSIGPIPE 1 'accept)))
-
-  ;; Connections
 
   (define-record-type (conn %make-conn conn?)
     (fields (immutable fd conn-fd)
@@ -243,7 +234,7 @@
     (guard (e [#t (syscall:close fd) (raise e)])
       (thunk)))
 
-  ;; Connects a nonblocking socket to `addr`. Returns the connected fd.
+  ;; Returns the connected nonblocking fd.
   (define (connect-socket addr socktype deadline who)
     (define family (net-address-family addr))
     (define sa (sockaddr-of who addr))
@@ -290,7 +281,7 @@
     (if (= start end)
       0
       (let loop ()
-        ;; With a deadline, wait for readiness first. syscall:read parks the
+        ;; With a deadline, wait for readiness first: syscall:read parks the
         ;; thread itself, so the read after a successful wait does not block.
         (when (%conn-rdl c)
           (await-fd 'conn-read! (conn-fd c) 'read (%conn-rdl c))
@@ -404,8 +395,6 @@
       #f #f
       (lambda () (conn-close c))))
 
-  ;; Buffered reader
-
   (define-record-type (conn-reader make-reader conn-reader?)
     (fields (immutable conn reader-conn)
             (immutable buf reader-buf)
@@ -415,7 +404,7 @@
   (define (make-conn-reader c [bufsize 16384])
     (make-reader c (make-bytevector bufsize) 0 0))
 
-  ;; Makes sure at least one byte is buffered. Returns #f at end of stream.
+  ;; #f at end of stream.
   (define (reader-fill! r)
     (cond
       [(< (reader-start r) (reader-end r)) #t]
@@ -471,8 +460,7 @@
         [(reader-fill! r) (loop got)]
         [else (raise-net-error 'reader-read-exactly #f "unexpected end of stream")])))
 
-  ;; Bytes up to and including `delim`, or the rest of the stream when it
-  ;; ends first. Returns the eof object when no bytes remain.
+  ;; Includes `delim`; the rest if the stream ends first; eof when no bytes remain.
   (define (reader-read-until r delim)
     (let loop ([chunks '()])
       (cond
@@ -512,8 +500,7 @@
           (bytevector-copy! (car cs) 0 out pos (bytevector-length (car cs)))
           (loop (cdr cs) (+ pos (bytevector-length (car cs))))))))
 
-  ;; One line without its terminator. LF and CRLF both end a line. A final
-  ;; line without a terminator is returned as is.
+  ;; Without the terminator (LF or CRLF); an unterminated final line is returned as is.
   (define (reader-read-line r)
     (let ([bv (reader-read-until r 10)])
       (cond
@@ -525,8 +512,6 @@
                  [line (make-bytevector n)])
             (bytevector-copy! bv 0 line 0 n)
             (utf8->string line))])))
-
-  ;; Listeners
 
   (define-record-type (listener make-listener listener?)
     (fields (immutable fd listener-fd)
@@ -608,8 +593,6 @@
       (connect-socket (make-net-address path 0 'unix) SOCK_STREAM deadline 'unix-connect))
     (make-conn fd #f))
 
-  ;; Datagram sockets
-
   (define-record-type (packet-conn make-packet-conn packet-conn?)
     (fields (immutable fd packet-conn-fd)
             (mutable closed? %pc-closed? %set-pc-closed!)
@@ -667,7 +650,7 @@
           (raise-net-error 'udp-connect (errno)))))
     (make-packet fd))
 
-  ;; Sends one datagram. `addr` may be #f on a connected socket.
+  ;; `addr` may be #f on a connected socket.
   (define (send-datagram pc bv addr)
     (packet-conn-check pc 'udp-send-to)
     (define n (bytevector-length bv))
@@ -675,7 +658,6 @@
     (bytevector-copy! bv 0 buf 0 n)
     (define sa (and addr (sockaddr-of 'udp-send-to addr)))
     (let loop ()
-      ;; With a write deadline, wait for writability before sending.
       (when (%pc-wdl pc)
         (await-fd 'udp-send-to (packet-conn-fd pc) 'write (%pc-wdl pc))
         (packet-conn-check pc 'udp-send-to))
@@ -700,8 +682,7 @@
   (define (udp-send pc bv)
     (send-datagram pc bv #f))
 
-  ;; Receives one datagram into bv. Returns the byte count and the sender's
-  ;; address, or #f for the address when `from?` is false.
+  ;; Returns the byte count and sender address, #f when `from?` is false.
   (define (receive-datagram pc bv from?)
     (packet-conn-check pc 'udp-recv-from)
     (define n (bytevector-length bv))
@@ -710,8 +691,7 @@
     (define len (make-bytevector/nonmoving 4 0))
     (bytevector-u32-native-set! len 0 SOCKADDR-STORAGE-SIZE)
     (let loop ()
-      ;; With a read deadline, wait for readability before receiving. The
-      ;; flags are 0: MSG_NOSIGNAL is a send-only flag.
+      ;; The flags are 0: MSG_NOSIGNAL is a send-only flag.
       (when (%pc-rdl pc)
         (await-fd 'udp-recv-from (packet-conn-fd pc) 'read (%pc-rdl pc))
         (packet-conn-check pc 'udp-recv-from))

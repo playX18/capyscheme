@@ -1,4 +1,4 @@
-;;; Tests for SRFI 22. `run-script' exits the process, so only its argument checks run here.
+;;; `run-script' exits the process, so only its argument checks run here.
 (import (rnrs) (srfi 64) (srfi 22))
 
 (test-begin "srfi 22")

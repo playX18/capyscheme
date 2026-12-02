@@ -1,4 +1,3 @@
-;;; Tests for SRFI 7 (program). Adapted from the old smoke test, with cases for each clause.
 (import (rnrs) (srfi 64) (srfi 7))
 
 (test-begin "srfi 7")

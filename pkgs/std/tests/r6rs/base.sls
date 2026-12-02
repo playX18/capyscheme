@@ -76,8 +76,6 @@
     (syntax-rules ()
       [(_ [str num] ...) (begin (test/approx (string->number str) num) ...)]))
 
-  ;; Definitions ----------------------------------------
-
   (define add3
     (lambda (x) (+ x 3)))
   (define first car)
@@ -158,15 +156,11 @@
       (_ (car p))
       ((set! _ e) (set! p (cons e (cdr p))))))
 
-  ;; Expressions ----------------------------------------
-
   (define (run-base-tests)
      
-    ;; 11.2.1
     (test (add3 3) 6)
     (test (first '(1 2)) 1)
 
-    ;; 11.2.2
     (test (let ()
            (define even?
              (lambda (x)
@@ -184,7 +178,6 @@
            x)
       0)
 
-    ;; 11.3
     (test (let ((x 5))
            (define foo (lambda (y) (bar x y)))
            (define bar (lambda (a b) (+ (* a b) a)))
@@ -196,14 +189,6 @@
              (foo (+ x 3))))
       45)
 
-    #;(test/exn (letrec ([x y]
-                         [y x])
-                 'should-not-get-here)
-       &assertion)
-
-    ;; 11.4.1
-    ;; (These tests are especially silly, since they really
-    ;;  have to work to get this far.)
     (test (quote a) 'a)
     (test (quote #(a b c)) (vector 'a 'b 'c))
     (test (quote (+ 1 2)) '(+ 1 2))
@@ -216,8 +201,6 @@
     (test '(quote a) '(quote a))
     (test ''a '(quote a))
 
-    ;; 11.4.2
-    ;; (test (lambda (x) (+ x x)) {a procedure})
     (test ((lambda (x) (+ x x)) 4) 8)
     (test ((lambda (x)
              (define (p y)
@@ -231,7 +214,6 @@
     (test ((lambda (x y . z) z) 3 4 5 6)
       '(5 6))
 
-    ;; 11.4.3
     (test (if (> 3 2) 'yes 'no) 'yes)
     (test (if (> 2 3) 'yes 'no) 'no)
     (test (if (> 3 2)
@@ -240,14 +222,12 @@
       1)
     (test/unspec (if #f #f))
 
-    ;; 11.4.4
     (test (let ((x 2))
            (+ x 1)
            (set! x 4)
            (+ x 1))
       5)
 
-    ;; 11.4.5
     (test (cond ((> 3 2) 'greater)
            ((< 3 2) 'less))
       'greater)
@@ -272,10 +252,6 @@
            ((w y) 'semivowel)
            (else 'consonant))
       'consonant)
-    #;(test (case (list 1 2) ; newly allocated => not `eqv?'
-             (((1 2)) 'two)
-             (else 'other))
-       'other)
 
     (test (case 'x ; should still match 'x despite (y z)
            ((x (y z)) 'a)
@@ -292,7 +268,6 @@
     (test (or #f #f #f) #f)
     (test (or '(b c) (/ 3 0)) '(b c))
 
-    ;; 11.4.6
     (test (let ((x 2) (y 3))
            (* x y))
       6)
@@ -357,7 +332,6 @@
         'unreachable)
       &assertion)
 
-    ;; 11.4.7
     (test (begin (set! x 5)
            (+ x 1))
       6)
@@ -366,13 +340,11 @@
         (display (+ 4 1)))
       "4 plus 1 equals 5")
 
-    ;; 11.5
     (test (eqv? 'a 'a) #t)
     (test (eqv? 'a 'b) #f)
     (test (eqv? 2 2) #t)
     (test (eqv? '() '()) #t)
     (test (eqv? 100000000 100000000) #t)
-    #;(test (eqv? (cons 1 2) (cons 1 2)) #f)
     (test (eqv? (lambda () 1) (lambda () 2)) #f)
     (test (eqv? #f 'nil) #f)
     (test/unspec (let ((p (lambda (x) x)))
@@ -410,7 +382,6 @@
 
     (test (eq? 'a 'a) #t)
     (test/unspec (eq? '(a) '(a)))
-    #;(test (eq? (list 'a) (list 'a)) #f)
     (test/unspec (eq? "a" "a"))
     (test/unspec (eq? "" ""))
     (test (eq? '() '()) #t)
@@ -449,13 +420,11 @@
              (equal? z (list x x))))
       '(#t #t))
 
-    ;; 11.6
     (test (procedure? car) #t)
     (test (procedure? 'car) #f)
     (test (procedure? (lambda (x) (* x x))) #t)
     (test (procedure? '(lambda (x) (* x x))) #f)
 
-    ;; 11.7.4
     (test (complex? 3+4i) #t)
     (test (complex? 3) #t)
     (test (real? 3) #t)
@@ -732,20 +701,8 @@
     (divmod-test (greatest-fixnum) +2)
     (divmod-test (greatest-fixnum) -2)
 
-    #;(divmod-test 0 (least-fixnum))
     (divmod-test 0 (greatest-fixnum))
-    #;(divmod-test +1 (least-fixnum))
-    #;(divmod-test +1 (greatest-fixnum))
-    #;(divmod-test -1 (least-fixnum))
-    #;(divmod-test -1 (greatest-fixnum))
-    #;(divmod-test +2 (least-fixnum))
-    #;(divmod-test +2 (greatest-fixnum))
-    #;(divmod-test -2 (least-fixnum))
-    #;(divmod-test -2 (greatest-fixnum))
 
-    #;(divmod-test (least-fixnum) (least-fixnum))
-    #;(divmod-test (greatest-fixnum) (least-fixnum))
-    #;(divmod-test (least-fixnum) (greatest-fixnum))
     (divmod-test (greatest-fixnum) (greatest-fixnum))
 
     (divmod-test +17.0 +3.0)
@@ -883,7 +840,6 @@
     (test/approx (sqrt -5) 0.0+2.23606797749979i)
 
     (test (sqrt +inf.0) +inf.0)
-    #;(test (sqrt -inf.0) +inf.0i)
 
     (test/values (exact-integer-sqrt 0) 0 0)
     (test/values (exact-integer-sqrt 4) 2 0)
@@ -893,7 +849,6 @@
     (test (expt 5 -3) 1/125)
     (test (expt 5 0) 1)
     (test (expt 0 5) 0)
-    ;(test/approx (expt 0 5+.0000312i) 0.0) ; R6RS (Sept 2007) appears to be wrong; also, test that result is inexact?
     (test/approx (expt 0.0 5+.0000312i) 0.0)
     (test/approx (expt 0 0.0) 1.0)
     (test/approx (expt 0.0 0.0) 1.0)
@@ -1014,7 +969,6 @@
       ("-0.1e100" (inexact (- (expt 10 99))))
       ("-.1e100" (inexact (- (expt 10 99)))))
 
-    ;; 11.8
     (test (not #t) #f)
     (test (not 3) #f)
     (test (not (list 3)) #f)
@@ -1034,7 +988,6 @@
     (test (boolean=? #t #t #f) #f)
     (test (boolean=? #t #t #t #t) #t)
 
-    ;; 11.9
     (test (pair? '(a . b)) #t)
     (test (pair? '(a b c)) #t)
     (test (pair? '()) #f)
@@ -1143,7 +1096,6 @@
 
     (test/unspec (for-each even? '()))
 
-    ;; 11.10
     (test (symbol? 'foo) #t)
     (test (symbol? (car '(a b))) #t)
     (test (symbol? "bar") #f)
@@ -1177,7 +1129,6 @@
              (string->symbol "K. Harper, M.D.")))
       #t)
 
-    ;; 11.11
     (test (char? #\a) #t)
     (test (char? 'a) #f)
     (test (char? 65) #f)
@@ -1207,7 +1158,6 @@
     (test (char>=? #\xDF #\z) #t)
     (test (char>=? #\z #\Z) #t)
 
-    ;; 11.12
     (test (string? "apple") #t)
     (test (string? #vu8(1 2)) #f)
     (test (string? #\a) #f)
@@ -1282,7 +1232,6 @@
     (let ([s "apple"])
       (test (eq? s (string-copy s)) #f))
 
-    ;; 11.13
     (test (vector? '#(1 2 3)) #t)
     (test (vector? "apple") #f)
 
@@ -1342,7 +1291,6 @@
                     '#(c h e r y)))
       (test accum 'y))
 
-    ;; 11.14
     (for-each
       (lambda (error)
         (test/exn (error 'apple "bad" 'worm) &who)
@@ -1383,7 +1331,6 @@
     (test/exn (fac -3) &assertion)
     (test/exn (fac -3) &message)
 
-    ;; 11.15
     (test (apply + (list 3 4)) 7)
     (test/approx ((compose sqrt *) 12 75) 30)
 
@@ -1473,7 +1420,6 @@
            n)
       7)
 
-    ;; 11.16
     (test (let loop ((numbers '(3 -2 1 6 -5))
                      (nonneg '())
                      (neg '()))
@@ -1488,7 +1434,6 @@
                  (cons (car numbers) neg)))))
       '((6 1 3) (-5 -2)))
 
-    ;; 11.17
     (test `(list ,(+ 1 2) 4) '(list 3 4))
     (test (let ((name 'a)) `(list ,name ',name))
       '(list a (quote a)))
@@ -1527,7 +1472,6 @@
         (cons '(1 2)
           (cons a (cons 4 (cons 'five '(6)))))))
 
-    ;; 11.18
     (test (let-syntax ((when (syntax-rules ()
                               ((when test stmt1 stmt2 ...)
                                 (if test
@@ -1600,13 +1544,10 @@
       'ok)
 
     (test p.car 4)
-    ; (test/exn (set! p.car 15) &syntax) - not a runtime test
 
     (test/unspec (set! p2.car 15))
     (test p2.car 15)
     (test p '(15 . 5))
 
     (test (kons 1 2) '(1 . 2))
-
-    ;;;
     ))

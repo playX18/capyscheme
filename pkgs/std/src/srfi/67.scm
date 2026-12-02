@@ -1,14 +1,6 @@
-;;; SRFI 67: Compare Procedures.
-;;;
-;;; Three-valued compare procedures (-1, 0, 1), the type compares, list and vector compares,
-;;; the default total order, and the if3 and select-compare conditionals. Compare procedures
-;;; are plain closures, and the conditionals are macros over the result.
-;;; Objects with no natural order (procedures, records, ...) are ordered by the first time
-;;; default-compare sees them, which keeps the default order total and deterministic.
-;;;
-;;; Deviations from the specification:
-;;; - Error conditions are raised as (cons (quote srfi-67-error) irritants), not as
-;;;   SRFI 34 conditions.
+;;; SRFI 67: Compare Procedures. Objects with no natural order (procedures, records, ...) are
+;;; ordered by when default-compare first sees them, keeping the default order total.
+;;; Deviation: errors are raised as (cons 'srfi-67-error irritants), not SRFI 34 conditions.
 
 (define-library (srfi 67)
   (export boolean-compare char-compare char-compare-ci
@@ -36,7 +28,7 @@
 
     (define (%fail . args) (raise (cons 'srfi-67-error args)))
 
-    ;; ---- conditionals (macros come first: procedures use them) ----
+    ;; Macros come first: the procedures use them.
 
     (define-syntax if3
       (syntax-rules ()
@@ -118,8 +110,6 @@
     (define (%check-compare who c)
       (if (procedure? c) c (%fail who 'not-a-compare-procedure c)))
 
-    ;; ---- elementary type compares ----
-
     (define (boolean-compare a b)
       (cond ((eq? a b) 0) (a 1) (else -1)))
 
@@ -162,8 +152,6 @@
                       (real-compare (imag-part a) (imag-part b))))
 
     (define (number-compare a b) (complex-compare a b))
-
-    ;; ---- sequence compares ----
 
     (define (list-compare . args)
       (apply %seq-compare %list-empty? %list-head %list-tail #f args))
@@ -231,8 +219,6 @@
                                        (tail x) (tail y))
                         c)))))
 
-    ;; ---- pairs ----
-
     (define (pair-compare-car compare)
       (%check-compare 'pair-compare-car compare)
       (lambda (x y) (compare (car x) (car y))))
@@ -258,10 +244,8 @@
               (else (compare x y))))
        ((x y) (pair-compare default-compare x y))))
 
-    ;; ---- the default total order ----
-    ;; null < pair < boolean < char < string < symbol < number
-    ;; < vector < other.  Other objects are ordered by first-seen
-    ;; serial number (a deterministic total order).
+    ;; Default order: null < pair < boolean < char < string < symbol < number < vector < other,
+    ;; the others by first-seen serial number.
     (define %other-serials '())
 
     (define (%other-rank obj)
@@ -300,8 +284,6 @@
                             ((< nx ny) -1)
                             (else 1)))))))
 
-    ;; ---- constructing compare procedures ----
-
     (define (compare-by-< lt)
       (%check-compare 'compare-by-< lt)
       (lambda (x y)
@@ -333,8 +315,6 @@
       (%check-compare 'compare-by-=/> gt)
       (lambda (x y)
         (cond ((eq x y) 0) ((gt x y) -1) (else 1))))
-
-    ;; ---- using compare procedures ----
 
     (define (%opt-compare who args)
       (if (and (pair? args) (procedure? (car args)))

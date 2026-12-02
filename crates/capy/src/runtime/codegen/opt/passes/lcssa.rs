@@ -1,28 +1,18 @@
-//! Loop-closed SSA (LCSSA) repair, shared by the loop-cloning passes
-//! ([`version`](super::version), [`unswitch`](super::unswitch),
-//! [`unroll`](super::unroll)).
-//!
-//! Cloning a loop gives its values a second definition, so a block outside
-//! the loop that reads a loop-defined value directly is no longer dominated
-//! by a single definition. [`form_lcssa`] removes such reads. Every edge
-//! that leaves the loop is split by a fresh *exit block* that takes the
-//! live-out values as block parameters; every outside use is rewritten to
-//! the parameter that reaches it, with join parameters inserted where
-//! several exits meet (the on-the-fly construction of Braun et al.).
-//!
-//! After the repair a loop value leaves the loop only as an argument on an
-//! exit edge. A clone then re-points those arguments at its own values and
-//! jumps to the same exit block, whose parameters are the join of the two
-//! loops.
+//! Loop-closed SSA repair for the loop-cloning passes ([`version`](super::version),
+//! [`unswitch`](super::unswitch), [`unroll`](super::unroll)). Every exit edge is
+//! split by an exit block taking the live-outs as parameters, and outside uses
+//! are rewritten to them (Braun et al. on-the-fly construction), so a clone only
+//! needs to re-point exit edge arguments.
 
 use std::collections::{HashMap, HashSet};
 
 use cranelift_entity::SecondaryMap;
 
+use super::clone::FrameCloner;
 use super::loops::{
     Loop, for_each_block_use, frame_uses, inst_blocks, loop_defined, outside_used_values,
 };
-use super::version::{FrameCloner, LoopClone, clone_term};
+use super::version::{LoopClone, clone_term, resolve};
 use crate::runtime::codegen::opt::ir::func::{Block, Func, Value, ValueDef};
 use crate::runtime::codegen::opt::ir::inst::{Op, Terminator};
 
@@ -62,8 +52,7 @@ pub(super) fn form_lcssa(func: &mut Func, lp: &Loop) -> bool {
     }
     let defined = loop_defined(func, lp);
 
-    // Split every exit edge. `defs` maps (exit block, live-out) to the exit
-    // block's parameter.
+    // `defs` maps (exit block, live-out) to the exit block's parameter.
     let mut defs: HashMap<(Block, Value), Value> = HashMap::new();
     let mut exits: HashSet<Block> = HashSet::new();
     for &src in &lp.blocks {
@@ -116,7 +105,6 @@ pub(super) fn form_lcssa(func: &mut Func, lp: &Loop) -> bool {
         func.blocks[src].term = Some(term);
     }
 
-    // Rewrite the outside uses.
     let dom = func.dom_tree();
     let mut reach: SecondaryMap<Block, bool> = SecondaryMap::new();
     for &block in dom.rpo() {
@@ -159,7 +147,6 @@ pub(super) fn is_lcssa(func: &Func, lp: &Loop) -> bool {
     outside_used_values(func, lp).is_empty()
 }
 
-/// Replaces the values of `values` in everything `block` reads.
 fn rewrite_block(func: &mut Func, block: Block, values: HashMap<Value, Value>) {
     let check = |value: Value| values.contains_key(&value);
     let mut cloner = FrameCloner::default();
@@ -174,7 +161,7 @@ fn rewrite_block(func: &mut Func, block: Block, values: HashMap<Value, Value>) {
         if let Some(frame) = func.insts[inst].frame
             && frame_uses(func, frame, &check)
         {
-            let rebuilt = cloner.clone_frame(func, &values, frame);
+            let rebuilt = cloner.clone_frame(func, &|v| resolve(&values, v), frame);
             func.insts[inst].frame = Some(rebuilt);
         }
     }
@@ -188,20 +175,15 @@ fn rewrite_block(func: &mut Func, block: Block, values: HashMap<Value, Value>) {
     }
 }
 
-/// Appends `value` to every edge from `pred` into `block`.
 fn add_edge_arg(func: &mut Func, pred: Block, block: Block, value: Value) {
-    let Some(mut term) = func.blocks[pred].term.take() else {
-        return;
-    };
-
-    term.for_each_edge_mut(|edge| {
-        if edge.block == block {
-            edge.args.push(value, &mut func.pool);
-        }
-        true
+    func.edit_term(pred, |func, term| {
+        term.for_each_edge_mut(|edge| {
+            if edge.block == block {
+                edge.args.push(value, &mut func.pool);
+            }
+            true
+        });
     });
-
-    func.blocks[pred].term = Some(term);
 }
 
 /// On-the-fly SSA construction over the blocks outside the loop. The only
@@ -214,7 +196,6 @@ struct Updater {
 }
 
 impl Updater {
-    /// The definition of `value` that reaches the start of `block`.
     fn read(&mut self, func: &mut Func, block: Block, value: Value) -> Value {
         if let Some(&def) = self.defs.get(&(block, value)) {
             return def;
@@ -272,7 +253,6 @@ mod tests {
     };
     use crate::runtime::objectmodel::Value as SchemeValue;
 
-    /// A loop whose header parameter is returned directly by the exit block.
     #[test]
     fn header_param_used_after_loop() {
         let mut func: Func<'static> = Func::new();

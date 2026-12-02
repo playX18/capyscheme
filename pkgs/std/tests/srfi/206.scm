@@ -1,4 +1,3 @@
-;;; Cases from the SRFI 206 text, in SRFI 64 form.
 (import (rnrs)
         (rnrs eval)
         (srfi 64)

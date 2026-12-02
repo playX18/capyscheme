@@ -1,5 +1,3 @@
-;; mop/combination and mop/long-combination-subset: the standard method
-;; combination, the short form, and the long form subset (decision D7).
 (import (srfi 64)
         (capy)
         (capy mop)
@@ -54,7 +52,7 @@
   (test-equal "around wraps the primary chain" '(around (b a))
     (mc-long (make mc-b))))
 
-; Known gap (D7): the CLHS :arguments option is parsed and ignored, so the
+; Known gap: the CLHS :arguments option is parsed and ignored, so the
 ; variable below keeps its top-level value instead of the call's arguments.
 (define args 'top-level)
 (define-method-combination mc-args ((arguments args))

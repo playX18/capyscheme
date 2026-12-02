@@ -11,7 +11,6 @@
   (let loop ([i (- n 1)] [acc '()])
     (if (< i 0) acc (loop (- i 1) (cons i acc)))))
 
-;; A thread that sleeps until cancelled and records that it unwound.
 (define (sleeper log tag)
   (go (lambda ()
         (dynamic-wind

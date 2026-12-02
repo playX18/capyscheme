@@ -52,6 +52,18 @@ pub struct GarbageCollector {
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static SHIFT: AtomicU32 = AtomicU32::new(0);
 
+/// Base and shift of compressed references for the current heap layout.
+fn compressed_heap_encoding() -> (Address, u32) {
+    let heap_end = mmtk::memory_manager::last_heap_address().as_usize();
+    if heap_end <= (4usize << 30) {
+        (Address::ZERO, 0)
+    } else if heap_end <= (32usize << 30) {
+        (Address::ZERO, 3)
+    } else {
+        (mmtk::memory_manager::starting_heap_address() - 4096, 3)
+    }
+}
+
 impl GarbageCollector {
     fn new(mut mmtk: MMTKBuilder) -> Self {
         plans::apply_plan_fallback(&mut mmtk);
@@ -65,21 +77,13 @@ impl GarbageCollector {
             global_registry: global::GlobalRegistry::new(),
             constraints: RwLock::new(constraint_set),
         };
-        let heap_end = mmtk::memory_manager::last_heap_address().as_usize();
-        let (heap_base, heap_shift) = if heap_end <= (4usize << 30) {
-            (Address::ZERO, 0)
-        } else if heap_end <= (32usize << 30) {
-            (Address::ZERO, 3)
-        } else {
-            (mmtk::memory_manager::starting_heap_address() - 4096, 3)
-        };
+        let (heap_base, heap_shift) = compressed_heap_encoding();
 
         BASE.store(heap_base.as_usize(), std::sync::atomic::Ordering::Relaxed);
         SHIFT.store(heap_shift, std::sync::atomic::Ordering::Relaxed);
         this
     }
 
-    /// Initialize GC with provided MMTKBuilder.
     pub fn init(mmtk_builder: MMTKBuilder) -> bool {
         if GC.get().is_some() {
             return false;

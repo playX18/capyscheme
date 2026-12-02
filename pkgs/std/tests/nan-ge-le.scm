@@ -1,5 +1,4 @@
-;; >= and <= must be false when either operand is NaN, in every engine
-;; (rust thunks, constant folder, template/JIT).
+;; >= and <= must be false when either operand is NaN, in every engine.
 (import (rnrs))
 (define nan (fl/ 0.0 0.0))
 (define fails 0)

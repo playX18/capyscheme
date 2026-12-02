@@ -16,13 +16,10 @@ pub(crate) fn init<'gc>(ctx: MutationContext<'gc>) {
 /// source is a system call per request).
 const POOL_REQUEST_MAX: usize = 256;
 #[cfg(not(target_vendor = "apple"))]
-/// Bytes the pool draws from the operating system at a time.
 const POOL_BYTES: usize = 4096;
 
-/// A buffer of operating-system random bytes. Small requests (a 32-byte
-/// key, a 16-byte token) would otherwise pay a system call each; the pool
-/// amortizes it the way the buffered `/dev/urandom` port used to. Each byte
-/// is handed out once and wiped as it leaves the pool.
+/// Pools operating-system random bytes so small requests do not each pay a system call.
+/// Each byte is handed out once and wiped as it leaves the pool.
 #[cfg(not(target_vendor = "apple"))]
 struct EntropyPool {
     bytes: [u8; POOL_BYTES],
@@ -47,7 +44,6 @@ fn fill_os_random(out: &mut [u8]) -> Result<(), <rand::rngs::OsRng as TryRngCore
     Ok(())
 }
 
-/// Fills `out` with operating-system random bytes (`getrandom` and the like).
 #[cfg(not(target_vendor = "apple"))]
 fn fill_os_random(out: &mut [u8]) -> Result<(), <rand::rngs::OsRng as TryRngCore>::Error> {
     if out.len() > POOL_REQUEST_MAX {

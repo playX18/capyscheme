@@ -1,81 +1,31 @@
-;;; JSON (RFC 8259): reading and writing from ports, strings and bytevectors, pretty printing,
-;;; and JSON Pointer (RFC 6901).
-;;;
-;;;   (string->json "{\"a\": [1, 2.5, null]}")   => ((a . #(1 2.5 null)))
-;;;   (json->string '((a . #(1 2.5 null))))      => "{\"a\":[1,2.5,null]}"
-;;;   (json->string '((a . 1) (b . #())) #:indent 2)
-;;;     => "{\n  \"a\": 1,\n  \"b\": []\n}"
-;;;   (json-read port)                 ; the next value of PORT, or the eof object
-;;;   (json-write value port)
-;;;   (json-ref doc '(items 0 name))   ; keys and indexes, #f when absent
-;;;   (json-pointer-ref doc "/items/0/name")
-;;;
-;;; The data model, by default:
-;;;
-;;;   object      an alist with symbol keys, in the order of the text; `()` is the empty object
-;;;   array       a vector
-;;;   string      a string
-;;;   number      an exact integer when the text has no fraction and no exponent, otherwise a
-;;;               flonum (`1` => 1, `1.0` => 1.0, `1e2` => 100.0)
-;;;   true/false  #t / #f
-;;;   null        the symbol `null`
-;;;
-;;; The reader can be told to build something else, per call with keywords or for a dynamic
-;;; extent with the parameters of the same name:
-;;;
-;;;   #:object  'alist | 'hashtable | a procedure of the alist        (json-object-type)
-;;;   #:array   'vector | 'list | a procedure of the list             (json-array-type)
-;;;   #:key     'symbol | 'string | a procedure of the key string     (json-key-type)
-;;;   #:null    the value of `null`                                   (json-null)
-;;;   #:max-depth  how deeply arrays and objects may nest, 512        (json-max-depth)
-;;;
-;;;   (string->json "{\"a\":null}" #:object 'hashtable #:key 'string #:null #f)
-;;;   (parameterize ([json-array-type 'list]) (string->json "[1,[2]]"))  => (1 (2))
-;;;
-;;; The writer takes any of these forms: alists with symbol or string keys, hashtables,
-;;; vectors, proper lists that are not alists (as arrays), strings, symbols other than `null`
-;;; (as strings), exact integers, exact rationals and finite flonums (as flonums), #t, #f, and
-;;; `null` or the value of `#:null`. `()` is written as `{}`; write `#()` for an empty array.
-;;;
-;;; Reading is strict RFC 8259: no comments, trailing commas, single quotes, leading zeros, NaN
-;;; or leading `+`. Whitespace may surround the value. A malformed text raises a `&json-error`
-;;; whose message says what was expected and what was found, with the line and column (both
-;;; 1-based, columns count characters); `json-error-line`, `json-error-column` and
-;;; `json-error-offset` (0-based, in characters) read them back. Writing a value that has no
-;;; JSON form also raises a `&json-error`, with no position.
-;;;
-;;; Escapes `😀` of a surrogate pair become one character; a lone surrogate, which
-;;; no Scheme string can hold, becomes U+FFFD, as does malformed UTF-8 in a bytevector or a
-;;; binary port. Duplicate keys are all kept in an alist (`json-ref` finds the first); in a
-;;; hashtable the last one wins.
+;;; Strict JSON (RFC 8259) and JSON Pointer. Objects are alists with symbol keys (`()` empty),
+;;; arrays vectors, null the symbol `null`; integers without fraction or exponent are exact.
+;;; Reader #:object, #:array, #:key, #:null, #:max-depth (or the json-... parameters) change it.
+;;; The writer also takes hashtables, string keys, non-alist lists and symbols. Errors raise
+;;; `&json-error`; lone surrogates and bad UTF-8 become U+FFFD; duplicate keys: first wins in
+;;; `json-ref`, last in a hashtable. (string->json "[1]" #:array 'list) (json->string #(1))
 
 (library (capy json)
   (export
-    ;; reading
     json-read
     json-read-all
     string->json
     bytevector->json
-    ;; writing
     json-write
     json->string
     json->bytevector
-    ;; options
     json-null
     json-object-type
     json-array-type
     json-key-type
     json-max-depth
-    ;; values
     json-null?
     json-object?
     json-array?
     json-ref
-    ;; JSON Pointer
     json-pointer-ref
     string->json-pointer
     json-pointer->string
-    ;; errors
     &json-error
     json-error?
     json-error-line
@@ -85,30 +35,21 @@
     (rename (only (core kw) new-define) (new-define define))
     (only (core parameters) make-parameter))
 
-  ;; ---- Options ----
-
-  ;; The value the reader returns for `null`; the writer writes it (and the symbol `null`) as
-  ;; `null`.
+  ;; The value read for `null`; it and the symbol `null` are written as `null`.
   (define json-null (make-parameter 'null))
 
-  ;; What the reader builds for an object: 'alist (the default), 'hashtable, or a procedure
-  ;; that is given the alist of the members in the order of the text.
+  ;; 'alist (default), 'hashtable, or a procedure of the alist of members in text order.
   (define json-object-type (make-parameter 'alist))
 
-  ;; What the reader builds for an array: 'vector (the default), 'list, or a procedure that is
-  ;; given the list of the elements.
+  ;; 'vector (default), 'list, or a procedure of the list of elements.
   (define json-array-type (make-parameter 'vector))
 
-  ;; What the reader makes of an object key: 'symbol (the default), 'string, or a procedure that
-  ;; is given the key string.
+  ;; 'symbol (default), 'string, or a procedure of the key string.
   (define json-key-type (make-parameter 'symbol))
 
-  ;; How deeply arrays and objects may nest, for the reader and the writer. A text nested
-  ;; deeper is rejected rather than run the stack out; a value nested deeper (a cyclic one, say)
-  ;; is not written.
+  ;; Nesting limit for reader and writer: deeper text is rejected rather than overflow the stack,
+  ;; and deeper (say cyclic) values are not written.
   (define json-max-depth (make-parameter 512))
-
-  ;; ---- Errors ----
 
   (define-condition-type &json-error &error
     make-json-error json-error?
@@ -131,7 +72,6 @@
   (define (write-error who message . irritants)
     (raise-json-error who message #f #f #f irritants))
 
-  ;; How a character the reader did not expect is shown in a message.
   (define (describe c)
     (cond
       [(eof-object? c) "the end of the input"]
@@ -143,8 +83,6 @@
   (define (hex4-string n)
     (let ([s (number->string n 16)])
       (string-append (make-string (max 0 (- 4 (string-length s))) #\0) (string-upcase s))))
-
-  ;; ---- Reader options ----
 
   (define (object-builder object key who)
     (cond
@@ -174,22 +112,9 @@
       [(procedure? key) key]
       [else (assertion-violation who "#:key must be 'symbol, 'string or a procedure" key)]))
 
-  ;; ---- The parser ----
-  ;;
-  ;; One parser, specialised for each kind of source by `json-parser`, which is handed the
-  ;; operations of the source:
-  ;;
-  ;;   (peek)          the next character, or the eof object; not consumed
-  ;;   (advance!)      consumes the character that `peek` returned
-  ;;   (take-run)      consumes and returns the characters of a string up to the next '"', '\',
-  ;;                   control character or the end of the input
-  ;;   (take-number)   consumes and returns the longest run of characters that can be part of
-  ;;                   a number
-  ;;   (here)          the current position, in a form `locate` understands
-  ;;   (locate POS)    (values LINE COLUMN OFFSET) of a position
-  ;;
-  ;; It evaluates to a procedure of no arguments that reads one value, or returns the eof
-  ;; object when only whitespace is left.
+  ;; `json-parser` specialises one parser by source: (peek), (advance!), (take-run) to the next
+  ;; '"', '\' or control character, (take-number), (here), (locate pos) => line column offset.
+  ;; The result reads one value per call, or eof when only whitespace is left.
 
   (define-syntax json-parser
     (syntax-rules ()
@@ -244,10 +169,9 @@
                     (fail-at start
                       (string-append "invalid literal, expected '" word "'"))]))))
 
-          ;; The number that TEXT, a run of number characters, is, or #f when it is not
-          ;; -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?. An integer is computed as the
-          ;; digits are checked; anything with a fraction or an exponent is checked, then left
-          ;; to `string->number`, which rounds correctly.
+          ;; #f unless TEXT is a JSON number. Integers are computed while checked;
+          ;; others are checked then passed to `string->number`, which rounds
+          ;; correctly.
           (define (parse-number text)
             (let* ([n (string-length text)]
                    [negative? (and (fx>? n 0) (char=? (string-ref text 0) #\-))]
@@ -293,8 +217,7 @@
                 (begin (advance!) text)
                 (read-string-pieces (list text)))))
 
-          ;; PIECES are the parts of the string so far, the last first; the next character is
-          ;; a '\', a control character or the end of the input.
+          ;; PIECES are reversed; the next character is '\', a control character or the end.
           (define (read-string-pieces pieces)
             (let* ([c (peek)]
                    [pieces (cond
@@ -341,8 +264,7 @@
                   (advance!)
                   (loop (+ i 1) (+ (* value 16) d))))))
 
-          ;; The text of a \u escape of CODE; a high surrogate takes the low one of the escape
-          ;; that follows it, if there is one.
+          ;; A high surrogate takes the low one of the following escape, if any.
           (define (code-point->string code)
             (cond
               [(<= #xDC00 code #xDFFF) "\xFFFD;"]
@@ -429,7 +351,7 @@
   (define (plain-string-char? c)
     (not (or (char=? c #\") (char=? c #\\) (char<? c #\space))))
 
-  ;; A parser of the string S from index START; also returns a thunk of the current index.
+  ;; Also returns a thunk of the current index.
   (define (string-parser s start who make-object make-array make-key null max-depth)
     (let ([n (string-length s)] [i start])
       (define-syntax peek
@@ -463,8 +385,7 @@
           peek advance! take-run take-number here locate)
         (lambda () i))))
 
-  ;; The parser of a port that reads characters with PEEK-CHAR and ADVANCE-CHAR!, and keeps
-  ;; the line, the column and the offset itself. Strings and numbers are gathered in a buffer.
+  ;; Tracks line, column and offset itself; strings and numbers are gathered in a buffer.
   (define-syntax port-parser
     (syntax-rules ()
       [(_ who make-object make-array make-key null max-depth peek-char advance-char!)
@@ -512,9 +433,8 @@
     (define-syntax advance-char! (syntax-rules () [(_) (get-char port)]))
     (port-parser who make-object make-array make-key null max-depth peek-char advance-char!))
 
-  ;; A binary port is decoded as UTF-8 here. An ASCII byte is looked at without consuming it;
-  ;; a longer sequence is consumed and its character kept until it is advanced over, which
-  ;; only happens inside strings and in malformed input.
+  ;; UTF-8 decoding: ASCII is peeked; a longer sequence is consumed and held until advanced over,
+  ;; which only happens inside strings and in malformed input.
   (define (binary-port-parser port who make-object make-array make-key null max-depth)
     (define pending #f)
     (define (continuation)
@@ -559,12 +479,8 @@
           (binary-port-parser port who make-object make-array make-key null max-depth)]
         [else (assertion-violation who "not an input port" port)])))
 
-  ;; ---- Reading ----
-
-  ;; The next JSON value of PORT (a textual or a binary input port, read as UTF-8), or the eof
-  ;; object when only whitespace is left. Only the characters of the value are consumed (and,
-  ;; after a number, nothing past it), so a port with several values one after the other, as
-  ;; in JSON Lines, is read by calling `json-read` until it returns the eof object.
+  ;; Next value of a textual or binary (UTF-8) PORT, or eof. Consumes only the value's characters,
+  ;; so repeated calls read JSON Lines.
   (define (json-read [port (current-input-port)]
             #:object [object (json-object-type)]
             #:array [array (json-array-type)]
@@ -573,8 +489,7 @@
             #:max-depth [max-depth (json-max-depth)])
     ((port-reader port 'json-read object array key null max-depth)))
 
-  ;; The list of all the JSON values of PORT, one after the other (JSON Lines, or values only
-  ;; separated by whitespace).
+  ;; All values of PORT (JSON Lines or whitespace-separated).
   (define (json-read-all [port (current-input-port)]
             #:object [object (json-object-type)]
             #:array [array (json-array-type)]
@@ -616,7 +531,7 @@
                       " after the JSON value")
                     line column offset '()))]))))))
 
-  ;; The JSON value that the string TEXT holds; anything but whitespace around it is an error.
+  ;; Anything but whitespace around the value is an error.
   (define (string->json text
             #:object [object (json-object-type)]
             #:array [array (json-array-type)]
@@ -626,8 +541,7 @@
     (unless (string? text) (assertion-violation 'string->json "not a string" text))
     (parse-text text 'string->json object array key null max-depth))
 
-  ;; The text of the UTF-8 BYTES, with U+FFFD for each malformed sequence (`utf8->string`
-  ;; rejects them).
+  ;; U+FFFD for each malformed sequence, which `utf8->string` rejects.
   (define (decode-utf8-leniently bytes)
     (let ([n (bytevector-length bytes)])
       (define (continuation i)
@@ -662,7 +576,7 @@
                                  (decode (fx- k 1) (+ j 1) (fxior (fxarithmetic-shift-left code 6) b)))]
                           [else (put-char out #\xFFFD) (loop j)]))))))))))))
 
-  ;; The JSON value that the UTF-8 bytevector BYTES holds; a byte order mark is skipped.
+  ;; A byte order mark is skipped.
   (define (bytevector->json bytes
             #:object [object (json-object-type)]
             #:array [array (json-array-type)]
@@ -676,8 +590,6 @@
                    text)])
       (parse-text text 'bytevector->json object array key null max-depth)))
 
-  ;; ---- Writing ----
-
   (define hex-digits "0123456789abcdef")
 
   (define (put-u-escape out code)
@@ -687,8 +599,8 @@
     (put-char out (string-ref hex-digits (fxand (fxarithmetic-shift-right code 4) 15)))
     (put-char out (string-ref hex-digits (fxand code 15))))
 
-  ;; MODE is 0 for plain output, else a bit set: 1 escapes non-ASCII, 2 escapes what HTML
-  ;; would see (< > & ' U+2028 U+2029).
+  ;; MODE: 0 plain, else bit 1 escapes non-ASCII, bit 2 what HTML would see (< > & ' U+2028
+  ;; U+2029).
   (define (needs-escape? c mode)
     (or (char=? c #\") (char=? c #\\) (char<? c #\space)
       (and (fx>? mode 0)
@@ -760,7 +672,7 @@
   (define (sort-members members)
     (list-sort (lambda (a b) (string<? (car a) (car b))) members))
 
-  ;; The members of the object X as (key-string . value) pairs, sorted by key.
+  ;; (key-string . value) pairs.
   (define (object-members x who sort?)
     (let ([members
            (if (hashtable? x)
@@ -840,11 +752,8 @@
   (define (escape-mode ascii? html-safe?)
     (fxior (if ascii? 1 0) (if html-safe? 2 0)))
 
-  ;; Writes VALUE as JSON to PORT (a textual or binary output port; UTF-8 on a binary one).
-  ;; #:indent is #f for compact output, or the number of spaces (or the string) to indent each
-  ;; level by. #:sort-keys? writes the members of objects sorted by key (those of a hashtable
-  ;; always are). #:ascii? escapes every character outside ASCII as \uXXXX; #:html-safe?
-  ;; escapes < > & ' U+2028 and U+2029, so the text can go in a <script> element.
+  ;; #:indent #f (compact), a count or a string. #:sort-keys? sorts members (hashtables always).
+  ;; #:ascii? escapes non-ASCII; #:html-safe? escapes < > & ' U+2028 U+2029 for <script>.
   (define (json-write value [port (current-output-port)]
             #:indent [indent #f]
             #:sort-keys? [sort-keys? #f]
@@ -865,7 +774,7 @@
                   (escape-mode ascii? html-safe?) null max-depth)))))]
       [else (assertion-violation 'json-write "not an output port" port)]))
 
-  ;; VALUE as a JSON string; the keywords are those of `json-write`.
+  ;; Keywords as for `json-write`.
   (define (json->string value
             #:indent [indent #f]
             #:sort-keys? [sort-keys? #f]
@@ -878,7 +787,7 @@
         (write-json value out 'json->string indent sort-keys? (escape-mode ascii? html-safe?)
           null max-depth))))
 
-  ;; VALUE as the UTF-8 bytes of its JSON; the keywords are those of `json-write`.
+  ;; UTF-8 bytes; keywords as for `json-write`.
   (define (json->bytevector value
             #:indent [indent #f]
             #:sort-keys? [sort-keys? #f]
@@ -892,25 +801,18 @@
           (write-json value out 'json->bytevector indent sort-keys?
             (escape-mode ascii? html-safe?) null max-depth)))))
 
-  ;; ---- Values ----
-
-  ;; Whether X is `null`: the symbol `null` or the value of `(json-null)`.
+  ;; The symbol `null` or the value of `(json-null)`.
   (define (json-null? x)
     (or (eq? x 'null) (eq? x (json-null))))
 
-  ;; Whether X is an object the reader could have built: an alist with symbol or string keys,
-  ;; `()`, or a hashtable.
+  ;; An alist with symbol or string keys, `()`, or a hashtable.
   (define (json-object? x)
     (or (null? x) (alist? x) (hashtable? x)))
 
-  ;; Whether X is an array: a vector.
   (define (json-array? x)
     (vector? x))
 
-  ;; The member KEY (a symbol or a string) of the object OBJ, or the element KEY (an exact
-  ;; integer) of the array OBJ; DEFAULT (#f) when there is none, or when OBJ is not an object
-  ;; or an array. KEY may also be a list of keys, followed one after the other:
-  ;;
+  ;; KEY is a symbol, string, array index or list of those; DEFAULT (#f) when absent.
   ;;   (json-ref '((a . #(((b . 1))))) '(a 0 b))  => 1
   (define (json-ref obj key [default #f])
     (if (list? key)
@@ -922,7 +824,6 @@
       (let ([v (member-ref obj key missing-mark)])
         (if (eq? v missing-mark) default v))))
 
-  ;; A value no document holds.
   (define missing-mark (list 'missing))
 
   (define (same-key? k key)
@@ -963,10 +864,7 @@
           [else absent])]
       [else (assertion-violation 'json-ref "a key must be a symbol, a string or an index" key)]))
 
-  ;; ---- JSON Pointer (RFC 6901) ----
-
-  ;; The reference tokens of the JSON Pointer string TEXT: "" is the whole document, "/a/0" is
-  ;; ("a" "0"); "~1" stands for '/' and "~0" for '~'.
+  ;; "" is the whole document, "/a/0" is ("a" "0"); "~1" is '/' and "~0" is '~'.
   (define (string->json-pointer text)
     (let ([n (string-length text)])
       (cond
@@ -990,7 +888,7 @@
                         "'~' must be followed by 0 or 1 in a JSON Pointer" #f #f #f (list text))]))]
               [else (loop (+ i 1) (cons (string-ref text i) token) tokens)]))])))
 
-  ;; The JSON Pointer string of a list of tokens (strings, symbols or exact integers).
+  ;; Tokens are strings, symbols or exact integers.
   (define (json-pointer->string tokens)
     (call-with-string-output-port
       (lambda (out)
@@ -1017,9 +915,7 @@
         (or (= n 1) (not (char=? (string-ref token 0) #\0)))
         (string->number token 10))))
 
-  ;; The value that POINTER (a JSON Pointer string or a list of tokens) refers to in DOC. When
-  ;; there is none, DEFAULT if it is given, else a `&json-error` is raised.
-  ;;
+  ;; POINTER is a string or token list. Missing: DEFAULT if given, else `&json-error`.
   ;;   (json-pointer-ref '((a . #(10 20))) "/a/1")  => 20
   (define (json-pointer-ref doc pointer [default missing-mark])
     (let ([tokens (if (string? pointer) (string->json-pointer pointer) pointer)])

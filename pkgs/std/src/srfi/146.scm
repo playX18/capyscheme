@@ -1,8 +1,6 @@
 ;;; SRFI 146: Mappings.
 ;;;
 ;;; Backed by (srfi 146 core); this library checks the mapping type and forwards.
-;;;
-;;; Deviations from the specification: none known.
 (library (srfi 146)
   (export mapping mapping-unfold alist->mapping alist->mapping! mapping/ordered mapping-unfold/ordered alist->mapping/ordered alist->mapping/ordered!
           mapping? mapping-contains? mapping-empty? mapping-disjoint? mapping-ref mapping-ref/default mapping-key-comparator mapping-adjoin
@@ -18,8 +16,6 @@
           mapping-catenate mapping-catenate! mapping-map/monotone mapping-map/monotone! mapping-fold/reverse comparator? make-mapping-comparator)
   (import (scheme base) (srfi 128) (srfi 146 core))
 
-    (define (%who-string who)
-      (if (symbol? who) (symbol->string who) who))
     (define (chk who m)
       (when (not (%mapping-rec? m)) (error (%who-string who) "not a mapping" m))
       m)

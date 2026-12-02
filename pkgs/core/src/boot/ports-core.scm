@@ -1,7 +1,5 @@
-;;; Implementation of Scheme ports, based on R7RS (section 6.13) and R6RS standard libraries.
-;;; This file contains the port representation, the
-;;; port-handler dispatch protocol, the byte buffer machinery, state
-;;; handling, and position operations.
+;;; Ports for R7RS (6.13) and R6RS: representation, handler protocol, byte buffers, state and
+;;; positions.
 ;;;
 ;;; A port is a tuple with the following fields:
 ;;;
@@ -34,22 +32,9 @@
 ;;;   26 hw            fixnum                memory output: high-water mark
 ;;;   27 pending-char   #f | fixnum          decoded replacement char awaiting delivery
 ;;;
-;;; Memory ports ('in / 'out / 'sout) have no handler traffic: an input
-;;; memory port's in-buf *is* the source bytevector, and an output memory
-;;; port's out-buf *is* the growing result.  'sout is a string output port.
-;;;
-;;; Position model:
-;;;
-;;;   Binary ports: the position is a non-negative exact integer byte
-;;;   offset, computed from the handler's get-position (the underlying
-;;;   source position) adjusted for buffered bytes.
-;;;
-;;;   Textual ports: port-position returns the number of characters
-;;;   consumed or written (an exact integer which is acceptable as an R6RS
-;;;   implementation-dependent position value).  set-port-position! on
-;;;   a built-in textual port maps character positions to byte offsets
-;;;   via recorded anchors; on a custom textual port it delegates to
-;;;   the user-supplied set-position!.
+;;; In memory ports ('in, 'out, 'sout) the in-buf is the source bytevector and the out-buf the
+;;; growing result. Binary positions are byte offsets. Textual positions count characters:
+;;; built-in ports map them to bytes via anchors, custom ones delegate to set-position!.
 (|#%require| (boot prim) (boot control) (boot records) (boot conditions) (boot violations) (boot raise) (boot exceptions) (boot expand) (boot interpreter) (boot enums) (boot sys) (boot osdep))
 (|#%provide| all-defined)
 
@@ -77,11 +62,6 @@
 (define %transcoder-codec (record-accessor (record-type-rtd <transcoder>) 0))
 (define %transcoder-eol-style (record-accessor (record-type-rtd <transcoder>) 1))
 (define %transcoder-error-handling-mode (record-accessor (record-type-rtd <transcoder>) 2))
-
-(define (%ports/transcoder-codec-raw t) (%transcoder-codec t))
-(define (%ports/transcoder-eol-raw t) (%transcoder-eol-style t))
-(define (%ports/transcoder-errmode-raw t) (%transcoder-error-handling-mode t))
-
 
 
 (define %port-tag '<port>)
@@ -158,8 +138,7 @@
 ;;;   get-position () -> fixnum | #f       (underlying source position)
 ;;;   set-position! (fixnum) -> unspecified
 ;;;
-;;; Any procedure may be #f. Reading requires read!, writing requires
-;;; write!, closing uses close (or a no-op), and position support is
+;;; Any procedure may be #f; reading needs read!, writing write!, and position support is
 ;;; detected by the presence of get-position / set-position!.
 
 (define %handler-tag '<port-handler>)
@@ -176,8 +155,6 @@
 (define (%handler-get-position h) (tuple-ref h 5))
 (define (%handler-set-position! h) (tuple-ref h 6))
 (define (%handler-data h) (tuple-ref h 7))
-
-;;; Default buffer sizes.
 
 (define %ports/buffer-size 4096)
 (define %ports/file-buffer-size 16384)
@@ -224,7 +201,7 @@
   (let* ([input? (or (eq? direction 'input) (eq? direction 'input-output))]
          [output? (or (eq? direction 'output) (eq? direction 'input-output))]
          [size (or buffer-size %ports/buffer-size)]
-         [codec (and transcoder (%ports/codec-code (%ports/transcoder-codec-raw transcoder)))]
+         [codec (and transcoder (%ports/codec-code (%transcoder-codec transcoder)))]
          [p (%make-port-tuple
               name
               direction
@@ -249,8 +226,8 @@
               fd
               custom?
               codec
-              (if transcoder (%ports/transcoder-eol-raw transcoder) 'none)
-              (if transcoder (%ports/transcoder-errmode-raw transcoder) 'replace)
+              (if transcoder (%transcoder-eol-style transcoder) 'none)
+              (if transcoder (%transcoder-error-handling-mode transcoder) 'replace)
               (if (and transcoder input? (not custom?)) 4096 %ports/never)
               memory
               0
@@ -258,8 +235,6 @@
     (when (and fd output?)
       (%ports/register-output! p))
     p))
-
-;;; Convenience accessors used across the port files.
 
 (define (%ports/input-port? p)
   (let ([d (%port-direction p)])
@@ -303,10 +278,6 @@
 (define (%ports/binary-output? p)
   (and (%ports/open-output? p) (not (%port-transcoder p))))
 
-;;; ---------------------------------------------------------------
-;;; Registry of fd-backed output ports, flushed at exit.
-;;; ---------------------------------------------------------------
-
 (define %ports/open-outputs '())
 
 (define (%ports/register-output! p)
@@ -332,16 +303,9 @@
               (lambda () (%ports/flush-buffer p)))))))
     %ports/open-outputs))
 
-;;; ---------------------------------------------------------------
-;;; Byte-level machinery.
-;;; ---------------------------------------------------------------
-
-;;; The number of bytes currently held in the input buffer.
 (define (%ports/buffered-input p)
   (- (%port-in-lim p) (%port-in-ptr p)))
 
-;;; The underlying source position, from the handler if available,
-;;; else #f.
 (define (%ports/underlying-position p)
   (let ([memory (%port-memory p)])
     (cond ((not memory)
@@ -350,13 +314,8 @@
       ((eq? memory 'in) (%port-in-lim p))
       (else 0))))
 
-;;; The current position in bytes:
-;;;   input:   underlying position - unread buffered bytes
-;;;   output:  underlying position + buffered output bytes
-;;; For output-only ports the input buffer is always empty and for
-;;; input-only ports the output buffer is always empty, so the two
-;;; adjustments never overlap.  On input/output ports at most one side
-;;; is buffered at a time (output is write-through).
+;;; The current byte position. At most one side of a buffer adjustment is nonzero:
+;;; input/output ports are write-through.
 (define (%ports/byte-position p)
   (let* ([g (%ports/underlying-position p)]
          [unread (%ports/buffered-input p)]
@@ -365,16 +324,11 @@
       (+ (- g unread) out)
       (+ (- 0 unread) out))))
 
-;;; Advances the input pointer by n already-buffered bytes.
-
 (define (%ports/advance! p n)
   (%port-in-ptr-set! p (+ (%port-in-ptr p) n)))
 
-;;; Fills the input buffer from the handler.  Returns #t if new data
-;;; was read, #f at end of file.  Consumed bytes are compacted to the
-;;; front of the buffer.  On input/output ports the read-ahead is
-;;; limited so that switching to output can be corrected with a cheap
-;;; seek.
+;;; Refills the input buffer, compacting; #f at end of file. Input/output ports read ahead
+;;; little, so that switching to output needs only a cheap seek.
 
 (define (%ports/refill! p)
   (if (%port-memory p)
@@ -408,9 +362,7 @@
               n
               p)))))))
 
-;;; Makes at least n bytes available in the input buffer, reading from
-;;; the handler as needed.  Returns #t on success and #f if the stream
-;;; ended first.  Never reads more than the handler's one call per
+;;; Makes at least n bytes available; #f if the stream ended first. One handler call per
 ;;; iteration, so a terminal is only waited on for bytes that are needed.
 
 (define (%ports/ensure-input p n)
@@ -419,9 +371,6 @@
       ((eq? (%port-state p) 'eof) #f)
       ((%ports/refill! p) (loop))
       (else #f))))
-
-;;; Returns the next byte from the port without consuming it, or the
-;;; eof object.
 
 (define (%ports/peek-byte p)
   (when (%ports/input-output? p)
@@ -432,8 +381,6 @@
       (if (%ports/ensure-input p 1)
         (bytevector-u8-ref (%port-in-buf p) (%port-in-ptr p))
         (eof-object)))))
-
-;;; Returns the next byte from the port, or the eof object.
 
 (define (%ports/get-byte p)
   (when (%ports/input-output? p)
@@ -447,10 +394,8 @@
         (%ports/get-byte p)
         (eof-object)))))
 
-;;; Flushes the output buffer to the handler.  Memory ports accumulate
-;;; in place and have nothing to flush.  The buffer always describes
-;;; exactly the bytes not yet written, so a failed write can be retried
-;;; (or the port closed) without losing or duplicating data.
+;;; Flushes the output buffer. It always describes exactly the unwritten bytes, so a failed
+;;; write can be retried (or the port closed) without losing or duplicating data.
 
 (define (%ports/flush-buffer p)
   (unless (%port-memory p)
@@ -490,8 +435,6 @@
         (%ports/flush-buffer p))))
   (unspecified))
 
-;;; Grows a memory output buffer to hold at least need bytes.
-
 (define (%ports/grow-memory! p need)
   (let* ([buf (%port-out-buf p)]
          [cap (bytevector-length buf)])
@@ -500,7 +443,6 @@
         (r6rs:bytevector-copy! buf 0 new 0 (%port-out-lim p))
         (%port-out-buf-set! p new)))))
 
-;;; The current extent of the data in a memory output port.
 (define (%ports/memory-size p)
   (max (%port-hw p) (%port-out-lim p)))
 
@@ -523,7 +465,6 @@
       ((and newline? (eq? mode 'line)) (%ports/flush-buffer p))
       (else #f))))
 
-;;; Appends a byte to the output buffer, flushing as needed.
 (define (%ports/put-byte p b)
   (when (%ports/input-output? p)
     (%ports/prepare-write! p))
@@ -534,7 +475,6 @@
   (%ports/after-write! p (eq? b 10))
   (unspecified))
 
-;;; Appends count bytes of bv starting at start.
 (define (%ports/put-bytes p bv start count)
   (when (%ports/input-output? p)
     (%ports/prepare-write! p))
@@ -636,9 +576,6 @@
   (%port-anchor-next-set! p (+ pos 4096))
   (unspecified))
 
-;;; ---------------------------------------------------------------
-;;; Public predicates and simple operations.
-;;; ---------------------------------------------------------------
 (define (port? x)
   (%port? x))
 
@@ -713,11 +650,8 @@
     (%port-reader-set! p r)
     (assertion-violation 'port-reader-set! "not a port" p)))
 
-;;; Close the port: flush pending output, invoke the handler's close
-;;; procedure once, and mark the port closed.  The port is marked
-;;; closed first, and the handler is closed even if the final flush
-;;; fails, so a broken output stream cannot leak its descriptor.
-;;; Closing an already closed port has no effect (R6RS 8.2.6).
+;;; Closes the port once (R6RS 8.2.6). It is marked closed first and the handler closed even
+;;; if the final flush fails, so a broken output stream cannot leak its descriptor.
 
 (define (close-port p)
   (if (port? p)
@@ -791,8 +725,6 @@
       (%ports/flush-buffer p))
     (assertion-violation 'discretionary-flush "not an output port" p)))
 
-;;; Flushes the output buffer of any open output port.
-
 (define (flush-output-port . rest)
   (define p (if (null? rest) (current-output-port) (car rest)))
   (if (and (port? p) (%ports/output-port? p))
@@ -805,10 +737,6 @@
   (if (and (port? p) (%ports/output-port? p))
     (%port-buffer-mode p)
     (assertion-violation 'output-port-buffer-mode "not an output port" p)))
-
-;;; ---------------------------------------------------------------
-;;; Position operations.
-;;; ---------------------------------------------------------------
 
 (define (port-has-port-position? p)
   (if (port? p)
@@ -850,10 +778,8 @@
   (%ports/seek-bytes! p pos)
   (unspecified))
 
-;;; Textual ports, built-in (bytevector/string/file): pos is a
-;;; character count.  Seek to the nearest recorded anchor at or before
-;;; pos, then read forward to the exact character.  Position 0 resets
-;;; the whole stream.
+;;; Textual ports, built-in: pos is a character count. Seek to the nearest anchor at or before
+;;; pos, then read forward. Position 0 resets the stream.
 
 (define (%ports/set-position-textual-builtin! p pos)
   (if (not (and (integer? pos) (exact? pos) (>= pos 0)))
@@ -934,5 +860,3 @@
     (else
       (%ports/set-position-textual-builtin! p pos)))
   (unspecified))
-
-;;; eof

@@ -36,7 +36,6 @@ impl RaiseKind {
         self as usize + 1
     }
 
-    /// The kind a [`RaiseKind::status`] stands for.
     pub fn from_status(status: usize) -> Option<Self> {
         status.checked_sub(1).and_then(Self::from_code)
     }
@@ -75,7 +74,6 @@ impl RaiseKind {
     }
 }
 
-/// A builder for condition objects.
 pub struct ConditionBuilder<'gc> {
     pub ctx: MutationContext<'gc>,
     pub simple: Vec<Value<'gc>>,
@@ -309,20 +307,24 @@ pub fn make_non_applicable_violation<'gc>(
     )
 }
 
-pub fn make_wrong_number_of_arguments_violation<'gc>(
-    ctx: MutationContext<'gc>,
-    subr: Value<'gc>,
-    got: usize,
-    expected: isize,
-) -> Value<'gc> {
-    let message = if expected < 0 {
+pub(crate) fn arity_message(got: usize, expected: isize) -> String {
+    if expected < 0 {
         format!(
             "procedure expected at least {} arguments, got {}",
             -expected, got
         )
     } else {
         format!("procedure expected {} arguments, got {}", expected, got)
-    };
+    }
+}
+
+pub fn make_wrong_number_of_arguments_violation<'gc>(
+    ctx: MutationContext<'gc>,
+    subr: Value<'gc>,
+    got: usize,
+    expected: isize,
+) -> Value<'gc> {
+    let message = arity_message(got, expected);
     let meta = if subr.is::<crate::runtime::objectmodel::Closure>() {
         subr.downcast::<crate::runtime::objectmodel::Closure>()
             .meta
@@ -331,44 +333,6 @@ pub fn make_wrong_number_of_arguments_violation<'gc>(
         Value::new(false)
     };
     make_assertion_violation_value(ctx, Value::new(false), ctx.str(&message), &[subr, meta])
-}
-
-pub fn make_primitive_wrong_number_of_arguments_violation<'gc>(
-    ctx: MutationContext<'gc>,
-    who: &'static str,
-    got: usize,
-    expected: isize,
-) -> Value<'gc> {
-    let message = if expected < 0 {
-        format!(
-            "procedure expected at least {} arguments, got {}",
-            -expected, got
-        )
-    } else {
-        format!("procedure expected {} arguments, got {}", expected, got)
-    };
-    ConditionBuilder::new(ctx)
-        .assertion()
-        .who(who)
-        .message(&message)
-        .irritants(&[])
-        .marks()
-        .build()
-}
-
-pub fn make_primitive_assertion_violation<'gc>(
-    ctx: MutationContext<'gc>,
-    who: &'static str,
-    message: &'static str,
-    irritants: &[Value<'gc>],
-) -> Value<'gc> {
-    ConditionBuilder::new(ctx)
-        .assertion()
-        .who(who)
-        .message(message)
-        .irritants(irritants)
-        .marks()
-        .build()
 }
 
 pub fn make_raise_condition<'gc>(
@@ -406,14 +370,7 @@ fn make_raise_condition_impl<'gc>(
                 .primitive_wrong_arity()
                 .expect("primitive wrong arity kind should have static arity data");
             let got = values.first().and_then(|value| value.int32()).unwrap_or(0) as usize;
-            let message = if expected < 0 {
-                format!(
-                    "procedure expected at least {} arguments, got {}",
-                    -expected, got
-                )
-            } else {
-                format!("procedure expected {} arguments, got {}", expected, got)
-            };
+            let message = arity_message(got, expected);
             finish_condition(
                 ConditionBuilder::new(ctx)
                     .assertion()
@@ -444,14 +401,7 @@ fn make_raise_condition_impl<'gc>(
             let subr = values.first().copied().unwrap_or(Value::new(false));
             let got = values.get(1).and_then(|value| value.int32()).unwrap_or(0) as usize;
             let expected = values.get(2).and_then(|value| value.int32()).unwrap_or(0) as isize;
-            let message = if expected < 0 {
-                format!(
-                    "procedure expected at least {} arguments, got {}",
-                    -expected, got
-                )
-            } else {
-                format!("procedure expected {} arguments, got {}", expected, got)
-            };
+            let message = arity_message(got, expected);
             let meta = if subr.is::<crate::runtime::objectmodel::Closure>() {
                 subr.downcast::<crate::runtime::objectmodel::Closure>()
                     .meta

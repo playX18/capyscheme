@@ -1,4 +1,3 @@
-;;; Tests for SRFI 116 (immutable lists), with the examples of the SRFI document.
 (import (rnrs) (srfi 64) (srfi 116))
 
 (define (L x) (ilist->list x))

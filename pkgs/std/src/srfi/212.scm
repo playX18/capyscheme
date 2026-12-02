@@ -1,12 +1,6 @@
-;;; SRFI 212: Aliases.
-;;;
-;;; `(alias id1 id2)` binds id1 to the same location as id2 by defining id1 as an
-;;; `identifier-syntax` whose assignments go to id2. Reads and writes through either name
-;;; reach one location. The alias is an expand-time binding, so later rebinding of id2 does
-;;; not change it.
-;;;
-;;; Deviations from the specification: none known. Aliasing auxiliary syntax and the SRFI 213
-;;; properties are not tested.
+;;; SRFI 212: Aliases. `(alias id1 id2)` defines id1 as an `identifier-syntax` for id2, so both
+;;; names reach one location. The alias is an expand-time binding: later rebinding of id2 does
+;;; not change it. Aliasing auxiliary syntax and SRFI 213 properties is not tested.
 (library (srfi 212)
   (export alias)
   (import (rnrs))

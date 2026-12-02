@@ -1,4 +1,4 @@
-//! Fast precise root stack for Values held across `call_in_native` / GC.
+//! Precise root stack for Values held across `call_in_native` or GC.
 
 use std::cell::Cell;
 
@@ -8,16 +8,14 @@ use crate::heap::Trace;
 use crate::heap::collection::Visitor;
 use crate::runtime::{MutationContext, SchemeState, objectmodel::Value};
 
-/// Whether `value` is safe to hand to the collector as a root: an immediate,
-/// or an aligned pointer that lies in an MMTk space.
+/// An immediate, or an aligned pointer into an MMTk space.
 #[inline]
 pub(crate) fn is_traceable_root(value: Value<'_>) -> bool {
     if !value.is_cell() {
         return true;
     }
     let bits = value.bits() as usize;
-    // `ObjectReference::from_raw_address` debug-asserts alignment, and a
-    // misaligned word is never an object reference anyway.
+    // `from_raw_address` debug-asserts alignment.
     if bits & (std::mem::align_of::<usize>() - 1) != 0 {
         return false;
     }
@@ -27,8 +25,7 @@ pub(crate) fn is_traceable_root(value: Value<'_>) -> bool {
         .is_some_and(mmtk::memory_manager::is_in_mmtk_spaces)
 }
 
-/// Reports a root slot that does not hold a traceable value. The collector
-/// must not see it; the caller skips (and, for scratch roots, clears) it.
+/// The caller must keep the slot from the collector (scratch roots are also cleared).
 #[cold]
 #[inline(never)]
 pub(crate) fn report_bad_root(label: &str, slot: usize, raw: u64) {
@@ -44,9 +41,8 @@ pub(crate) fn report_bad_root(label: &str, slot: usize, raw: u64) {
     debug_assert!(false, "non-heap root {label} at {slot:#x}: {raw:#x}");
 }
 
-/// Trace a root that the collector must see, skipping it and clearing it to
-/// `undefined` if it is not a traceable value. Used for the scratch roots in
-/// `ThreadContext` and `SchemeState`, whose stale contents have no meaning to Scheme code.
+/// For scratch roots, whose stale contents mean nothing to Scheme: a bad one is cleared
+/// to `undefined`.
 #[inline]
 pub(crate) fn trace_root_guarded<'gc>(
     label: &str,
@@ -61,17 +57,15 @@ pub(crate) fn trace_root_guarded<'gc>(
     }
 }
 
-/// Trace a root slot that belongs to a live frame or a precise root array.
-/// Such a slot is not rewritten: a raw word there means the mask or array is
-/// wrong, and overwriting it would corrupt the mutator's state.
+/// For live frames and precise root arrays: never rewritten, since a raw word means a
+/// wrong mask and overwriting it would corrupt the mutator.
 #[inline]
 pub(crate) fn trace_slot_guarded<'gc>(
     label: &str,
     slot: *mut Value<'gc>,
     visitor: &mut Visitor<'_>,
 ) {
-    // SAFETY: `slot` names a root slot the GC is allowed to trace and update;
-    // the collector is stopped and this mutator owns the slot.
+    // SAFETY: the collector is stopped and `slot` is a root this mutator owns.
     let value = unsafe { &mut *slot };
     if is_traceable_root(*value) {
         visitor.trace(value);
@@ -80,13 +74,12 @@ pub(crate) fn trace_slot_guarded<'gc>(
     }
 }
 
-/// Growable precise root array of relocatable [`Value`] slots.
 pub struct RootStack<'gc> {
     slots: UnsafeCellSlots<'gc>,
     len: Cell<usize>,
 }
 
-/// Interior mutability for slot storage without requiring `&mut` during push.
+/// Pushes without `&mut`.
 struct UnsafeCellSlots<'gc> {
     inner: std::cell::UnsafeCell<SmallVec<[Cell<Value<'gc>>; 8]>>,
 }
@@ -101,24 +94,17 @@ impl<'gc> RootStack<'gc> {
         }
     }
 
-    /// The slots, shared: each is a `Cell`, so reads and writes need no `&mut`.
     fn slots(&self) -> &SmallVec<[Cell<Value<'gc>>; 8]> {
-        // SAFETY: RootStack is exclusively owned by the mutator thread, and the
-        // only `&mut` to the vector (`slots_mut`) never outlives a `push`.
+        // SAFETY: owned by the mutator thread; no `&mut` from `slots_mut` outlives a `push`.
         unsafe { &*self.slots.inner.get() }
     }
 
-    /// The slot vector, to grow it.
-    ///
     /// # Safety
     ///
-    /// No other reference into the vector may be live while the result is:
-    /// growing it can move every slot.
+    /// No other reference into the vector may be live: growing it moves every slot.
     #[allow(clippy::mut_from_ref)]
     unsafe fn slots_mut(&self) -> &mut SmallVec<[Cell<Value<'gc>>; 8]> {
-        // SAFETY: RootStack is exclusively owned by the mutator thread. GC
-        // tracing runs stop-the-world with no concurrent push/pop; the caller
-        // holds no other reference into the vector.
+        // SAFETY: mutator-owned, tracing is stop-the-world, and the caller holds no other reference.
         unsafe { &mut *self.slots.inner.get() }
     }
 
@@ -130,7 +116,6 @@ impl<'gc> RootStack<'gc> {
         self.len() == 0
     }
 
-    /// Push `value` and return its slot index.
     pub fn push(&self, value: Value<'gc>) -> usize {
         let idx = self.len.get();
         if idx < self.slots().len() {
@@ -153,7 +138,6 @@ impl<'gc> RootStack<'gc> {
         self.slots()[index].set(value);
     }
 
-    /// Truncate the stack to `new_len` (clears dropped slots).
     pub fn truncate(&self, new_len: usize) {
         debug_assert!(new_len <= self.len.get());
         for slot in &self.slots()[new_len..self.len.get()] {
@@ -169,7 +153,7 @@ impl<'gc> Default for RootStack<'gc> {
     }
 }
 
-// SAFETY: slots are mutator-owned. GC traces live prefix only.
+// SAFETY: slots are mutator-owned and the GC traces only the live prefix.
 unsafe impl Trace for RootStack<'_> {
     unsafe fn process_weak_refs(&mut self, _weak_processor: &mut crate::heap::WeakProcessor) {}
 
@@ -182,7 +166,7 @@ unsafe impl Trace for RootStack<'_> {
     }
 }
 
-/// RAII scope that pops roots pushed after construction when dropped.
+/// Pops roots pushed after construction when dropped.
 pub struct RootScope<'a, 'gc> {
     pub stack: &'a RootStack<'gc>,
     base: usize,
@@ -226,7 +210,7 @@ impl Drop for RootScope<'_, '_> {
     }
 }
 
-/// A single rooted [`Value`] slot, always reload via [`Self::get`] after GC.
+/// Reload via [`Self::get`] after any GC.
 pub struct Rooted<'a, 'gc> {
     stack: &'a RootStack<'gc>,
     index: usize,
@@ -246,7 +230,7 @@ impl<'a, 'gc> Rooted<'a, 'gc> {
     }
 }
 
-/// Run `f` while `InNative`, with `values` rooted, returns `(f result, reloaded values)`.
+/// Runs `f` `InNative` with `values` rooted; returns the result and the reloaded values.
 pub fn with_rooted_native<'gc, const N: usize, T>(
     ctx: MutationContext<'gc>,
     values: [Value<'gc>; N],
@@ -266,17 +250,8 @@ pub fn with_rooted_native<'gc, const N: usize, T>(
     (result, out)
 }
 
-/// Push roots for the given expressions and bind `Rooted` guards.
-///
-/// After any `call_in_native` / nest, reload with `.get()`, do not use the
+/// Binds a [`RootScope`]. After any `call_in_native`, reload with `.get()`, not the
 /// original stack copies.
-///
-/// ```ignore
-/// root_scope!(ctx, scope);
-/// let pinned = scope.root(value);
-/// ctx.call_in_native(|| { ... });
-/// let value = pinned.get();
-/// ```
 #[macro_export]
 macro_rules! root_scope {
     ($ctx:expr, $scope:ident) => {
@@ -284,14 +259,7 @@ macro_rules! root_scope {
     };
 }
 
-/// Convenience: root several Values, run `call_in_native`, reload into the same names.
-///
-/// ```ignore
-/// rooted_native!(ctx, [retk, buf] => {
-///     // body. retk/buf are not usable inside for GC Values
-/// });
-/// // retk, buf reloaded
-/// ```
+/// Roots several Values across `call_in_native`, reloading them into the same names.
 #[macro_export]
 macro_rules! rooted_native {
     ($ctx:expr, [$($name:ident),+ $(,)?] => $body:block) => {{

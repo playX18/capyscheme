@@ -2,9 +2,7 @@ use super::*;
 
 impl<'gc> Number<'gc> {
     pub fn abs(self, ctx: MutationContext<'gc>) -> Self {
-        // Flonums take hardware abs: `is_positive` is strict (`> 0.0`), so
-        // the general path below would negate `+0.0` to `-0.0`. This matches
-        // `FlAbs`, which always did `f64::abs`.
+        // `is_positive` is strict (`> 0.0`), so the general path would turn `+0.0` into `-0.0`.
         if let Self::Flonum(n) = self {
             return Self::Flonum(n.abs());
         }

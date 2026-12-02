@@ -1,5 +1,3 @@
-;; mop/class-protocol: ensure-class and ensure-class-using-class, the class
-;; accessors, and finalization.
 (import (srfi 64)
         (capy)
         (capy mop))

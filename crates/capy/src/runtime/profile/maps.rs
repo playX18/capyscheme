@@ -1,4 +1,4 @@
-//! Debug-info maps
+//! Debug-info maps for profiler symbolization.
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, RwLock};
 
@@ -11,8 +11,7 @@ use crate::runtime::objectmodel::proc::{
 };
 use crate::runtime::objectmodel::{Str, Symbol, Value, Vector};
 
-/// One srcmap run: `[start, start + len)` carries span id `span` with
-/// `flags` (`SRC_FLAG_*`).
+/// `[start, start + len)` carries span id `span`.
 #[derive(Clone, Copy)]
 pub struct SpanRun {
     pub start: u32,
@@ -21,14 +20,12 @@ pub struct SpanRun {
     pub span: u32,
 }
 
-/// A procedure's span table
 pub struct SpanTable {
     pub runs: Vec<SpanRun>,
     pub spans: Vec<String>,
 }
 
 impl SpanTable {
-    /// The span covering `pc`
     pub fn span_at(&self, pc: u32) -> Option<Option<&str>> {
         let mut lo = 0usize;
         let mut hi = self.runs.len();
@@ -55,7 +52,6 @@ impl SpanTable {
     }
 }
 
-/// Parse a packed srcmap value
 fn parse_srcmap(srcmap: Value<'_>) -> SpanTable {
     let mut table = SpanTable {
         runs: Vec::new(),
@@ -118,7 +114,7 @@ pub(crate) fn checksum(code_len: usize, code: &[u8]) -> u32 {
     hash
 }
 
-/// Interpreted procedure: bytecode range, content checksum, name, spans.
+/// `entry` bytecode range, with a content checksum.
 pub struct InterpEntry {
     pub start: u64,
     pub len: u32,
@@ -127,7 +123,6 @@ pub struct InterpEntry {
     pub table: Arc<SpanTable>,
 }
 
-/// Compiled procedure
 pub struct JitEntry {
     pub base: u64,
     pub end: u64,
@@ -140,8 +135,7 @@ pub struct JitEntry {
     pub sites: Vec<(u32, Vec<String>)>,
 }
 
-/// Bytecode `pc` for a machine offset in sorted `reverse` rows, or
-/// `None` past `code_end`.
+/// `reverse` is sorted; `None` past `code_end`.
 pub fn reverse_lookup(reverse: &[(u32, u32)], code_end: u32, offset: u32) -> Option<u32> {
     if offset >= code_end {
         return None;
@@ -180,8 +174,7 @@ fn lookup_range<T>(
     }
 }
 
-/// Drop entries overlapping `[start, end)`: a new live object there
-/// proves them stale (live objects never overlap).
+/// Overlapping entries are stale, since live objects never overlap.
 fn evict_overlapping<T>(
     map: &mut BTreeMap<u64, T>,
     start: u64,
@@ -194,7 +187,7 @@ fn evict_overlapping<T>(
     });
 }
 
-/// Procedure name from block metadata, best effort.
+/// Best effort.
 fn block_name(info: Value<'_>) -> String {
     if let Some(value) = metadata_field(info, "name") {
         if value.is::<Symbol>() {
@@ -207,8 +200,6 @@ fn block_name(info: Value<'_>) -> String {
     String::from("anonymous")
 }
 
-/// Publish an interpreted procedure's debug info. Called from
-/// [`CodeBlock::new_bytecode`](crate::runtime::objectmodel::proc::CodeBlock)
 pub(crate) fn publish_interp<'gc>(entry: u64, code: &[u8], srcmap: Value<'gc>, info: Value<'gc>) {
     let table = Arc::new(parse_srcmap(srcmap));
     let name = block_name(info);
@@ -229,17 +220,14 @@ pub(crate) fn publish_interp<'gc>(entry: u64, code: &[u8], srcmap: Value<'gc>, i
     );
 }
 
-/// Greatest interpreted entry containing `addr`, checksum-verified.
-/// A mismatch removes the entry (freed and reused memory) and reports
-/// nothing.
+/// A checksum mismatch (freed and reused memory) removes the entry.
 fn lookup_interp(addr: u64) -> Option<Arc<InterpEntry>> {
     let map = INTERP.read().unwrap();
     let entry = lookup_range(&map, addr, |entry| {
         (entry.start, entry.start + entry.len as u64)
     })?;
-    // SAFETY: bytecode buffers live in `NonMoving` space, which the GC
-    // never unmaps: the bytes are readable (if stale) whatever state
-    // the buffer is in.
+    // SAFETY: bytecode lives in `NonMoving` space, never unmapped, so the bytes are
+    // readable even if stale.
     let live = unsafe { std::slice::from_raw_parts(entry.start as *const u8, entry.len as usize) };
     if checksum(entry.len as usize, live) != entry.checksum {
         let start = entry.start;
@@ -257,7 +245,6 @@ pub(crate) fn reap_interp() {
     }
 }
 
-/// Publish a compiled procedure's debug info
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn publish_jit<'gc>(
     base: u64,
@@ -290,9 +277,8 @@ pub(crate) fn publish_jit<'gc>(
     );
 }
 
-/// The frames of each of `sites` as `name file:line:col` labels, innermost
-/// first, by machine offset. `code_block_at` reads a code block of the unit's
-/// constant table.
+/// `name file:line:col` labels per site by machine offset, innermost first;
+/// `code_block_at` reads the unit's constant table.
 #[cfg(all(not(windows), any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub(crate) fn return_site_labels<'gc>(
     sites: &[crate::runtime::codegen::unit::ReturnSite],
@@ -327,8 +313,7 @@ pub(crate) fn return_site_labels<'gc>(
         .collect()
 }
 
-/// Publish an optimized unit: its return addresses, each with the frames,
-/// inlined ones included, that it returns into.
+/// Frames include inlined ones.
 pub(crate) fn publish_optimized(base: u64, end: u64, name: String, sites: Vec<(u32, Vec<String>)>) {
     let mut map = JIT.write().unwrap();
     evict_overlapping(&mut map, base, end, |entry| (entry.base, entry.end));
@@ -346,7 +331,6 @@ pub(crate) fn publish_optimized(base: u64, end: u64, name: String, sites: Vec<(u
     );
 }
 
-/// Remove a compiled procedure's entry
 pub(crate) fn remove_jit(base: u64) {
     JIT.write().unwrap().remove(&base);
 }
@@ -365,14 +349,12 @@ pub(crate) fn bytecode_pc(address: u64) -> Option<u32> {
     reverse_lookup(&entry.reverse, entry.code_end, offset)
 }
 
-/// Machine span containing `ra`
 pub(crate) fn handler_code_span(ra: u64) -> Option<(u64, u64)> {
     let map = JIT.try_read().ok()?;
     let entry = lookup_range(&map, ra, |entry| (entry.base, entry.end))?;
     Some((entry.base, entry.end))
 }
 
-/// Bytecode span containing `return-point`
 pub(crate) fn handler_bytecode_span(retpt: u64) -> Option<(u64, u64)> {
     let map = INTERP.try_read().ok()?;
     let entry = lookup_range(&map, retpt, |entry| {
@@ -390,10 +372,6 @@ pub(crate) fn note_native_closure(closure_bits: u64, name: String) {
 
 fn native_name(closure_bits: u64) -> Option<String> {
     NATIVE_NAMES.read().unwrap().get(&closure_bits).cloned()
-}
-
-fn template_range() -> Option<(u64, u64)> {
-    codegen::template_image::code_range()
 }
 
 static NATIVE_SYMBOLS: RwLock<BTreeMap<u64, String>> = RwLock::new(BTreeMap::new());
@@ -450,8 +428,7 @@ fn span_label(name: &str, table: &SpanTable, pc: u64, base: u64) -> String {
     }
 }
 
-/// Symbolize a caller frame. One physical frame of optimized code is several
-/// labels, innermost first.
+/// One physical optimized frame yields several labels, innermost first.
 pub fn symbolize_caller(ra: u64, resume: u64, closure: u64) -> Vec<String> {
     if let Some(entry) = lookup_jit(ra) {
         let offset = ra.wrapping_sub(entry.base) as u32;
@@ -479,7 +456,7 @@ fn symbolize_physical_caller(ra: u64, resume: u64, closure: u64) -> String {
     {
         return String::from("???");
     }
-    if let Some((base, end)) = template_range()
+    if let Some((base, end)) = codegen::template_image::code_range()
         && ra >= base
         && ra < end
     {
@@ -487,7 +464,6 @@ fn symbolize_physical_caller(ra: u64, resume: u64, closure: u64) -> String {
     }
     if let Some(entry) = lookup_jit(ra) {
         let offset = ra.wrapping_sub(entry.base) as u32;
-        // The span table is keyed by bytecode pc.
         if let Some(pc) = reverse_lookup(&entry.reverse, entry.code_end, offset) {
             let label = match entry.table.span_at(pc) {
                 Some(Some(span)) => format!("{} {span}", entry.name),
@@ -505,7 +481,7 @@ pub fn symbolize_running(rip: u64, pcreg: u64, closure: u64) -> String {
     if let Some(name) = native_name(closure) {
         return sanitize(&name);
     }
-    if let Some((base, end)) = template_range()
+    if let Some((base, end)) = codegen::template_image::code_range()
         && rip >= base
         && rip < end
     {

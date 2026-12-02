@@ -158,14 +158,6 @@
         (cons 'source-line (vector-ref src 1)))
       '()))
 
-  ;(define-syntax test
-  ;  (syntax-rules ()
-  ;    [(_ expr expected)
-  ;     (begin
-  ;       (run-test 'expr
-  ;                 (catch-exns (lambda () expr))
-  ;                 expected
-  ;                 ))]))
   (define-syntax test
     (lambda (x)
       (syntax-case x ()

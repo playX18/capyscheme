@@ -62,7 +62,7 @@ impl<'gc> Number<'gc> {
             Self::Fixnum(_) | Self::BigInt(_) => self,
             Self::Flonum(fl) => Self::Flonum(fl.round_ties_even()),
             Self::Rational(_) => {
-                // A non-integer rational: compare its fractional part with 1/2.
+                // Compare the fractional part with 1/2.
                 let floor = self.floor(ctx);
                 let frac = Self::sub(ctx, self, floor);
                 let half = Self::Rational(Rational::new(ctx, Number::Fixnum(1), Number::Fixnum(2)));

@@ -1,5 +1,3 @@
-;; mop/invalidation: adding and removing methods, class redefinition with its
-;; subclass fan-out, and the dependents protocol.
 (import (srfi 64)
         (capy)
         (capy mop))

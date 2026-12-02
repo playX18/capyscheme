@@ -1,4 +1,3 @@
-;;; SRFI 112 tests: every inquiry answers a non-empty string.
 (import (rnrs) (srfi 64) (srfi 112))
 
 (test-begin "srfi 112")

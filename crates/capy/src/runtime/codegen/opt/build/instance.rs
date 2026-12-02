@@ -1,8 +1,7 @@
 //! Inline `make-instance` for a statically known class.
 
-use crate::runtime::codegen::opt::ir::frame_state::FrameState;
 use crate::runtime::codegen::opt::ir::func::{Value as IrValue, ValueDef};
-use crate::runtime::codegen::opt::ir::inst::{Constant, Op, Terminator};
+use crate::runtime::codegen::opt::ir::inst::{Constant, Op};
 use crate::runtime::codegen::opt::ir::types::Type;
 use crate::runtime::objectmodel::Value as SchemeValue;
 use crate::runtime::objectmodel::class::{ClassCategory, ClassDescriptor};
@@ -34,7 +33,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         if !class_value.is::<ClassDescriptor>() {
             return Ok(None);
         }
-        // SAFETY: checked above.
         let class = class_value.downcast::<ClassDescriptor>();
         if class.category() != ClassCategory::Scheme || !class.has_plain_scheme_allocation() {
             return Ok(None);
@@ -71,10 +69,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
 
         let callee_const = self.value_const(callee_value);
         let same_callee = self.value_op(Op::EqBits, &[callee, callee_const], Type::Bool, None);
-        self.guard_before_call(same_callee, frame);
+        self.guard_true(same_callee, frame);
         let class_const = self.value_const(class_value);
         let same_class = self.value_op(Op::EqBits, &[class_arg, class_const], Type::Bool, None);
-        self.guard_before_call(same_class, frame);
+        self.guard_true(same_class, frame);
 
         let header = self.value_op(
             Op::Const(Constant::Int64(storage_header as i64)),
@@ -193,22 +191,17 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 }
                 saw_edge.then_some(resolved).flatten()
             }
-            // The builder keeps a non-folded `cell-ref` as a load from the
-            // pool cell. When that cell is a `Variable`, its current value is
-            // the value the load would produce; the identity guard pays for a
-            // concurrent write.
+            // A non-folded `cell-ref` of a `Variable` cell: the load would produce its current
+            // value, and the identity guard pays for a concurrent write.
             ValueDef::Inst(inst) => match self.func.insts[inst].op {
                 // A class check only refines its operand.
                 Op::CheckClass(_) | Op::CheckCode(_) => {
                     let src = self.func.args(inst)[0];
                     self.resolve_constant(src, visiting, memo, &mut child_cycle)
                 }
-                // The requesting closure's free variables are known when the
-                // compile was entered from it. The identity guards make the
-                // value an assumption: another closure of the same code (a
-                // second library instance) fails its guard and deopts. The
-                // closure operand itself may be a block parameter in a join,
-                // so its identity is not required here.
+                // The requesting closure's free variables are an assumption: another closure of the
+                // same code fails the identity guard and deopts. The closure operand may be a join
+                // block parameter, so its identity is not required.
                 Op::LoadFree { index } => {
                     if self.entry_closure.is_some() {
                         self.free_cells.get(index as usize).copied()
@@ -254,20 +247,5 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
             _ => None,
         }
-    }
-
-    fn guard_before_call(&mut self, cond: IrValue, frame: FrameState) {
-        let cont = self.func.new_block();
-        let fail = self.func.new_block();
-        let then = self.func.edge(cont, &[]);
-        let otherwise = self.func.edge(fail, &[]);
-        self.terminate(Terminator::Branch {
-            cond,
-            then,
-            otherwise,
-        });
-        self.cur = fail;
-        self.terminate(Terminator::Deopt { frame });
-        self.cur = cont;
     }
 }

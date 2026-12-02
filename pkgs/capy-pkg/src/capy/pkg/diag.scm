@@ -6,21 +6,13 @@
     report-diagnostics!
     report-summary!)
   (import (rnrs)
-    (only (capy) current-directory)
+    (only (capy) current-directory string-prefix?)
     (core diagnostics)
     (capy diagnostics json)
     (capy diagnostics render)
     (srfi 180)
-    (capy pkg ui))
-
-  (define (split-lines text)
-    (let loop ([i 0] [start 0] [out '()])
-      (cond
-        [(= i (string-length text))
-          (reverse (if (> i start) (cons (substring text start i) out) out))]
-        [(char=? (string-ref text i) #\newline)
-          (loop (+ i 1) (+ i 1) (cons (substring text start i) out))]
-        [else (loop (+ i 1) start out)])))
+    (capy pkg ui)
+    (only (capy pkg util) split-lines))
 
   (define (join-lines lines)
     (let loop ([lines lines] [out ""])
@@ -63,10 +55,6 @@
         [(eq? (diagnostic-severity (car ds)) severity) (loop (cdr ds) (+ n 1))]
         [else (loop (cdr ds) n)])))
 
-
-  (define (string-prefix? prefix s)
-    (and (>= (string-length s) (string-length prefix))
-      (string=? (substring s 0 (string-length prefix)) prefix)))
 
   (define (relative-file file)
     (let* ([cwd (current-directory)]

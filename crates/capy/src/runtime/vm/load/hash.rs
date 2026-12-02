@@ -1,15 +1,11 @@
-//! Stable hashes of the compiled-library metadata: the source hash, the interface hash
-//! and the compiler id of a library decl (see `boot/environments.scm`).
-//!
-//! The hash is SHA-256 cut to 128 bits and written as 32 lowercase hex digits. It does not
-//! depend on the process, the platform or the Rust version, so it can be stored in a FASL
-//! file and compared by a later run.
+//! Stable hashes of compiled-library metadata (source, interface, compiler id; see
+//! `boot/environments.scm`): SHA-256 cut to 128 bits as 32 hex digits, independent of
+//! process, platform and Rust version so it can be stored in FASL files.
 
 use sha2::{Digest, Sha256};
 
 use crate::runtime::objectmodel::{Str, Symbol, Value, Vector};
 
-/// Number of hex digits of a hash.
 const HASH_DIGITS: usize = 32;
 
 fn finish(hasher: Sha256) -> String {
@@ -21,16 +17,14 @@ fn finish(hasher: Sha256) -> String {
     out
 }
 
-/// The hash of a byte string.
 pub fn hash_bytes(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     finish(hasher)
 }
 
-/// Feeds the datum `value` into `hasher`: pairs, vectors, symbols, strings and the immediate
-/// values by structure, tagged so that `(a)` and `a` differ. Other objects by their printed
-/// form.
+/// Structural for pairs, vectors, symbols, strings and immediates, tagged so `(a)` and
+/// `a` differ; other objects hash their printed form.
 fn feed<'gc>(hasher: &mut Sha256, value: Value<'gc>) {
     let mut current = value;
     loop {
@@ -81,20 +75,18 @@ fn feed<'gc>(hasher: &mut Sha256, value: Value<'gc>) {
     hasher.update(*b")");
 }
 
-/// The hash of the datum `value`.
 pub fn hash_datum<'gc>(value: Value<'gc>) -> String {
     let mut hasher = Sha256::new();
     feed(&mut hasher, value);
     finish(hasher)
 }
 
-/// The layout of a library decl, see `boot/environments.scm`: the number of its fields. A
-/// decl of another layout is not read, so it is part of the compiler id.
+/// Field count of a library decl (`boot/environments.scm`); part of the compiler id,
+/// since another layout is not read.
 const DECL_LAYOUT: u32 = 14;
 
-/// The id of this compiler: the format hash of the bytecode and primitive table, the layout of
-/// the library decls and the version of capy. A compiled library made by another compiler is
-/// recompiled.
+/// Bytecode and primitive format hash, decl layout and capy version; a library made by
+/// another compiler is recompiled.
 pub fn compiler_id() -> String {
     format!(
         "{:016x}-d{}-{}",

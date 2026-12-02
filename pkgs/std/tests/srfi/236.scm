@@ -1,4 +1,3 @@
-;;; Adapted from the old smoke test for SRFI 236, with the SRFI text's cases.
 (import (rnrs) (rnrs mutable-pairs) (srfi 64) (srfi 236))
 
 (test-begin "srfi 236")

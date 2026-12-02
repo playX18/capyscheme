@@ -63,7 +63,6 @@ pub(crate) struct GlobalInner<R: ?Sized> {
     root: R,
 }
 
-/// A reference counted global root of type `R`.
 pub struct Global<R>
 where
     R: for<'a> Rootable<'a>,
@@ -94,8 +93,7 @@ where
     R: for<'a> Rootable<'a>,
     for<'a> Root<'a, R>: Sized + Trace,
 {
-    /// Create a new global root. This function will trace `value` on each GC cycle and preserve
-    /// it. Created root is unregistered automatically once instance of this type is dropped.
+    /// Creates a global root, traced on each GC cycle and unregistered on drop.
     pub fn new<'gc>(value: Root<'gc, R>) -> Self {
         let root = Box::leak(Box::new(GlobalInner {
             refcount: AtomicUsize::new(1),
@@ -111,8 +109,6 @@ where
         Self { root: root_ptr }
     }
 
-    /// Get a temporary access to a global root which is valid for the lifetime
-    /// of current heap mutation.
     pub fn fetch<'gc>(&self, mc: impl Into<Mutation<'gc>>) -> &Root<'gc, R> {
         unsafe {
             let _ = mc.into();
@@ -122,13 +118,9 @@ where
         }
     }
 
-    /// Get access to a global root without a mutator token.
-    ///
+    /// Accesses a global root without a mutator token.
     /// # Safety
-    ///
-    /// The caller must not retain references derived from the returned root
-    /// across a GC safepoint or use it to mutate GC-managed fields without the
-    /// normal mutation context and write barriers.
+    /// Do not keep derived references across a safepoint, or mutate without write barriers.
     pub(crate) unsafe fn fetch_unchecked<'gc>(&self) -> &Root<'gc, R> {
         unsafe {
             let root = &*self.root.as_ptr();

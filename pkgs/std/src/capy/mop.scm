@@ -1,5 +1,3 @@
-; MOP library exports.
-
 (library (capy mop)
   (export
     <standard-class>
@@ -90,7 +88,6 @@
     capy-mop-features)
   (import (capy))
 
-  ; AMOP aliases.
   (define <standard-class> <class>)
   (define <standard-generic-function> <generic>)
   (define <standard-method> <method>)
@@ -98,7 +95,6 @@
   (define method-generic-function method-generic)
   (define method-function method-body)
 
-  ; MOP feature symbols.
   (define (capy-mop-features)
     '(mop/library mop/combination mop/long-combination-subset mop/invocation
       mop/class-protocol mop/dfun mop/custom-dfun mop/slot-protocol

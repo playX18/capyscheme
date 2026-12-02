@@ -1,34 +1,9 @@
-;;; Child processes.
-;;;
-;;; A program is run with the arguments it is given, found in the `PATH`, and no shell is
-;;; involved. `spawn` starts one and returns a process, `process-wait` waits for it:
-;;;
-;;;   (spawn "cc" '("-c" "a.c") #:env '(("CFLAGS" . "-O2")) #:cwd "src" #:stdout "build.log")
+;;; Child processes, found in the `PATH` and run without a shell. `spawn` options: #:env (name
+;;; . value, #f removes), #:cwd, #:stdin, #:stdout, #:stderr (inherit, null, pipe, string, bytes,
+;;; path, (append PATH), stderr also `stdout`). Collected output is read as written, so children
+;;; never block on full pipes. See `process-wait`, `process-wait-any`, `run` and `run-jobs`. Exit
+;;; status is the exit code, or the negated number of the terminating signal.
 ;;;   (run/string "git" '("rev-parse" "HEAD"))          ; => "4f1c2e9...\n"
-;;;
-;;; The keyword arguments of `spawn` are
-;;;
-;;;   #:env     an alist of (name . value): variables set in the environment of the child, on
-;;;             top of the one of this process; (name . #f) removes one
-;;;   #:cwd     the working directory of the child
-;;;   #:stdin   `inherit` (the default), `null`, `pipe` (see `process-stdin`) or the path of a
-;;;             file to read
-;;;   #:stdout  `inherit` (the default), `null`, `pipe` (see `process-stdout`), `string` or
-;;;             `bytes` (the output is collected while the process runs: see
-;;;             `process-stdout-string`), the path of a file to write, or `(append PATH)`
-;;;   #:stderr  like #:stdout, and `stdout`, which sends it where standard output goes
-;;;
-;;; The output of a child that is collected, or written to a file, is read as the child writes
-;;; it, so a child that writes more than a pipe holds never waits for this process while this
-;;; process waits for it, and any number of children can run at once.
-;;;
-;;; Waiting for several children is `process-wait-any`: no polling, the thread sleeps until one
-;;; of them exits. A process pool runs a number of children at the most:
-;;;
-;;;   (run-jobs (map (lambda (file) (lambda () (spawn "cc" (list "-c" file)))) files) #:jobs 4)
-;;;
-;;; The exit status of a process is its exit code, or the negative of the number of the signal
-;;; that ended it.
 
 (library (capy process)
   (export spawn
@@ -78,7 +53,7 @@
     (capy channel)
     (core thread))
 
-  ;; The `done` channel of a process is closed when it has exited and `status` is set.
+  ;; `done` is closed once the process has exited and `status` is set.
   (define-record-type (process %make-process process?)
     (fields id
       command
@@ -91,8 +66,6 @@
       (mutable err-capture)))
 
   (define (process-exit-status p) (process-status p))
-
-  ;; ----- spawning -----
 
   (define (stdio-argument who spec what)
     (cond
@@ -168,8 +141,6 @@
               (channel-close done))))
       p))
 
-  ;; ----- waiting -----
-
   ;; Waits for the process to exit and returns its exit status.
   (define (process-wait p)
     (channel-recv/ok (process-done p))
@@ -177,8 +148,7 @@
 
   (define (process-success? p) (eqv? (process-wait p) 0))
 
-  ;; Waits until one of the processes PROCESSES has exited and returns it (the first of them
-  ;; when several have). Its status is in `process-exit-status`.
+  ;; Waits until one has exited and returns it (the first of several).
   (define (process-wait-any processes)
     (when (null? processes)
       (assertion-violation 'process-wait-any "no processes to wait for"))
@@ -199,8 +169,8 @@
         => cdr]
       [else (assertion-violation who "unknown signal" signal)]))
 
-  ;; Sends the signal SIGNAL (`term` by default, or `hup`, `int`, `quit`, `kill`, or a number)
-  ;; to the process, when it has not exited. Returns whether it was sent.
+  ;; SIGNAL is `term` (default), `hup`, `int`, `quit`, `kill` or a number; returns whether sent
+  ;; (not after exit).
   (define process-kill
     (case-lambda
       [(p) (process-kill p 'term)]
@@ -209,16 +179,13 @@
           (and (not (process-status p))
             (%process-kill (process-id p) number)))]))
 
-  ;; ----- output -----
-
   (define (capture-bytes who p thread)
     (unless thread
       (error who "the output of the process is not collected: spawn it with #:stdout 'string or 'bytes"
         (process-command p)))
     (thread-join thread))
 
-  ;; The bytes the process wrote to standard output; waits for the end of the output. It is
-  ;; the output of a process spawned with #:stdout 'string or 'bytes.
+  ;; Waits for the end of the output; for processes spawned with #:stdout 'string or 'bytes.
   (define (process-stdout-bytes p) (capture-bytes 'process-stdout-bytes p (process-out-capture p)))
   (define (process-stderr-bytes p) (capture-bytes 'process-stderr-bytes p (process-err-capture p)))
 
@@ -227,8 +194,6 @@
 
   (define (process-stdout-string p) (decode (process-stdout-bytes p)))
   (define (process-stderr-string p) (decode (process-stderr-bytes p)))
-
-  ;; ----- run -----
 
   (define-condition-type &process-failure &error
     make-process-failure
@@ -254,10 +219,8 @@
               (string-append " (exit status " (number->string status) ")"))
             (if (string=? stderr "") "" (string-append "\n" stderr)))))))
 
-  ;; Runs the program and waits for it. The output is collected by default (`process-stdout-string`,
-  ;; `process-stderr-string`) and standard input is empty. Raises a `&process-failure` condition
-  ;; that holds the command, the exit status and what the program wrote to standard error when the
-  ;; status is not 0. Returns the process.
+  ;; Waits and returns the process; output is collected by default and stdin empty. A nonzero
+  ;; status raises `&process-failure` with the command, status and standard error.
   (define (run program args
             #:env [env '()]
             #:cwd [cwd #f]
@@ -270,7 +233,7 @@
         (raise (failure p)))
       p))
 
-  ;; Runs the program like `run` and returns what it wrote to standard output.
+  ;; Like `run`, but returns standard output.
   (define (run/string program args
             #:env [env '()]
             #:cwd [cwd #f]
@@ -278,12 +241,10 @@
             #:stderr [stderr 'string])
     (process-stdout-string (run program args #:env env #:cwd cwd #:stdin stdin #:stderr stderr)))
 
-  ;; ----- pools -----
-
   (define-record-type (process-pool %make-process-pool process-pool?)
     (fields size (mutable running)))
 
-  ;; A pool of at most SIZE processes at once.
+  ;; At most SIZE processes at once.
   (define (make-process-pool size)
     (unless (and (exact-integer? size) (> size 0))
       (assertion-violation 'make-process-pool "expected a positive size" size))
@@ -292,8 +253,7 @@
   (define (process-pool-count pool) (length (process-pool-running pool)))
   (define (process-pool-full? pool) (>= (process-pool-count pool) (process-pool-size pool)))
 
-  ;; Calls THUNK, which starts a process, and adds the process to the pool under TAG. The pool
-  ;; must not be full. Returns the process.
+  ;; THUNK starts a process, added under TAG; the pool must not be full. Returns it.
   (define (process-pool-start! pool tag thunk)
     (when (process-pool-full? pool)
       (error 'process-pool-start! "the pool is full"))
@@ -301,8 +261,7 @@
       (process-pool-running-set! pool (append (process-pool-running pool) (list (cons tag p))))
       p))
 
-  ;; Waits until a process of the pool has exited, removes it from the pool and returns its tag
-  ;; and the process.
+  ;; Waits for one to exit, removes it, and returns its tag and the process.
   (define (process-pool-wait! pool)
     (let ([running (process-pool-running pool)])
       (when (null? running)
@@ -316,8 +275,7 @@
   (define (remq x list)
     (cond [(null? list) '()] [(eq? x (car list)) (cdr list)] [else (cons (car list) (remq x (cdr list)))]))
 
-  ;; Calls every thunk of THUNKS, which starts a process, keeping at most JOBS processes
-  ;; running, and returns the finished processes in the order of the thunks.
+  ;; At most JOBS run at once; returns finished processes in thunk order.
   (define (run-jobs thunks #:jobs [jobs 4])
     (let ([pool (make-process-pool jobs)]
           [results (make-vector (length thunks) #f)])
@@ -337,11 +295,8 @@
             (loop (cdr thunks) (+ index 1))]))
       (vector->list results)))
 
-  ;; ----- exec -----
-
-  ;; Replaces this process with PROGRAM, run with the arguments ARGV (which start with the name
-  ;; the program is to know itself by). PROGRAM is a path: it is not searched for in the PATH.
-  ;; Returns only when the program cannot be run: it raises the I/O error then.
+  ;; Replaces this process with PROGRAM (a path, not searched in PATH); ARGV starts with its own
+  ;; name. Returns only by raising an I/O error.
   (define (exec-process program argv)
     (flush-output-port (current-output-port))
     (flush-output-port (current-error-port))

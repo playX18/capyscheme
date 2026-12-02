@@ -1,43 +1,16 @@
-//! Strip mining of counted loops, to remove the safepoint poll from the loop
-//! that does the work.
+//! Strip mining of counted loops (Graal `LoopSafepointPlacement`, HotSpot loop
+//! strip mining): an outer loop polls once per chunk of inner iterations.
 //!
-//! A counted loop is split into an outer loop that polls and an inner loop
-//! that runs at most one chunk of iterations without polling:
-//!
-//! ```text
-//! O(i, xs): safepoint
-//!           lim = i moved `chunk` steps toward n, not past it
-//!           jump H(i, xs)
-//! H(i, xs): ... br (i < lim) -> body, X
-//! X:        br (i < n) -> O(i, xs), exit
-//! ```
-//!
-//! This is Graal's `LoopSafepointPlacement` and HotSpot's loop strip mining.
 //! The outer poll keeps every service of the original one (GC, interrupts,
-//! preemption, kill, lazy invalidation) at an interval bounded by the chunk
-//! size. Its frame is the header's poll frame read over the outer parameters,
-//! so a deopt there resumes at the same bytecode state.
-//!
-//! A loop whose range facts bound the whole run to one chunk loses its polls
-//! without the outer loop.
-//!
-//! A loop qualifies when it is innermost, makes no call, and its header
-//! polls, writes nothing, and branches on a comparison of a raw int64
-//! parameter `i` with a bound defined outside the loop. Every back edge must
-//! move `i` by a constant of one sign, in the direction the comparison ends
-//! the loop. Loops the unroller has already doubled qualify, since the deltas
-//! are followed through the blocks of the loop. A loop that exits on
-//! equality must step by exactly one.
-//!
-//! The pass runs once, after the pipeline has reached its fixed point:
-//! predication, hoisting and unrolling all read the header's poll frame.
+//! preemption, kill, invalidation) at an interval bounded by the chunk. Runs
+//! once after the fixed point, as earlier passes read the header's poll frame.
 
 use std::collections::{HashMap, HashSet};
 
 use super::PassOutcome;
 use super::forward::def_inst;
 use super::licm::entry_frame_in;
-use super::loops::{Loop, canon, find_loops, inst_blocks, int_const, loop_defined, retarget};
+use super::loops::{Loop, canon, find_loops, inst_blocks, int_const, loop_defined};
 use super::range;
 use crate::runtime::codegen::jit::config::opt;
 use crate::runtime::codegen::opt::ir::frame_state::FrameState;
@@ -60,8 +33,6 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
     let mut changed = false;
     let mut work = func.blocks.len();
     for lp in &loops {
-        // Only innermost loops: transforming one leaves the others' block
-        // sets as they were.
         let innermost = loops
             .iter()
             .all(|other| other.header == lp.header || !lp.member[other.header]);
@@ -77,7 +48,6 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
 /// What [`strip_loop`] needs to know about a qualifying loop.
 struct Shape {
     poll: FrameState,
-    /// The position of the counter among the header parameters.
     position: usize,
     cond: Value,
     cmp: Cmp,
@@ -85,30 +55,8 @@ struct Shape {
     bound: Value,
     /// `counter ? bound` while the loop continues.
     relation: Cmp,
-    /// Whether the counter grows.
     up: bool,
     continue_is_then: bool,
-}
-
-fn swapped(cmp: Cmp) -> Cmp {
-    match cmp {
-        Cmp::Lt => Cmp::Gt,
-        Cmp::Le => Cmp::Ge,
-        Cmp::Gt => Cmp::Lt,
-        Cmp::Ge => Cmp::Le,
-        other => other,
-    }
-}
-
-fn negated(cmp: Cmp) -> Cmp {
-    match cmp {
-        Cmp::Eq => Cmp::Ne,
-        Cmp::Ne => Cmp::Eq,
-        Cmp::Lt => Cmp::Ge,
-        Cmp::Le => Cmp::Gt,
-        Cmp::Gt => Cmp::Le,
-        Cmp::Ge => Cmp::Lt,
-    }
 }
 
 /// The smallest and largest amount `value` adds to the header parameter
@@ -181,7 +129,6 @@ fn delta_of(
     result
 }
 
-/// The [`Shape`] of `lp`, if it qualifies.
 fn shape(func: &Func, lp: &Loop) -> Option<Shape> {
     let header = lp.header;
     for &block in &lp.blocks {
@@ -252,9 +199,9 @@ fn shape(func: &Func, lp: &Loop) -> Option<Shape> {
         (_, Some(position)) if invariant(args[0]) => (position, args[0], false),
         _ => return None,
     };
-    let mut relation = if counter_is_lhs { cmp } else { swapped(cmp) };
+    let mut relation = if counter_is_lhs { cmp } else { cmp.swapped() };
     if !continue_is_then {
-        relation = negated(relation);
+        relation = relation.negated();
     }
 
     let counter = params[position];
@@ -360,55 +307,31 @@ fn chunk_limit(
     bound: Value,
     chunk: i64,
 ) -> Value {
-    fn emit(func: &mut Func, block: Block, op: Op, args: &[Value], ty: Type) -> Value {
-        func.push_inst(block, op, args, Some(ty), None)
-            .expect("the operation has a result")
-    }
     let chunk = func.push_i64(block, chunk);
     let step = if shape.up { Op::AddI64 } else { Op::SubI64 };
-    let far = emit(func, block, step, &[start, chunk], Type::Int64);
+    let far = func.push_value(block, step, &[start, chunk], Type::Int64);
     if shape.relation == Cmp::Ne {
-        // The distance to the bound in the direction of travel, with
-        // wrapping, so a counter that is already past the bound keeps going
-        // as it did before.
+        // Wrapping distance to the bound in the direction of travel, so a counter
+        // already past the bound keeps going as before.
         let pair = if shape.up {
             [bound, start]
         } else {
             [start, bound]
         };
-        let distance = emit(func, block, Op::SubI64, &pair, Type::Int64);
-        let zero = emit(func, block, Op::Const(Constant::Int64(0)), &[], Type::Int64);
-        let ahead = emit(
-            func,
-            block,
-            Op::CmpI64(Cmp::Ge),
-            &[distance, zero],
-            Type::Bool,
-        );
-        let near = emit(
-            func,
-            block,
-            Op::CmpI64(Cmp::Lt),
-            &[distance, chunk],
-            Type::Bool,
-        );
-        let within = emit(func, block, Op::Select, &[near, bound, far], Type::Int64);
-        return emit(func, block, Op::Select, &[ahead, within, far], Type::Int64);
+        let distance = func.push_value(block, Op::SubI64, &pair, Type::Int64);
+        let zero = func.push_value(block, Op::Const(Constant::Int64(0)), &[], Type::Int64);
+        let ahead = func.push_value(block, Op::CmpI64(Cmp::Ge), &[distance, zero], Type::Bool);
+        let near = func.push_value(block, Op::CmpI64(Cmp::Lt), &[distance, chunk], Type::Bool);
+        let within = func.push_value(block, Op::Select, &[near, bound, far], Type::Int64);
+        return func.push_value(block, Op::Select, &[ahead, within, far], Type::Int64);
     }
-    // `far` wrapped if it ended up behind `start`, and the bound is then less
-    // than a chunk away. Both tests check whether one value comes before another
-    // in the direction of travel.
+    // `far` wrapped if it ended up behind `start`; the bound is then less than a
+    // chunk away.
     let before = if shape.up { Cmp::Lt } else { Cmp::Gt };
-    let wrapped = emit(func, block, Op::CmpI64(before), &[far, start], Type::Bool);
-    let closer = emit(func, block, Op::CmpI64(before), &[far, bound], Type::Bool);
-    let near = emit(func, block, Op::Select, &[closer, far, bound], Type::Int64);
-    emit(
-        func,
-        block,
-        Op::Select,
-        &[wrapped, bound, near],
-        Type::Int64,
-    )
+    let wrapped = func.push_value(block, Op::CmpI64(before), &[far, start], Type::Bool);
+    let closer = func.push_value(block, Op::CmpI64(before), &[far, bound], Type::Bool);
+    let near = func.push_value(block, Op::Select, &[closer, far, bound], Type::Int64);
+    func.push_value(block, Op::Select, &[wrapped, bound, near], Type::Int64)
 }
 
 fn strip_loop(func: &mut Func, lp: &Loop, chunk: i64) -> bool {
@@ -438,9 +361,7 @@ fn strip_loop(func: &mut Func, lp: &Loop, chunk: i64) -> bool {
         .filter(|&block| block != outer && !lp.member[block])
         .collect();
     for block in entering {
-        if let Some(term) = &mut func.blocks[block].term {
-            retarget(term, header, outer);
-        }
+        func.retarget(block, header, outer);
     }
     for entry in &mut func.osr {
         if entry.header == header {

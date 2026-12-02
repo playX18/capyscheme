@@ -1,4 +1,4 @@
-//! Returning glue for Tier 2 code
+//! Returning glue for Tier 2 code.
 
 use crate::bytecode::def::{OpGetSlotMetadata, OpPutSlotMetadata};
 use crate::runtime::MutationContext;
@@ -8,9 +8,8 @@ use crate::runtime::prims::calls::{self as prims, PrimError};
 use crate::runtime::prims::def::Primitive;
 use crate::runtime::vm::thunks::gc::yieldpoint_block;
 
-/// What a checked helper returns: the result in the first word and a status
-/// in the second. Status 0 means the result is valid. Any other status means
-/// the instruction must run in baseline.
+/// A checked helper's result and status. Nonzero status means the instruction
+/// must run in baseline.
 #[repr(C)]
 pub(crate) struct OptReturn {
     pub value: u64,
@@ -29,9 +28,7 @@ impl OptReturn {
 }
 
 /// The procedure registered at runtime-procedure index `id`.
-///
 /// # Safety
-///
 /// `th` is the current mutator's context, called from Tier 2 code.
 pub(crate) unsafe extern "C" fn capy_opt_runtime_proc(th: *const (), id: u64) -> OptReturn {
     // SAFETY: `th` is the mutator context the emitter passes.
@@ -39,13 +36,9 @@ pub(crate) unsafe extern "C" fn capy_opt_runtime_proc(th: *const (), id: u64) ->
     OptReturn::ok(runtime_procs::get(ctx, id as u32).bits())
 }
 
-/// The symbol switch of `value` on the table at `table`, as a fixnum: the
-/// entry index of the matching case, or -1 for the default. A value that is
-/// not a symbol deopts, and baseline falls through there.
-///
+/// The case index of symbol `value` in the table, -1 for default; non-symbols deopt.
 /// # Safety
-///
-/// `table` is the address of an `OpSwitchSymbol` table in a live code buffer.
+/// `table` addresses an `OpSwitchSymbol` table in a live code buffer.
 pub(crate) unsafe extern "C" fn capy_opt_switch_symbol(
     _th: *const (),
     value: u64,
@@ -59,12 +52,9 @@ pub(crate) unsafe extern "C" fn capy_opt_switch_symbol(
     }
 }
 
-/// The hit path of `get_slot`: the value in the slot the site's cache names
-/// for the object's class. A miss deopts, and baseline runs the lookup.
-///
+/// The `get_slot` cache hit path; a miss deopts.
 /// # Safety
-///
-/// `meta` is the address of the site's `OpGetSlotMetadata` in a live buffer.
+/// `meta` is the site's `OpGetSlotMetadata` in a live buffer.
 pub(crate) unsafe extern "C" fn capy_opt_get_slot(
     _th: *const (),
     obj: u64,
@@ -81,13 +71,9 @@ pub(crate) unsafe extern "C" fn capy_opt_get_slot(
     }
 }
 
-/// The hit path of `put_slot`: stores `src` when the site's cache names the
-/// object's class. Nothing is stored on a miss, which deopts before any write.
-///
+/// The `put_slot` cache hit path; a miss deopts before any write.
 /// # Safety
-///
-/// `th` is the current mutator's context, and `meta` is the site's
-/// `OpPutSlotMetadata` in a live buffer.
+/// `th` is the mutator context; `meta` the site's `OpPutSlotMetadata`, live.
 pub(crate) unsafe extern "C" fn capy_opt_put_slot(
     th: *const (),
     obj: u64,
@@ -106,15 +92,9 @@ pub(crate) unsafe extern "C" fn capy_opt_put_slot(
     }
 }
 
-/// A generic slot read through the descriptor's slot cache. The cache is read
-/// at run time (a cleared or re-filled cache is observed), and the epoch is
-/// read before and after the lookup: an odd epoch (a change in progress) or a
-/// changed epoch is a miss.
-///
+/// Slot read via the descriptor's cache; an odd or changed epoch is a miss.
 /// # Safety
-///
-/// `generic` is a live `GenericDescriptor` and `obj` a Scheme value, passed
-/// from Tier 2 code. `th` is the current mutator's context.
+/// `th` is the mutator context, `generic` a live descriptor, `obj` a value.
 pub(crate) unsafe extern "C" fn capy_opt_generic_slot_get(
     th: *const (),
     generic: u64,
@@ -148,11 +128,8 @@ pub(crate) unsafe extern "C" fn capy_opt_generic_slot_get(
     }
 }
 
-/// The write counterpart of [`capy_opt_generic_slot_get`]. The result is the
-/// stored value, as the generic slot writer returns it.
-///
+/// The write counterpart of the generic slot read; returns the stored value.
 /// # Safety
-///
 /// As in `capy_opt_generic_slot_get`, with `src` a Scheme value.
 pub(crate) unsafe extern "C" fn capy_opt_generic_slot_put(
     th: *const (),
@@ -188,13 +165,9 @@ pub(crate) unsafe extern "C" fn capy_opt_generic_slot_put(
     }
 }
 
-/// The cached `NO_NEXT` method body for the argument classes, under the
-/// epoch seqlock. `arg1` is ignored when `argc` is one.
-///
+/// Cached `NO_NEXT` method body under the epoch seqlock; `argc` 1 ignores `arg1`.
 /// # Safety
-///
-/// `generic` is a live `GenericDescriptor`, the arguments are Scheme values
-/// and `argc` is a raw integer, passed from Tier 2 code.
+/// `generic` is a live descriptor, the arguments values, `argc` a raw integer.
 pub(crate) unsafe extern "C" fn capy_opt_generic_method(
     th: *const (),
     generic: u64,
@@ -234,14 +207,9 @@ pub(crate) unsafe extern "C" fn capy_opt_generic_method(
     }
 }
 
-/// Runs a pending safepoint on the mutator and returns. The yieldpoint runs
-/// the thread's handshakes, so a lazy-deopt eviction patches this stack
-/// here; the poll then tests its own unit's invalid word.
-///
+/// Runs a pending safepoint, whose handshakes may patch this stack for lazy deopt.
 /// # Safety
-///
-/// Called only from a Tier 2 yieldpoint, with `owner` the owner word of the
-/// unit's image and the poll's frame parked.
+/// Only from a Tier 2 yieldpoint with its frame parked; `owner` is the unit's.
 pub(crate) unsafe extern "C" fn capy_opt_yield(th: *const (), owner: *const u8) {
     // SAFETY: `th` is the mutator context the emitter passes.
     let ctx: MutationContext<'_> = unsafe { MutationContext::from_ptr(th) };
@@ -257,14 +225,9 @@ pub(crate) unsafe extern "C" fn capy_opt_yield(th: *const (), owner: *const u8) 
     }
 }
 
-/// Collects the `count` words at `from` into a fresh vector: the extra
-/// arguments of a variadic procedure, still in the incoming frame. Called from
-/// the entry glue before anything is written to the frame.
-///
+/// Copies the variadic extras into a vector before the entry glue writes the frame.
 /// # Safety
-///
-/// `th` is the current mutator's context, and `from` points at `count` words
-/// of Scheme values.
+/// `th` is the mutator context; `from` points at `count` Scheme values.
 pub(crate) unsafe extern "C" fn capy_opt_collect_rest(
     th: *const (),
     from: u64,
@@ -281,7 +244,6 @@ pub(crate) unsafe extern "C" fn capy_opt_collect_rest(
         let ctx: MutationContext<'_> = MutationContext::from_ptr(th);
         let values = std::slice::from_raw_parts(from as *const Value<'_>, count as usize);
         let vector = Vector::from_slice(ctx, values);
-        // The entry glue reads the count back from the status word.
         OptReturn {
             value: Value::from(vector).bits(),
             status: count,
@@ -289,15 +251,9 @@ pub(crate) unsafe extern "C" fn capy_opt_collect_rest(
     }
 }
 
-/// The list of the `count` values at `from`: the extras of a
-/// `return_point_values_rest` entry, read out of the callee frame the call
-/// just popped. The frame is above the live registers, so nothing collects
-/// before the values are copied.
-///
+/// Lists the callee frame's `count` values; nothing collects before the copy.
 /// # Safety
-///
-/// `th` is the current mutator's context, and `from` points at `count` words
-/// of Scheme values.
+/// `th` is the mutator context; `from` points at `count` Scheme values.
 pub(crate) unsafe extern "C" fn capy_opt_values_rest(
     th: *const (),
     from: u64,
@@ -316,15 +272,9 @@ pub(crate) unsafe extern "C" fn capy_opt_values_rest(
     }
 }
 
-/// Runs primitive `prim` over the `count` consecutive words at `from`, as the
-/// baseline's `capy_prim_n` does for a variadic call, but returns instead of
-/// raising. A primitive error is the status (its kind code, never 0) and the
-/// instruction runs again in baseline, which raises it.
-///
+/// Variadic primitive call; errors return as status and baseline raises them.
 /// # Safety
-///
-/// `th` is the current mutator's context, and `from` points at `count` words
-/// of Scheme values.
+/// `th` is the mutator context; `from` points at `count` Scheme values.
 pub(crate) unsafe extern "C" fn capy_opt_prim_n(
     th: *const (),
     prim: u64,
@@ -352,9 +302,8 @@ pub(crate) unsafe extern "C" fn capy_opt_prim_n(
 }
 
 /// # Safety
-///
-/// `th` is the current mutator's context and `vector` a vector made by
-/// [`capy_opt_collect_rest`] (or the empty-rest marker).
+/// `th` is the mutator context; `vector` is from `capy_opt_collect_rest` or the
+/// empty-rest marker.
 pub(crate) unsafe extern "C" fn capy_opt_rest_list(
     th: *const (),
     vector: u64,
@@ -386,17 +335,9 @@ pub(crate) unsafe extern "C" fn capy_opt_rest_list(
     }
 }
 
-/// Stores `value` in the variable `var` and fires its watchpoint set when it
-/// has one.
-///
+/// Sets `var` and fires watchpoints; breaking the caller's own assumption deopts.
 /// # Safety
-///
-/// `th` is the current mutator's context, and `var` a variable.
-///
-/// A write that breaks an assumption of the calling unit itself (`owner` is
-/// its image's owner word) deopts, since the unit must not continue. The exit
-/// resumes baseline at the `variable-set`, which stores the same value again
-/// and fires nothing, since the variable already holds it.
+/// `th` is the mutator context and `var` a variable.
 pub(crate) unsafe extern "C" fn capy_opt_variable_set(
     th: *const (),
     var: u64,
@@ -416,8 +357,7 @@ pub(crate) unsafe extern "C" fn capy_opt_variable_set(
     OptReturn::ok(0)
 }
 
-/// The length of the proper list `list`, or `None` for an improper or circular
-/// one.
+/// The length of a proper list; `None` if improper or circular.
 fn proper_length(list: Value<'_>) -> Option<usize> {
     use crate::heap::object::builtin_class_ids::PAIR;
     use crate::runtime::prims::calls::has_heap_class;
@@ -437,7 +377,6 @@ fn proper_length(list: Value<'_>) -> Option<usize> {
     checked_length(list)
 }
 
-/// [`proper_length`] with the cycle test from the start.
 fn checked_length(list: Value<'_>) -> Option<usize> {
     let (mut slow, mut fast) = (list, list);
     let mut len = 0usize;
@@ -465,13 +404,9 @@ fn checked_length(list: Value<'_>) -> Option<usize> {
     }
 }
 
-/// `(length v)` for a proper list, as a fixnum, in one pass and without the
-/// parked frame of the direct primitive wrapper. An improper or circular list
-/// deopts, and baseline raises the error from the call.
-///
+/// `length` in one pass; improper or circular lists deopt.
 /// # Safety
-///
-/// `th` is the current mutator's context, called from Tier 2 code.
+/// `th` is the mutator context, called from Tier 2 code.
 pub(crate) unsafe extern "C" fn capy_opt_length(_th: *const (), list: u64) -> OptReturn {
     match proper_length(Value::from_raw(list)) {
         Some(len) if len <= i32::MAX as usize => OptReturn::ok(Value::from_i32(len as i32).bits()),
@@ -506,7 +441,6 @@ pub(crate) unsafe extern "C" fn capy_opt_reduce_rational128(
     OptReturn::ok(value.bits())
 }
 
-/// Rebuilds the `i128` that a two-limb `(low, high)` pair encodes.
 fn join_i128(lo: u64, hi: u64) -> i128 {
     (((hi as u128) << 64) | lo as u128) as i128
 }
@@ -536,9 +470,8 @@ pub(crate) unsafe extern "C" fn capy_opt_arith(
         1 => numbers::number_minus(ctx, x, y),
         2 => numbers::number_times(ctx, x, y),
         3 => Value::new(order() == Some(Less)),
-        // `<=` and `>=` are the negations of `>` and `<`, as in `numbers::number_le`
-        // and `number_ge`, so an unordered pair that has no NaN (a complex
-        // number) is true. A NaN compares false, as the baseline's fast paths do.
+        // `<=`/`>=` negate `>`/`<` as in `numbers::number_le`/`ge`, so non-NaN
+        // unordered (complex) pairs are true; NaN is false, as in baseline.
         4 => Value::new(!(a.is_nan() || b.is_nan()) && order() != Some(Greater)),
         5 => Value::from(Number::equal(ctx, a, b)),
         6 => Value::new(order() == Some(Greater)),
@@ -550,7 +483,6 @@ pub(crate) unsafe extern "C" fn capy_opt_arith(
 }
 
 /// # Safety
-///
 /// `th` is the mutator context the emitter passes.
 pub(crate) unsafe extern "C" fn capy_opt_string_set(
     _th: *const (),
@@ -600,11 +532,8 @@ fn nth_pair<'gc>(list: Value<'gc>, index: usize) -> Option<Value<'gc>> {
     cursor.is_pair().then_some(cursor)
 }
 
-/// `(list-ref list index)`. A non-fixnum or negative index, or a list with no
-/// pair at `index`, deopts, and baseline raises the error.
-///
+/// `list-ref`; a bad index or short list deopts.
 /// # Safety
-///
 /// Called from Tier 2 code.
 pub(crate) unsafe extern "C" fn capy_opt_list_ref(
     _th: *const (),
@@ -621,14 +550,9 @@ pub(crate) unsafe extern "C" fn capy_opt_list_ref(
     }
 }
 
-/// `(list-head list n)`: a fresh copy of the first `n` elements. The walk
-/// that checks the list is long enough runs before the first allocation, so
-/// a deopt leaves nothing behind.
-///
+/// `list-head`; the length check precedes allocation, so a deopt leaves nothing.
 /// # Safety
-///
-/// `th` is the current mutator's context, called from Tier 2 code. It
-/// allocates without collecting.
+/// `th` is the mutator context; allocates without collecting.
 pub(crate) unsafe extern "C" fn capy_opt_list_head(th: *const (), list: u64, n: u64) -> OptReturn {
     // SAFETY: `th` is the mutator context the emitter passes.
     let ctx: MutationContext<'_> = unsafe { MutationContext::from_ptr(th) };
@@ -658,10 +582,8 @@ pub(crate) unsafe extern "C" fn capy_opt_list_head(th: *const (), list: u64, n: 
     OptReturn::ok(head.bits())
 }
 
-/// `(string=? a b)` for two strings; anything else deopts.
-///
+/// `string=?`; non-strings deopt.
 /// # Safety
-///
 /// Called from Tier 2 code.
 pub(crate) unsafe extern "C" fn capy_opt_string_eq(_th: *const (), a: u64, b: u64) -> OptReturn {
     let (Some(a), Some(b)) = (
@@ -670,8 +592,6 @@ pub(crate) unsafe extern "C" fn capy_opt_string_eq(_th: *const (), a: u64, b: u6
     ) else {
         return OptReturn::DEOPT;
     };
-    // Two buffers of one encoding compare as slices; mixed encodings take the
-    // general comparison.
     let equal = match (a.chars(), b.chars()) {
         (Some(x), Some(y)) => x == y,
         _ => match (a.wide_chars(), b.wide_chars()) {
@@ -683,11 +603,8 @@ pub(crate) unsafe extern "C" fn capy_opt_string_eq(_th: *const (), a: u64, b: u6
 }
 
 /// `(string-append a b)` for two strings.
-///
 /// # Safety
-///
-/// `th` is the current mutator's context, called from Tier 2 code. It
-/// allocates without collecting.
+/// `th` is the mutator context; allocates without collecting.
 pub(crate) unsafe extern "C" fn capy_opt_string_append(th: *const (), a: u64, b: u64) -> OptReturn {
     // SAFETY: `th` is the mutator context the emitter passes.
     let ctx: MutationContext<'_> = unsafe { MutationContext::from_ptr(th) };
@@ -700,12 +617,9 @@ pub(crate) unsafe extern "C" fn capy_opt_string_append(th: *const (), a: u64, b:
     OptReturn::ok(Value::from(Str::concat2(ctx, a, b)).bits())
 }
 
-/// `(substring string start end)`. A bad operand or range deopts.
-///
+/// `substring`; a bad operand or range deopts.
 /// # Safety
-///
-/// `th` is the current mutator's context, called from Tier 2 code. It
-/// allocates without collecting.
+/// `th` is the mutator context; allocates without collecting.
 pub(crate) unsafe extern "C" fn capy_opt_substring(
     th: *const (),
     s: u64,
@@ -731,12 +645,9 @@ pub(crate) unsafe extern "C" fn capy_opt_substring(
     OptReturn::ok(Value::from(Str::substring(s, ctx, start, end)).bits())
 }
 
-/// `(list->vector list)` for a proper list; anything else deopts.
-///
+/// `list->vector`; improper lists deopt.
 /// # Safety
-///
-/// `th` is the current mutator's context, called from Tier 2 code. It
-/// allocates without collecting.
+/// `th` is the mutator context; allocates without collecting.
 pub(crate) unsafe extern "C" fn capy_opt_list_to_vector(th: *const (), list: u64) -> OptReturn {
     // SAFETY: `th` is the mutator context the emitter passes.
     let ctx: MutationContext<'_> = unsafe { MutationContext::from_ptr(th) };
@@ -755,12 +666,8 @@ pub(crate) unsafe extern "C" fn capy_opt_list_to_vector(th: *const (), list: u64
     OptReturn::ok(Value::from(vector).bits())
 }
 
-/// `(vector->list vector)`.
-///
 /// # Safety
-///
-/// `th` is the current mutator's context, called from Tier 2 code. It
-/// allocates without collecting.
+/// `th` is the mutator context; allocates without collecting.
 pub(crate) unsafe extern "C" fn capy_opt_vector_to_list(th: *const (), vec: u64) -> OptReturn {
     // SAFETY: `th` is the mutator context the emitter passes.
     let ctx: MutationContext<'_> = unsafe { MutationContext::from_ptr(th) };
@@ -774,10 +681,7 @@ pub(crate) unsafe extern "C" fn capy_opt_vector_to_list(th: *const (), vec: u64)
     OptReturn::ok(list.bits())
 }
 
-/// `(char-whitespace? c)` for a character, `#t` or `#f`.
-///
 /// # Safety
-///
 /// Called from Tier 2 code.
 pub(crate) unsafe extern "C" fn capy_opt_char_whitespace(_th: *const (), ch: u64) -> OptReturn {
     let ch = Value::from_raw(ch);

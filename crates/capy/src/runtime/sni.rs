@@ -1,13 +1,8 @@
-//! SNI (Scheme Native Interface), nest API for calling Scheme from native code.
-//!
-//! Safe re-entry into Scheme (increasing [`State::nest_level`](super::State::nest_level))
-//! must go through this module. Raw [`call_scheme`](super::vm::call_scheme) is `unsafe`
-//! and requires the caller to keep all live [`Value`]s rooted across the nest.
-//!
-//! Local references live in process-wide OopStorage (`sni_locals`) and are released
-//! when a [`LocalFrame`] drops. Global references live in `sni_globals` until
-//! explicitly deleted. Pack into `call_data` / runstack happens after roots
-//! are established, prefer reloading from [`OopHandle`] after any nest.
+//! SNI (Scheme Native Interface): calling Scheme from native code. Safe re-entry that raises
+//! [`State::nest_level`](super::State::nest_level) must go through here; raw
+//! [`call_scheme`](super::vm::call_scheme) is `unsafe` and requires live [`Value`]s rooted across
+//! the nest. Local refs live in `sni_locals` until their [`LocalFrame`] drops, globals in
+//! `sni_globals` until deleted. Prefer reloading from [`OopHandle`] after any nest.
 
 use std::cell::RefCell;
 
@@ -18,18 +13,15 @@ use crate::runtime::{
     vm::{ExecutionResult, call_scheme},
 };
 
-/// Strong storage for SNI local references.
 pub fn sni_locals() -> &'static OopStorage {
     OopStorageSet::get().sni_locals
 }
 
-/// Strong storage for SNI global references.
 pub fn sni_globals() -> &'static OopStorage {
     OopStorageSet::get().sni_globals
 }
 
 thread_local! {
-    /// Pending exception of the current OS thread.
     static PENDING_EXCEPTION: RefCell<Option<OopHandle>> = const { RefCell::new(None) };
 }
 
@@ -49,12 +41,10 @@ impl<'a> LocalFrame<'a> {
         self.scope.root(value)
     }
 
-    /// Number of local refs currently held in this frame.
     pub fn len(&self) -> usize {
         self.scope.len()
     }
 
-    /// Is local frame empty?
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -88,7 +78,6 @@ impl GlobalRef {
         self.handle.as_ptr()
     }
 
-    /// Release the global ref.
     pub fn delete(self) {
         self.handle.release(sni_globals());
     }
@@ -98,7 +87,7 @@ impl GlobalRef {
 pub mod exception {
     use super::*;
 
-    /// Set the pending exception (takes ownership of a rooted value via global storage).
+    /// Takes ownership of a rooted value via global storage.
     pub fn throw<'gc>(value: Value<'gc>) {
         PENDING_EXCEPTION.with(|cell| {
             let mut slot = cell.borrow_mut();
@@ -109,17 +98,14 @@ pub mod exception {
         });
     }
 
-    /// True if an exception is pending.
     pub fn check() -> bool {
         PENDING_EXCEPTION.with(|cell| cell.borrow().is_some())
     }
 
-    /// Return the pending exception value without clearing it.
     pub fn occurred<'gc>() -> Option<Value<'gc>> {
         PENDING_EXCEPTION.with(|cell| cell.borrow().as_ref().map(|h| h.get()))
     }
 
-    /// Clear and return the pending exception, if any.
     pub fn clear<'gc>() -> Option<Value<'gc>> {
         PENDING_EXCEPTION.with(|cell| {
             cell.borrow_mut().take().map(|h| {
@@ -130,10 +116,8 @@ pub mod exception {
         })
     }
 
-    /// Describe the pending exception to stderr (best-effort print).
-    /// Stays on stderr directly: this is an explicit print API
-    /// (`sni_exception_describe`), not a diagnostic, so it must not
-    /// depend on log configuration.
+    /// Prints to stderr directly: an explicit print API (`sni_exception_describe`),
+    /// not a diagnostic, so it must not depend on log configuration.
     pub fn describe() {
         if let Some(v) = occurred::<'_>() {
             eprintln!("SNI pending exception: {v}");
@@ -151,10 +135,8 @@ impl<'gc> SniEnv<'gc> {
         Self { ctx }
     }
 
-    /// Call a Scheme procedure, rooting `rator` and `args` for the duration of the nest.
-    ///
-    /// On `ExecutionResult::Err`, the error value is also installed as the pending
-    /// exception so C callers can inspect it via the SNI exception API.
+    /// Calls a Scheme procedure with `rator` and `args` rooted. An error value is also set
+    /// as the pending exception, for C callers using the SNI exception API.
     pub fn call_function(
         &self,
         rator: Value<'gc>,
@@ -166,7 +148,6 @@ impl<'gc> SniEnv<'gc> {
         for arg in args {
             arg_slots.push(frame.new_local_ref(arg).as_ptr());
         }
-        // Reload from OopStorage immediately before nest packing.
         // SAFETY: slots live until `frame` drops.
         let result = unsafe {
             let rator = std::mem::transmute::<Value<'static>, Value<'gc>>(*rator_slot);
@@ -183,7 +164,6 @@ impl<'gc> SniEnv<'gc> {
     }
 }
 
-/// Convenience wrapper around [`SniEnv::call_function`].
 pub fn call_function<'gc>(
     ctx: MutationContext<'gc>,
     rator: Value<'gc>,

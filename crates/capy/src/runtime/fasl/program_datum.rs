@@ -32,9 +32,9 @@ use crate::bytecode::def;
 use crate::runtime::MutationContext;
 use crate::runtime::objectmodel::{ByteVector, Symbol, Value, Vector};
 
+use super::reader::invalid;
 use super::{CodeSpec, ConstSpec, ProgramSpec, SrcRun};
 
-/// The name of the symbol that marks a program datum.
 pub const PROGRAM_TAG: &str = "#%program";
 
 const CODE_FIELDS: usize = 9;
@@ -45,15 +45,10 @@ fn fixnum<'gc>(value: u32, what: &str) -> io::Result<Value<'gc>> {
         .map_err(|_| invalid(format!("{what} {value} is too large for a fixnum")))
 }
 
-fn invalid(message: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message.into())
-}
-
 fn vector<'gc>(ctx: MutationContext<'gc>, items: &[Value<'gc>]) -> Value<'gc> {
     Vector::from_slice(ctx, items).into()
 }
 
-/// The program datum of `spec`.
 pub fn program_to_datum<'gc>(
     ctx: MutationContext<'gc>,
     spec: &ProgramSpec<'_, 'gc>,
@@ -129,7 +124,6 @@ fn code_to_datum<'gc>(
     ))
 }
 
-/// A [`CodeSpec`] that owns its parts.
 pub struct OwnedCode<'gc> {
     pub code: Vec<u8>,
     pub pool: Vec<u32>,
@@ -142,14 +136,12 @@ pub struct OwnedCode<'gc> {
     pub srcmap: Vec<SrcRun>,
 }
 
-/// A [`ProgramSpec`] that owns its parts, read from a program datum.
 pub struct OwnedProgram<'gc> {
     pub codes: Vec<OwnedCode<'gc>>,
     pub entry: u32,
 }
 
 impl<'gc> OwnedProgram<'gc> {
-    /// Calls `f` with the program as a [`ProgramSpec`].
     pub fn with_spec<R>(&self, f: impl FnOnce(&ProgramSpec<'_, 'gc>) -> R) -> R {
         let blocks: Vec<CodeSpec<'_, 'gc>> = self
             .codes
@@ -173,14 +165,12 @@ impl<'gc> OwnedProgram<'gc> {
     }
 }
 
-/// Whether programs the compiler builds are verified before they are written, and when a program
-/// datum is read: always in a debug build, and with `CAPY_VERIFY_BYTECODE=1` (CI sets it). A
-/// program read from an image is always verified, see the FASL reader.
+/// Whether built and datum-read programs are verified: always in debug builds, else with
+/// `CAPY_VERIFY_BYTECODE=1`. Programs read from images are always verified.
 pub fn verify_enabled() -> bool {
     cfg!(debug_assertions) || crate::utils::flags::verify_bytecode()
 }
 
-/// Checks every code block of `program` with the bytecode verifier.
 pub fn verify_program(program: &OwnedProgram<'_>) -> Result<(), String> {
     for (index, block) in program.codes.iter().enumerate() {
         let counts: [u32; def::NUM_METADATA_KINDS] =
@@ -199,7 +189,6 @@ pub fn verify_program(program: &OwnedProgram<'_>) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `datum` is a vector whose first element is the `#%program` symbol.
 pub fn is_program_datum(datum: Value<'_>) -> bool {
     datum
         .try_as::<Vector>()

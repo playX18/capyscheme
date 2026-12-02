@@ -1,9 +1,6 @@
 //! SNI environment and opaque reference helpers.
 
-use std::{
-    ffi::{CStr, c_void},
-    marker::PhantomData,
-};
+use std::{ffi::CStr, marker::PhantomData};
 
 use libc::c_char;
 
@@ -16,7 +13,6 @@ use crate::runtime::{
 /// Opaque Scheme value handle. Points into OopStorage.
 pub type ScmRef = *mut Value<'static>;
 
-/// Null reference (no object).
 pub const SCM_REF_NULL: ScmRef = std::ptr::null_mut();
 
 pub struct Scm {
@@ -38,7 +34,6 @@ impl ScmPtr {
     }
 }
 
-/// One local-reference frame's slots.
 pub(crate) struct LocalFrameState {
     slots: Vec<ScmRef>,
 }
@@ -97,7 +92,6 @@ impl Drop for LocalFrameState {
     }
 }
 
-/// Per-enter SNI environment.
 pub struct SniEnv<'gc> {
     /// Must be first for C `(*env)->Call` / `env->functions` layout.
     pub(crate) functions: *const crate::api::vtable::SniNativeInterface,
@@ -190,8 +184,6 @@ pub(crate) unsafe fn global_delete(r: ScmRef) {
     }
 }
 
-/// Safely convert a C string pointer to a Rust `&str`.
-///
 /// # Safety
 /// `ptr` (if non-null) must point to a valid NUL-terminated C string.
 pub(crate) unsafe fn safe_cstr<'a>(ptr: *const c_char) -> Option<&'a str> {
@@ -200,6 +192,3 @@ pub(crate) unsafe fn safe_cstr<'a>(ptr: *const c_char) -> Option<&'a str> {
     }
     unsafe { CStr::from_ptr(ptr) }.to_str().ok()
 }
-
-/// Re-export for modules that need opaque void* casting.
-pub(crate) type VoidPtr = *mut c_void;

@@ -1,14 +1,7 @@
-;;; SRFI 37: args-fold, a program argument processor.
-;;;
-;;; The parser walks the argument list once, keeping the seeds in the loop state. A group of
-;;; short options is split character by character, and a required or optional argument is taken
-;;; from the rest of the same string, or from the next string for a required one. Long options
-;;; accept the `=` form. `--` ends option parsing, and a lone `-` is an operand.
-;;;
-;;; Deviations from the specification:
-;;; - An option that needs an argument but gets none signals an error rather than calling the
-;;;   unrecognized-option procedure.
-;;; - The old option-ref helper is not exported, since it is not part of the SRFI.
+;;; SRFI 37: args-fold, a program argument processor. Long options accept `=`, `--` ends option
+;;; parsing, and a lone `-` is an operand.
+;;; Deviation: an option missing its required argument signals an error instead of calling the
+;;; unrecognized-option procedure.
 (define-library (srfi 37)
   (import (scheme base) (scheme cxr))
   (export option option-names option-required-arg? option-optional-arg?

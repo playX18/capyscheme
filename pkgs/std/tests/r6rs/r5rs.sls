@@ -7,8 +7,6 @@
           (rnrs eval)
           (tests r6rs test))
 
-  ;; ----------------------------------------
-
   (define a-stream
     (letrec ((next
               (lambda (n)
@@ -25,8 +23,6 @@
                       count
                       (force p)))))
   (define x 5)
-
-  ;; ----------------------------------------
 
   (define (run-r5rs-tests)
 
@@ -60,7 +56,6 @@
                  (force p))      
           6)
 
-    ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
     ;;  quotient, remainder, and modulo tests from Ikarus's
     ;;  "bignums" test suite
 
@@ -161,21 +156,15 @@
     (test (modulo -536870912238479837489374 -3248732398479823749283)
           -830066489308918857679)
 
-    ;; ----------------------------------------
-
     (test (exact->inexact 1) 1.0)
     (test (exact->inexact 1.0) 1.0)
     (test (inexact->exact 1) 1)
     (test (inexact->exact 1.0) 1)
-
-    ;; ----------------------------------------
 
     (test (eval '(cond [#t 1]) (null-environment 5)) 1)
     (test (eval '(cond [#t => (lambda (x) x)]) (null-environment 5)) #t)
 
 
     (test (eval '(cons 1 2) (scheme-report-environment 5)) '(1 . 2))
-
-    ;;
     ))
 

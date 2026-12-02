@@ -87,14 +87,8 @@
       (integer->char #xA))
     (test (read (open-string-input-port "#\\newline"))
       (integer->char #xA))
-    #;(test (read (open-string-input-port "#\\vtab"))
-       (integer->char #xB))
-    #;(test (read (open-string-input-port "#\\page"))
-       (integer->char #xC))
     (test (read (open-string-input-port "#\\return"))
       (integer->char #xD))
-    #;(test (read (open-string-input-port "#\\esc"))
-       (integer->char #x1B))
     (test (read (open-string-input-port "#\\space"))
       (integer->char #x20))
     (test (read (open-string-input-port "#\\delete"))
@@ -125,6 +119,4 @@
       '#(1 2 3))
     (test (read (open-string-input-port "#vu8(1 2 3)"))
       '#vu8(1 2 3))
-
-    ;;
     ))

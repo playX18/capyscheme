@@ -1,14 +1,7 @@
-;;; SRFI 95: Sorting and Merging.
-;;;
-;;; sorted?, merge, merge!, sort and sort! over lists, vectors and strings, with an optional key
-;;; procedure called once per element. The sorts are stable merge sorts written in Scheme,
-;;; because the R6RS sorting procedures take the arguments in the other order and do not
-;;; promise stability. sort! on lists reuses the input pairs; on vectors and strings it writes
-;;; the sorted elements back in place.
-;;;
-;;; Deviations from the specification:
-;;; - The SRFI 63 array sorts are not provided: only lists, vectors and strings.
-;;; - Errors are raised as (cons (quote srfi-95-error) irritants), not as SRFI 34 conditions.
+;;; SRFI 95: Sorting and merging. Stable merge sorts in Scheme, since R6RS sorts take arguments in
+;;; the other order and do not promise stability. The key is called once per element. sort! on
+;;; lists reuses the pairs.
+;;; Deviations: no SRFI 63 array sorts; errors are (cons 'srfi-95-error irritants).
 
 (define-library (srfi 95)
   (export sorted? merge merge! sort sort!)
@@ -32,13 +25,11 @@
             ((string? seq) (string->list seq))
             (else (%fail who "not a list, vector or string" seq))))
 
-    ;; Decorate each element with its key (key called once per element).
     (define (%decorate key lst)
       (map (lambda (x) (cons (key x) x)) lst))
 
     (define (%less? less? a b) (less? (car a) (car b)))
 
-    ;; Stable merge of two decorated lists.  Reuse pairs when REUSE?.
     (define (%merge less? a b reuse?)
       (cond ((null? a) b)
             ((null? b) a)

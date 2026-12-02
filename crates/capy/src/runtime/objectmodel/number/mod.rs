@@ -1,8 +1,4 @@
-//! Scheme numeric tower values.
-//!
-//! This module represents fixnums, flonums, bignums, rationals, and complex
-//! numbers. Big integers and number formatting helpers live in the `bigint`
-//! submodule.
+//! Scheme numeric tower: fixnums, flonums, bignums, rationals and complex numbers.
 
 mod arith;
 mod bigint;
@@ -21,6 +17,7 @@ mod print;
 mod rational;
 mod rounding;
 mod transcendental;
+use crate::runtime::objectmodel::class::builtin::builtin_header_word;
 pub use bigint::*;
 pub use convert::*;
 pub use exact::*;
@@ -35,7 +32,7 @@ use std::{
 
 use crate::heap::{Gc, Trace, collection::Visitor};
 
-use crate::heap::object::{ClassId, builtin_class_ids, class_header_word};
+use crate::heap::object::builtin_class_ids;
 use crate::runtime::{MutationContext, objectmodel::ConversionError};
 
 use crate::runtime::objectmodel::{ClassTagged, FromValue, IntoValue, Value};
@@ -46,26 +43,17 @@ const IEXPT_2N52: i64 = 0x10000000000000;
 #[derive(Trace)]
 #[collect(no_drop)]
 #[repr(C)]
-/// Heap-allocated complex number.
 pub struct Complex<'gc> {
     pub real: Number<'gc>,
     pub imag: Number<'gc>,
 }
 
-fn complex_header_word() -> u64 {
-    class_header_word(
-        ClassId::new(builtin_class_ids::COMPLEX).expect("builtin class id is nonzero"),
-    )
-}
-
 impl<'gc> Complex<'gc> {
-    /// Allocates a complex number from real and imaginary parts.
     pub fn new(ctx: MutationContext<'gc>, real: Number<'gc>, imag: Number<'gc>) -> Gc<'gc, Self> {
         let complex = Complex { real, imag };
-        ctx.allocate_with(complex, complex_header_word())
+        ctx.allocate_with(complex, builtin_header_word(builtin_class_ids::COMPLEX))
     }
 }
-// SAFETY: `gc` for `Complex` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for Complex<'gc> {
     const CLASS_IDS: &'static [u32] = &[builtin_class_ids::COMPLEX];
     const TYPE_NAME: &'static str = "complex";
@@ -74,20 +62,12 @@ unsafe impl<'gc> ClassTagged for Complex<'gc> {
 #[derive(Trace)]
 #[collect(no_drop)]
 #[repr(C)]
-/// Heap-allocated rational number.
 pub struct Rational<'gc> {
     pub numerator: Number<'gc>,
     pub denominator: Number<'gc>,
 }
 
-fn rational_header_word() -> u64 {
-    class_header_word(
-        ClassId::new(builtin_class_ids::RATIONAL).expect("builtin class id is nonzero"),
-    )
-}
-
 impl<'gc> Rational<'gc> {
-    /// Allocates a rational number from numerator and denominator.
     pub fn new(
         ctx: MutationContext<'gc>,
         numerator: Number<'gc>,
@@ -97,28 +77,17 @@ impl<'gc> Rational<'gc> {
             numerator,
             denominator,
         };
-        ctx.allocate_with(rational, rational_header_word())
+        ctx.allocate_with(rational, builtin_header_word(builtin_class_ids::RATIONAL))
     }
 }
 
-// SAFETY: `gc` for `Rational` upholds all trait invariants
 unsafe impl<'gc> ClassTagged for Rational<'gc> {
     const CLASS_IDS: &'static [u32] = &[builtin_class_ids::RATIONAL];
     const TYPE_NAME: &'static str = "rational";
 }
 
-/// A number type which represents one of the types from numerical tower of Scheme:
-/// - `integer`: represented by `Fixnum` or `BigInt`, `fixnum` is 32-bit integer
-///   used for optimization of value sizes in VM and is a VM detail that might change in the future.
-///   while bigint provides virtually unlimited precision for integer values.
-/// - `flonum`: double precision IEEE 754 floating point number.
-/// - `rational`: a pair of integers representing a rational number.
-/// - `complex`: a pair of numbers representing a complex number.
-///
-/// The representation is part of the runtime ABI: the optimizing JIT loads
-/// rational and complex components with field loads, so the layout is pinned
-/// by `repr(C, u64)` and checked by the [`layout`] module's compile-time
-/// assertions. Do not reorder the variants or add one before these five.
+/// A number of the Scheme numeric tower; `Fixnum` is 32-bit. The layout is runtime ABI
+/// (see [`layout`]): do not reorder variants or add one before these five.
 #[derive(Clone, Copy)]
 #[repr(C, u64)]
 pub enum Number<'gc> {
@@ -129,27 +98,7 @@ pub enum Number<'gc> {
     Complex(Gc<'gc, Complex<'gc>>),
 }
 
-/// Stable in-memory layout of [`Number`], and the contract the optimizing JIT
-/// relies on when it loads a rational or complex component directly.
-///
-/// `Number` is a `#[repr(C, u64)]` enum: a `u64` discriminant (the tag) at
-/// offset 0, then the active variant's payload in a C union after it. Every
-/// payload is at most 8 bytes and needs 8-byte alignment, so the payload
-/// always starts at offset 8 and a `Number` is 16 bytes with 8-byte alignment
-/// on 64-bit targets. The assertions at the bottom of this module enforce all
-/// of this at compile time; if the toolchain layout ever stops matching, the
-/// build fails instead of the JIT reading the wrong word.
-///
-/// Tags (variant declaration order):
-///
-/// | tag | variant | payload |
-/// |-----|---------|---------|
-/// | 0 | `Fixnum` | `i32` in the low 4 bytes; sign-extend it |
-/// | 1 | `Flonum` | `f64` bits: read as `u64`, then `f64::from_bits` |
-/// | 2 | `BigInt` | `Gc` pointer (non-null, 8 bytes) |
-/// SAFETY: `gc` for `Number` upholds all trait invariants
 unsafe impl<'gc> Trace for Number<'gc> {
-    // SAFETY: All GC-reachable fields are traced via `visitor`
     unsafe fn trace(&mut self, tracer: &mut Visitor) {
         match self {
             Number::Fixnum(_) => {}
@@ -160,7 +109,6 @@ unsafe impl<'gc> Trace for Number<'gc> {
         }
     }
 
-    // SAFETY: Weak refs are processed through the given weak_processor
     unsafe fn process_weak_refs(&mut self, weak_processor: &mut crate::heap::WeakProcessor) {
         let _ = weak_processor;
     }

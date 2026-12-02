@@ -1,4 +1,3 @@
-;; Accessor benchmark.
 (import (rnrs) (scheme time) (capy))
 
 (define-class <acc-point> () ((x #:init-value 3 #:accessor acc-x)))

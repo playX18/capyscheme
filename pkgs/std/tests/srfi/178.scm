@@ -1,4 +1,3 @@
-;;; Tests for SRFI 178 (bitvectors), ported from the old smoke test and the specification.
 (import (rnrs)
   (srfi 64)
   (srfi 178))
