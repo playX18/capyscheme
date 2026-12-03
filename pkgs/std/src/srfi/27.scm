@@ -15,7 +15,7 @@
 ;; uses the u64 procedures of (capy) so the optimizing JIT keeps the words in raw registers
 ;; instead of bignums, and a draw allocates only its result.
   (import (rnrs)
-    (scheme base)
+    (except (scheme base) apply assoc bytevector-copy bytevector-copy! define define-record-type error expt for-each lambda let-syntax letrec-syntax map member string->list string->utf8 string-copy utf8->string vector->list vector-map)
     (only (capy) microsecond tuple-ref tuple tuple?
       u64+/wraparound u64*/wraparound u64sll/wraparound u64srl u64rotl
       u64->flonum))

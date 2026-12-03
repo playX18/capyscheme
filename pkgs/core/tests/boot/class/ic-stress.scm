@@ -1,6 +1,6 @@
 (import (srfi 64)
         (rnrs)
-        (capy)
+        (except (capy) filter for-all fxmod partition |#%app|)
         (only (capy concurrency) go))
 
 (test-begin "boot class ic stress")

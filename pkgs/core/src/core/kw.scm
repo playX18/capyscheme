@@ -16,7 +16,9 @@
           procedure-reduce-keyword-arity
           keyword<?
           string->keyword)
-  (import (capy)
+  (import (only (capy)
+      eval-when exact-integer? expand keyword->string keyword<? keyword? proc? split-at
+      symbol->keyword time)
           (core primitives)
           (rename (core primitives) (|#%app| |#%plain-app|))
           (core parameters)

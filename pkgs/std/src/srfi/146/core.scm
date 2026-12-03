@@ -15,7 +15,7 @@
           %min-value %max-value %min-entry %max-entry %key-predecessor %key-successor %range= %range<
           %range> %range<= %range>= %range=! %range<! %range>! %range<=! %range>=!
           %split %split! %catenate %catenate! %map/monotone %map/monotone! %fold/reverse %make-map-comparator)
-  (import (scheme base) (srfi 128) (rnrs hashtables (6)))
+  (import (scheme base) (except (srfi 128) string-ci-hash string-hash symbol-hash) (rnrs hashtables (6)))
 
     (define (%who-string who)
       (if (symbol? who) (symbol->string who) who))

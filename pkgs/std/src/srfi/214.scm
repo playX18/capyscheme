@@ -76,7 +76,7 @@
   (import (scheme base)
     (scheme case-lambda)
     (scheme write)
-    (srfi 1)
+    (except (srfi 1) assoc for-each member)
     (srfi 145))
 
   (include "214/flexvectors-body1.scm")

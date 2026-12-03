@@ -32,7 +32,7 @@
 (define-library (capy brunch math)
     (import (scheme base)
             (scheme r5rs)
-            (srfi 1))
+            (except (srfi 1) assoc for-each member))
     (export abacus-from-list
             abacus-deviation
             abacus-max

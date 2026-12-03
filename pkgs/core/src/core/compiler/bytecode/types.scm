@@ -33,7 +33,7 @@
     make-src-run src-run? src-run-start src-run-len src-run-flags src-run-span
     src-run-len-set!
     src-flag-synthetic src-flag-hidden)
-  (import (core) (capy))
+  (import (core))
 
   (define src-flag-synthetic 1)
   (define src-flag-hidden 2)

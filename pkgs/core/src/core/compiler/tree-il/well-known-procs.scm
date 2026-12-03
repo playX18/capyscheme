@@ -6,7 +6,9 @@
   (export expand-well-known-procs)
   (import
     (core)
-    (capy)
+    (only (capy)
+      lref-sym lref? make-application make-lref make-primcall make-proc proc-args proc-body
+      proc-ids proc-meta proc? receive term-src)
     (core pattern-match)
     (core compiler tree-il fold)
     (core compiler tree-il terms))

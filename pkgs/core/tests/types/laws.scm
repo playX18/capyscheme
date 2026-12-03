@@ -1,5 +1,6 @@
 ;; Law tests for the type lattice and the type syntax, on seeded generated types.
-(import (core) (capy) (srfi 64) (core types lattice) (core types syntax))
+(import (core) (only (capy)
+      print) (srfi 64) (core types lattice) (core types syntax))
 
 (test-begin "types laws")
 

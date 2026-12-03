@@ -7,7 +7,7 @@
 (library (core reload watch)
   (export reload-point start-watching stop-watching run-program-reloading)
 
-  (import (capy) (core control) (core exceptions) (core expander) (core lists) (core parameters) (core reload)
+  (import (except (capy) drop filter for-all form-calls? import-ref-name import-ref-span library-header-exports library-header-imports library-header-name library-header-span mutex-acquire mutex? partition read-unit-header take top-level-definition? unit-header-imports unit-header-kind unit-header-libraries unit-header-requires) (core control) (core exceptions) (core expander) (core lists) (core parameters) (core reload)
     (core thread))
 
   ;; Seconds between two looks at the files.

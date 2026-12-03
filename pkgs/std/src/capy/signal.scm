@@ -9,7 +9,7 @@
   (import (rnrs)
     (core thread)
     (capy channel)
-    (rename (capy)
+    (rename (except (capy) filter for-all fxmod mutex-acquire mutex? partition |#%app|)
       (signal/fd raw-signal-fd)
       (signal/install! raw-install!)
       (signal/uninstall! raw-uninstall!)

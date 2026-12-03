@@ -5,7 +5,8 @@
     optimized-program? optimized-program-ssa optimized-program-graph-cps
     optimized-program-stats
     optimization-stats? optimization-stats-ref)
-  (import (core) (capy)
+  (import (core) (only (capy)
+      compile-debug-level)
     (core compiler cps graph)
     (only (core compiler cps convert) graph-function-program-graph
       graph-function-program-entry graph-function-program-root)

@@ -10,7 +10,7 @@
     set-record-migration! reload-watched-files reload-stale?
     call-redefining-program-records finish-program-records!)
 
-  (import (capy) (core control) (core exceptions) (core lists) (core parameters) (core records))
+  (import (except (capy) drop filter for-all partition take) (core control) (core exceptions) (core lists) (core parameters) (core records))
 
   (define reloading? (make-parameter #f))
   (define reload-staging? (make-parameter #f))

@@ -57,7 +57,7 @@
 (library (capy c)
   (export c-include c-include-library c-cache-directory c-native-available?
     c-include-report with-c-out c-out-ref)
-  (import (rnrs) (capy) (capy c driver) (capy c runtime))
+  (import (rnrs) (except (capy) filter for-all fxmod partition |#%app|) (capy c driver) (capy c runtime))
 
   ;; The datum of an option value; `'x` stands for x.
   (define (option-value value)

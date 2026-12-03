@@ -2,7 +2,7 @@
 ;;   cd pkgs && XDG_CACHE_HOME=$(mktemp -d) \
 ;;     ../stage-2/capy-rt -L core/src -s core/tools/p21-records-bench.scm
 ;; P21_N (default 3000000) iterations per measurement, P21_ROUNDS (default 5), median reported.
-(import (rnrs) (capy))
+(import (rnrs) (except (capy) filter for-all fxmod partition |#%app|))
 (define (env-int name default)
   (let ([v (getenv name)]) (if v (string->number v) default)))
 (define N (env-int "P21_N" 3000000))

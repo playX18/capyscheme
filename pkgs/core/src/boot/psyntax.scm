@@ -2487,6 +2487,40 @@
         (resolve-library-import (syntax->datum #'(name name* ...)) '()
           import-spec))))
 
+;; The interfaces the import forms of each unit have applied so far. What the environment imports
+  ;; before the unit does (the default imports of a script) may be shadowed by its imports.
+  (define unit-import-interfaces (make-weak-core-hashtable))
+
+  ;; R6RS 7.1: a name can be imported twice only when both imports bind the same thing. Reports
+  ;; each name the interface IFACE of the import set SET-STX binds differently from an earlier
+  ;; import of the unit being expanded, and records IFACE.
+  (define (check-import-conflicts! set-stx iface)
+    (let ((unit (current-unit)))
+      (if unit
+        (let ((earlier (core-hash-ref unit-import-interfaces unit '())))
+          (env-for-each
+            (lambda (sym var)
+              (if (not (core-hash-ref (env-replacements iface) sym))
+                (let scan ((imports earlier))
+                  (if (pair? imports)
+                    (let ((binding (env-binding (car imports) sym)))
+                      (cond
+                        ((not binding) (scan (cdr imports)))
+                        ((or (eq? (car binding) var)
+                             (equal? (cdr binding) (env-origin iface sym))
+                             (core-hash-ref (env-replacements (car imports)) sym))
+                          #f)
+                        (else
+                          (report-violation! 'import/conflict #f
+                            (format #f "identifier `~a` is imported from both ~a and ~a, with different bindings"
+                              sym (library-key->string (env-key (car imports)))
+                              (library-key->string (env-key iface)))
+                            set-stx #f
+                            'notes '("an identifier can be imported with the same name only if the bindings are the same")
+                            'helps '("hide one of them with `only`, `except` or `rename`")))))))))
+            iface)
+          (core-hash-set! unit-import-interfaces unit (cons iface earlier))))))
+
   ;; Applies the import form STX to the environment being expanded in and records it
   ;; there. The compiled unit carries the recorded import sets in its meta (see
   ;; lib/boot/environments.scm), so nothing of the import is in its body.
@@ -2510,6 +2544,7 @@
                   (let ((obs (current-expansion-observer)))
                     (if obs (obs 'import-begin)))
                   (let ((iface (resolve-r6rs-interface set-stx)))
+                    (check-import-conflicts! set-stx iface)
                     (env-use-interfaces! (expansion-env) (list iface))
                     (observe-import-site! set-stx iface))
                   (env-record-import! (expansion-env) spec))

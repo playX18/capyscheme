@@ -6,7 +6,7 @@
 
 (library (core compiler bytecode encode)
   (export encode-procedure!)
-  (import (core) (capy)
+  (import (core) 
     (only (core compiler bytecode isa)
       isa-opcode-ref isa-opcodes isa-num-metadata-kinds isa-wide16-prefix isa-wide32-prefix
       isa-operand-signed?)

@@ -10,7 +10,8 @@
   (core compiler tree-il fold)
   (core compiler tree-il primitives)
   (core pretty-print)
-  (core)
+  (except (core) |#%app| apply define drop exact->inexact filter for-all fxmod inexact->exact keyword<?
+    lambda partition take)
   (capy))
 
 (define (squeeze-syntax-object syn)

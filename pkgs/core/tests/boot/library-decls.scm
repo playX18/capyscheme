@@ -1,7 +1,7 @@
 ;;; What the decl of a compiled library says about its exports and replacements: it has to be a
 ;;; function of the library form and its imports.
 
-(import (srfi 64) (rnrs) (capy))
+(import (srfi 64) (rnrs) (except (capy) filter for-all fxmod partition |#%app|))
 
 (define (decl-of library-form)
   (let* ([dir (string-append (or (getenv "TMPDIR") "/tmp") "/capy-library-decls-"

@@ -7,7 +7,7 @@
   (export flow-analysis flow-analysis? flow-analysis-function flow-analysis-class-of
     flow-analysis-classes flow-analysis-flow
     flow-info? flow-info-call-sites flow-info-escapes?)
-  (import (core) (capy) (core compiler cps graph) (core compiler cps reify))
+  (import (core) (core compiler cps graph) (core compiler cps reify))
 
   (define-record-type (flow-info make-flow-info flow-info?)
     (fields (mutable call-sites) (mutable escapes)))

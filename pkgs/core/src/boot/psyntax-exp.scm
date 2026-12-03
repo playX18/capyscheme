@@ -4482,6 +4482,71 @@
                          (make-syntax 'library '((top)) '(hygiene capy)))
                        '(any . #(each+ any (each-any) ()))))))
             import-spec))))
+     (unit-import-interfaces
+       (make-weak-core-hashtable))
+     (check-import-conflicts!
+       (lambda (set-stx iface)
+         (let ((unit (current-unit)))
+           (cond (unit
+                  (let ((earlier
+                          (core-hash-ref unit-import-interfaces unit '())))
+                    (begin
+                      (env-for-each
+                        (lambda (sym var)
+                          (cond ((not (core-hash-ref
+                                        (env-replacements iface)
+                                        sym))
+                                 (letrec ((scan (lambda (imports)
+                                                  (cond ((pair? imports)
+                                                         (let ((binding
+                                                                 (env-binding
+                                                                   (car imports)
+                                                                   sym)))
+                                                           (cond ((not binding)
+                                                                  (scan (cdr imports)))
+                                                                 ((let ((tmp (eq? (car binding)
+                                                                                  var)))
+                                                                    (or tmp
+                                                                        (let ((tmp.1 (equal?
+                                                                                       (cdr binding)
+                                                                                       (env-origin
+                                                                                         iface
+                                                                                         sym))))
+                                                                          (or tmp.1
+                                                                              (core-hash-ref
+                                                                                (env-replacements
+                                                                                  (car imports))
+                                                                                sym)))))
+                                                                  '#f)
+                                                                 (else
+                                                                  (report-violation!
+                                                                    'import/conflict
+                                                                    '#f
+                                                                    (format
+                                                                      '#f
+                                                                      '"identifier `~a` is imported from both ~a and ~a, with different bindings"
+                                                                      sym
+                                                                      (library-key->string
+                                                                        (env-key
+                                                                          (car imports)))
+                                                                      (library-key->string
+                                                                        (env-key
+                                                                          iface)))
+                                                                    set-stx
+                                                                    '#f
+                                                                    'notes
+                                                                    '("an identifier can be imported with the same name only if the bindings are the same")
+                                                                    'helps
+                                                                    '("hide one of them with `only`, `except` or `rename`"))))))
+                                                        (#f #f)))))
+                                   (scan earlier)))
+                                (#f #f)))
+                        iface)
+                      (core-hash-set!
+                        unit-import-interfaces
+                        unit
+                        (cons iface earlier)))))
+                 (#f #f)))))
      (apply-import-form!
        (lambda (stx src)
          (letrec*
@@ -4519,12 +4584,16 @@
                                               (let ((iface (resolve-r6rs-interface
                                                              set-stx)))
                                                 (begin
-                                                  (env-use-interfaces!
-                                                    (expansion-env)
-                                                    (list iface))
-                                                  (observe-import-site!
+                                                  (check-import-conflicts!
                                                     set-stx
-                                                    iface)))
+                                                    iface)
+                                                  (begin
+                                                    (env-use-interfaces!
+                                                      (expansion-env)
+                                                      (list iface))
+                                                    (observe-import-site!
+                                                      set-stx
+                                                      iface))))
                                               (env-record-import!
                                                 (expansion-env)
                                                 spec))))

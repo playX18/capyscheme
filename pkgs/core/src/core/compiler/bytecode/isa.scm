@@ -10,7 +10,8 @@
           isa-wide32-prefix isa-first-opcode isa-operand-kinds isa-opcodes isa-metadata-kinds
           isa-opcode-ref isa-opcode-number isa-opcode-operands isa-opcode-metadata
           isa-operand-type isa-operand-signed? isa-opcode-name)
-  (import (core) (capy))
+  (import (core) (only (capy)
+      %bytecode-isa env-ref make-env variable-ref))
 
   (define isa-format-hash 15373689600177337851)
   (define isa-num-metadata-kinds 43)

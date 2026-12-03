@@ -2,7 +2,7 @@
 ;; (core compiler cps scc-contify) and returns a contify-candidate (source 'Dominator) or #f.
 (library (core compiler cps dom-contify)
   (export find-candidate)
-  (import (core) (capy) (core compiler cps graph) (core compiler cps scc-contify))
+  (import (core) (core compiler cps graph) (core compiler cps scc-contify))
 
   ;; A location is (Root), (Func . id) or (Cont . id), compared with equal?.
   (define loc-root (cons 'Root 0))

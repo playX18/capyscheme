@@ -3,7 +3,7 @@
   (export
     make-graph-clone make-graph-clone/substitutions graph-clone?
     graph-clone-subterm! graph-clone-subterm-into!)
-  (import (core) (capy) (core compiler cps graph))
+  (import (core) (core compiler cps graph))
 
   (define-record-type (graph-clone %make-graph-clone graph-clone?)
     (fields graph (immutable binders clone-binders)))

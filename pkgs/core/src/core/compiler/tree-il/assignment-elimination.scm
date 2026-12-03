@@ -5,7 +5,10 @@
   (export eliminate-assignments)
   (import
     (core)
-    (capy)
+    (only (capy)
+      global-set-id make-application make-fix make-global-set make-if make-let
+      make-linklet-term make-lref make-primcall make-proc make-receive make-sequence
+      make-values make-variable make-wcm term-src variable-ref variable-set!)
     (core pattern-match)
     (core compiler tree-il fold)
     (core compiler tree-il terms))

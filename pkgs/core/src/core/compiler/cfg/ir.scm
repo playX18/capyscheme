@@ -71,7 +71,8 @@
     make-term-switch term-switch? term-switch-kind term-switch-scrutinee term-switch-cases
     term-switch-default term-switch-source terminator-source
     term-terminal? term-uses term-successors)
-  (import (core) (capy) (only (core compiler cps graph) apply-call-marker))
+  (import (core) (only (capy)
+      hash receive) (only (core compiler cps graph) apply-call-marker))
 
   ;; Whether CALLEE is the marker callee of `(apply f a ... lst)'.
   (define (apply-call-callee? callee)

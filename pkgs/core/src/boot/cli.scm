@@ -1,6 +1,27 @@
 (library (boot cli)
   (export enter eval-string eval-string/value enter-compiler)
-  (import (capy)
+  (import (only (capy)
+      %boot-header-requires %compile-boot-file %debuggable? %fresh-auto-compile
+      %load-compiled-path %load-extensions %load-path %record-migration-enable!
+      &compilation-errors *compile-backtrace-key* *simple-logger* - ... = and append apply
+      assertion-violation begin call-with-input-string canonicalize-path-string car cdr
+      char=? compilation-errors-condition? compile-barrier-kind! compile-file
+      compile-output-directory compile-warning-handler compile-wpo? cond
+      condition-compilation-diagnostics condition-message condition-who cons
+      current-directory current-error-port current-library-registry current-library-view
+      current-namespace current-output-port define disassembly display else eof-object?
+      eq? equal? error eval exit exp filter flush-output-port for-each format
+      gc-logging-enable! if implementation-name implementation-version install-compat!
+      install-r6rs! install-r7rs! instance-ref lambda length let let* library
+      library-instance line linker-libmap-view linker-view-key lint-calls? list load
+      load-program log log-level log:debug log:error log:info log:max-level
+      log:set-logger! log:set-max-level! log:trace log:warn make-reader map member
+      message-condition? namespace-import! newline not null? open-input-string or pair?
+      print put-string read read-datum resolve-env reverse runtime-stats-enable!
+      runtime-stats-report set! set-program-arguments! statistics string string->number
+      string->symbol string-append string-length string-ref string=? substring take
+      the-core-env unit-live-reload! unit-track-reloads! use-debug-level! warning
+      who-condition? with-exception-handler write zero?)
     (core control)
     (core repl)
     (core flags))

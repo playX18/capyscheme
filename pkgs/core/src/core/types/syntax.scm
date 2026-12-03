@@ -6,7 +6,8 @@
     parse-type parse-type-forms
     type-error? type-error-message type-error-form
     type->datum type->forms type->string)
-  (import (core) (capy) (core types lattice))
+  (import (core) (only (capy)
+      exact-integer? keyword? print) (core types lattice))
 
   (define-record-type (type-error make-type-error type-error?)
     (fields message form))

@@ -1,7 +1,7 @@
 ;; Text rendering of the CFG
 (library (core compiler cfg pretty)
   (export render-program render-value)
-  (import (core) (capy) (core compiler cfg ir))
+  (import (core) (only (capy) receive) (core compiler cfg ir))
 
   (define (join strings sep)
     (if (null? strings)

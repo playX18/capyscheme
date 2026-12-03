@@ -15,7 +15,9 @@
     assertion-violation* ensure-string ensure-pair prim-box cached-prim-box
     convert-il)
   (import
-    (core) (capy)
+    (core) (only (capy)
+      &term call-with-continuation-mark fix-body make-linklet receive variable-bound?
+      variable-ref variable-set! variable? with-continuation-mark)
     (core compiler cps graph)
     (core compiler cps primitives)
     (prefix (core compiler tree-il terms) il:))

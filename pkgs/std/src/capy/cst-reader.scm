@@ -51,7 +51,7 @@
     (rnrs bytevectors)
     (rnrs hashtables)
     (srfi 8)
-    (capy))
+    (except (capy) filter for-all fxmod partition receive |#%app|))
 
   (define-record-type (<cst-token> %make-cst-token cst-token?)
     (fields

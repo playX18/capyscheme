@@ -9,7 +9,19 @@
     tree-il->scheme)
   (import (core)
     (core compiler tree-il terms)
-    (capy)
+    (only (capy)
+      application-operands application-operator application? constant-value constant? fix-body
+      fix-ids fix-lhs fix-rhs fix? global-ref-name global-ref-slot global-ref? global-set-name
+      global-set-slot global-set-value global-set? identity if-else if-test if-then if?
+      inverse let-body let-ids let-lhs let-rhs let-style let? linklet-term-body
+      linklet-term-slots linklet-term? lref-sym lref? lset-name lset-sym lset-value lset?
+      primcall-args primcall-prim primcall? primref-prim primref? proc-args proc-body proc-ids
+      proc? receive receive-consumer receive-ids receive-producer receive-vars receive?
+      sequence-head sequence-tail sequence? syntax-error syntax-error-term-children
+      syntax-error-term-diagnostic syntax-error-term? syntax-expression syntax? term-src term?
+      unbound-variable-term-name unbound-variable-term-value unbound-variable-term?
+      values-values values? variable? void? wcm-key wcm-mark wcm-result wcm?
+      with-continuation-mark)
     (core match))
 
   (define (take-while proc lst)

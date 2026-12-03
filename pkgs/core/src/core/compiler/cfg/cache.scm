@@ -1,7 +1,7 @@
 ;; Lower primcalls for cache access into direct cache instructions.
 (library (core compiler cfg cache)
   (export lower-cache-operations)
-  (import (core) (capy) (core compiler cfg ir))
+  (import (core) (core compiler cfg ir))
 
   (define (lower-instruction i)
     (cond

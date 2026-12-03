@@ -1,5 +1,5 @@
 (import (srfi 64)
-        (capy)
+        (except (capy) system)
         (core io process))
 
 (test-begin "boot class redefinition from the compile cache")

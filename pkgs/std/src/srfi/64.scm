@@ -110,7 +110,7 @@
     test-on-test-begin-simple
     test-on-test-end-simple)
   (import
-    (scheme base)
+    (except (scheme base) assoc member define-record-type)
     (scheme file)
     (scheme char)
     (scheme write)

@@ -1189,7 +1189,7 @@
     ;; Keyword-aware application, `lambda`, `define` and `apply` replace
     ;; the primitive ones, which stay available as `|#%plain-app|` etc.
     (except (core primitives) |#%app| lambda define apply)
-    (rename (core primitives) (|#%app| |#%plain-app|))
+    (rename (only (core primitives) |#%app|) (|#%app| |#%plain-app|))
     (rename (core kw)
       (new-app |#%app|)
       (new-lambda lambda)

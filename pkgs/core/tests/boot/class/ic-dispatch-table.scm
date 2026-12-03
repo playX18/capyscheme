@@ -1,7 +1,7 @@
 (import (srfi 64)
-        (srfi 1)
+        (except (srfi 1) fold-right remove assoc for-each member)
         (rnrs)
-        (capy)
+        (except (capy) alist-cons append-map delete! drop filter for-all fxmod map-in-order partition split-at take |#%app|)
         (only (capy concurrency) go))
 
 (test-begin "boot class ic dispatch table")

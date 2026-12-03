@@ -1,7 +1,7 @@
 ;;; Redefining a record type while the program holds its records: `(core reload)` replaces
 ;;; them by records of the new type.
 
-(import (srfi 64) (rnrs) (rnrs eval) (capy) (core parameters) (core reload)
+(import (srfi 64) (rnrs) (rnrs eval) (except (capy) filter for-all fxmod partition |#%app|) (core parameters) (core reload)
   (only (core hashtables) make-weak-hashtable))
 
 (define dir

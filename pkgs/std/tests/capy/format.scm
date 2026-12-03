@@ -1,7 +1,7 @@
 (import (rnrs)
   (srfi 64)
   (srfi 39)
-  (capy)
+  (except (capy) filter for-all fxmod partition |#%app|)
   (capy cst-reader)
   (capy format))
 

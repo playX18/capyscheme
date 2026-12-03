@@ -12,7 +12,18 @@
     make-tree-il-folder
     tree-il-fold)
   (import (core)
-    (capy)
+    (only (capy)
+      application-operands application-operator application? constant? fix-body fix-ids
+      fix-lhs fix-rhs fix? global-ref? global-set-id global-set-key global-set-name
+      global-set-slot global-set-value global-set? if-else if-test if-then if? let-body
+      let-ids let-lhs let-rhs let-style let? linklet-term-body linklet-term-exports
+      linklet-term-imports linklet-term-meta linklet-term-name linklet-term-slots
+      linklet-term? lref? lset-name lset-sym lset-value lset? make-application make-fix
+      make-global-set make-if make-let make-linklet-term make-lset make-primcall make-proc
+      make-receive make-sequence make-values make-wcm primcall-args primcall-prim primcall?
+      primref? proc-args proc-body proc-ids proc-meta proc? receive-consumer receive-ids
+      receive-producer receive-vars receive? sequence-head sequence-tail sequence? term-src
+      values-values values? void? wcm-key wcm-mark wcm-result wcm?)
     (core compiler tree-il terms)
     (core pattern-match))
 

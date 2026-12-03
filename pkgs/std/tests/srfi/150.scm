@@ -1,4 +1,4 @@
-(import (rnrs) (srfi 64) (srfi 150))
+(import (except (rnrs) define-record-type) (srfi 64) (srfi 150))
 
 (test-begin "srfi 150")
 

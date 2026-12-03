@@ -8,7 +8,7 @@
           rtd-field-names rtd-all-field-names rtd-field-mutable?
           define-record-type)
   (import (scheme base)
-          (rename (core records)
+          (rename (except (core records) define-record-type)
                   (make-record-type-descriptor core:make-rtd)
                   (record-type-descriptor? core:rtd?)
                   (record-constructor core:record-constructor)

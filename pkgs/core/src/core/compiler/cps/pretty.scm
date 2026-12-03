@@ -1,7 +1,7 @@
 ;; Rendering graph CPS as text
 (library (core compiler cps pretty)
   (export render-graph render-value)
-  (import (core) (capy) (core compiler cps graph))
+  (import (core) (core compiler cps graph))
 
   (define (->string-with proc)
     (call-with-string-output-port proc))

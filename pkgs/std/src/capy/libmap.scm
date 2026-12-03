@@ -40,7 +40,8 @@
     (rnrs sorting)
     (only (capy path) path-relative)
     (capy headers)
-    (capy))
+    (except (capy) |#%app| library-header-name library-header-imports library-header-exports
+      filter for-all fxmod partition))
 
   (define (string-suffix? s suffix)
     (let ([n (string-length s)] [m (string-length suffix)])

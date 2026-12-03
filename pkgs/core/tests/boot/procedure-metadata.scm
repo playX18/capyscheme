@@ -1,4 +1,5 @@
-(import (core) (capy) (srfi 13) (srfi 64))
+(import (core) (only (capy)
+      procedure-documentation procedure-name procedure-sourcev) (except (srfi 13) string->list string-copy string-downcase string-fill! string-for-each string-hash string-titlecase string-upcase) (srfi 64))
 
 (test-begin "procedure-metadata")
 

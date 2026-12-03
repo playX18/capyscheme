@@ -1,7 +1,7 @@
 ;; Rest-argument lowering.
 (library (core compiler cfg rest)
   (export lower-rest-arguments)
-  (import (core) (capy) (core compiler cfg ir) (core compiler cfg graph))
+  (import (core) (core compiler cfg ir) (core compiler cfg graph))
 
   (define (alias-rest a) (car a))
   (define (alias-skip a) (cdr a))

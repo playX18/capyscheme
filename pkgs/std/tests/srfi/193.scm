@@ -2,7 +2,7 @@
 ;;; empty and the script is this file.
 (import (rnrs)
   (srfi 64)
-  (srfi 193))
+  (except (srfi 193) command-line))
 
 (test-begin "srfi 193")
 

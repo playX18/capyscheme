@@ -9,7 +9,7 @@
     contify-insertion-site contify-insertion-with-site
     kosaraju-scc stable-sort-by-lt
     for-each-use-of-live-binders)
-  (import (core) (capy) (core compiler cps graph))
+  (import (core) (core compiler cps graph))
 
   ;; Reports each use of the LIVE functions of the Fix TERM to ON-CALL or ON-ESCAPE through
   ;; occurrence lists (walking the scope is quadratic on a chain of Fixes). OWNER-OF maps a

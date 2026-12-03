@@ -1,4 +1,4 @@
-(import (rnrs) (srfi 64) (srfi 129))
+(import (rnrs) (srfi 64) (except (srfi 129) char-title-case?))
 
 (test-begin "srfi 129")
 

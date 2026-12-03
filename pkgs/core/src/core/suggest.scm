@@ -6,7 +6,17 @@
     find-modules-exporting
     loaded-modules
     levenshtein)
-  (import (capy)
+  (import (only (capy)
+      %load-path * + - ... < <= = > >= abs and append apply begin cadr
+      call-with-input-file car case cddr cdr char=? cond cons core-hash-ref core-hash-set!
+      current-library-registry current-library-view define do env-for-each eq? equal? eqv?
+      exact-integer? file-directory? file-regular? filter for-each format if
+      install-import-suggestion-hook! instance-symbols lambda length let let* library
+      library-instance linker-libmap-keys linker-package-key? linker-view-names list
+      list-ref list-sort load ls make-core-hashtable make-vector map max member memq min
+      mod not null? or pair? quotient read-syntax registered-library-keys reverse set!
+      string->number string-append string-length string-ref string<? string=? substring
+      symbol->string symbol? time unbound-suggester unless vector-ref vector-set! when)
     (core expander)
     (core files)
     (core exceptions))

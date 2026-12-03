@@ -2,7 +2,7 @@
   (export tty? ansi-supported? open-tty-input-port open-tty-input-fd open-tty-output-fd open-tty-fd)
   (import (rnrs)
     (only (capy) getenv open-binary-fd-input-port)
-    (rename (capy)
+    (rename (except (capy) filter for-all fxmod partition |#%app|)
       (term/isatty? raw-isatty?)
       (term/nonblocking! raw-nonblocking!)
       (term/open-tty raw-open-tty)))

@@ -1,5 +1,5 @@
 ;; Examples for the type syntax and the subtyping rules.
-(import (core) (capy) (srfi 64) (core types lattice) (core types syntax))
+(import (core) (srfi 64) (core types lattice) (core types syntax))
 
 (test-begin "types syntax")
 

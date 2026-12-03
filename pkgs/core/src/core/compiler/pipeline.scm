@@ -4,10 +4,10 @@
 (library (core compiler pipeline)
   (export compile-preprocessed-il compile-il-to-program compile-il-to-file
           compile-il-to-bytevector compile-il-to-thunk)
-  (import (core) (capy)
+  (import (core)
     (core compiler cps convert)
     (core compiler cps graph)
-    (core compiler cps pretty)
+    (except (core compiler cps pretty) render-value)
     (core compiler cps optimize)
     (core compiler cfg pretty)
     (core compiler bytecode lower)

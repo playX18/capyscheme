@@ -1,4 +1,4 @@
-(import (rnrs) (srfi 64) (srfi 158) (srfi 196) (srfi 1))
+(import (rnrs) (srfi 64) (srfi 158) (srfi 196) (except (srfi 1) fold-right remove assoc for-each member))
 
 (test-begin "srfi 196")
 

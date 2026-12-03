@@ -1,6 +1,6 @@
 (import (rnrs)
   (srfi 64)
-  (capy)
+  (except (capy) filter for-all fxmod partition |#%app|)
   (capy cst-reader))
 
 (test-begin "capy cst-reader")

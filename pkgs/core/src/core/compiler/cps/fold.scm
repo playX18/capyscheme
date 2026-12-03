@@ -3,7 +3,7 @@
 ;; the string class id, the only one the converter emits.
 (library (core compiler cps fold)
   (export try-fold-values fold-none fold-none?)
-  (import (core) (capy) (core compiler cps primitives))
+  (import (core) (core compiler cps primitives))
 
   (define fold-none (list 'fold-none))
   (define (fold-none? x) (eq? x fold-none))

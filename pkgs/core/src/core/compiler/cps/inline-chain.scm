@@ -4,7 +4,8 @@
 ;; the chain. The instructions are those of a build without debug information.
 (library (core compiler cps inline-chain)
   (export record-inlining!)
-  (import (core) (capy) (core compiler cps graph))
+  (import (core) (only (capy)
+      compile-debug-level) (core compiler cps graph))
 
   (define source-fields 9)
 

@@ -4,7 +4,14 @@
 (library (core compiler bytecode prims)
   (export prim-id prim-id? id->prim prim-count fused-jump-kinds
           runtime-proc-id runtime-proc-name runtime-proc-count)
-  (import (core) (capy))
+  (import (core) (only (capy)
+      $set-attachments! $winders ash current-continuation-marks exact-integer? fx*/ovf?
+      fx+/ovf? fx-/ovf? logand logior lognot make-syntax make-syntax-transformer make-variable
+      pointer-ref/f32 pointer-ref/f64 pointer-ref/s16 pointer-ref/s32 pointer-ref/s64
+      pointer-ref/s8 pointer-ref/u16 pointer-ref/u32 pointer-ref/u64 pointer-ref/u8
+      pointer-set!/f32 pointer-set!/f64 pointer-set!/s16 pointer-set!/s32 pointer-set!/s64
+      pointer-set!/s8 pointer-set!/u16 pointer-set!/u32 pointer-set!/u64 pointer-set!/u8
+      tuple-size variable-bound? variable-ref variable-set! variable?))
 
   (define prim-names
     '#(

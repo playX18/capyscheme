@@ -4,7 +4,7 @@
 
 (library (core types declarations)
   (export check-declaration check-alias check-annotation)
-  (import (core) (capy) (core types lattice) (core types syntax))
+  (import (core) (core types lattice) (core types syntax))
 
   (define (attempt body)
     (call/cc

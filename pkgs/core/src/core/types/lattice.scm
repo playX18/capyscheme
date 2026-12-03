@@ -16,7 +16,8 @@
     type-join type-meet type-diff join-all meet-all
     type-leq? type-consistent-leq? type-disjoint? type-equal? type-compare
     type-empty? type-top?)
-  (import (core) (capy))
+  (import (core) (only (capy)
+      exact-integer? keyword->symbol keyword?))
 
   (define-syntax compare-chain
     (syntax-rules ()

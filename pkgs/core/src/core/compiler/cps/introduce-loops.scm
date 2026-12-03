@@ -7,7 +7,8 @@
     make-loop-stats loop-stats? loop-stats-loops loop-stats-self-calls
     loop-stats-loops-accumulated loop-stats-accumulated-self-calls zero-loop-stats
     flag-bool flag-usize flag-enum flag-list gcps-loops? gcps-accumulate?)
-  (import (core) (capy) (core compiler cps graph))
+  (import (core) (only (capy)
+      fxlogand fxlogior fxlogxor logand logior syntax-expression syntax?) (core compiler cps graph))
 
   (define (string-trim-both s)
     (let* ([n (string-length s)]

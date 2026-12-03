@@ -2,7 +2,8 @@
   (export
     primitive-known? primitive-branch-fusable? primitive-table-ref
     string-length-offset class-id-string)
-  (import (core) (capy))
+  (import (core) (only (capy)
+      %primitive-table exact-integer?))
 
   (define string-length-offset 16)
   (define class-id-string 28)

@@ -4,7 +4,7 @@
   (export
     stage-max function-stages stages-first stages-last stages-reused-before-own?
     make-stage-analysis stage-analysis-function recursive-functions)
-  (import (core) (capy) (core compiler cps graph))
+  (import (core) (core compiler cps graph))
 
   ;; Larger than any real stage.
   (define stage-max (- (expt 2 60) 1))

@@ -8,7 +8,7 @@
   (export static-link)
   (import (rnrs)
     (rnrs hashtables)
-    (capy)
+    (except (capy) filter for-all fxmod partition |#%app|)
     (only (srfi 1) filter-map)
     (only (srfi 13) string-join string-suffix?)
     (core pretty-print)
