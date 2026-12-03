@@ -208,7 +208,7 @@
             (and dump-graph?
               (let ([root (read-term-link g (graph-function-program-root program))])
                 (unless root (error 'optimize-graph-func-to-ssa "graph root is dead"))
-                (render-graph g root)))]
+                (render-graph-sections g root)))]
            ;; Reify before group merging (the merge needs `is-reified').  The
            ;; merge changes no bindings or uses, so the reify info stays valid.
            [reify (phase-timed "scheme.opt.reify" (lambda () (reify-graph! g entry)))])

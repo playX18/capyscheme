@@ -12,6 +12,7 @@ use crate::runtime::objectmodel::Value as SchemeValue;
 use super::profile::{ArithPlan, ProfileKind, plan_for, profile_words};
 use super::{Arith, Builder, Flow};
 use crate::bytecode::def::Instruction;
+use crate::runtime::codegen::recorder;
 use crate::runtime::interp::profile::{
     ARITH_RHS_SHIFT, NUMBER_FIXNUM, NUMBER_FLONUM, NUMBER_KIND_MASK,
 };
@@ -69,16 +70,30 @@ impl Builder<'_, '_> {
     /// plan that failed but may still use the wider plan the profile now
     /// implies.
     pub(super) fn arith_plan(&self, pc: usize) -> ArithPlan {
-        let plan = plan_for(arith_word(self.buffer, pc));
+        let word = arith_word(self.buffer, pc);
+        let plan = plan_for(word);
 
-        if !(self.blocked)(pc) {
-            return plan;
+        let plan = if (self.blocked)(pc) {
+            match plan {
+                ArithPlan::Fixnum => ArithPlan::Wide,
+                other => other,
+            }
+        } else {
+            plan
+        };
+        if recorder::on()
+            && plan != ArithPlan::Generic
+            && let Some(block) = self.current_block()
+        {
+            recorder::speculate_arith(
+                self.ctx,
+                block,
+                pc,
+                word,
+                recorder::describe::plan_name(plan),
+            );
         }
-
-        match plan {
-            ArithPlan::Fixnum => ArithPlan::Wide,
-            other => other,
-        }
+        plan
     }
 
     pub(super) fn arith_binary(

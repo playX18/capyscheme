@@ -203,6 +203,8 @@ pub mod base_ops {
         // Teardown runs on this worker. Withdraw it from the collector first:
         // it cannot reach a safepoint while `process::exit` runs, and a
         // collection that starts now must not wait for it.
+        #[cfg(all(not(windows), any(target_arch = "x86_64", target_arch = "aarch64")))]
+        crate::runtime::codegen::recorder::finish(ctx);
         crate::heap::sync::thread::Thread::begin_process_exit();
         std::process::exit(code);
     }

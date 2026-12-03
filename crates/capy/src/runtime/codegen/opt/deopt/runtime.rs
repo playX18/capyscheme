@@ -18,6 +18,7 @@ use crate::runtime::codegen::opt::build::MAX_INLINED_EXTRAS;
 use crate::runtime::codegen::opt::ir::inst::{Constant, RematKind};
 use crate::runtime::codegen::opt::lir::GuardKind;
 use crate::runtime::codegen::opt::regalloc::{DeoptLoc, Loc, RematDesc};
+use crate::runtime::codegen::recorder::{self, Invalidation};
 use crate::runtime::codegen::slow::resume_addr;
 use crate::runtime::codegen::unit::{CodeUnit, DeoptPoint};
 use crate::runtime::interp::markers;
@@ -434,7 +435,7 @@ unsafe fn deoptimize<'gc>(
 
     if outdated {
         outer.refresh_for_reload();
-        let _ = invalidate_optimized(mutator, outer, owner);
+        let _ = invalidate_optimized(mutator, outer, owner, Invalidation::Reload);
     }
 
     let spent = !lazy && !outdated && {
@@ -461,11 +462,31 @@ unsafe fn deoptimize<'gc>(
     if spent && !already_invalid {
         // Only the block's current unit charges the recompile budget; a superseded one
         // patches its own entry and returns `None`.
-        if let Some(generation) = invalidate_optimized(mutator, outer, owner) {
+        if let Some(generation) =
+            invalidate_optimized(mutator, outer, owner, Invalidation::ExitBudget)
+        {
             outer.note_recompile(generation);
         }
     }
 
+    if recorder::on() {
+        let exits = innermost_block
+            .exits
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .exits_at(point.pc);
+        let blocked = innermost_block.speculation_blocked(point.pc);
+        recorder::deopt(
+            mutator,
+            outer,
+            innermost_block,
+            unit.id,
+            point,
+            exits,
+            blocked,
+            outdated || (spent && !already_invalid),
+        );
+    }
     if crate::utils::flags::jit_stats() {
         let (call_pc, code) = match point.inlined {
             Some(site) => (site.call_pc, site.code),

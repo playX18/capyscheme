@@ -8,6 +8,7 @@ use super::*;
 use crate::bytecode::def::Instruction;
 use crate::runtime::codegen::opt::ir::frame_state::VirtualObject;
 use crate::runtime::codegen::opt::ir::inst::InstData;
+use crate::runtime::codegen::recorder;
 use crate::runtime::objectmodel::proc::Closure;
 
 /// The deepest inlining nest. The root is depth 0.
@@ -320,11 +321,49 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.func.codes.push(source)
     }
 
+    /// The code block this build is lowering: the root, or the callee being built for a splice.
+    pub(super) fn current_block(
+        &self,
+    ) -> Option<Gc<'gc, crate::runtime::objectmodel::CodeBlock<'gc>>> {
+        self.inline
+            .chain
+            .last()?
+            .try_as::<crate::runtime::objectmodel::CodeBlock>()
+    }
+
+    fn record_not_inlined(&self, pc: usize, callee: Option<&str>, why: &str) {
+        if recorder::on()
+            && let Some(block) = self.current_block()
+        {
+            recorder::not_inlined(
+                self.ctx,
+                block,
+                pc,
+                callee,
+                super::calls::refusal_name(why),
+                why,
+            );
+        }
+    }
+
+    fn record_inlined(&self, pc: usize, callee: &str, size: usize, hits: u32, native: bool) {
+        if recorder::on()
+            && let Some(block) = self.current_block()
+        {
+            let depth = self.inline.depth + 1;
+            recorder::inlined(self.ctx, block, pc, callee, size, hits, depth, native);
+            if !native {
+                recorder::speculate_target(self.ctx, block, pc, callee, hits);
+            }
+        }
+    }
+
     /// Logs that the call at `pc` is not inlined. `callee` names what it
     /// calls when that is known: the one profiled target, or the global the
     /// callee register was folded from.
     fn refuse(&self, pc: usize, callee: Option<&str>, why: &str) {
         super::calls::refused(why);
+        self.record_not_inlined(pc, callee, why);
         if !log::log_enabled!(target: crate::heap::logging::JIT_LOG_TARGET, log::Level::Info) {
             return;
         }
@@ -339,6 +378,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     fn skip_target(&self, pc: usize, callee: &str, why: &str) {
         super::calls::refused(why);
         super::calls::target_skipped();
+        self.record_not_inlined(pc, Some(callee), why);
         log::info!(
             target: crate::heap::logging::JIT_LOG_TARGET,
             "  opt: no inlining of target {callee} at pc {pc} of {}: {why}",
@@ -828,6 +868,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                     code,
                 )?;
                 self.cur = rest;
+                self.record_inlined(pc, &candidate.label, candidate.size, candidate.hits, false);
                 log::info!(
                     target: crate::heap::logging::JIT_LOG_TARGET,
                     "  opt: inlined {} instructions of {} at pc {pc} of {} ({} hits, depth {}, {} of {count})",
@@ -866,6 +907,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 let edge = self.func.edge(cont, &edge_args);
                 self.terminate(Terminator::Jump(edge));
                 self.cur = rest;
+                self.record_inlined(pc, &arm.label, 0, arm.hits, true);
                 log::info!(
                     target: crate::heap::logging::JIT_LOG_TARGET,
                     "  opt: inlined native {} at pc {pc} of {} ({} hits, depth {}, {} of {count})",
@@ -924,6 +966,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 candidate,
                 code,
             )?;
+            self.record_inlined(pc, &candidate.label, candidate.size, candidate.hits, false);
             log::info!(
                 target: crate::heap::logging::JIT_LOG_TARGET,
                 "  opt: inlined {} instructions of {} at pc {pc} of {} ({} hits, depth {}, 1 of 1)",

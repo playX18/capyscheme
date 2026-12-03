@@ -10,6 +10,10 @@ use super::emission::{Emission, Layout, Linked};
 use super::jit::compile::{BuiltUnit, CompileRequest, TierCompiler};
 use super::masm::Masm;
 use super::masm::SymbolKind;
+use super::recorder::{
+    self,
+    describe::{self, AddrRow, Span},
+};
 use super::template::tmp;
 use super::unit::{Annotation, CodeUnit, DeoptPoint, InlinedSite, OptInfo, ReturnedExit, Tier};
 use crate::bytecode::def::{self, Instruction};
@@ -245,20 +249,32 @@ impl OptimizingCompiler {
         let end = masm.label();
         masm.bind(end);
 
+        let block_of = |code: ir::types::CodeRef| match func.codes[code] {
+            ir::types::CodeSource::Root => req.code_block,
+            ir::types::CodeSource::Heap(value) => value.downcast::<CodeBlock>(),
+            ir::types::CodeSource::Pool(index) => req
+                .code_block
+                .buffer
+                .constant(index as usize)
+                .downcast::<CodeBlock>(),
+        };
+        let position_rows: Vec<(onlineasm::Label, u32, u32, Option<Span>)> = if recorder::on() {
+            positions
+                .iter()
+                .filter_map(|&(label, state)| {
+                    let data = &func.frames[state?];
+                    let span = describe::span_at(block_of(data.code), data.pc as usize);
+                    Some((label, data.code.index() as u32, data.pc, span))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         if flags::jit_gdb() {
             for (label, state) in positions {
                 let source = state.and_then(|state| {
                     let data = &func.frames[state];
-                    let block = match func.codes[data.code] {
-                        ir::types::CodeSource::Root => req.code_block,
-                        ir::types::CodeSource::Heap(value) => value.downcast::<CodeBlock>(),
-                        ir::types::CodeSource::Pool(index) => req
-                            .code_block
-                            .buffer
-                            .constant(index as usize)
-                            .downcast::<CodeBlock>(),
-                    };
-                    SourceLine::of(block, data.pc as usize)
+                    SourceLine::of(block_of(data.code), data.pc as usize)
                 });
                 masm.map_source(label, source);
             }
@@ -301,6 +317,16 @@ impl OptimizingCompiler {
                 })
                 .collect()
         };
+        let mut addr_rows: Vec<AddrRow> = position_rows
+            .into_iter()
+            .map(|(label, code, pc, span)| AddrRow {
+                offset: image.finished.offset(label).expect("bound label") as usize,
+                code,
+                pc,
+                span,
+            })
+            .collect();
+        addr_rows.sort_by_key(|row| row.offset);
         let entry_off = image.finished.offset(unit_entry).expect("bound label") as usize;
         let mut lazy_returns: Vec<(u32, u32)> = lazy_labels
             .into_iter()
@@ -448,6 +474,7 @@ impl OptimizingCompiler {
                     kind: dep.kind,
                 })
                 .collect(),
+            addr_rows,
             generic_dependencies: func
                 .generic_deps
                 .iter()

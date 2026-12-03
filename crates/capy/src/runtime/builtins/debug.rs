@@ -8,7 +8,7 @@ use crate::{
         MutationContext, debugger,
         interp::stack,
         objectmodel::{
-            Closure, Str, Symbol, Value, Vector,
+            ByteVector, Closure, Str, Symbol, Value, Vector,
             proc::{DebugInfo, lookup_srcmap, procedure_field},
         },
         variable::Variable,
@@ -326,6 +326,38 @@ pub mod debug_ops {
         }
         let _ = proc;
         Value::new(false)
+    }
+
+    /// The native instructions of the bytevector `bytes` as if loaded at `address`, as a list of
+    /// `#(address length mnemonic operands)`. It is `%jit-disassembly` for recorded machine code.
+    #[scheme(name = "%disassemble-native")]
+    pub fn disassemble_native(bytes: Gc<'gc, ByteVector>, address: u64) -> Value<'gc> {
+        #[cfg(all(not(windows), any(target_arch = "x86_64", target_arch = "aarch64")))]
+        {
+            let mut out = Value::null();
+            for (at, length, mnemonic, operands) in
+                crate::runtime::codegen::jit::disassemble_bytes(bytes.as_slice(), address)
+                    .into_iter()
+                    .rev()
+            {
+                let row = Vector::from_slice(
+                    ctx,
+                    &[
+                        at.into_value(ctx),
+                        length.into_value(ctx),
+                        Str::new(ctx, mnemonic, true).into(),
+                        Str::new(ctx, operands, true).into(),
+                    ],
+                );
+                out = Value::cons(ctx, row.into(), out);
+            }
+            out
+        }
+        #[cfg(not(all(not(windows), any(target_arch = "x86_64", target_arch = "aarch64"))))]
+        {
+            let _ = (bytes, address);
+            Value::null()
+        }
     }
 
     /// The number of frames in the continuation `k` and below it

@@ -230,6 +230,21 @@ pub(crate) fn maybe_arm_from_env() {
     }
 }
 
+/// The folded stacks sampled so far with their counts, empty when the profiler never ran.
+pub(crate) fn folded() -> Vec<(String, u64)> {
+    if !armed() {
+        return Vec::new();
+    }
+    drain_all();
+    let fold = FOLD.lock().unwrap();
+    let mut stacks: Vec<(String, u64)> = fold
+        .iter()
+        .map(|(stack, count)| (stack.join(";"), *count))
+        .collect();
+    stacks.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+    stacks
+}
+
 fn drain_all() {
     let mut samples = Vec::new();
     for thread in live_mutators() {

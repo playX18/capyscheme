@@ -2,7 +2,7 @@
 """Rank the reasons the optimizing tier gave up on a procedure across the r7rs benchmarks.
 
 Runs each benchmark once under CAPY_JIT_STATS=1, adds up the `tier 2 bailout:` lines the runtime
-prints, and prints the reasons by total count (docs/REMEDIATION-PLAN.md, J5). The ranking orders
+prints, and prints the reasons by total count. The ranking orders
 the OSR and inlining work in docs/JIT.md ("Known gaps").
 
     benchmarks/jit-bailouts.py [--capy stage-2/capy] [--timeout 120] [benchmark ...]

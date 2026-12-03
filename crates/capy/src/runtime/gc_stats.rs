@@ -21,6 +21,10 @@ pub(crate) fn mark_pause_end(real_ms: u64, cpu_ms: u64) {
     let real_start = PAUSE_START_REAL_MS.load(Ordering::Relaxed);
     let cpu_start = PAUSE_START_CPU_MS.load(Ordering::Relaxed);
     GC_REAL_MS.fetch_add(real_ms.saturating_sub(real_start), Ordering::Relaxed);
+    #[cfg(all(not(windows), any(target_arch = "x86_64", target_arch = "aarch64")))]
+    if crate::runtime::codegen::recorder::on() {
+        crate::runtime::codegen::recorder::gc_pause(real_ms.saturating_sub(real_start));
+    }
     GC_CPU_MS.fetch_add(cpu_ms.saturating_sub(cpu_start), Ordering::Relaxed);
 }
 

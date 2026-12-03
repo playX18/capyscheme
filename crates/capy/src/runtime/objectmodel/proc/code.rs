@@ -454,6 +454,9 @@ pub struct CodeBlock<'gc> {
     /// In slots: registers plus the header and arguments of the largest call made.
     pub frame_size: u32,
     pub metadata: Lock<Value<'gc>>,
+    /// The name of the library the procedure was compiled in, as the expander named it, or
+    /// `#f` for a program. Equal names within one loaded file are one object.
+    pub library: Value<'gc>,
     pub buffer: Gc<'gc, CodeBuffer<'gc>>,
     /// `#(#spans #(runs...))` (see [`pack_srcmap`]) or `#f`. Span ids count from 1 (0 = none);
     /// runs are `(start len flags id)` fixnum quadruples, disjoint and increasing.
@@ -514,12 +517,13 @@ impl<'gc> CodeBlock<'gc> {
 
     pub fn new_bytecode(ctx: MutationContext<'gc>, init: CodeBlockInit<'_, 'gc>) -> Gc<'gc, Self> {
         let buffer = CodeBuffer::new(ctx, init.code, init.pool, init.constants, &init.metadata);
+        let (info, library) = split_library(ctx, init.info);
         if crate::runtime::profile::armed() {
             crate::runtime::profile::maps::publish_interp(
                 buffer.entry() as u64,
                 init.code,
                 init.srcmap,
-                init.info,
+                info,
             );
         }
         let code_block = ctx.allocate_with(
@@ -529,7 +533,8 @@ impl<'gc> CodeBlock<'gc> {
                 arity: init.arity,
                 flags: CodeBlockFlags::empty(),
                 frame_size: init.frame_size,
-                metadata: Lock::new(Self::normalize_metadata(init.info)),
+                metadata: Lock::new(Self::normalize_metadata(info)),
+                library,
                 buffer,
                 srcmap: Lock::new(init.srcmap),
                 entry: CodeEntry::new(),
@@ -584,6 +589,7 @@ impl<'gc> CodeBlock<'gc> {
                 },
                 frame_size: 0,
                 metadata: Lock::new(Self::normalize_metadata(metadata)),
+                library: Value::new(false),
                 buffer,
                 srcmap: Lock::new(Value::new(false)),
                 entry: CodeEntry::new(),
@@ -876,6 +882,29 @@ pub(crate) fn metadata_field<'gc>(metadata: Value<'gc>, field: &str) -> Option<V
     None
 }
 
+/// The `library` entry of a procedure's metadata, taken out of it: the metadata without the
+/// entry, and the name (`#f` without one). The block keeps the name in its own field.
+fn split_library<'gc>(ctx: MutationContext<'gc>, metadata: Value<'gc>) -> (Value<'gc>, Value<'gc>) {
+    let mut before = Vec::new();
+    let mut rest = metadata;
+    while rest.is_pair() {
+        let entry = rest.car();
+        if entry.is_pair() {
+            let key = entry.car();
+            if key.is::<Symbol>() && key.downcast::<Symbol>().as_str() == "library" {
+                let mut kept = rest.cdr();
+                for earlier in before.into_iter().rev() {
+                    kept = Value::cons(ctx, earlier, kept);
+                }
+                return (kept, entry.cdr());
+            }
+        }
+        before.push(entry);
+        rest = rest.cdr();
+    }
+    (metadata, Value::new(false))
+}
+
 /// The `-g` `debug` metadata `#(level stop-points)`, see `(core compiler bytecode lower)`.
 #[derive(Clone, Copy)]
 pub(crate) struct DebugInfo<'gc> {
@@ -1005,6 +1034,7 @@ unsafe impl<'gc> ClassTagged for CodeBlock<'gc> {
 unsafe impl<'gc> Trace for CodeBlock<'gc> {
     unsafe fn trace(&mut self, visitor: &mut Visitor) {
         visitor.trace(&mut self.metadata);
+        visitor.trace(&mut self.library);
         visitor.trace(&mut self.buffer);
         visitor.trace(&mut self.srcmap);
         visitor.trace(&mut self.machine);

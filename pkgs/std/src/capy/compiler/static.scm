@@ -696,9 +696,20 @@
           (not (defines? n sym))
           (shadow-target sym)))
 
+      ;; The library a procedure of the node N belongs to: its name as the expander gave it, #f for
+      ;; the program. The merged linklet has no other way to say.
+      (define (owned-meta n meta)
+        (let ([key (node-key n)])
+          (cons (cons 'library (and (not (and (pair? key) (eq? (car key) '%program))) key))
+            (if (list? meta) meta '()))))
+
       (define (rewrite n t)
         (let rw ([t t])
           (cond
+            [(proc? t)
+              (let ([t (term-map-children t rw)])
+                (make-proc (term-src t) (proc-args t) (proc-body t) (owned-meta n (proc-meta t))
+                  (proc-ids t)))]
             [(global-ref? t) (rewrite-ref n t)]
             [(and (primref? t) (boot-defined-target n (primref-prim t)))
               => (lambda (tg) (lvar-term (term-src t) (primref-prim t) (cadr tg)))]

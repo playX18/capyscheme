@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering::{Acquire, Relaxed};
 use super::super::addr::{BytecodePc, CodeOffset};
 use super::super::import::BlockAddrs;
 use super::super::lazy::{CellArena, ErasedCell};
+use super::super::recorder;
 use super::super::unit::{Annotation, CodeUnit, Listing};
 use super::config::{RESUME_HIT, RESUME_MISS, RESUME_UNCOMPILED};
 use crate::heap::Gc;
@@ -283,6 +284,14 @@ pub(crate) fn osr_entry<'gc>(
         if flags::jit_stats() {
             super::config::OPT_OSR_REFUSED_INVALID.fetch_add(1, Relaxed);
         }
+        if recorder::on() {
+            recorder::osr(
+                ctx,
+                code_block,
+                (ip as usize).wrapping_sub(code_block.entrypoint.as_usize()) as u32,
+                "refused-invalid",
+            );
+        }
         return None;
     }
     let pc = BytecodePc::new((ip as usize).wrapping_sub(code_block.entrypoint.as_usize()))?;
@@ -306,6 +315,9 @@ pub(crate) fn osr_entry<'gc>(
     let addr = (unit.image.base() + *offset).to_ptr::<u8>();
     if flags::jit_stats() {
         super::config::OPT_OSR.fetch_add(1, Relaxed);
+    }
+    if recorder::on() {
+        recorder::osr(ctx, code_block, pc.get() as u32, "entered");
     }
     log::info!(
         target: crate::heap::logging::JIT_LOG_TARGET,

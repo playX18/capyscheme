@@ -161,7 +161,7 @@ fn request_inner<'gc, P: HotnessPolicy>(
     if code_block.kind != CodeBlockKind::Bytecode || heat < threshold || !runs_template(ctx) {
         return Skipped;
     }
-    if !compile_allowed(code_block, Partition::Baseline) {
+    if !compile_allowed(ctx, code_block, Partition::Baseline) {
         return Skipped;
     }
     let Some(tier) = policy.next_tier(&code_block) else {
@@ -175,12 +175,12 @@ fn request_inner<'gc, P: HotnessPolicy>(
     }
     let id = NEXT_ID.fetch_add(1, Relaxed);
     if sync {
-        log_tier_up_request(code_block, heat, threshold, id);
+        log_tier_up_request(ctx, code_block, tier, heat, threshold, id);
         return compile_sync(ctx, code_block, tier, id);
     }
 
     submit(ctx, code_block, id, tier, 0, closure);
-    log_tier_up_request(code_block, heat, threshold, id);
+    log_tier_up_request(ctx, code_block, tier, heat, threshold, id);
     code_block.hot_count.store(0, Relaxed);
     Queued
 }
@@ -206,7 +206,7 @@ fn request_optimized<'gc, P: HotnessPolicy>(
     if heat < threshold || code_block.kind != CodeBlockKind::Bytecode || !runs_template(ctx) {
         return Installed;
     }
-    if !compile_allowed(code_block, Partition::Optimizing) {
+    if !compile_allowed(ctx, code_block, Partition::Optimizing) {
         code_block.hot_count.store(0, Relaxed);
         return Skipped;
     }
@@ -217,11 +217,11 @@ fn request_optimized<'gc, P: HotnessPolicy>(
     let id = NEXT_ID.fetch_add(1, Relaxed);
     code_block.hot_count.store(0, Relaxed);
     if sync {
-        log_tier_up_request(code_block, heat, threshold, id);
+        log_tier_up_request(ctx, code_block, Tier::Optimizing, heat, threshold, id);
         return compile_optimized_sync(ctx, code_block, id, generation, closure);
     }
     submit(ctx, code_block, id, Tier::Optimizing, generation, closure);
-    log_tier_up_request(code_block, heat, threshold, id);
+    log_tier_up_request(ctx, code_block, Tier::Optimizing, heat, threshold, id);
     Queued
 }
 

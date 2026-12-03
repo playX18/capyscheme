@@ -15,6 +15,7 @@ use super::super::lazy::ErasedCell;
 use super::super::lazy::edge::encode_jump;
 use super::super::masm::{HeaderTarget, Livemask, Masm, SymbolKind, TOPLINK_TO_IMAGE_START};
 use super::super::opt::OptimizingCompiler;
+use super::super::recorder::{self, Invalidation, NotCompiled, describe::AddrRow};
 use super::super::template::emit;
 use super::super::template_image::{declare_slow_paths, ensure_loaded};
 use super::super::unit::{Annotation, CodeUnit, Listing, OptInfo, PublishedCode, Tier};
@@ -33,21 +34,33 @@ use crate::utils::flags;
 use mmtk::util::Address;
 
 pub(crate) fn compile_allowed<'gc>(
+    ctx: MutationContext<'gc>,
     code_block: Gc<'gc, CodeBlock<'gc>>,
     partition: super::super::cache::Partition,
 ) -> bool {
     // Promotion asks this on every hot call, so the label is built only for a
     // refusal that is logged.
     let label = || crate::runtime::objectmodel::proc::procedure_label(code_block);
+    let tier = match partition {
+        super::super::cache::Partition::Optimizing => Tier::Optimizing,
+        _ => Tier::Baseline,
+    };
+    let refuse = |why: NotCompiled<'_>| {
+        if recorder::on() {
+            recorder::not_compiled(ctx, code_block, tier, why);
+        }
+    };
 
     if partition == super::super::cache::Partition::Optimizing
         && crate::runtime::objectmodel::proc::DebugInfo::keeps_frames(code_block)
     {
+        refuse(NotCompiled::KeepsFrames);
         return false;
     }
 
     if !super::super::cache::admit(partition, 0) {
         log::info!(target: crate::heap::logging::JIT_LOG_TARGET, "skip {} (over the code budget)", label());
+        refuse(NotCompiled::OverCodeBudget);
 
         return false;
     }
@@ -61,11 +74,13 @@ pub(crate) fn compile_allowed<'gc>(
                 "skip {} (past CAPY_JIT_LIMIT={limit})",
                 label()
             );
+            refuse(NotCompiled::PastLimit(limit));
 
             false
         }
         Bisect::FilteredOut => {
             log::info!(target: crate::heap::logging::JIT_LOG_TARGET, "jit: skip {} (filtered out)", label());
+            refuse(NotCompiled::FilteredOut);
 
             false
         }
@@ -73,11 +88,16 @@ pub(crate) fn compile_allowed<'gc>(
 }
 
 pub(crate) fn log_tier_up_request<'gc>(
+    ctx: MutationContext<'gc>,
     code_block: Gc<'gc, CodeBlock<'gc>>,
+    tier: Tier,
     heat: u32,
     threshold: u32,
     id: usize,
 ) {
+    if recorder::on() {
+        recorder::tier_up(ctx, code_block, tier, heat, threshold, id);
+    }
     let label = crate::runtime::objectmodel::proc::procedure_label(code_block);
     log::info!(
         target: crate::heap::logging::JIT_LOG_TARGET,
@@ -194,7 +214,15 @@ impl TierCompiler for BaselineCompiler {
         req: &CompileRequest<'a, 'gc>,
         masm: &mut Masm,
     ) -> io::Result<Option<BuiltUnit<'gc>>> {
-        build_image(masm, req.code_block, req.code, req.md, req.pool, req.label)
+        build_image(
+            req.mutation,
+            masm,
+            req.code_block,
+            req.code,
+            req.md,
+            req.pool,
+            req.label,
+        )
     }
 }
 
@@ -226,6 +254,14 @@ pub(crate) fn finish_optimized<'gc>(
                 target: crate::heap::logging::JIT_LOG_TARGET,
                 "job #{id} cannot install optimized code: {err}"
             );
+            if recorder::on() {
+                recorder::not_compiled(
+                    mutator,
+                    code_block,
+                    Tier::Optimizing,
+                    NotCompiled::InstallFailed(&err.to_string()),
+                );
+            }
         }),
         Err(()) => Err(()),
     };
@@ -268,6 +304,7 @@ fn install_optimized<'gc>(
         dependencies,
         class_dependencies,
         generic_dependencies,
+        addr_rows,
     } = built;
     let opt: OptInfo = opt.ok_or_else(|| io::Error::other("an optimized build has no OptInfo"))?;
     let cold_generic = opt.generic_cold;
@@ -498,6 +535,24 @@ fn install_optimized<'gc>(
         return Err(io::Error::other("the install was retired while it ran"));
     }
 
+    if recorder::on() {
+        let codes: Vec<Gc<'gc, CodeBlock<'gc>>> = unit
+            .opt
+            .as_ref()
+            .map(|opt| {
+                opt.code_slots
+                    .iter()
+                    .map(|&slot| {
+                        owner
+                            .ref_value(slot as usize)
+                            .and_then(|value| value.try_as::<CodeBlock>())
+                            .unwrap_or(code_block)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        recorder::installed(mutator, code_block, unit, &codes, &addr_rows);
+    }
     super::super::image::publish_perf_map_range(
         &crate::runtime::objectmodel::proc::procedure_label(code_block),
         perf_start,
@@ -555,13 +610,14 @@ fn retire_cold_unit<'gc>(
         return;
     }
     code_block.cold_retries.store(retries + 1, Relaxed);
-    let _ = invalidate_optimized(ctx, code_block, owner);
+    let _ = invalidate_optimized(ctx, code_block, owner, Invalidation::ColdGeneric);
 }
 
 pub(crate) fn invalidate_optimized<'gc>(
     ctx: MutationContext<'gc>,
     code_block: Gc<'gc, CodeBlock<'gc>>,
     owner: Gc<'gc, CodeImage<'gc>>,
+    why: Invalidation,
 ) -> Option<super::super::install::Generation> {
     let unit = CodeUnit::of_image(owner)?;
     let opt = unit.opt.as_ref()?;
@@ -570,6 +626,9 @@ pub(crate) fn invalidate_optimized<'gc>(
         return None;
     }
     opt.invalid.store(1, std::sync::atomic::Ordering::Release);
+    if recorder::on() {
+        recorder::invalidated(ctx, code_block, unit.id, why);
+    }
     let generation = unit.generation;
     let mut retired = None;
 
@@ -640,6 +699,8 @@ pub(crate) struct BuiltUnit<'gc> {
     /// Class layout assumptions the install registers. Empty for baseline.
     pub(crate) class_dependencies: Vec<super::super::unit::ClassDependency<'gc>>,
     pub(crate) generic_dependencies: Vec<super::super::unit::GenericDependency<'gc>>,
+    /// Machine-code offsets and the source they come from, kept only while recording.
+    pub(crate) addr_rows: Vec<AddrRow>,
 }
 
 pub(crate) fn attach<'gc>(
@@ -667,6 +728,7 @@ pub(crate) fn attach<'gc>(
         dependencies,
         class_dependencies,
         generic_dependencies,
+        addr_rows: _,
     } = built;
     debug_assert!(
         constants.is_empty()
@@ -740,6 +802,10 @@ fn publish<'gc>(mutator: MutationContext<'gc>, code_block: Gc<'gc, CodeBlock<'gc
     code_block.entry.publish(unit.entry);
     if flags::jit_stats() {
         COMPILES.fetch_add(1, Relaxed);
+    }
+    if recorder::on() {
+        let rows = recorder::describe::baseline_rows(code_block, &unit.listing.ranges);
+        recorder::installed(mutator, code_block, unit, &[code_block], &rows);
     }
     super::dump::maybe_dump(code_block);
     true
@@ -844,6 +910,7 @@ pub(crate) fn compile_claimed<'gc>(
 
 /// Build (but do not publish) the image for live code
 fn build_image<'gc>(
+    ctx: MutationContext<'gc>,
     masm: &mut Masm,
     code_block: Gc<'gc, CodeBlock<'gc>>,
     code: &[u8],
@@ -1045,6 +1112,18 @@ fn build_image<'gc>(
             "{display} exceeds the per-block code limit ({bytes} > {block_limit} bytes)"
         );
 
+        if recorder::on() {
+            recorder::not_compiled(
+                ctx,
+                code_block,
+                Tier::Baseline,
+                NotCompiled::OverBlockLimit {
+                    bytes,
+                    limit: block_limit,
+                },
+            );
+        }
+
         return Ok(None);
     }
     // The last poll is done. Link takes the code memory lock.
@@ -1130,5 +1209,6 @@ fn build_image<'gc>(
         dependencies: Vec::new(),
         class_dependencies: Vec::new(),
         generic_dependencies: Vec::new(),
+        addr_rows: Vec::new(),
     }))
 }

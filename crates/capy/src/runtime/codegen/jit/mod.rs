@@ -12,7 +12,7 @@ pub use compile::compile;
 pub(crate) use compile::install;
 pub use config::maybe_report_jit_stats;
 pub(crate) use config::{SLOW_CONTROL, SLOW_HELPER};
-pub use dump::listing_for;
+pub use dump::{disassemble_bytes, listing_for};
 pub(crate) use entry::{emit_enter_callee, emit_interpreter_entry, emit_jump_compiled_entry};
 pub(crate) use promotion::{
     BootHold, HotnessPolicy, ThresholdPolicy, heal_to_entry, request_tier_up,

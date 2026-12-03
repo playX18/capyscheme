@@ -1,13 +1,10 @@
 ;; Rendering graph CPS as text
 (library (core compiler cps pretty)
-  (export render-graph render-value)
-  (import (core) (core compiler cps graph))
-
-  (define (->string-with proc)
-    (call-with-string-output-port proc))
+  (export render-graph render-graph-sections render-value)
+  (import (core) (core compiler cps graph) (core compiler listing))
 
   (define (display->string x)
-    (->string-with (lambda (p) (display x p))))
+    (call-with-string-output-port (lambda (p) (display x p))))
 
   (define (render-value value)
     (cond
@@ -45,6 +42,7 @@
                     (cons (string->number (substring s i j)) acc)))))]
           [else (loop (+ i 1) acc)]))))
 
+  ;; LINES are rows; SUCCESSORS is the row of the terminator.
   (define-record-type (render-block make-render-block render-block?)
     (fields id params lines successors))
 
@@ -99,8 +97,9 @@
   (define (push-block! r block)
     (renderer-blocks-set! r (cons block (renderer-blocks r))))
 
-  ;; LINES is a box holding the reversed list.
-  (define (lines-push! lines line) (set-box! lines (cons line (unbox lines))))
+  ;; LINES is a box holding the reversed list of rows.
+  (define (lines-push! lines text source)
+    (set-box! lines (cons (make-row text source) (unbox lines))))
 
   (define (convert-block r id params variadic link)
     (let* ([g (renderer-graph r)]
@@ -116,9 +115,14 @@
 
   (define dead-successors "Successors: <dead>")
 
+  (define (dead-row) (make-row dead-successors #f))
+
+  (define (terminator r term text)
+    (make-row text (term-source (graph-term (renderer-graph r) term))))
+
   (define (convert-term-link r link lines)
     (let ([term (read-term-link (renderer-graph r) link)])
-      (if term (convert-term r term lines) dead-successors)))
+      (if term (convert-term r term lines) (dead-row))))
 
   (define (convert-term r term lines)
     (let* ([g (renderer-graph r)]
@@ -127,10 +131,11 @@
         [(k-let-val? kind)
           (let ([expr (read-expr-link g (k-let-val-expr kind))])
             (if (not expr)
-              dead-successors
+              (dead-row)
               (let* ([rendered-expr (render-expr r expr)]
                      [line (string-append (value r (k-let-val-binder kind)) " = " rendered-expr)])
-                (lines-push! lines line)
+                (lines-push! lines line
+                  (or (expr-source (graph-expr g expr)) (term-source (graph-term g term))))
                 (convert-term-link r (k-let-val-body kind) lines))))]
         [(k-fix? kind)
           (when (renderer-is-toplevel r)
@@ -138,7 +143,8 @@
               (lambda (function)
                 (let ([binder (function-var (graph-function g function))])
                   (lines-push! lines
-                    (string-append (value r binder) " = Fix f" (nstr function)))))
+                    (string-append (value r binder) " = Fix f" (nstr function))
+                    (function-source (graph-function g function)))))
               (live-functions g (k-fix-functions kind))))
           (convert-term-link r (k-fix-body kind) lines)]
         [(k-letk? kind)
@@ -150,7 +156,8 @@
                 (lambda (continuation)
                   (let ([binder (function-var (graph-function g continuation))])
                     (lines-push! lines
-                      (string-append (value r binder) " = Letk k" (nstr continuation)))))
+                      (string-append (value r binder) " = Letk k" (nstr continuation))
+                      (function-source (graph-function g continuation)))))
                 reified))
             (for-each
               (lambda (continuation)
@@ -172,17 +179,19 @@
           (let* ([target (free-binder g (k-continue-cont kind))]
                  [args (join (free-vars r (k-continue-vars kind)) ", ")]
                  [block (hashtable-ref (renderer-local-blocks r) target #f)])
-            (if block
-              (string-append "Successors: BB" (nstr block) "(" args ")")
-              (string-append "Successors: TailCall v@" (nstr (value-id r target)) "(" args ")")))]
+            (terminator r term
+              (if block
+                (string-append "Successors: BB" (nstr block) "(" args ")")
+                (string-append "Successors: TailCall v@" (nstr (value-id r target)) "(" args ")"))))]
         [(k-app? kind)
           (let* ([callee (free-var r (k-app-func kind))]
                  [retk (free-var r (k-app-cont kind))]
                  [args (join (free-vars r (k-app-vars kind)) ", ")])
-            (string-append "Successors: Call " callee " " retk "(" args ")"))]
+            (terminator r term (string-append "Successors: Call " callee " " retk "(" args ")")))]
         [(k-raise? kind)
           (let ([args (join (free-vars r (k-raise-vars kind)) ", ")])
-            (string-append "Successors: Raise " (symbol->string (k-raise-kind kind)) "(" args ")"))]
+            (terminator r term
+              (string-append "Successors: Raise " (symbol->string (k-raise-kind kind)) "(" args ")")))]
         [(k-branch-prim? kind)
           (let ([op (k-branch-prim-op kind)])
             (let-values ([(args true-args false-args)
@@ -193,18 +202,20 @@
                      [consequent (free-var r (k-branch-prim-consequent kind))]
                      [alternative (free-var r (k-branch-prim-alternative kind))]
                      [hints (branch-op-hints op)])
-                (string-append "Successors: BranchPrim " (symbol->string (branch-op-prim op))
-                  "(" args ") Then: " consequent "(" true-args "), Else: "
-                  alternative "(" false-args ") ["
-                  (symbol->string (car hints)) ", " (symbol->string (cadr hints)) "]"))))]
+                (terminator r term
+                  (string-append "Successors: BranchPrim " (symbol->string (branch-op-prim op))
+                    "(" args ") Then: " consequent "(" true-args "), Else: "
+                    alternative "(" false-args ") ["
+                    (symbol->string (car hints)) ", " (symbol->string (cadr hints)) "]")))))]
         [(k-if? kind)
           (let* ([test (free-var r (k-if-test kind))]
                  [then-target (branch-target r (k-if-then kind))]
                  [else-target (branch-target r (k-if-else kind))]
                  [hints (k-if-hints kind)])
-            (string-append "Successors: If " test " Then: " then-target ", Else: "
-              else-target " [" (symbol->string (car hints)) ", "
-              (symbol->string (cadr hints)) "]"))]
+            (terminator r term
+              (string-append "Successors: If " test " Then: " then-target ", Else: "
+                else-target " [" (symbol->string (car hints)) ", "
+                (symbol->string (cadr hints)) "]")))]
         [else (assertion-violation 'convert-term "bad term kind" kind)])))
 
   (define (branch-target r link)
@@ -241,7 +252,9 @@
         [(and (pair? acc) (= (car acc) (car sorted))) (loop (cdr sorted) acc)]
         [else (loop (cdr sorted) (cons (car sorted) acc))])))
 
-  (define (finish r p)
+  ;; The rows of the blocks of R: each block has a header, its predecessors when it has any, its
+  ;; lines, its terminator and a blank row.
+  (define (finish r)
     (let ([blocks (reverse (renderer-blocks r))]
           [predecessors (make-eqv-hashtable)])
       (for-each
@@ -250,30 +263,29 @@
             (lambda (pred)
               (hashtable-set! predecessors pred
                 (cons (render-block-id block) (hashtable-ref predecessors pred '()))))
-            (successor-blocks (render-block-successors block))))
+            (successor-blocks (row-text (render-block-successors block)))))
         blocks)
-      (for-each
-        (lambda (block)
-          (display "BB" p)
-          (display (nstr (render-block-id block)) p)
-          (display ": (" p)
-          (display (join (render-block-params block) ", ") p)
-          (display ")\n" p)
-          (let ([preds (hashtable-ref predecessors (render-block-id block) #f)])
-            (when preds
-              (display "  Predecessors: " p)
-              (display
-                (join (map (lambda (id) (string-append "BB" (nstr id))) (sort-unique preds)) ", ")
-                p)
-              (display "\n" p)))
-          (for-each
-            (lambda (line) (display "  " p) (display line p) (display "\n" p))
-            (render-block-lines block))
-          (display "  " p)
-          (display (render-block-successors block) p)
-          (display "\n\n" p))
-        (list-sort (lambda (a b) (< (render-block-id a) (render-block-id b))) blocks))))
-
+      (apply append
+        (map
+          (lambda (block)
+            (let ([preds (hashtable-ref predecessors (render-block-id block) #f)])
+              (append
+                (list (make-row (string-append "BB" (nstr (render-block-id block)) ": ("
+                                  (join (render-block-params block) ", ") ")")
+                        #f))
+                (if preds
+                  (list (make-row (string-append "  Predecessors: "
+                                    (join (map (lambda (id) (string-append "BB" (nstr id)))
+                                            (sort-unique preds))
+                                      ", "))
+                          #f))
+                  '())
+                (map (lambda (line) (make-row (string-append "  " (row-text line)) (row-source line)))
+                  (render-block-lines block))
+                (let ([successors (render-block-successors block)])
+                  (list (make-row (string-append "  " (row-text successors)) (row-source successors))))
+                (list (make-row "" #f)))))
+          (list-sort (lambda (a b) (< (render-block-id a) (render-block-id b))) blocks)))))
 
   (define (collect-functions g term seen order)
     ;; SEEN: eqv-hashtable; ORDER: box holding the reversed list.
@@ -297,41 +309,43 @@
               (when b (collect-functions g b seen order))))]
         [else (if #f #f)])))
 
-  (define (render-function p g function)
+  (define (render-function g function)
     (let* ([data (graph-function g function)]
            [kind (if (function-cont data) "function" "continuation")]
            [code-id (string-append (if (function-cont data) "f" "k") (nstr function))]
            [r (new-renderer g)]
            [params (values* r (bound-vars-slice g (function-vars data)))]
            [retk (if (function-cont data) (value r (function-cont data)) "#f")]
-           [name (render-value (function-name data))])
-      (display (string-append "procedure " kind " " code-id " " name " ("
-                 (join params ", ") ") retk " retk ":\n") p)
+           [name (render-value (function-name data))]
+           [header (make-row (string-append "procedure " kind " " code-id " " name " ("
+                               (join params ", ") ") retk " retk ":")
+                     (function-source data))])
       (let* ([entry (alloc-block r)]
              [params (param-ids r (bound-vars-slice g (function-vars data)) (function-variadic data))]
              [variadic (and (function-variadic data) (value-id r (function-variadic data)))])
         (convert-block r entry params variadic (function-body data))
-        (finish r p))))
+        (make-section (function-source data)
+          (append (list header) (finish r) (list (make-row "" #f)))))))
 
-  (define (render-toplevel p g root)
+  (define (render-toplevel g root)
     (let* ([r (new-renderer g)])
       (renderer-is-toplevel-set! r #t)
       (let* ([entry (alloc-block r)]
              [lines (box '())]
              [successors (convert-term r root lines)])
-        (unless (and (string=? successors dead-successors) (null? (unbox lines)))
-          (push-block! r (make-render-block entry '() (reverse (unbox lines)) successors))
-          (display "toplevel:\n" p)
-          (finish r p)))))
+        (if (and (string=? (row-text successors) dead-successors) (null? (unbox lines)))
+          '()
+          (begin
+            (push-block! r (make-render-block entry '() (reverse (unbox lines)) successors))
+            (list (make-section #f (cons (make-row "toplevel:" #f) (finish r)))))))))
+
+  ;; The sections of the graph G with the term ROOT: the top level, then each procedure and
+  ;; continuation, each row with the source of the term it renders.
+  (define (render-graph-sections g root)
+    (let ([seen (make-eqv-hashtable)] [order (box '())])
+      (collect-functions g root seen order)
+      (append (render-toplevel g root)
+        (map (lambda (function) (render-function g function)) (reverse (unbox order))))))
 
   (define (render-graph g root)
-    (->string-with
-      (lambda (p)
-        (render-toplevel p g root)
-        (let ([seen (make-eqv-hashtable)] [order (box '())])
-          (collect-functions g root seen order)
-          (for-each
-            (lambda (function)
-              (render-function p g function)
-              (display "\n" p))
-            (reverse (unbox order))))))))
+    (sections->string (render-graph-sections g root))))

@@ -9,6 +9,7 @@ use mmtk::util::Address;
 
 use super::super::install::Generation;
 use super::super::masm::Masm;
+use super::super::recorder::{self, NotCompiled};
 use super::super::template_image::ensure_loaded;
 use super::super::unit::Tier;
 use super::compile::{BuiltUnit, CompileRequest, attach, compiler_for, finish_optimized};
@@ -247,6 +248,9 @@ pub(crate) fn submit<'gc>(
             );
 
             super::config::record_eviction();
+            if recorder::on() {
+                recorder::not_compiled(ctx, old.code_block, old.tier, NotCompiled::Evicted);
+            }
             release_for(old.tier, old.code_block, old.generation);
         }
         None => {
@@ -402,6 +406,7 @@ pub(crate) fn compile_job<'gc>(
         mutation,
     };
     let started = std::time::Instant::now();
+    let _recording = recorder::compiling(id);
     match compiler.build(&request, masm) {
         Ok(Some(built)) => {
             let budget = flags::opt_compile_budget_ms();
@@ -411,6 +416,14 @@ pub(crate) fn compile_job<'gc>(
             {
                 log::warn!(target: crate::heap::logging::JIT_LOG_TARGET, " job #{id} over its compile budget ({budget} ms)");
                 super::config::record_bailout("compile budget");
+                if recorder::on() {
+                    recorder::not_compiled(
+                        mutation,
+                        code_block,
+                        tier,
+                        NotCompiled::OverCompileTime(budget),
+                    );
+                }
                 return Err(());
             }
             Ok(built)
@@ -420,6 +433,14 @@ pub(crate) fn compile_job<'gc>(
             log::warn!(target: crate::heap::logging::JIT_LOG_TARGET, " job #{id} failed: {err}");
             if tier == Tier::Optimizing {
                 super::config::record_bailout(&err.to_string());
+            }
+            if recorder::on() {
+                recorder::not_compiled(
+                    mutation,
+                    code_block,
+                    tier,
+                    NotCompiled::Bailout(&err.to_string()),
+                );
             }
             Err(())
         }

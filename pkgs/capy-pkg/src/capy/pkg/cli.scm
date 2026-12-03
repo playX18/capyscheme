@@ -280,6 +280,8 @@
   (define (run-parser)
     (let ([p (common-parser #t)])
       (add-flag! p "watch" not-negatable (help "Reload what changes while the program runs"))
+      (add-option! p "record" (defaults-to "") (value-help "FILE")
+        (help "Record what the JIT does into FILE, for Capy: Open Recording in the editor"))
       p))
 
   (define (command-run ui results program-arguments)
@@ -309,14 +311,18 @@
                      [else (fail (string-append "the " what " has no program " (car rest)))])]
                  [path (result-program-path program)])
             (define watch? (arg-results-ref results "watch"))
+            (define record (let ([file (arg-results-ref results "record")]) (and (not (string=? file "")) file)))
             (define source (result-program-source program))
             (when (and watch? (result-program-static? program))
               (fail "a static program cannot be watched"))
             (ui-status! ui "Running" (string-append "`" (if watch? source path) "`"))
             (if (result-program-static? program)
-              (exec! path (cons path program-arguments))
+              (if record
+                (exec! "/usr/bin/env" (append (list "env" (string-append "CAPY_RECORD=" record) path) program-arguments))
+                (exec! path (cons path program-arguments)))
               (exec! (toolchain-runtime toolchain)
                 (append (list "capy") (runtime-arguments result (result-program-package program))
+                  (if record (list "--record" record) '())
                                      ;; a watched program runs from source; project libraries reload on change
                   (if watch? (list "--watch" "--watch-root" (project-root project)) '())
                                      ;; `--` ends the runtime's options: `capy run -- --backend x` is the program's

@@ -574,6 +574,12 @@ define_flags! {
     jit_gdb: Bool, "CAPY_JIT_GDB", Some("--jit-gdb"), "0", "jit",
         "Register every loaded image with GDB's JIT interface (copies all image code).";
 
+    record: Path, "CAPY_RECORD", Some("--record"), "", "jit",
+        "Write a recording of what the JIT did (tiers, machine code, remarks) to this file while the program runs.";
+
+    record_limit: Size, "CAPY_RECORD_LIMIT", Some("--record-limit"), "256M", "jit",
+        "Size of a recording past which it keeps only remarks and counts.";
+
     jit_stable_entry: Bool, "CAPY_JIT_STABLE_ENTRY", Some("--jit-stable-entry"), "1", "jit",
         "Heal closures to the baseline redirect instead of a Tier 2 entry.";
 

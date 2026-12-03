@@ -198,7 +198,7 @@ fn emit_image(masm: &mut Masm, input: Input<'_>) -> Result<Emitted, String> {
     let mut emitter = Emitter::new(input, masm);
     emitter.prologue()?;
     emitter.blocks()?;
-    if crate::utils::flags::jit_gdb() {
+    if crate::utils::flags::jit_gdb() || crate::runtime::codegen::recorder::on() {
         let label = emitter.masm.label();
         emitter.masm.bind(label);
         emitter.positions.push((label, None));
@@ -544,7 +544,7 @@ impl<'a> Emitter<'a> {
     /// debuggers.
     fn position(&mut self, frame: Option<FrameState>) {
         if let Some(frame) = frame
-            && crate::utils::flags::jit_gdb()
+            && (crate::utils::flags::jit_gdb() || crate::runtime::codegen::recorder::on())
         {
             let label = self.masm.label();
             self.masm.bind(label);
