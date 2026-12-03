@@ -46,9 +46,9 @@ struct Lowerer<'a> {
     /// limb is in `int128_hi`.
     vregs: SecondaryMap<Value, Option<VReg>>,
     int128_hi: SecondaryMap<Value, Option<VReg>>,
-    /// Immediate constants are rebuilt in each block that uses them, so they
-    /// never live across a call or take a spill slot. There is one register per
-    /// (IR block, value).
+    /// Constants are rebuilt near their uses so they do not live across calls:
+    /// in each block that uses an immediate, in the nearest dominator outside
+    /// the loop for a table or pool load. One register per (IR block, value).
     local_consts: std::collections::HashMap<(Block, Value), VReg>,
     const_cache: SecondaryMap<Block, std::collections::HashMap<Constant, VReg>>,
     frame_consts: std::collections::HashMap<Value, VReg>,
@@ -161,13 +161,7 @@ impl<'a> Lowerer<'a> {
             return None;
         };
         match self.func.insts[inst].op {
-            Op::Const(
-                c @ (Constant::Int32(_)
-                | Constant::Int64(_)
-                | Constant::Bits(_)
-                | Constant::Block { .. }
-                | Constant::Double(_)),
-            ) => Some(c),
+            Op::Const(c) => Some(c),
             _ => None,
         }
     }
@@ -270,26 +264,41 @@ impl<'a> Lowerer<'a> {
         found
     }
 
-    /// The register of immediate `c` in the current block, one per distinct constant,
-    /// emitting its `Const` at first use.
-    fn const_vreg(&mut self, c: Constant) -> VReg {
-        if let Some(&vreg) = self.const_cache.get(self.cur_block).and_then(|m| m.get(&c)) {
+    /// The register of constant `c` in `block`, emitting its `Const` at first
+    /// use. `block` is the current block or an already lowered dominator, where
+    /// the `Const` goes before the terminator.
+    fn const_vreg(&mut self, block: Block, c: Constant) -> VReg {
+        if let Some(&vreg) = self.const_cache.get(block).and_then(|m| m.get(&c)) {
             return vreg;
         }
         let vreg = self.out.new_vreg(VRepr::of_constant(c), None);
-        self.push(LirInst::Const {
+        let inst = LirInst::Const {
             dst: vreg,
             value: c,
-        });
-        self.const_cache[self.cur_block].insert(c, vreg);
+        };
+        if block == self.cur_block {
+            self.push(inst);
+        } else {
+            let lir_block = self.blocks[block].expect("a dominator is lowered first");
+            self.out.blocks[lir_block].insts.push(inst);
+        }
+        self.const_cache[block].insert(c, vreg);
         vreg
     }
 
+    /// The block whose copy of constant `c` serves the current block.
+    fn const_home(&self, c: Constant) -> Block {
+        match c {
+            Constant::Table(_) | Constant::Pool { .. } => self.sched.outside_loops(self.cur_block),
+            _ => self.cur_block,
+        }
+    }
+
     fn reg(&self, value: Value) -> Result<VReg, String> {
-        if self.immediate(value).is_some() {
+        if let Some(c) = self.immediate(value) {
             return self
                 .local_consts
-                .get(&(self.cur_block, value))
+                .get(&(self.const_home(c), value))
                 .copied()
                 .ok_or_else(|| {
                     format!("{value} is used before it is rebuilt in {}", self.cur_block)
@@ -306,11 +315,12 @@ impl<'a> Lowerer<'a> {
     /// value that has not been emitted yet.
     fn ensure(&mut self, value: Value) -> Result<VReg, String> {
         if let Some(c) = self.immediate(value) {
-            if let Some(&vreg) = self.local_consts.get(&(self.cur_block, value)) {
+            let home = self.const_home(c);
+            if let Some(&vreg) = self.local_consts.get(&(home, value)) {
                 return Ok(vreg);
             }
-            let vreg = self.const_vreg(c);
-            self.local_consts.insert((self.cur_block, value), vreg);
+            let vreg = self.const_vreg(home, c);
+            self.local_consts.insert((home, value), vreg);
             return Ok(vreg);
         }
         if let Some(vreg) = self.vregs[value] {
@@ -537,22 +547,7 @@ impl<'a> Lowerer<'a> {
         let frame = func.insts[inst].frame;
         let args = func.args(inst);
         match op {
-            Op::Const(constant) => {
-                if let Some(&vreg) = self
-                    .const_cache
-                    .get(self.cur_block)
-                    .and_then(|m| m.get(&constant))
-                {
-                    self.alias(inst, vreg)?;
-                    return Ok(());
-                }
-                let dst = self.define_as(inst, VRepr::of_constant(constant))?;
-                self.push(LirInst::Const {
-                    dst,
-                    value: constant,
-                });
-                self.const_cache[self.cur_block].insert(constant, dst);
-            }
+            Op::Const(_) => return Err("a constant is rebuilt where it is used".into()),
             Op::CheckInt32 => {
                 let src = self.reg(args[0])?;
                 let exit = self.exit(frame, GuardKind::Fixnum)?;
@@ -1326,7 +1321,7 @@ impl<'a> Lowerer<'a> {
             }
             Op::CheckBound { len, raw } => {
                 let index = self.reg(args[0])?;
-                let length = self.const_vreg(Constant::Int32(len as i32));
+                let length = self.const_vreg(self.cur_block, Constant::Int32(len as i32));
                 if raw {
                     let exit = self.exit(frame, GuardKind::Range)?;
                     self.push(LirInst::GuardIndex {
@@ -1730,7 +1725,7 @@ impl<'a> Lowerer<'a> {
         frame: Option<FrameState>,
         kind: GuardKind,
     ) -> Result<(), String> {
-        let zero = self.const_vreg(Constant::Int32(0));
+        let zero = self.const_vreg(self.cur_block, Constant::Int32(0));
         let exit = self.exit(frame, kind)?;
         self.push(LirInst::GuardCmp {
             cmp: Cmp::Ge,
@@ -1738,7 +1733,7 @@ impl<'a> Lowerer<'a> {
             rhs: zero,
             exit,
         });
-        let max = self.const_vreg(Constant::Int32(i32::MAX));
+        let max = self.const_vreg(self.cur_block, Constant::Int32(i32::MAX));
         let exit = self.exit(frame, kind)?;
         self.push(LirInst::GuardCmp {
             cmp: Cmp::Le,

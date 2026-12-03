@@ -7,6 +7,7 @@
 pub(crate) mod bce;
 pub(crate) mod cells;
 mod clone;
+pub(crate) mod consts;
 pub(crate) mod dce;
 pub(crate) mod devirt;
 pub(crate) mod forward;
@@ -18,6 +19,7 @@ pub(crate) mod loops;
 pub(crate) mod osralias;
 pub(crate) mod pea;
 pub(crate) mod peel;
+pub(crate) mod polls;
 pub(crate) mod predicate;
 pub(crate) mod range;
 pub(crate) mod repr;
@@ -109,6 +111,13 @@ const PIPELINE: [PassDef; 21] = [
         name: "strength",
         run: strength::run,
     },
+    // Before `predicate` and the unrollers: predication needs a raw counter,
+    // and the unrollers should copy a loop whose carried values are already
+    // raw and whose guards sit on the entry edges.
+    PassDef {
+        name: "repr",
+        run: repr::run,
+    },
     PassDef {
         name: "predicate",
         run: predicate::run,
@@ -144,10 +153,6 @@ const PIPELINE: [PassDef; 21] = [
     PassDef {
         name: "cells",
         run: cells::run,
-    },
-    PassDef {
-        name: "repr",
-        run: repr::run,
     },
     PassDef {
         name: "dce",
@@ -193,6 +198,7 @@ pub(crate) fn run(func: &mut Func, name: &str) -> Result<PipelineStats, String> 
     // On the builder's output, before any pass folds a branch, so every path
     // the interpreter may have taken before an OSR transfer is still here.
     osralias::compute(func);
+    consts::place(func);
     let timed = crate::utils::flags::jit_stats();
     let mut stats = PipelineStats {
         insts_before: func.insts.len(),
@@ -212,6 +218,7 @@ pub(crate) fn run(func: &mut Func, name: &str) -> Result<PipelineStats, String> 
             }
             let started = timed.then(std::time::Instant::now);
             let outcome = (pass.run)(func);
+            consts::place(func);
             if let Some(started) = started {
                 let micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
                 PASS_MICROS[index].fetch_add(micros, Ordering::Relaxed);
@@ -239,6 +246,7 @@ pub(crate) fn run(func: &mut Func, name: &str) -> Result<PipelineStats, String> 
     // Removes the polls that earlier passes read their frames from, so it
     // follows the rounds.
     if config.strip_mine && strip::run(func).changed {
+        consts::place(func);
         dce::run(func);
         if config.verify {
             verify(func).map_err(|errors| {
@@ -247,6 +255,17 @@ pub(crate) fn run(func: &mut Func, name: &str) -> Result<PipelineStats, String> 
         }
         if config.dump.iter().any(|stage| stage == "strip") {
             dump(func, name, "strip", stats.rounds);
+        }
+    }
+    // After every pass that copies a loop, so it sees all the copied polls.
+    if polls::run(func).changed {
+        if config.verify {
+            verify(func).map_err(|errors| {
+                format!("pass polls produced invalid IR: {}", errors.join("; "))
+            })?;
+        }
+        if config.dump.iter().any(|stage| stage == "polls") {
+            dump(func, name, "polls", stats.rounds);
         }
     }
     if !config.verify {

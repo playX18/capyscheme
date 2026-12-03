@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use cranelift_entity::{EntityList, SecondaryMap};
+use cranelift_entity::{EntityList, EntityRef, SecondaryMap};
 
 use super::{PassOutcome, Subst, range, reachable, replace_uses};
 use crate::runtime::codegen::opt::ir::frame_state::{FrameState, FrameStateData};
@@ -10,7 +10,7 @@ use crate::runtime::codegen::opt::ir::func::{Block, DomTree, Func, Value, ValueD
 use crate::runtime::codegen::opt::ir::inst::{
     Constant, Inst, InstData, Op, RematKind, Repr, Terminator,
 };
-use crate::runtime::codegen::opt::ir::types::Type;
+use crate::runtime::codegen::opt::ir::types::{CodeRef, Type};
 use crate::runtime::objectmodel::Value as SchemeValue;
 
 /// The representation lattice of a candidate parameter. `Undef` is the
@@ -208,22 +208,13 @@ fn find_entry_frame(
     inst_block: &SecondaryMap<Inst, Option<Block>>,
     block: Block,
 ) -> Option<FrameState> {
-    let mut frame = None;
-    for &inst in &func.blocks[block].insts {
-        let data = &func.insts[inst];
-        if data.op == Op::Safepoint {
-            continue;
-        }
-        if data.op.can_deopt() {
-            frame = data.frame;
-            break;
-        }
-        let effects = data.op.effects();
-        if data.op.is_call() || !effects.writes.is_empty() || !effects.causes.is_empty() {
-            return None;
-        }
+    let frame = super::loops::entry_frame(func, block)?;
+    // An edge guard deopts here; once this pc has exited often, the exit
+    // profile blocks speculating on it again.
+    let root = &func.frames[frame];
+    if root.code == CodeRef::new(0) && func.spec_blocked.contains(&root.pc) {
+        return None;
     }
-    let frame = frame?;
     let mut cur = Some(frame);
     while let Some(fs) = cur {
         let data = &func.frames[fs];
@@ -246,12 +237,51 @@ fn find_entry_frame(
                 _ => def_block != block && dom.dominates(def_block, block),
             }
         };
-        if !ok(data.closure) || !data.registers.iter().all(|&(_, v)| ok(v)) {
+        let fields = data.virtuals.iter().flat_map(|object| &object.fields);
+        if !ok(data.closure)
+            || !data.registers.iter().all(|&(_, v)| ok(v))
+            || !fields.copied().all(ok)
+        {
             return None;
         }
         cur = data.parent;
     }
     Some(frame)
+}
+
+/// Whether every path from `header` to one of `latches`, inside the blocks
+/// `header` dominates, passes through a block of `cut`.
+fn cuts_latches(
+    func: &Func,
+    dom: &DomTree,
+    header: Block,
+    latches: &[Block],
+    cut: &HashSet<Block>,
+    work: &mut usize,
+) -> bool {
+    let mut seen: HashSet<Block> = HashSet::new();
+    let mut stack = vec![header];
+    while let Some(x) = stack.pop() {
+        *work += 1;
+        if latches.contains(&x) {
+            return false;
+        }
+        let Some(term) = &func.blocks[x].term else {
+            continue;
+        };
+        for edge in term.edges() {
+            let next = edge.block;
+            if next == header
+                || cut.contains(&next)
+                || !dom.dominates(header, next)
+                || !seen.insert(next)
+            {
+                continue;
+            }
+            stack.push(next);
+        }
+    }
+    true
 }
 
 fn select_params(func: &mut Func, work: &mut usize) -> bool {
@@ -302,6 +332,8 @@ fn select_params(func: &mut Func, work: &mut usize) -> bool {
     let mut fixnum_entry: HashSet<Value> = HashSet::new();
     // Parameters some guard accepts a wider integer for.
     let mut wide_entry: HashSet<Value> = HashSet::new();
+    // Guards on a header parameter in blocks that do not dominate the latches.
+    let mut partial: HashMap<Value, Vec<(Block, Ty, Op)>> = HashMap::new();
     for &g in &rpo {
         for &inst in &func.blocks[g].insts {
             *work += 1;
@@ -320,6 +352,12 @@ fn select_params(func: &mut Func, work: &mut usize) -> bool {
                     && dom.dominates(b, g)
                     && latches[b].iter().all(|&l| dom.dominates(g, l)));
             if !eligible {
+                if !latches[b].is_empty() && dom.dominates(b, g) {
+                    partial
+                        .entry(arg)
+                        .or_default()
+                        .push((g, gty, func.insts[inst].op));
+                }
                 continue;
             }
             match func.insts[inst].op {
@@ -336,6 +374,29 @@ fn select_params(func: &mut Func, work: &mut usize) -> bool {
                 *entry = Ty::Bot;
             }
         }
+    }
+    // Guards that together cut every path from the header to its latches
+    // demand the type as one dominating guard would (an unrolled loop splits
+    // its body's guard into one per copy).
+    for (arg, list) in partial {
+        if guard.contains_key(&arg) {
+            continue;
+        }
+        let gty = list[0].1;
+        if list.iter().any(|&(_, t, _)| t != gty) {
+            continue;
+        }
+        let ValueDef::Param { block: b, .. } = func.value_def(arg) else {
+            continue;
+        };
+        let cut: HashSet<Block> = list.iter().map(|&(g, _, _)| g).collect();
+        if !cuts_latches(func, &dom, b, &latches[b], &cut, work) {
+            continue;
+        }
+        if list.iter().any(|&(_, _, op)| op == Op::CheckBigIntFits64) {
+            wide_entry.insert(arg);
+        }
+        guard.insert(arg, gty);
     }
     fixnum_entry.retain(|param| !wide_entry.contains(param));
     // A guard on a parameter demands the same type of one feeding it along a jump

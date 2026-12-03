@@ -9,9 +9,10 @@ use std::collections::{HashMap, HashSet};
 
 use super::forward::def_inst;
 use super::lcssa::form_lcssa;
+use super::loops::invariant;
 use super::loops::{Loop, canon, find_loops, induction_step, inst_blocks, int_const};
 use super::unroll;
-use super::version::{LoopClone, clone_loop, invariant};
+use super::version::{LoopClone, clone_loop};
 use super::{PassOutcome, is_load};
 use crate::runtime::codegen::opt::ir::func::{Block, Func, Value};
 use crate::runtime::codegen::opt::ir::inst::{Cmp, Op, Terminator};

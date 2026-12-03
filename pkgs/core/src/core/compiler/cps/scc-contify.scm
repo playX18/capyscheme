@@ -13,7 +13,8 @@
 
   ;; Reports each use of the LIVE functions of the Fix TERM to ON-CALL or ON-ESCAPE through
   ;; occurrence lists (walking the scope is quadratic on a chain of Fixes). OWNER-OF maps a
-  ;; function to its Fix or Letk link. #f means a use was not classified: walk the scope.
+  ;; function to its Fix or Letk link, or to 'dead when it is not in the graph; uses inside a
+  ;; dead function are ignored. #f means a use was not classified: walk the scope.
   (define (for-each-use-of-live-binders g term live owner-of on-call on-escape)
     (let ([memo (make-eqv-hashtable)]       ; term -> context, for terms proven below TERM
           [live-set (make-entity-set)])
@@ -31,7 +32,7 @@
           (cond
             [(hashtable-ref memo cur #f)
               => (lambda (ctx)
-                   (commit! (assign pending ctx assigned))
+                   (commit! (assign pending ctx (if (eq? ctx 'dead) '() assigned)))
                    (hashtable-ref memo start #f))]
             [(eqv? cur term)
               ;; only reached from below, as the parent of a term in the body
@@ -48,9 +49,13 @@
                   [else
                     (let* ([f (parent-id parent)]
                            [owner-link (owner-of f)]
-                           [owner (and owner-link (read-term-link g owner-link))]
+                           [owner (and owner-link (not (eq? owner-link 'dead))
+                                    (read-term-link g owner-link))]
                            [kind (and owner (term-kind (graph-term g owner)))])
                       (cond
+                        [(eq? owner-link 'dead)
+                          (commit! (assign (cons cur pending) 'dead '()))
+                          (hashtable-ref memo start #f)]
                         [(not (and kind (or (k-fix? kind) (k-letk? kind)) (member-of-group? kind f))) #f]
                         [(k-letk? kind) (loop owner (cons cur pending) assigned)]
                         [(eqv? owner term)
@@ -80,9 +85,10 @@
                          [ctx (and kind (memv occ (held-vars t kind)) (context t))])
                     (and ctx
                       (begin
-                        (if (and (k-app? kind) (eqv? (k-app-func kind) occ))
-                          (on-call ctx binder kind)
-                          (on-escape binder))
+                        (unless (eq? ctx 'dead)
+                          (if (and (k-app? kind) (eqv? (k-app-func kind) occ))
+                            (on-call ctx binder kind)
+                            (on-escape binder)))
                         (use-loop (cdr occs)))))))
               (live-loop (cdr entries))))))))
 

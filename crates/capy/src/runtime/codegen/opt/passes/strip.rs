@@ -8,7 +8,6 @@
 use std::collections::{HashMap, HashSet};
 
 use super::PassOutcome;
-use super::forward::def_inst;
 use super::licm::entry_frame_in;
 use super::loops::{Loop, canon, find_loops, inst_blocks, int_const, loop_defined};
 use super::range;
@@ -157,48 +156,19 @@ fn shape(func: &Func, lp: &Loop) -> Option<Shape> {
     }
     let poll = poll?;
 
-    let Some(Terminator::Branch {
-        cond,
-        then,
-        otherwise,
-    }) = &func.blocks[header].term
-    else {
-        return None;
-    };
-    let continue_is_then = lp.member[then.block];
-    if continue_is_then == lp.member[otherwise.block] {
-        return None;
-    }
-    let cond = *cond;
-    let compare = def_inst(func, cond)?;
-    let Op::CmpI64(cmp) = func.insts[compare].op else {
-        return None;
-    };
     let inst_block = inst_blocks(func);
-    if inst_block[compare] != Some(header) {
-        return None;
-    }
-    let args = func.args(compare);
-    let outside = |value: Value| match func.value_def(value) {
-        ValueDef::Param { block, .. } => !lp.member[block],
-        ValueDef::Inst(def) => !inst_block[def].is_some_and(|block| lp.member[block]),
-    };
+    let test = super::loops::exit_test(func, lp, &inst_block, &mut |_, bound| {
+        super::loops::invariant(func, lp, &inst_block, bound)
+    })?;
+    let (cond, cmp, position, bound, counter_is_lhs, continue_is_then) = (
+        test.cond,
+        test.cmp,
+        test.position,
+        test.bound,
+        test.counter_is_lhs,
+        test.continue_is_then,
+    );
     let params = func.params(header);
-    let find = |value: Value| {
-        let value = canon(func, value);
-        params
-            .iter()
-            .position(|&p| p == value && func.value_type(p) == Type::Int64)
-    };
-    // The bound is defined outside the loop, or is a header parameter that no
-    // back edge changes.
-    let invariant =
-        |value: Value| outside(value) || super::loops::header_param_invariant(func, lp, value);
-    let (position, bound, counter_is_lhs) = match (find(args[0]), find(args[1])) {
-        (Some(position), _) if invariant(args[1]) => (position, args[1], true),
-        (_, Some(position)) if invariant(args[0]) => (position, args[0], false),
-        _ => return None,
-    };
     let mut relation = if counter_is_lhs { cmp } else { cmp.swapped() };
     if !continue_is_then {
         relation = relation.negated();
@@ -239,14 +209,10 @@ fn shape(func: &Func, lp: &Loop) -> Option<Shape> {
     }
 
     // The outer poll reads its frame over the outer parameters, so the frame
-    // may name only header parameters, constants and values from outside.
+    // may name only header parameters and values from outside.
     let defined = loop_defined(func, lp);
     let header_params: HashSet<Value> = params.iter().copied().collect();
-    let unavailable = |value: Value| {
-        defined.contains(&value)
-            && !header_params.contains(&value)
-            && !def_inst(func, value).is_some_and(|def| matches!(func.insts[def].op, Op::Const(_)))
-    };
+    let unavailable = |value: Value| defined.contains(&value) && !header_params.contains(&value);
     if super::loops::frame_uses(func, poll, &unavailable) {
         return None;
     }

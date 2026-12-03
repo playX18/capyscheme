@@ -81,6 +81,8 @@ way as in baseline.
 
 ### Passes
 
+Constants live at the front of the entry block, one per constant and type (`passes/consts.rs`, applied after building and after every pass). They dominate every use and no loop contains one, so invariance, entry frames and hoisting need no case for them. Lowering rebuilds each constant where it is used, so none lives across a call: an immediate in every block that uses it, a table or pool constant (a load) once per loop nest, in the nearest dominator outside the loop.
+
 The passes run in this order. "always" means the pass has no toggle and runs on
 every compile. "off" means the flag defaults to 0, and the pass does nothing
 until the flag is set.
@@ -97,17 +99,18 @@ until the flag is set.
 | `version` | `CAPY_OPT_VERSION` (off) | Duplicates a loop behind a pure test on the invariant guards. The fast clone has no guards, and the original loop runs otherwise. |
 | `unswitch` | `CAPY_OPT_UNSWITCH` (off) | Splits a loop on a loop-invariant branch into two clones, each with the branch folded to one arm. |
 | `strength` | always | Multiplies by powers of two become shifts or adds. Quotient, remainder and modulo by constants fold, using range facts. |
+| `repr` | always | Typed block parameters, so a loop-carried fixnum or flonum stays raw. A tagged value on an entry edge gets a guard there that deopts with the block's entry state (a loop header's poll frame), unless the exit profile has blocked speculation at that pc. Runs before `predicate`, which needs a raw counter, and before the unrollers, so they copy raw loops. Raw frame states. |
 | `predicate` | `CAPY_OPT_PREDICATE` (default on) | In a counted loop over a vector or bytevector, replaces the per-iteration index checks with one test in the preheader. Runs before the unrollers. |
-| `unroll` | always | 2x unrolling of counted loops with a canonical `±1` counter. The original header stays as the one-iteration tail. |
+| `unroll` | always | 2x unrolling of counted loops with a canonical `±1` counter. A pair cut short runs one iteration through a second header copy. |
 | `unroll_all` | `CAPY_OPT_UNROLL_ALL` (off) | Replicates small innermost loops that are not counted. |
 | `forward` | always | Store-to-load forwarding within an extended basic block. Removes write barriers on objects allocated in the same block. |
 | `bce` | always | Drops bounds checks that a dominating `index < length` test and a non-negative counter prove. |
 | `pea` | `CAPY_OPT_PEA` (default on) | Partial escape analysis (Stadler et al., CGO 2014). Replaces SROA and Cells passes. |
 | `sroa` | `CAPY_OPT_PEA=0` | Whole-function escape analysis. Scalar-replaces pairs, closures, envs, vectors, tuples and instances that do not escape. Frame states name the objects, and deopt rebuilds them. |
 | `cells` | `CAPY_OPT_PEA=0` | Local cell elimination. A `make-variable` box that cannot escape becomes SSA values. Deopt rebuilds the variable from a remat descriptor. |
-| `repr` | always | Typed block parameters, so a loop-carried flonum stays in an FPR. Raw frame states. |
 | `dce` | always | Dead pure instructions and unreachable blocks. Values named by a live frame state stay live. |
 | `strip` | `CAPY_OPT_STRIP_MINE` (default on) | Once, after the rounds. A counted loop without calls runs in chunks of `CAPY_OPT_STRIP_CHUNK` steps (1024) inside an outer loop that holds the safepoint poll. A loop that range facts bound to one chunk loses its poll. |
+| `polls` | always | Once, after `strip`. Drops a poll whose block is not a loop header when the header of its innermost loop polls and no cycle through the block avoids that header, so the copies `peel`, `unroll` and `version` make poll once per trip. |
 
 
 ## Template contexts

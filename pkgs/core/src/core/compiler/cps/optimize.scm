@@ -807,7 +807,7 @@
         (replace-with-existing-body! st g active-link term body)
         (let* ([choose (lambda (g site return-cont binders fns)
                          (choose-contification-insertion st g site return-cont binders fns))]
-               [owner-of (lambda (f) (st-function-owner-def st f))]
+               [owner-of (lambda (f) (or (st-function-owner-def st f) 'dead))]
                [scc (lambda () (scc:find-candidate choose g active-link term live body owner-of))]
                [dom (lambda () (dom:find-candidate choose g active-link term live body owner-of))]
                [candidate

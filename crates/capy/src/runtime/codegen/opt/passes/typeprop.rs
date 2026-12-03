@@ -374,8 +374,18 @@ fn process(
         }
         Op::CheckBigIntFits64 => {
             if let Some(raw) = boxed_from(func, scope, args[0], Op::Box(Repr::Int64)) {
-                remove(scope, inst, result, raw);
+                return remove(scope, inst, result, raw);
             }
+            // A fixnum fits, and its int64 payload is the dominating unbox.
+            let canonical = scope.object(func, args[0]);
+            if let Some(&prev) = scope.avail.get(&(Op::Unbox(Repr::Int64), canonical, None)) {
+                return remove(scope, inst, result, prev);
+            }
+            let key = (op, canonical, None);
+            if let Some(&prev) = scope.avail.get(&key) {
+                return remove(scope, inst, result, prev);
+            }
+            record(scope, key, result, added);
         }
         Op::CheckU64 => {
             if let Some(raw) = boxed_from(func, scope, args[0], Op::BoxU64) {

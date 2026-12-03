@@ -1,7 +1,7 @@
 //! Unrolls canonical counted loops (counter step `±1`) twice: a new header
-//! tests both iterations. The original header stays as the one-iteration
-//! tail, so OSR entries and cut-short pairs run the right count. Each
-//! iteration still runs the header's guards, safepoints and frame states.
+//! tests both iterations. A pair cut short enters a second header copy that
+//! runs one iteration, so OSR entries and odd counts run the right number.
+//! Each iteration keeps the header's guards and frame states.
 
 use std::collections::HashMap;
 
@@ -9,9 +9,8 @@ use cranelift_entity::{EntityList, SecondaryMap};
 
 use super::PassOutcome;
 use super::clone::FrameCloner;
-use super::forward::def_inst;
 use super::lcssa::form_lcssa;
-use super::loops::{Loop, canon, find_loops, induction_step, outside_uses_loop_values};
+use super::loops::{Loop, find_loops, induction_step, outside_uses_loop_values};
 use super::range;
 use crate::runtime::codegen::opt::ir::frame_state::FrameState;
 use crate::runtime::codegen::opt::ir::func::{Block, Func, Value, ValueDef};
@@ -103,78 +102,32 @@ pub(super) struct Counter {
 
 /// Finds the [`Counter`] of `lp`, if its header has that shape.
 pub(super) fn counter(func: &Func, lp: &Loop) -> Option<Counter> {
-    let header = lp.header;
-    let Some(Terminator::Branch {
-        cond,
-        then,
-        otherwise,
-    }) = func.blocks[header].term.clone()
-    else {
-        return None;
-    };
-    let then_in = lp.member[then.block];
-    let otherwise_in = lp.member[otherwise.block];
-    if then_in == otherwise_in {
-        return None;
-    }
-    let continue_is_then = then_in;
-    let (continue_edge, exit_edge) = if continue_is_then {
-        (then, otherwise)
-    } else {
-        (otherwise, then)
-    };
-
-    let cond_inst = def_inst(func, cond)?;
-    let Op::CmpI64(cmp) = func.insts[cond_inst].op else {
-        return None;
-    };
     let inst_block = super::loops::inst_blocks(func);
-    if inst_block[cond_inst] != Some(header) {
-        return None;
-    }
-    let args = func.args(cond_inst);
-    if args.len() != 2 {
-        return None;
-    }
-    let params = func.params(header);
-    let mut chosen = None;
-    for (index, &param) in params.iter().enumerate() {
-        let Some(step) = induction_step(func, lp, header, index) else {
-            continue;
-        };
-        if step.delta != 1 && step.delta != -1 {
-            continue;
-        }
-        let candidate = if canon(func, args[0]) == param && func.value_type(args[0]) == Type::Int64
-        {
-            Some((true, args[0], args[1]))
-        } else if canon(func, args[1]) == param && func.value_type(args[1]) == Type::Int64 {
-            Some((false, args[1], args[0]))
-        } else {
-            None
-        };
-        let Some((counter_is_lhs, raw, bound)) = candidate else {
-            continue;
-        };
-        if !bound_invariant(func, lp, &inst_block, bound) {
-            continue;
-        }
-        chosen = Some((counter_is_lhs, raw, bound, step.delta, param));
-        break;
-    }
-    let (counter_is_lhs, raw, bound, step, param) = chosen?;
-
+    let mut step = 0;
+    let test =
+        super::loops::exit_test(
+            func,
+            lp,
+            &inst_block,
+            &mut |index, bound| match induction_step(func, lp, lp.header, index) {
+                Some(found) if found.delta.abs() == 1 => {
+                    step = found.delta;
+                    bound_invariant(func, lp, &inst_block, bound)
+                }
+                _ => false,
+            },
+        )?;
     Some(Counter {
-        cond,
-        cmp,
-        param,
-        raw,
-        counter_is_lhs,
-        bound,
+        cond: test.cond,
+        cmp: test.cmp,
+        param: func.params(lp.header)[test.position],
+        raw: test.raw,
+        counter_is_lhs: test.counter_is_lhs,
+        bound: test.bound,
         step,
-        continue_edge,
-        exit_edge,
-        continue_is_then,
+        continue_edge: test.continue_edge,
+        exit_edge: test.exit_edge,
+        continue_is_then: test.continue_is_then,
     })
 }
 
@@ -193,7 +146,7 @@ fn plan_loop(func: &Func, lp: &Loop) -> Option<Plan> {
         return None;
     }
     // Duplicating calls would change their number, so leave those loops
-    // alone. Safepoints are fine: every iteration still runs one.
+    // alone. Safepoints are fine: `polls` keeps one per trip.
     for &block in &lp.blocks {
         if matches!(func.blocks[block].term, Some(Terminator::TailCall { .. })) {
             return None;
@@ -264,28 +217,7 @@ pub(super) fn bound_invariant(
         }
         seen.insert(value, false);
         let result = match func.value_def(value) {
-            ValueDef::Param { block, index } => {
-                if !lp.member[block] {
-                    true
-                } else {
-                    // A header parameter is invariant when every back edge
-                    // passes it through unchanged.
-                    block == lp.header
-                        && lp.blocks.iter().all(|&pred| {
-                            if pred == lp.header {
-                                return true;
-                            }
-                            let Some(term) = &func.blocks[pred].term else {
-                                return true;
-                            };
-                            term.edges().iter().all(|edge| {
-                                edge.block != lp.header
-                                    || func.edge_args(edge).get(index as usize).copied()
-                                        == Some(value)
-                            })
-                        })
-                }
-            }
+            ValueDef::Param { .. } => super::loops::invariant(func, lp, inst_block, value),
             ValueDef::Inst(inst) => match inst_block[inst] {
                 Some(block) if lp.member[block] => {
                     let data = &func.insts[inst];
@@ -293,14 +225,13 @@ pub(super) fn bound_invariant(
                     // Pure operations and deterministic guards on invariant operands are
                     // invariant (they cannot fail on only some iterations); memory reads and
                     // calls are not.
-                    matches!(data.op, Op::Const(_))
-                        || (!data.op.is_call()
-                            && effects.writes.is_empty()
-                            && effects.reads.is_empty()
-                            && func
-                                .args(inst)
-                                .iter()
-                                .all(|&arg| check(func, lp, inst_block, arg, seen)))
+                    !data.op.is_call()
+                        && effects.writes.is_empty()
+                        && effects.reads.is_empty()
+                        && func
+                            .args(inst)
+                            .iter()
+                            .all(|&arg| check(func, lp, inst_block, arg, seen))
                 }
                 _ => true,
             },

@@ -12,10 +12,10 @@ use cranelift_entity::EntityList;
 use super::PassOutcome;
 use super::forward::def_inst;
 use super::licm::{entry_frame_in, entry_frame_of};
-use super::loops::{ensure_preheader, find_loops, header_param_invariant, inst_blocks, int_const};
+use super::loops::{ensure_preheader, find_loops, inst_blocks, int_const};
 use super::unroll::{Counter, counter};
 use crate::runtime::codegen::jit::config::opt;
-use crate::runtime::codegen::opt::ir::func::{Block, Func, Value, ValueDef};
+use crate::runtime::codegen::opt::ir::func::{Block, Func, Value};
 use crate::runtime::codegen::opt::ir::inst::{Cmp, Inst, Op, Repr, Terminator};
 use crate::runtime::codegen::opt::ir::types::{ClassRef, Type};
 
@@ -91,25 +91,20 @@ fn predicate_loop(func: &mut Func, lp: &super::loops::Loop) -> bool {
         return false;
     }
     let inst_block = inst_blocks(func);
-    let readable = |value: Value| match func.value_def(value) {
-        ValueDef::Param { block, .. } => {
-            !lp.member[block] || header_param_invariant(func, lp, value)
-        }
-        ValueDef::Inst(def) => !inst_block[def].is_some_and(|block| lp.member[block]),
-    };
-    // An int64 check of a readable value in the header can be repeated in the
-    // preheader: the header runs at least once, so it fails there exactly when it
-    // would anyway.
+    let readable = |value: Value| super::loops::invariant(func, lp, &inst_block, value);
+    // A check of a readable value in the header (int64 for a boxed bound, the
+    // int32 range for a raw one) can be repeated in the preheader: the header
+    // runs at least once, so it fails there exactly when it would anyway.
     let checked_bound = if readable(counter.bound) {
         None
     } else {
         match def_inst(func, counter.bound) {
             Some(def)
-                if func.insts[def].op == Op::CheckInt64
+                if matches!(func.insts[def].op, Op::CheckInt64 | Op::CheckFitsI32)
                     && inst_block[def] == Some(lp.header)
                     && readable(func.args(def)[0]) =>
             {
-                Some(func.args(def)[0])
+                Some((func.insts[def].op, func.args(def)[0]))
             }
             _ => return false,
         }
@@ -195,11 +190,11 @@ fn predicate_loop(func: &mut Func, lp: &super::loops::Loop) -> bool {
     };
     let bound = match checked_bound {
         None => in_pre(counter.bound),
-        Some(source) => {
+        Some((op, source)) => {
             let source = in_pre(source);
             func.push_inst(
                 pre,
-                Op::CheckInt64,
+                op,
                 &[source],
                 Some(Type::Int64),
                 Some(frame),

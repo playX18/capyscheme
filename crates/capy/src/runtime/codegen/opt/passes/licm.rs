@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use cranelift_entity::{EntityList, SecondaryMap};
 
 use super::gvn::existing_writes;
-use super::loops::{Loop, ensure_preheader, find_loops, header_param_invariant, inst_blocks};
+use super::loops::{Loop, ensure_preheader, find_loops, inst_blocks};
 use super::{PassOutcome, clobbers, is_load};
 use crate::runtime::codegen::jit::config::opt;
 use crate::runtime::codegen::opt::ir::frame_state::{FrameState, FrameStateData, VirtualObject};
@@ -54,7 +54,6 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
 fn pure_hoistable(op: Op) -> bool {
     let effects = op.effects();
     op.has_result()
-        && !matches!(op, Op::Const(_))
         && !op.can_deopt()
         && !op.is_call()
         && effects.writes.is_empty()
@@ -112,16 +111,8 @@ impl Scan<'_> {
     /// Whether `v` has the same value on every iteration, given the
     /// instructions already chosen (`hoisted`).
     fn invariant(&self, hoisted: &HashSet<Inst>, v: Value) -> bool {
-        match self.func.value_def(v) {
-            ValueDef::Param { block, .. } => {
-                !self.lp.member[block] || header_param_invariant(self.func, self.lp, v)
-            }
-            ValueDef::Inst(def) => match self.inst_block[def] {
-                _ if matches!(self.func.insts[def].op, Op::Const(_)) => true,
-                Some(block) if self.lp.member[block] => hoisted.contains(&def),
-                _ => true,
-            },
-        }
+        super::loops::invariant(self.func, self.lp, self.inst_block, v)
+            || matches!(self.func.value_def(v), ValueDef::Inst(def) if hoisted.contains(&def))
     }
 
     /// Whether every value of `frame` can be read in the preheader.
@@ -138,18 +129,7 @@ impl Scan<'_> {
     }
 
     fn entry_frame(&self, header_params: &[Value]) -> Option<FrameState> {
-        let mut frame = None;
-        for &inst in &self.func.blocks[self.lp.header].insts {
-            let data = &self.func.insts[inst];
-            if data.op == Op::Safepoint || data.op.can_deopt() {
-                frame = data.frame;
-                break;
-            }
-            if !neutral(data.op) {
-                return None;
-            }
-        }
-        let frame = frame?;
+        let frame = super::loops::entry_frame(self.func, self.lp.header)?;
         let data = &self.func.frames[frame];
         if data.parent.is_some()
             || data.returned.is_some()

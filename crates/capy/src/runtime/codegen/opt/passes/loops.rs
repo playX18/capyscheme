@@ -9,7 +9,8 @@ use cranelift_entity::SecondaryMap;
 use super::forward::def_inst;
 use crate::runtime::codegen::opt::ir::frame_state::FrameState;
 use crate::runtime::codegen::opt::ir::func::{Block, DomTree, Func, Value, ValueDef};
-use crate::runtime::codegen::opt::ir::inst::{Constant, Inst, Op, Repr, Terminator};
+use crate::runtime::codegen::opt::ir::inst::{Cmp, Constant, Edge, Inst, Op, Repr, Terminator};
+use crate::runtime::codegen::opt::ir::types::Type;
 use crate::runtime::objectmodel::Value as SchemeValue;
 
 pub(super) struct Loop {
@@ -74,6 +75,23 @@ pub(super) fn find_loops(func: &Func, dom: &DomTree) -> Vec<Loop> {
     loops
 }
 
+/// The state on entry to `block`: the frame of its first instruction that
+/// polls or can deopt, if nothing before it has an effect. An edge guard into
+/// `block` deopts with it, with the parameters replaced by the edge's arguments.
+pub(super) fn entry_frame(func: &Func, block: Block) -> Option<FrameState> {
+    for &inst in &func.blocks[block].insts {
+        let data = &func.insts[inst];
+        if data.op == Op::Safepoint || data.op.can_deopt() {
+            return data.frame;
+        }
+        let effects = data.op.effects();
+        if data.op.is_call() || !effects.writes.is_empty() || !effects.causes.is_empty() {
+            return None;
+        }
+    }
+    None
+}
+
 pub(super) fn inst_blocks(func: &Func) -> SecondaryMap<Inst, Option<Block>> {
     let mut map: SecondaryMap<Inst, Option<Block>> = SecondaryMap::new();
     for (block, data) in func.blocks.iter() {
@@ -111,6 +129,23 @@ pub(super) fn header_param_invariant(func: &Func, lp: &Loop, value: Value) -> bo
         }
     }
     true
+}
+
+/// Whether `value` is the same on every iteration of `lp`: defined outside
+/// it, or a header parameter that every back edge passes through unchanged.
+/// Constants live in the entry block, so they are always outside.
+pub(super) fn invariant(
+    func: &Func,
+    lp: &Loop,
+    inst_block: &SecondaryMap<Inst, Option<Block>>,
+    value: Value,
+) -> bool {
+    match func.value_def(value) {
+        ValueDef::Param { block, .. } => {
+            !lp.member[block] || header_param_invariant(func, lp, value)
+        }
+        ValueDef::Inst(def) => !inst_block[def].is_some_and(|block| lp.member[block]),
+    }
 }
 
 /// The preheader of `lp` (reused or created, outside edges retargeted) and the
@@ -378,4 +413,86 @@ fn step_of(func: &Func, param: Value, mut value: Value) -> Option<i64> {
         return None;
     }
     Some(delta)
+}
+
+/// The exit test of a loop whose header ends in a branch on
+/// `CmpI64(counter, bound)`, where `counter` is an int64 header parameter.
+pub(super) struct ExitTest {
+    pub(super) cond: Value,
+    pub(super) cmp: Cmp,
+    /// The index of the counter among the header's parameters.
+    pub(super) position: usize,
+    /// The int64 view of the counter that the comparison reads.
+    pub(super) raw: Value,
+    pub(super) bound: Value,
+    pub(super) counter_is_lhs: bool,
+    pub(super) continue_edge: Edge,
+    pub(super) exit_edge: Edge,
+    pub(super) continue_is_then: bool,
+}
+
+/// Finds the [`ExitTest`] of `lp`. `accept` decides, for a header parameter
+/// index and the other operand, whether that pair is the counter and its
+/// bound; the first accepted pair wins, left operand first.
+pub(super) fn exit_test(
+    func: &Func,
+    lp: &Loop,
+    inst_block: &SecondaryMap<Inst, Option<Block>>,
+    accept: &mut dyn FnMut(usize, Value) -> bool,
+) -> Option<ExitTest> {
+    let header = lp.header;
+    let Some(Terminator::Branch {
+        cond,
+        then,
+        otherwise,
+    }) = &func.blocks[header].term
+    else {
+        return None;
+    };
+    let continue_is_then = lp.member[then.block];
+    if continue_is_then == lp.member[otherwise.block] {
+        return None;
+    }
+    let (continue_edge, exit_edge) = if continue_is_then {
+        (*then, *otherwise)
+    } else {
+        (*otherwise, *then)
+    };
+    let cond = *cond;
+    let compare = def_inst(func, cond)?;
+    let Op::CmpI64(cmp) = func.insts[compare].op else {
+        return None;
+    };
+    if inst_block[compare] != Some(header) {
+        return None;
+    }
+    let args = func.args(compare);
+    if args.len() != 2 {
+        return None;
+    }
+    let params = func.params(header);
+    let position = |value: Value| {
+        let value = canon(func, value);
+        params
+            .iter()
+            .position(|&p| p == value && func.value_type(p) == Type::Int64)
+    };
+    let (position, raw, bound, counter_is_lhs) =
+        [(args[0], args[1], true), (args[1], args[0], false)]
+            .into_iter()
+            .find_map(|(raw, bound, lhs)| {
+                let index = position(raw)?;
+                accept(index, bound).then_some((index, raw, bound, lhs))
+            })?;
+    Some(ExitTest {
+        cond,
+        cmp,
+        position,
+        raw,
+        bound,
+        counter_is_lhs,
+        continue_edge,
+        exit_edge,
+        continue_is_then,
+    })
 }
