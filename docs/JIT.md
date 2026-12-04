@@ -53,7 +53,12 @@ way as in baseline.
    `FrameState` (`ir/frame_state.rs`) that references the bytecode frames to rebuild.
    Speculation comes from the profile words (`build/profile.rs`). Each
    arithmetic site gets a plan (`build/arith.rs`), and each call site uses its
-   recorded callees (`build/calls.rs`). Inlining is in `build/inline.rs`. Record
+   recorded callees (`build/calls.rs`). Inlining is in `build/inline.rs`; a
+   recursive call, self calls included, inlines one level when it is not a
+   tail call and the body is at most 48 instructions. When the passes show
+   that a call the build kept calls a closure the function allocates, the
+   function is built and optimized once more with that site inlined
+   (`CAPY_OPT_LATE_INLINE`, default on). Record
    accessors and generic dispatch are devirtualized in `build/records.rs` and
    `build/generics.rs`.
 2. **Passes** (`passes/`). See the next section.
@@ -92,7 +97,8 @@ until the flag is set.
 | `simplify` | always | Constant folding on raw bits, branch folding, trivial block parameters, block merging. |
 | `range` | always | Forward interval analysis on `Int32`/`Int64`. Proves guards succeed, branches constant, and checked i64 arithmetic cannot overflow. |
 | `typeprop` | always | Removes redundant guards along the dominator tree. A `CheckInt32` under a `TestInt32` branch becomes a plain unbox. |
-| `gvn` | always | Dominator-scoped value numbering of pure values and guards. Also forwards loads past non-clobbering code in an extended basic block. |
+| `ce` | `CAPY_OPT_CE` (default on) | Conditional elimination on stamps (`ir/stamp.rs`): a value's set of kinds (fixnum, pair, `'()`, closure, ...) and its exact class or closure code. An optimistic fixpoint joins the stamps of each block parameter's edges, so a parameter fed `'()` and a pair is a list. A walk of the dominator tree narrows a tested value on both arms of its branch and after each check, folds type and `eq?` tests, and drops the checks it proves. With `CAPY_OPT_JOIN_DUP` (default on) it then copies a small join that ends in a branch onto each edge whose arguments decide that branch, when no value of the join is read past it. |
+| `gvn` | always | Dominator-scoped value numbering of pure values and guards. Commutative integer, bitwise and equality operations number in either operand order. Also forwards loads past non-clobbering code in an extended basic block. |
 | `devirt` | always | Turns a `CallGeneric` on a closure with known code into a `CallKnown`. The return policy is kept. |
 | `peel` | always | Copies the first iteration of a loop out of it when its guards test loop-invariant values. `typeprop` and `gvn` then remove the in-loop guards, and `licm` can hoist the loads. |
 | `licm` | always; `CAPY_OPT_SPEC_HOIST` (off) also hoists guards out of conditional blocks | Moves invariant pure operations, loads and header guards to a preheader. The innermost loop goes first, one move per step. |
@@ -109,6 +115,8 @@ until the flag is set.
 | `dce` | always | Dead pure instructions and unreachable blocks. Values named by a live frame state stay live. |
 | `strip` | `CAPY_OPT_STRIP_MINE` (default on) | Once, after the rounds. A counted loop without calls runs in chunks of `CAPY_OPT_STRIP_CHUNK` steps (1024) inside an outer loop that holds the safepoint poll. A loop that range facts bound to one chunk loses its poll. |
 | `polls` | always | Once, after `strip`. Drops a poll whose block is not a loop header when the header of its innermost loop polls and no cycle through the block avoids that header, so the copies `peel`, `unroll` and `version` make poll once per trip. |
+
+Loads and stores name a memory region (`MemoryRegion` in `ir/inst.rs`), and a write kills only loads of the regions it writes. Pair `car` and `cdr`, vector elements, bytevector contents and closure free variables are regions of their own. Free variables are written only while their closure is built, so calls do not clobber them, and immutable record fields load from the fixed region.
 
 
 ## Template contexts
@@ -369,6 +377,8 @@ Defaults are in `utils/flags.rs`.
 - `CAPY_OPT_PREDICATE`, `CAPY_OPT_STRIP_MINE`: bounds-check predication and loop strip mining. On by
   default. `CAPY_OPT_STRIP_CHUNK=n` sets the steps between two polls (default 1024).
 - `CAPY_OPT_UNROLL_ALL`: replicate small non-counted innermost loops. Off by default.
+- `CAPY_OPT_CE`, `CAPY_OPT_JOIN_DUP`, `CAPY_OPT_LATE_INLINE`: conditional
+  elimination, join duplication and late inlining. On by default.
 - `CAPY_OPT_VERIFY=1`: verify the IR after every pass. Always on in debug builds. The IR after
   building and after the pipeline, and the LIR after lowering, are verified in every build.
 - `CAPY_OPT_REGALLOC=kind[,kind...]`: the register allocator, `LSRA` or `Greedy`.
