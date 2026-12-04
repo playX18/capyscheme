@@ -11,7 +11,7 @@ use cranelift_entity::SecondaryMap;
 
 use super::{PassOutcome, Subst, is_load, replace_uses, writes_existing};
 use crate::runtime::codegen::opt::ir::func::{Block, Func, Value, ValueDef};
-use crate::runtime::codegen::opt::ir::inst::{Constant, Inst, MemoryRanges, Op, Repr, Terminator};
+use crate::runtime::codegen::opt::ir::inst::{Cmp, Constant, Inst, MemoryRanges, Op, Repr, Terminator};
 use crate::runtime::codegen::opt::ir::types::{ClassRef, Type};
 
 type PureKey = (Op, Vec<Value>);
@@ -90,6 +90,26 @@ fn numbered(op: Op) -> bool {
             | Op::VectorLength
             | Op::Select
             | Op::CheckBound { .. }
+    )
+}
+
+/// Whether `op` gives the same result with its two operands swapped, so its
+/// key can take them in a fixed order. Float addition and multiplication are
+/// left out: which NaN payload they return depends on operand order.
+fn commutative(op: Op) -> bool {
+    matches!(
+        op,
+        Op::AddI32
+            | Op::MulI32
+            | Op::AddI64
+            | Op::MulI64
+            | Op::AddI32Ovf
+            | Op::MulI32Ovf
+            | Op::BitI32(_)
+            | Op::BitI64(_)
+            | Op::EqBits
+            | Op::CmpI32(Cmp::Eq | Cmp::Ne)
+            | Op::CmpI64(Cmp::Eq | Cmp::Ne)
     )
 }
 
@@ -323,6 +343,10 @@ fn number_pure(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> usiz
                             })
                             .collect()
                     };
+                    let mut args = args;
+                    if commutative(data.op) && args.len() == 2 && args[1] < args[0] {
+                        args.swap(0, 1);
+                    }
                     let key = (data.op, args);
                     match avail.get(&key) {
                         Some(&prev) => {
