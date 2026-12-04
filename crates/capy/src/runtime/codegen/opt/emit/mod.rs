@@ -417,7 +417,7 @@ struct Emitter<'a> {
     owner: Label,
     deopt_common: Label,
     blocks: HashMap<LBlock, Label>,
-    exits: HashMap<DeoptExit, Label>,
+    exits: HashMap<u32, Label>,
     deferred: Vec<Deferred>,
     relocs: Vec<Reloc>,
     constants: u32,
@@ -796,11 +796,12 @@ impl<'a> Emitter<'a> {
     }
 
     fn exit_label(&mut self, exit: DeoptExit) -> Label {
-        if let Some(&label) = self.exits.get(&exit) {
+        let point = self.alloc.exit_point[exit];
+        if let Some(&label) = self.exits.get(&point) {
             return label;
         }
         let label = self.masm.label();
-        self.exits.insert(exit, label);
+        self.exits.insert(point, label);
         self.deferred.push(Deferred::Exit { exit, label });
         label
     }
@@ -4070,7 +4071,7 @@ impl<'a> Emitter<'a> {
         self.masm.lea_disp(SFP, SFP, -callee);
         let ac_slot = self.masm.assembler().mem(regs::TC, sabi::TC_AC as i32);
         onlineasm!(*self.asm(); storeq {ac_slot}, {AC};);
-        let id = exit.index() as i64;
+        let id = i64::from(self.alloc.exit_point[exit]);
         onlineasm!(*self.asm(); move {T3}, {id};);
         let common = self.deopt_common;
         onlineasm!(*self.asm(); jmp {common};);
@@ -4082,7 +4083,7 @@ impl<'a> Emitter<'a> {
             match item {
                 Deferred::Exit { exit, label } => {
                     self.masm.bind(label);
-                    let id = exit.index() as i64;
+                    let id = i64::from(self.alloc.exit_point[exit]);
                     onlineasm!(*self.asm(); move {T3}, {id};);
                     let common = self.deopt_common;
                     onlineasm!(*self.asm(); jmp {common};);

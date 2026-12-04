@@ -227,13 +227,13 @@ impl OptimizingCompiler {
         .map_err(io::Error::other)?;
 
         let deopt: Vec<DeoptPoint> = alloc
-            .deopt
+            .points
             .iter()
-            .map(|(exit, locs)| {
+            .map(|&exit| {
                 let frame = &func.frames[lir.exits[exit].frame];
                 DeoptPoint {
                     pc: frame.pc,
-                    locs: locs.clone(),
+                    locs: alloc.deopt[exit].clone(),
                     targets: deopt::metadata::deopt_dests(&func, lir.exits[exit].frame),
                     remat: alloc.remat[exit].clone(),
                     frames: deopt_frames(&func, lir.exits[exit].frame),
@@ -251,6 +251,12 @@ impl OptimizingCompiler {
                 }
             })
             .collect();
+        log::debug!(
+            target: crate::heap::logging::JIT_LOG_TARGET,
+            " deopt points: {} exits share {}",
+            lir.exits.len(),
+            deopt.len()
+        );
 
         masm.align_patchable_jump();
         let unit_entry = masm.label();
