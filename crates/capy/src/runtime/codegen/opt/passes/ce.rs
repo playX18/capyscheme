@@ -16,7 +16,8 @@ use crate::runtime::codegen::opt::HashMap;
 use cranelift_entity::{EntityList, SecondaryMap};
 
 use super::typeprop::passed_on_edges;
-use super::{PassOutcome, Subst, replace_uses};
+use super::{PassOutcome, Subst, join, replace_uses};
+use crate::runtime::codegen::jit::config::opt;
 use crate::runtime::codegen::opt::ir::func::{Block, Func, Value, ValueDef};
 use crate::runtime::codegen::opt::ir::inst::{Constant, Inst, Op, RematKind, Repr, Terminator};
 use crate::runtime::codegen::opt::ir::stamp::{Kinds, Stamp};
@@ -235,7 +236,13 @@ fn branch_test(func: &Func, block: Block) -> Option<(Value, Pred, Block, Block)>
 }
 
 /// The stamp of every value, valid wherever the value is defined.
-fn infer(func: &Func, rpo: &[Block]) -> (SecondaryMap<Value, Stamp>, usize) {
+/// The argument stamps of each edge into a block, by source block and edge
+/// position, each narrowed by the branch the edge leaves.
+type EdgeStamps = SecondaryMap<Block, HashMap<(Block, usize), Vec<Stamp>>>;
+
+/// The stamp of every value, valid wherever the value is defined, and the
+/// stamps of the edges when the fixpoint was reached.
+fn infer(func: &Func, rpo: &[Block]) -> (SecondaryMap<Value, Stamp>, Option<EdgeStamps>, usize) {
     let mut stamps: SecondaryMap<Value, Stamp> = SecondaryMap::with_default(Stamp::TOP);
     // Parameters start empty and grow, so a loop parameter takes the stamp
     // its entry gives it unless the back edge widens it.
@@ -256,8 +263,7 @@ fn infer(func: &Func, rpo: &[Block]) -> (SecondaryMap<Value, Stamp>, usize) {
     // The argument stamps of each edge, by target block and then source
     // block and edge position. An edge not yet visited (a back edge on the
     // first round) contributes nothing until it is.
-    let mut incoming: SecondaryMap<Block, HashMap<(Block, usize), Vec<Stamp>>> =
-        SecondaryMap::new();
+    let mut incoming: EdgeStamps = SecondaryMap::new();
     for _round in 0..MAX_ROUNDS {
         let mut changed = false;
         for &block in rpo {
@@ -342,7 +348,7 @@ fn infer(func: &Func, rpo: &[Block]) -> (SecondaryMap<Value, Stamp>, usize) {
             }
         }
     }
-    (stamps, work)
+    (stamps, converged.then_some(incoming), work)
 }
 
 /// Rounds of [`infer`] before it gives up on narrow parameter stamps. Kinds
@@ -470,7 +476,7 @@ impl Walk {
 pub(super) fn run(func: &mut Func) -> PassOutcome {
     let dom = func.dom_tree();
     let rpo = dom.rpo().to_vec();
-    let (stamps, mut work) = infer(func, &rpo);
+    let (stamps, edge_stamps, mut work) = infer(func, &rpo);
 
     // How many reachable edges enter each block: an arm narrows a value only
     // when its branch is the one way in.
@@ -552,6 +558,29 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
         }
     }
     replace_uses(func, &walk.subst);
+    // Joins are copied once the walk has nothing left to fold, so the edge
+    // stamps still describe the function.
+    if !walk.changed
+        && opt().join_dup
+        && let Some(edge_stamps) = edge_stamps
+    {
+        let joins = join::candidates(func, &dom);
+        work += func.insts.len();
+        let copied = join::duplicate(func, &joins, |func, join, source, position| {
+            join::constant_condition(func, join, source, position)
+                || branch_test(func, join).is_some_and(|(value, pred, ..)| {
+                    join::param_index(func, join, root(func, value)).is_some_and(|index| {
+                        edge_stamps[join]
+                            .get(&(source, position))
+                            .is_some_and(|args| pred.eval(args[index]).is_some())
+                    })
+                })
+        });
+        if copied {
+            log::debug!(target: crate::heap::logging::JIT_LOG_TARGET, " ce: copied joins");
+        }
+        walk.changed |= copied;
+    }
     PassOutcome {
         changed: walk.changed,
         work,

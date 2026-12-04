@@ -12,6 +12,7 @@ pub(crate) mod dce;
 pub(crate) mod devirt;
 pub(crate) mod forward;
 pub(crate) mod gvn;
+mod join;
 pub(crate) mod layout;
 pub(crate) mod lcssa;
 pub(crate) mod licm;

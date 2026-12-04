@@ -611,6 +611,9 @@ define_flags! {
     opt_ce: Bool, "CAPY_OPT_CE", Some("--opt-ce"), "1", "jit",
         "Optimizing tier: conditional elimination on stamps. Type tests and eq? tests against '(), #t and #f fold on both arms of a branch, with kind sets joined at block parameters (a pair or '() is a list), and the class, number and character checks they prove are dropped. On by default.";
 
+    opt_join_dup: Bool, "CAPY_OPT_JOIN_DUP", Some("--opt-join-dup"), "1", "jit",
+        "Optimizing tier: join duplication. A small block entered several ways that ends in a branch is copied onto each incoming edge whose arguments decide the branch, so the copy's test folds. Only joins whose values are not read past them are copied. On by default.";
+
     opt_late_inline: Bool, "CAPY_OPT_LATE_INLINE", Some("--opt-late-inline"), "1", "jit",
         "Optimizing tier: late inlining. When optimizing shows that a call that was not inlined calls a known closure (one the function allocates, or whose code a guard checked), the function is built once more with that site inlined. On by default.";
 

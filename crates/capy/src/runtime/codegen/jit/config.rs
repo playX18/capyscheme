@@ -118,6 +118,9 @@ pub(crate) struct OptConfig {
     /// From `CAPY_OPT_LATE_INLINE`: rebuild once to inline calls whose
     /// callee optimizing made known.
     pub(crate) late_inline: bool,
+    /// From `CAPY_OPT_JOIN_DUP`: copy joins onto edges that decide their
+    /// branch.
+    pub(crate) join_dup: bool,
     /// From `CAPY_OPT_STRIP_MINE`: strip mining of counted loops.
     pub(crate) strip_mine: bool,
     /// From `CAPY_OPT_STRIP_CHUNK`: iterations between two polls.
@@ -199,6 +202,7 @@ impl OptConfig {
             predicate: flags::opt_predicate(),
             ce: flags::opt_ce(),
             late_inline: flags::opt_late_inline(),
+            join_dup: flags::opt_join_dup(),
             strip_mine: flags::opt_strip_mine(),
             strip_chunk: flags::opt_strip_chunk(),
             layout: flags::opt_layout(),
