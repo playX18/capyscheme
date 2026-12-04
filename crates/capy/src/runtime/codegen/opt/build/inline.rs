@@ -68,7 +68,20 @@ pub(super) struct InlineCx<'gc> {
     /// The code blocks being built, outermost first, as rooted values. Only
     /// compared, never dereferenced beyond the comparison.
     pub chain: Vec<crate::runtime::objectmodel::Value<'gc>>,
+    /// The return pc of each inlined call on the way to the current body:
+    /// `sites[i]` is the call in `chain[i]` that inlined `chain[i + 1]`.
+    pub sites: Vec<u32>,
+    /// Call sites whose callee an earlier build of the root found known.
+    pub hints: Rc<LateTargets<'gc>>,
 }
+
+/// A call site: for each frame from the root down, its code block's bytecode
+/// address and its return pc.
+pub type SitePath = Vec<(usize, u32)>;
+
+/// The code block each call site calls, found by optimizing an earlier
+/// build: the callee is a closure the function allocates or has checked.
+pub type LateTargets<'gc> = std::collections::HashMap<SitePath, Gc<'gc, CodeBlock<'gc>>>;
 
 impl<'gc> InlineCx<'gc> {
     pub fn root(
@@ -82,7 +95,24 @@ impl<'gc> InlineCx<'gc> {
             depth: 0,
             remaining: Rc::new(Cell::new(ROOT_BUDGET)),
             chain: vec![code_block],
+            sites: Vec::new(),
+            hints: Rc::default(),
         }
+    }
+
+    /// The path of the call whose return pc is `next` in the current body.
+    fn site_path(&self, next: usize) -> SitePath {
+        let pcs = self.sites.iter().copied().chain(std::iter::once(next as u32));
+        self.chain
+            .iter()
+            .zip(pcs)
+            .map(|(code, pc)| {
+                let entry = code
+                    .try_as::<CodeBlock>()
+                    .map_or(0, |block| block.buffer.entry() as usize);
+                (entry, pc)
+            })
+            .collect()
     }
 
     pub fn disabled() -> Self {
@@ -438,7 +468,40 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
             return Ok(None);
         }
-        let (site_hits, targets, poly) = match profile::call_shape(self.buffer, pc) {
+        let hinted = if self.inline.hints.is_empty() {
+            None
+        } else {
+            self.inline.hints.get(&self.inline.site_path(next)).copied()
+        };
+        let shape = profile::call_shape(self.buffer, pc);
+        // The optimized earlier build proved what the site calls here,
+        // whatever else it called elsewhere. The site keeps its own heat, so
+        // a cold site stays cold.
+        let shape = match (hinted, shape) {
+            (None, shape) => shape,
+            (Some(_), shape @ Some(CallShape::Mono(None))) => shape,
+            (Some(callee), Some(CallShape::Mono(Some(target)))) => {
+                Some(CallShape::Mono(Some(profile::CallTarget {
+                    callee,
+                    hits: target.hits,
+                })))
+            }
+            (Some(callee), Some(CallShape::Poly(targets))) => {
+                let hits = targets
+                    .iter()
+                    .map(|target| u64::from(target.hits))
+                    .sum::<u64>()
+                    .min(u64::from(u32::MAX)) as u32;
+                Some(CallShape::Mono(Some(profile::CallTarget { callee, hits })))
+            }
+            (Some(callee), Some(CallShape::Mega) | None) => {
+                Some(CallShape::Mono(Some(profile::CallTarget {
+                    callee,
+                    hits: FULL_HIT_CREDIT,
+                })))
+            }
+        };
+        let (site_hits, targets, poly) = match shape {
             Some(CallShape::Mono(Some(target))) => (target.hits, vec![target], false),
             Some(CallShape::Mono(None)) => {
                 {
@@ -616,6 +679,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             let mut cx = self.inline.clone();
             cx.depth += 1;
             cx.chain.push(callee_value);
+            cx.sites.push(next as u32);
             let blocked = |at: usize| target.callee.speculation_blocked(at as u32);
             let callee_label = crate::runtime::objectmodel::proc::procedure_label(target.callee);
             // The callee is the one constant closure the site calls: its free

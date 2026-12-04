@@ -186,14 +186,15 @@ enum Slot {
     Element {
         vector: Value,
         index: IndexKey,
+        region: MemoryRegion,
     },
 }
 
 impl Slot {
     fn region(self) -> MemoryRegion {
         match self {
-            Slot::Field { region, .. } => region,
-            Slot::Free { .. } | Slot::Element { .. } => MemoryRegion::Heap,
+            Slot::Field { region, .. } | Slot::Element { region, .. } => region,
+            Slot::Free { .. } => MemoryRegion::ClosureFree,
             Slot::Cell { .. } => MemoryRegion::Variables,
         }
     }
@@ -252,6 +253,7 @@ fn access(func: &Func, subst: &Subst, inst: Inst) -> Option<(Slot, Option<Value>
             Slot::Element {
                 vector: obj(args[0]),
                 index: index_key(func, subst, args[1]),
+                region: MemoryRegion::VectorElements,
             },
             None,
         ),
@@ -259,6 +261,7 @@ fn access(func: &Func, subst: &Subst, inst: Inst) -> Option<(Slot, Option<Value>
             Slot::Element {
                 vector: obj(args[0]),
                 index: index_key(func, subst, args[1]),
+                region: MemoryRegion::VectorElements,
             },
             Some(args[2]),
         ),
@@ -267,6 +270,7 @@ fn access(func: &Func, subst: &Subst, inst: Inst) -> Option<(Slot, Option<Value>
             Slot::Element {
                 vector: obj(args[0]),
                 index: index_key(func, subst, args[1]),
+                region: MemoryRegion::Bytevector,
             },
             None,
         ),
@@ -274,6 +278,7 @@ fn access(func: &Func, subst: &Subst, inst: Inst) -> Option<(Slot, Option<Value>
             Slot::Element {
                 vector: obj(args[0]),
                 index: index_key(func, subst, args[1]),
+                region: MemoryRegion::Bytevector,
             },
             Some(args[2]),
         ),

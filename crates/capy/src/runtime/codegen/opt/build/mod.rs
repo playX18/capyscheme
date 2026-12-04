@@ -4,7 +4,7 @@ mod arith;
 mod bits;
 pub(crate) mod calls;
 mod generics;
-mod inline;
+pub(crate) mod inline;
 mod instance;
 pub mod liveness;
 mod object;
@@ -54,11 +54,13 @@ struct ApplySite {
 
 type Regs = Vec<Option<Value>>;
 
-/// Lowers `code_block`'s bytecode to SSA, with no speculation.
+/// Lowers `code_block`'s bytecode to SSA. `late` names call sites whose callee an
+/// optimized earlier build found, to inline as if their profile named it.
 pub fn build<'gc>(
     mutation: MutationContext<'gc>,
     code_block: Gc<'gc, CodeBlock<'gc>>,
     root_closure: Option<Gc<'gc, crate::runtime::objectmodel::proc::Closure<'gc>>>,
+    late: std::rc::Rc<inline::LateTargets<'gc>>,
 ) -> Result<Func<'gc>, String> {
     let buffer = code_block.buffer;
     // Blocked pcs, where speculation failed too often, stay on baseline.
@@ -83,7 +85,11 @@ pub fn build<'gc>(
         _ => Vec::new(),
     };
     let label = crate::runtime::objectmodel::proc::procedure_label(code_block);
-    let inline = || inline::InlineCx::root(true, true, root_value);
+    let inline = || {
+        let mut cx = inline::InlineCx::root(true, true, root_value);
+        cx.hints = late.clone();
+        cx
+    };
 
     let mut func = Builder::new(
         mutation,
@@ -3022,7 +3028,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let value = self.value_op(
             Op::Load {
                 field,
-                region: MemoryRegion::Heap,
+                region: MemoryRegion::of_field(class, field),
             },
             &[obj],
             Type::Any,
@@ -3049,7 +3055,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.effect_op(
             Op::Store {
                 field,
-                region: MemoryRegion::Heap,
+                region: MemoryRegion::of_field(class, field),
             },
             &[obj, value],
             None,
@@ -3451,7 +3457,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 self.value_op(
                     Op::Load {
                         field: 0,
-                        region: MemoryRegion::Heap,
+                        region: MemoryRegion::Car,
                     },
                     &[pair],
                     Type::Any,
@@ -3463,7 +3469,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 self.value_op(
                     Op::Load {
                         field: 1,
-                        region: MemoryRegion::Heap,
+                        region: MemoryRegion::Cdr,
                     },
                     &[pair],
                     Type::Any,

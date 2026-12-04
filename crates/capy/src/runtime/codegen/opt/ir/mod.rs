@@ -9,5 +9,6 @@ pub mod frame_state;
 pub mod func;
 pub mod inst;
 pub mod print;
+pub mod stamp;
 pub mod types;
 pub mod verify;

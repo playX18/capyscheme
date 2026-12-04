@@ -105,9 +105,7 @@ until the flag is set.
 | `unroll_all` | `CAPY_OPT_UNROLL_ALL` (off) | Replicates small innermost loops that are not counted. |
 | `forward` | always | Store-to-load forwarding within an extended basic block. Removes write barriers on objects allocated in the same block. |
 | `bce` | always | Drops bounds checks that a dominating `index < length` test and a non-negative counter prove. |
-| `pea` | `CAPY_OPT_PEA` (default on) | Partial escape analysis (Stadler et al., CGO 2014). Replaces SROA and Cells passes. |
-| `sroa` | `CAPY_OPT_PEA=0` | Whole-function escape analysis. Scalar-replaces pairs, closures, envs, vectors, tuples and instances that do not escape. Frame states name the objects, and deopt rebuilds them. |
-| `cells` | `CAPY_OPT_PEA=0` | Local cell elimination. A `make-variable` box that cannot escape becomes SSA values. Deopt rebuilds the variable from a remat descriptor. |
+| `pea` | always | Partial escape analysis (Stadler et al., CGO 2014). Allocations that escape on some paths move to those paths, objects that never escape become their fields, and a `make-variable` box that does not escape becomes SSA values. Frame states name the removed objects, and deopt rebuilds them. |
 | `dce` | always | Dead pure instructions and unreachable blocks. Values named by a live frame state stay live. |
 | `strip` | `CAPY_OPT_STRIP_MINE` (default on) | Once, after the rounds. A counted loop without calls runs in chunks of `CAPY_OPT_STRIP_CHUNK` steps (1024) inside an outer loop that holds the safepoint poll. A loop that range facts bound to one chunk loses its poll. |
 | `polls` | always | Once, after `strip`. Drops a poll whose block is not a loop header when the header of its innermost loop polls and no cycle through the block avoids that header, so the copies `peel`, `unroll` and `version` make poll once per trip. |

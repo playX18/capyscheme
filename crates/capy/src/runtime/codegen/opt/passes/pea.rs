@@ -214,9 +214,6 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
         changed: false,
         work,
     };
-    if !crate::runtime::codegen::jit::config::opt().pea {
-        return outcome;
-    }
     let dom = func.dom_tree();
     let rpo: Vec<Block> = dom.rpo().to_vec();
     let mut objs = Vec::new();
@@ -718,7 +715,7 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
                 Shape::Pair => {
                     let store = Op::Store {
                         field: i as u32,
-                        region: MemoryRegion::Heap,
+                        region: MemoryRegion::of_field(ClassRef::PAIR, i as u32),
                     };
                     self.emit(place, store, vec![m, mj], None, None);
                 }
@@ -1177,7 +1174,7 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
                     place,
                     Op::Load {
                         field: i as u32,
-                        region: MemoryRegion::Heap,
+                        region: MemoryRegion::of_field(ClassRef::PAIR, i as u32),
                     },
                     vec![w1],
                     Some(Type::Any),
@@ -1882,8 +1879,8 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
         match op {
             Op::Load {
                 field,
-                region: MemoryRegion::Heap,
-            } => match field_pos(shape, nf, field) {
+                region,
+            } if region.is_heap() => match field_pos(shape, nf, field) {
                 Some(FieldPos::Length) => {
                     if result.is_some_and(|r| func.value_type(r) == Type::Int32) {
                         constant!(Constant::Int32(nf as i32))
@@ -1894,8 +1891,8 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
             },
             Op::Store {
                 field,
-                region: MemoryRegion::Heap,
-            } => {
+                region,
+            } if region.is_heap() => {
                 if let Some(FieldPos::Data(i)) = field_pos(shape, nf, field) {
                     set_field!(i, args[1])
                 }

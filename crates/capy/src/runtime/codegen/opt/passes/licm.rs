@@ -64,6 +64,14 @@ fn pure_hoistable(op: Op) -> bool {
 /// A load behind an in-loop class test may see any value once hoisted (and a
 /// dependent load would dereference a fixnum), so only typed objects qualify.
 fn load_base_is_object(func: &Func, inst: Inst) -> bool {
+    // A free variable's index is in bounds only for the closures of one code
+    // block: hoisted out of a test of the code, it may read past the object.
+    if matches!(func.insts[inst].op, Op::LoadFree { .. }) {
+        return func
+            .args(inst)
+            .first()
+            .is_some_and(|&v| matches!(func.value_type(v), Type::Closure(Some(_))));
+    }
     func.args(inst).first().is_some_and(|&v| {
         matches!(
             func.value_type(v),

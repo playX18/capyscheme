@@ -5,7 +5,7 @@
 //! leaves the IR valid, so the pipeline may stop between passes.
 
 pub(crate) mod bce;
-pub(crate) mod cells;
+pub(crate) mod ce;
 mod clone;
 pub(crate) mod consts;
 pub(crate) mod dce;
@@ -24,7 +24,6 @@ pub(crate) mod predicate;
 pub(crate) mod range;
 pub(crate) mod repr;
 pub(crate) mod simplify;
-pub(crate) mod sroa;
 pub(crate) mod strength;
 pub(crate) mod strip;
 pub(crate) mod typeprop;
@@ -70,7 +69,7 @@ struct PassDef {
     run: fn(&mut Func) -> PassOutcome,
 }
 
-const PIPELINE: [PassDef; 21] = [
+const PIPELINE: [PassDef; 20] = [
     PassDef {
         name: "simplify",
         run: simplify::run,
@@ -82,6 +81,10 @@ const PIPELINE: [PassDef; 21] = [
     PassDef {
         name: "typeprop",
         run: typeprop::run,
+    },
+    PassDef {
+        name: "ce",
+        run: ce::run,
     },
     PassDef {
         name: "gvn",
@@ -147,14 +150,6 @@ const PIPELINE: [PassDef; 21] = [
         run: pea::run,
     },
     PassDef {
-        name: "sroa",
-        run: sroa::run,
-    },
-    PassDef {
-        name: "cells",
-        run: cells::run,
-    },
-    PassDef {
         name: "dce",
         run: dce::run,
     },
@@ -185,8 +180,7 @@ fn enabled(config: &crate::runtime::codegen::jit::config::OptConfig, pass: &str)
         "unroll_all" => config.unroll_all,
         "unroll_full" => config.unroll_full,
         "predicate" => config.predicate,
-        "pea" => config.pea,
-        "sroa" | "cells" => !config.pea,
+        "ce" => config.ce,
         _ => true,
     }
 }
@@ -479,7 +473,7 @@ pub(crate) fn writes_existing(op: Op) -> MemoryRanges {
 }
 
 /// The memory an operation may write; arbitrary code (a Scheme call, a
-/// safepoint) gives [`MemoryRanges::TOP`]. A primitive call's effect summary
+/// safepoint) gives [`MemoryRanges::CALL_WRITES`]. A primitive call's effect summary
 /// is trusted, and `EXITS_SIDEWAYS` marks those that run arbitrary code.
 fn clobbers(op: Op) -> MemoryRanges {
     let effects = op.effects();
@@ -489,7 +483,7 @@ fn clobbers(op: Op) -> MemoryRanges {
         || effects.flags.contains(EffectFlags::WRITES_PINNED)
         || effects.flags.contains(EffectFlags::FENCE);
     if barrier {
-        MemoryRanges::TOP
+        MemoryRanges::CALL_WRITES
     } else {
         effects.writes
     }

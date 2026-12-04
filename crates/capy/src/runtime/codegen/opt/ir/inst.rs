@@ -312,6 +312,8 @@ impl Cmp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum MemoryRegion {
+    /// Heap words no finer region names. As an effect it stands for every
+    /// heap region, so a generic heap access aliases each of them.
     Heap = 0,
     Variables = 1,
     Modules = 2,
@@ -319,6 +321,42 @@ pub enum MemoryRegion {
     Runtime = 4,
     Unknown = 5,
     Fixed = 6,
+    /// The car of a pair.
+    Car = 7,
+    /// The cdr of a pair.
+    Cdr = 8,
+    /// The elements of a vector.
+    VectorElements = 9,
+    /// The free variables of a closure. Only `closure-set` on a closure the
+    /// same procedure just allocated writes one, so no call clobbers them.
+    ClosureFree = 10,
+    /// The bytes of a bytevector.
+    Bytevector = 11,
+}
+
+impl MemoryRegion {
+    /// The region of word `field` of an instance of `class`.
+    pub fn of_field(class: super::types::ClassRef, field: u32) -> Self {
+        match (class, field) {
+            (super::types::ClassRef::PAIR, 0) => MemoryRegion::Car,
+            (super::types::ClassRef::PAIR, 1) => MemoryRegion::Cdr,
+            _ => MemoryRegion::Heap,
+        }
+    }
+
+    /// Whether the region is heap object memory: [`MemoryRegion::Heap`] or one
+    /// of its parts.
+    pub const fn is_heap(self) -> bool {
+        matches!(
+            self,
+            MemoryRegion::Heap
+                | MemoryRegion::Car
+                | MemoryRegion::Cdr
+                | MemoryRegion::VectorElements
+                | MemoryRegion::ClosureFree
+                | MemoryRegion::Bytevector
+        )
+    }
 }
 
 /// An instruction's operation, without operands; `[args]` lists them.
@@ -1050,19 +1088,22 @@ impl Op {
             Op::LoadRationalComponent { .. } | Op::LoadRationalComponentWide { .. } => {
                 Effects::read(MemoryRegion::Heap, SemanticEffects::NONE).checked()
             }
-            Op::LoadElement => Effects::read(MemoryRegion::Heap, SemanticEffects::VECTOR),
+            Op::LoadElement => {
+                Effects::read(MemoryRegion::VectorElements, SemanticEffects::VECTOR)
+            }
             Op::StoreElement => {
-                let mut effects = Effects::write(MemoryRegion::Heap, SemanticEffects::VECTOR);
+                let mut effects =
+                    Effects::write(MemoryRegion::VectorElements, SemanticEffects::VECTOR);
                 effects.writes = effects.writes.union(MemoryRanges::FIXED);
                 effects
             }
             // Bytevector storage is separate from every other effect kind, so
             // these load and store no aliasing semantic state.
             Op::LoadBytevectorU8 | Op::LoadBytevector(_) | Op::LoadBytevectorFloat { .. } => {
-                Effects::read(MemoryRegion::Heap, SemanticEffects::NONE)
+                Effects::read(MemoryRegion::Bytevector, SemanticEffects::NONE)
             }
             Op::StoreBytevectorU8 | Op::StoreBytevector(_) | Op::StoreBytevectorFloat { .. } => {
-                Effects::write(MemoryRegion::Heap, SemanticEffects::NONE)
+                Effects::write(MemoryRegion::Bytevector, SemanticEffects::NONE)
             }
             Op::SlotGet { .. } => Effects::read(MemoryRegion::Heap, SemanticEffects::NONE).checked(),
             Op::SlotPut { .. } => Effects::write(MemoryRegion::Heap, SemanticEffects::NONE).checked(),
@@ -1081,7 +1122,7 @@ impl Op {
             },
             Op::Load { region, .. } => Effects::read(region, SemanticEffects::NONE),
             Op::Store { region, .. } => Effects::write(region, SemanticEffects::NONE),
-            Op::LoadFree { .. } => Effects::read(MemoryRegion::Heap, SemanticEffects::NONE),
+            Op::LoadFree { .. } => Effects::read(MemoryRegion::ClosureFree, SemanticEffects::NONE),
             Op::LoadCell => Effects::read(MemoryRegion::Variables, SemanticEffects::VARIABLE),
             // The callee frame is stack memory no other region names, and
             // every call writes everything, so a later call stays after it.
@@ -1089,7 +1130,9 @@ impl Op {
                 Effects::read(MemoryRegion::Unknown, SemanticEffects::NONE)
             }
             Op::StoreCell => Effects::write(MemoryRegion::Variables, SemanticEffects::VARIABLE),
-            Op::StoreFree { .. } => Effects::write(MemoryRegion::Heap, SemanticEffects::NONE),
+            Op::StoreFree { .. } => {
+                Effects::write(MemoryRegion::ClosureFree, SemanticEffects::NONE)
+            }
             Op::WriteBarrier => Effects::write(MemoryRegion::Heap, SemanticEffects::NONE),
             Op::CallHelper(helper) => helper_effects(helper),
             Op::CallKnown(..) | Op::CallGeneric(_) => Effects::for_call(),
@@ -1255,14 +1298,33 @@ pub struct MemoryRanges(u16);
 
 impl MemoryRanges {
     pub const NONE: Self = Self(0);
-    /// Every region an arbitrary call may write. [`MemoryRegion::Fixed`] is
+    /// Every heap region.
+    pub const HEAP: Self = Self(
+        1 << MemoryRegion::Heap as u8
+            | 1 << MemoryRegion::Car as u8
+            | 1 << MemoryRegion::Cdr as u8
+            | 1 << MemoryRegion::VectorElements as u8
+            | 1 << MemoryRegion::ClosureFree as u8
+            | 1 << MemoryRegion::Bytevector as u8,
+    );
+    /// Every region an arbitrary call may read. [`MemoryRegion::Fixed`] is
     /// not in it.
-    pub const TOP: Self = Self((1 << (MemoryRegion::Unknown as u8 + 1)) - 1);
+    pub const TOP: Self =
+        Self(((1 << (MemoryRegion::Unknown as u8 + 1)) - 1) | Self::HEAP.0);
+    /// Every region an arbitrary call may write: [`MemoryRanges::TOP`] without
+    /// closure free variables.
+    pub const CALL_WRITES: Self =
+        Self(Self::TOP.0 & !(1 << MemoryRegion::ClosureFree as u8));
     /// The words of [`MemoryRegion::Fixed`].
     pub const FIXED: Self = Self::region(MemoryRegion::Fixed);
 
+    /// The words `region` names. [`MemoryRegion::Heap`] names every heap
+    /// region.
     pub const fn region(region: MemoryRegion) -> Self {
-        Self(1 << region as u8)
+        match region {
+            MemoryRegion::Heap => Self::HEAP,
+            _ => Self(1 << region as u8),
+        }
     }
 
     pub const fn is_empty(self) -> bool {
@@ -1392,7 +1454,7 @@ impl Effects {
             depends_on: SemanticEffects::ALL,
             causes: SemanticEffects::ALL.without(SemanticEffects::DEFINITE_BAILOUT),
             reads: MemoryRanges::TOP,
-            writes: MemoryRanges::TOP,
+            writes: MemoryRanges::CALL_WRITES,
         }
     }
 
@@ -1409,7 +1471,8 @@ impl Effects {
             depends_on: SemanticEffects::ALL,
             causes: SemanticEffects::ALL.without(SemanticEffects::DEFINITE_BAILOUT),
             reads: MemoryRanges::TOP,
-            writes: MemoryRanges::TOP.without(MemoryRanges::region(MemoryRegion::Variables)),
+            writes: MemoryRanges::CALL_WRITES
+                .without(MemoryRanges::region(MemoryRegion::Variables)),
         }
     }
 

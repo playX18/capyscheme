@@ -3,6 +3,7 @@
 //! allocate and emit, then add the unit's entry and re-heal stub and link.
 use std::collections::HashMap;
 use std::io;
+use std::rc::Rc;
 use std::sync::atomic::AtomicU32;
 
 use super::addr::{BytecodePc, CodeOffset};
@@ -18,6 +19,7 @@ use super::template::tmp;
 use super::unit::{Annotation, CodeUnit, DeoptPoint, InlinedSite, OptInfo, ReturnedExit, Tier};
 use crate::bytecode::def::{self, Instruction};
 use crate::runtime::gdb_jit::{self, SourceLine};
+use crate::heap::Gc;
 use crate::runtime::objectmodel::CodeBlock;
 use crate::runtime::sabi::{self, regs};
 use crate::utils::flags;
@@ -80,9 +82,24 @@ impl OptimizingCompiler {
         // Deopt rebuilds baseline frames, so there must be a
         // baseline unit to rebuild them for.
         let baseline_entry = baseline_entry(&req.code_block)?;
-        let mut func =
-            build::build(req.mutation, req.code_block, req.closure).map_err(io::Error::other)?;
+        let mut func = build::build(req.mutation, req.code_block, req.closure, Rc::default())
+            .map_err(io::Error::other)?;
         passes::run(&mut func, &name).map_err(io::Error::other)?;
+        if super::jit::config::opt().late_inline {
+            let late = late_targets(&func, req.code_block);
+            if !late.is_empty() {
+                log::info!(
+                    target: crate::heap::logging::JIT_LOG_TARGET,
+                    " opt: rebuilding {name} to inline {} call sites with known callees",
+                    late.len()
+                );
+                let mut rebuilt =
+                    build::build(req.mutation, req.code_block, req.closure, Rc::new(late))
+                        .map_err(io::Error::other)?;
+                passes::run(&mut rebuilt, &name).map_err(io::Error::other)?;
+                func = rebuilt;
+            }
+        }
 
         let (table, code_slots) =
             constants::for_codes(&func, req.code_block).map_err(io::Error::other)?;
@@ -488,6 +505,77 @@ impl OptimizingCompiler {
 }
 
 /// The entry of `code_block`'s baseline unit, which Tier 2 deopts to.
+/// The code block `code` names in `func`, built for `root`.
+fn code_block_of<'gc>(
+    func: &ir::func::Func<'gc>,
+    root: Gc<'gc, CodeBlock<'gc>>,
+    code: ir::types::CodeRef,
+) -> Option<Gc<'gc, CodeBlock<'gc>>> {
+    match func.codes[code] {
+        ir::types::CodeSource::Root => Some(root),
+        ir::types::CodeSource::Heap(value) => value.try_as::<CodeBlock>(),
+        ir::types::CodeSource::Pool(index) => root.buffer.constant(index as usize).try_as::<CodeBlock>(),
+    }
+}
+
+/// The calls of `func` that stayed calls although their callee's code is known,
+/// keyed by their inlined-frame path, for a rebuild that inlines them.
+fn late_targets<'gc>(
+    func: &ir::func::Func<'gc>,
+    root: Gc<'gc, CodeBlock<'gc>>,
+) -> build::inline::LateTargets<'gc> {
+    use ir::func::ValueDef;
+    use ir::inst::Op;
+    // Only a closure the function allocates itself: a constant or guarded
+    // callee was already weighed when the call was built.
+    let known_code = |mut value: ir::func::Value| {
+        for _ in 0..8 {
+            let ValueDef::Inst(inst) = func.value_def(value) else {
+                return None;
+            };
+            match func.insts[inst].op {
+                Op::AllocClosure(code) => return Some(code),
+                Op::CheckClass(_) => value = func.args(inst)[0],
+                _ => return None,
+            }
+        }
+        None
+    };
+    let mut late = build::inline::LateTargets::new();
+    for block in func.reverse_postorder() {
+        for &inst in &func.blocks[block].insts {
+            let data = &func.insts[inst];
+            if !matches!(data.op, Op::CallGeneric(_) | Op::CallKnown(..)) {
+                continue;
+            }
+            let (Some(&callee), Some(frame)) = (func.args(inst).first(), data.frame) else {
+                continue;
+            };
+            let Some(target) = known_code(callee).and_then(|code| code_block_of(func, root, code))
+            else {
+                continue;
+            };
+            let mut path = Vec::new();
+            let mut cursor = Some(frame);
+            let mut known = true;
+            while let Some(state) = cursor {
+                let state = &func.frames[state];
+                match code_block_of(func, root, state.code) {
+                    Some(block) => path.push((block.buffer.entry() as usize, state.pc)),
+                    None => known = false,
+                }
+                cursor = state.parent;
+            }
+            if !known || target.buffer.entry() == root.buffer.entry() {
+                continue;
+            }
+            path.reverse();
+            late.insert(path, target);
+        }
+    }
+    late
+}
+
 fn baseline_entry(code_block: &CodeBlock<'_>) -> io::Result<usize> {
     let owner = code_block
         .machine

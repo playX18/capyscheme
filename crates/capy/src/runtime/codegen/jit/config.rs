@@ -113,13 +113,15 @@ pub(crate) struct OptConfig {
     pub(crate) spec_hoist: bool,
     /// From `CAPY_OPT_PREDICATE`: loop predication of bounds checks.
     pub(crate) predicate: bool,
+    /// From `CAPY_OPT_CE`: conditional elimination on stamps.
+    pub(crate) ce: bool,
+    /// From `CAPY_OPT_LATE_INLINE`: rebuild once to inline calls whose
+    /// callee optimizing made known.
+    pub(crate) late_inline: bool,
     /// From `CAPY_OPT_STRIP_MINE`: strip mining of counted loops.
     pub(crate) strip_mine: bool,
     /// From `CAPY_OPT_STRIP_CHUNK`: iterations between two polls.
     pub(crate) strip_chunk: usize,
-    /// From `CAPY_OPT_PEA`: partial escape analysis in place of `sroa` and
-    /// `cells`.
-    pub(crate) pea: bool,
     /// From `CAPY_OPT_LAYOUT`: reorder blocks after allocation for
     /// fallthrough, using static loop weights
     pub(crate) layout: bool,
@@ -195,9 +197,10 @@ impl OptConfig {
             unroll_full: flags::opt_unroll_full(),
             spec_hoist: flags::opt_spec_hoist(),
             predicate: flags::opt_predicate(),
+            ce: flags::opt_ce(),
+            late_inline: flags::opt_late_inline(),
             strip_mine: flags::opt_strip_mine(),
             strip_chunk: flags::opt_strip_chunk(),
-            pea: flags::opt_pea(),
             layout: flags::opt_layout(),
             regallocs: parse_regalloc(flags::opt_regalloc().unwrap_or("greedy")),
             evict: flags::opt_evict(),
