@@ -522,6 +522,17 @@ fn negated_flag(func: &Func, value: Value) -> Option<Value> {
     Some(func.args(boxed)[0])
 }
 
+/// Folds every terminator [`fold_terminator`] can. Rounds that run out of gas
+/// may leave a branch on a constant, which lowering has no register for.
+pub(super) fn fold_terminators(func: &mut Func) -> bool {
+    let blocks: Vec<Block> = func.blocks.keys().collect();
+    let mut changed = false;
+    for block in blocks {
+        changed |= fold_terminator(func, block);
+    }
+    changed
+}
+
 /// Folds a branch or switch on a constant into a jump, and a branch whose
 /// arms agree into a jump. Returns whether it changed.
 fn fold_terminator(func: &mut Func, block: Block) -> bool {

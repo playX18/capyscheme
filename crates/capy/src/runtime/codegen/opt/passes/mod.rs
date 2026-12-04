@@ -243,6 +243,9 @@ pub(crate) fn run(func: &mut Func, name: &str) -> Result<PipelineStats, String> 
             break;
         }
     }
+    if simplify::fold_terminators(func) {
+        dce::run(func);
+    }
     // Removes the polls that earlier passes read their frames from, so it
     // follows the rounds.
     if config.strip_mine && strip::run(func).changed {
