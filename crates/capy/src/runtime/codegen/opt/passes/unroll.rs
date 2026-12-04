@@ -1,7 +1,8 @@
-//! Unrolls canonical counted loops (counter step `±1`) twice: a new header
-//! tests both iterations. A pair cut short enters a second header copy that
-//! runs one iteration, so OSR entries and odd counts run the right number.
-//! Each iteration keeps the header's guards and frame states.
+//! Unrolls canonical counted loops (counter step `±1`) by a factor of 2 or 4:
+//! a new header tests the first and the last iteration of a group. A group cut
+//! short enters the last header copy, which runs one iteration, so OSR entries
+//! and leftover counts run the right number. Each iteration keeps the header's
+//! guards and frame states. Calls may sit only in the builder's cold blocks.
 
 use crate::runtime::codegen::opt::HashMap;
 
@@ -17,8 +18,11 @@ use crate::runtime::codegen::opt::ir::func::{Block, Func, Value, ValueDef};
 use crate::runtime::codegen::opt::ir::inst::{Cmp, Constant, Edge, Inst, Op, Terminator};
 use crate::runtime::codegen::opt::ir::types::Type;
 
-/// The largest loop, in instructions, that one run will duplicate.
+/// The largest loop, in hot instructions, that one run will duplicate.
 const MAX_LOOP_INSTS: usize = 96;
+/// The factor for a loop of at most `MAX_LOOP_INSTS / MAX_FACTOR` hot
+/// instructions.
+const MAX_FACTOR: usize = 4;
 
 pub(super) fn run(func: &mut Func) -> PassOutcome {
     let dom = func.dom_tree();
@@ -45,6 +49,12 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
                     }
                 }
             }
+            log::debug!(
+                target: crate::heap::logging::JIT_LOG_TARGET,
+                " unroll: {}x the loop at {}",
+                plan.factor,
+                lp.header
+            );
             apply(func, lp, plan);
             return PassOutcome {
                 changed: true,
@@ -77,6 +87,7 @@ struct Plan {
     /// Whether the range proves `raw + step` fits `i64`, so the total add is
     /// enough.
     small: bool,
+    factor: usize,
 }
 
 /// Whether the counted 2x unroller can take `lp`.
@@ -137,26 +148,26 @@ fn plan_loop(func: &Func, lp: &Loop) -> Option<Plan> {
     if body.is_empty() {
         return None;
     }
-    let size: usize = lp
-        .blocks
-        .iter()
-        .map(|&block| func.blocks[block].insts.len())
-        .sum();
-    if size > MAX_LOOP_INSTS {
-        return None;
-    }
-    // Duplicating calls would change their number, so leave those loops
-    // alone. Safepoints are fine: `polls` keeps one per trip.
+    let mut hot_size = 0;
+    let mut size = 0;
     for &block in &lp.blocks {
+        let cold = func.cold_blocks.contains(&block);
         if matches!(func.blocks[block].term, Some(Terminator::TailCall { .. })) {
             return None;
         }
         for &inst in &func.blocks[block].insts {
             let op = func.insts[inst].op;
-            if op.is_call() && op != Op::Safepoint {
+            if op.is_call() && op != Op::Safepoint && !cold {
                 return None;
             }
+            size += 1;
+            if !cold && !matches!(op, Op::Const(_)) {
+                hot_size += 1;
+            }
         }
+    }
+    if hot_size > MAX_LOOP_INSTS || size > 2 * MAX_LOOP_INSTS {
+        return None;
     }
 
     let Counter {
@@ -183,6 +194,14 @@ fn plan_loop(func: &Func, lp: &Loop) -> Option<Plan> {
         return None;
     }
 
+    // Testing the first and last iteration of a group proves the ones between
+    // only for an ordering test.
+    let factor = if matches!(cmp, Cmp::Eq | Cmp::Ne) || hot_size * MAX_FACTOR > MAX_LOOP_INSTS {
+        2
+    } else {
+        MAX_FACTOR
+    };
+
     Some(Plan {
         cond,
         step,
@@ -195,6 +214,7 @@ fn plan_loop(func: &Func, lp: &Loop) -> Option<Plan> {
         continue_is_then,
         header_frame,
         small,
+        factor,
     })
 }
 
@@ -248,45 +268,50 @@ fn apply(func: &mut Func, lp: &Loop, plan: Plan) {
     let header_params: Vec<Value> = func.params(header).to_vec();
 
     let (hot, hot_map, hot_frames) = clone_header(func, header);
-    let (mid, mid_map, _mid_frames) = clone_header(func, header);
-    let check2 = func.new_block();
+    let copies: Vec<(Block, HashMap<Value, Value>)> = (1..plan.factor)
+        .map(|_| {
+            let (block, map, _) = clone_header(func, header);
+            (block, map)
+        })
+        .collect();
+    let check = func.new_block();
 
-    // The first body copy runs iteration 1 of a pair and continues to `mid`;
-    // the second runs iteration 2 and continues to `hot`.
-    let (body1_entry, _) = clone_body(func, &body, header, &hot_map, mid);
-    let (body2_entry, _) = clone_body(func, &body, header, &mid_map, hot);
+    let entries: Vec<Block> = (0..plan.factor)
+        .map(|j| {
+            let base = if j == 0 { &hot_map } else { &copies[j - 1].1 };
+            let target = copies.get(j).map_or(hot, |&(block, _)| block);
+            clone_body(func, &body, header, &base.clone(), target).0
+        })
+        .collect();
 
-    // moves on to the second check.
     let cond_hot = resolve(&hot_map, plan.cond);
     let exit_args = remap_args(func, &plan.exit_edge, |value| resolve(&hot_map, value));
     let exit_hot = Edge {
         block: plan.exit_edge.block,
         args: EntityList::from_slice(&exit_args, &mut func.pool),
     };
-    let check2_edge = func.edge(check2, &[]);
+    let check_edge = func.edge(check, &[]);
     let hot_term = if plan.continue_is_then {
         Terminator::Branch {
             cond: cond_hot,
-            then: check2_edge,
+            then: check_edge,
             otherwise: exit_hot,
         }
     } else {
         Terminator::Branch {
             cond: cond_hot,
             then: exit_hot,
-            otherwise: check2_edge,
+            otherwise: check_edge,
         }
     };
     func.set_terminator(hot, hot_term);
 
-    // If `i + step` does not continue, the one-iteration path enters `mid`: the
-    // header once, then the second body copy.
     let raw_hot = resolve(&hot_map, plan.raw);
     let bound_hot = resolve(&hot_map, plan.bound);
-    let step_const = func
+    let span = func
         .push_inst(
-            check2,
-            Op::Const(Constant::Int64(plan.step)),
+            check,
+            Op::Const(Constant::Int64(plan.step * (plan.factor as i64 - 1))),
             &[],
             Some(Type::Int64),
             None,
@@ -295,71 +320,64 @@ fn apply(func: &mut Func, lp: &Loop, plan: Plan) {
     let frame = plan
         .header_frame
         .and_then(|frame| hot_frames.get(&frame).copied());
-    let next = if plan.small {
-        func.push_inst(
-            check2,
-            Op::AddI64,
-            &[raw_hot, step_const],
-            Some(Type::Int64),
-            None,
-        )
+    let last = if plan.small {
+        func.push_inst(check, Op::AddI64, &[raw_hot, span], Some(Type::Int64), None)
     } else {
         func.push_inst(
-            check2,
+            check,
             Op::AddI64Ovf,
-            &[raw_hot, step_const],
+            &[raw_hot, span],
             Some(Type::Int64),
             frame,
         )
     }
     .expect("an add has a result");
-    let cond2 = if plan.counter_is_lhs {
-        func.push_inst(
-            check2,
-            Op::CmpI64(plan.cmp),
-            &[next, bound_hot],
-            Some(Type::Bool),
-            None,
-        )
+    let operands = if plan.counter_is_lhs {
+        [last, bound_hot]
     } else {
-        func.push_inst(
-            check2,
+        [bound_hot, last]
+    };
+    let cond_last = func
+        .push_inst(
+            check,
             Op::CmpI64(plan.cmp),
-            &[bound_hot, next],
+            &operands,
             Some(Type::Bool),
             None,
         )
-    }
-    .expect("a comparison has a result");
-    let body1_args = remap_args(func, &plan.continue_edge, |value| resolve(&hot_map, value));
-    let body1_edge = func.edge(body1_entry, &body1_args);
-    let mid_params: Vec<Value> = header_params
+        .expect("a comparison has a result");
+    let first_args = remap_args(func, &plan.continue_edge, |value| resolve(&hot_map, value));
+    let group_edge = func.edge(entries[0], &first_args);
+    let (single, _) = copies.last().expect("the factor is at least 2");
+    let single = *single;
+    let single_params: Vec<Value> = header_params
         .iter()
         .map(|&param| resolve(&hot_map, param))
         .collect();
-    let mid_edge = func.edge(mid, &mid_params);
+    let single_edge = func.edge(single, &single_params);
     let check_term = if plan.continue_is_then {
         Terminator::Branch {
-            cond: cond2,
-            then: body1_edge,
-            otherwise: mid_edge,
+            cond: cond_last,
+            then: group_edge,
+            otherwise: single_edge,
         }
     } else {
         Terminator::Branch {
-            cond: cond2,
-            then: mid_edge,
-            otherwise: body1_edge,
+            cond: cond_last,
+            then: single_edge,
+            otherwise: group_edge,
         }
     };
-    func.set_terminator(check2, check_term);
+    func.set_terminator(check, check_term);
 
-    // `mid`: the header runs, then the second body copy unconditionally.
-    let continue_args = remap_args(func, &plan.continue_edge, |value| resolve(&mid_map, value));
-    let continue_mid = Edge {
-        block: body2_entry,
-        args: EntityList::from_slice(&continue_args, &mut func.pool),
-    };
-    func.set_terminator(mid, Terminator::Jump(continue_mid));
+    for (j, (copy, map)) in copies.iter().enumerate() {
+        let args = remap_args(func, &plan.continue_edge, |value| resolve(map, value));
+        let edge = Edge {
+            block: entries[j + 1],
+            args: EntityList::from_slice(&args, &mut func.pool),
+        };
+        func.set_terminator(*copy, Terminator::Jump(edge));
+    }
 
     // Outside edges (the preheader and the OSR entry) now enter `hot`.
     for block in func.blocks.keys().collect::<Vec<_>>() {
@@ -441,6 +459,9 @@ fn clone_body(
     for &block in blocks {
         let new = func.new_block();
         block_map.insert(block, new);
+        if func.cold_blocks.contains(&block) {
+            func.cold_blocks.insert(new);
+        }
         for &param in func.params(block).to_vec().iter() {
             let ty = func.value_type(param);
             let copy = func.append_param(new, ty);
