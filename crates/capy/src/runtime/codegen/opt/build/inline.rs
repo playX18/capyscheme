@@ -17,6 +17,13 @@ pub(super) const MAX_DEPTH: u32 = 5;
 pub(super) const MAX_CALLEE_INSTRUCTIONS: usize = 64;
 /// The bytecode instructions all inlined callees of a root may add up to.
 pub(super) const ROOT_BUDGET: u32 = 256;
+/// The most copies of one procedure an inlining nest may hold besides its
+/// outermost: a recursive call inlines this many levels and then calls.
+const MAX_RECURSIVE_COPIES: usize = 1;
+/// The largest callee a recursive call inlines, in bytecode instructions.
+/// Each level copies every recursive call of the body, so only small bodies
+/// (`fib`, `tak`, a tree walk) are worth it.
+const MAX_RECURSIVE_INSTRUCTIONS: usize = 48;
 /// The most targets a polymorphic site inlines.
 pub(super) const MAX_POLY: usize = 4;
 
@@ -240,6 +247,7 @@ fn structural_refusal(
     callee_code: &[u8],
     argc: u32,
     limit: usize,
+    tail: bool,
 ) -> Result<(), String> {
     if cx.depth >= MAX_DEPTH {
         return Err(format!("inlining depth {} is the limit", cx.depth));
@@ -257,10 +265,20 @@ fn structural_refusal(
             cx.remaining.get()
         ));
     }
-    // Recursive calls stay calls: an inlined body would call itself through
-    // the caller's frame, and the direct-call path is the cheaper fix.
-    if cx.chain.contains(&callee) {
-        return Err("it is already inlined into the caller (recursive)".to_string());
+    let copies = cx.chain.iter().filter(|&&code| code == callee).count();
+    if copies > 0 {
+        if tail {
+            return Err("it is a recursive tail call".to_string());
+        }
+        if copies > MAX_RECURSIVE_COPIES {
+            return Err(format!("it is recursive and {copies} copies are already inlined"));
+        }
+        if facts.size > MAX_RECURSIVE_INSTRUCTIONS {
+            return Err(format!(
+                "it is recursive and {} instructions is over {MAX_RECURSIVE_INSTRUCTIONS}",
+                facts.size
+            ));
+        }
     }
     if callee
         .try_as::<crate::runtime::objectmodel::CodeBlock>()
@@ -636,6 +654,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 buffer.code(),
                 argc,
                 limit,
+                tail,
             )
             .and_then(|()| inline_score(target.hits, min_hits, &facts, &caller, self.inline.depth));
             // A size or score refusal may stem from cold code (error checks, record slow
@@ -651,6 +670,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                     buffer.code(),
                     argc,
                     MAX_HOT_PATH_CALLEE_INSTRUCTIONS,
+                    tail,
                 )
                 .is_ok();
             if let Err(why) = decision.as_ref()

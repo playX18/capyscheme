@@ -2430,6 +2430,25 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 return Ok(Flow::Next);
             }
         }
+        // A self call inlines one level of the recursion; the copy's own
+        // self calls stay calls.
+        if self_call && !self.apply_opaque() {
+            let call_frame = self.return_point_frame(next, point_base)?;
+            if let Some(result) = self.try_inline(
+                pc,
+                next,
+                callee_reg,
+                first_arg,
+                argc,
+                (values, call_frame),
+                false,
+                false,
+            )? {
+                self.set(dst, result[0])?;
+                self.pending_return = Some(next);
+                return Ok(Flow::Next);
+            }
+        }
         let mut operands = vec![self.reg(callee_reg)?];
         operands.extend(self.regs(first_arg..first_arg + argc)?);
 
@@ -2628,6 +2647,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 });
                 return Ok(Flow::Next);
             }
+        }
+        // A self call inlines one level of the recursion; the copy's own
+        // self calls stay calls.
+        if !self.apply_opaque() && !taking {
             let call_frame = self.frame(mv_pc, next)?;
             self.func.frames[call_frame].returned = Some(ReturnedValues {
                 base,
@@ -2657,7 +2680,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 return Ok(Flow::Next);
             }
         }
-        if !self_call && !self.apply_opaque() && taking {
+        if !self.apply_opaque() && taking {
             let call_frame = self.frame(mv_pc, next)?;
             self.func.frames[call_frame].returned = Some(ReturnedValues {
                 base,
