@@ -5,7 +5,7 @@
 //! preemption, kill, invalidation) at an interval bounded by the chunk. Runs
 //! once after the fixed point, as earlier passes read the header's poll frame.
 
-use std::collections::{HashMap, HashSet};
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 
 use super::PassOutcome;
 use super::licm::entry_frame_in;
@@ -175,7 +175,7 @@ fn shape(func: &Func, lp: &Loop) -> Option<Shape> {
     }
 
     let counter = params[position];
-    let mut memo = HashMap::new();
+    let mut memo = HashMap::default();
     let mut deltas: Option<(i64, i64)> = None;
     for &pred in &lp.blocks {
         let Some(term) = &func.blocks[pred].term else {

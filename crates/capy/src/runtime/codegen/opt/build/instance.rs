@@ -125,8 +125,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     fn runtime_constant(&self, value: IrValue) -> Option<SchemeValue<'gc>> {
         self.resolve_constant(
             value,
-            &mut std::collections::HashSet::new(),
-            &mut std::collections::HashMap::new(),
+            &mut crate::runtime::codegen::opt::HashSet::default(),
+            &mut crate::runtime::codegen::opt::HashMap::default(),
             &mut false,
         )
     }
@@ -134,8 +134,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     fn resolve_constant(
         &self,
         value: IrValue,
-        visiting: &mut std::collections::HashSet<IrValue>,
-        memo: &mut std::collections::HashMap<IrValue, Option<SchemeValue<'gc>>>,
+        visiting: &mut crate::runtime::codegen::opt::HashSet<IrValue>,
+        memo: &mut crate::runtime::codegen::opt::HashMap<IrValue, Option<SchemeValue<'gc>>>,
         cycle_hit: &mut bool,
     ) -> Option<SchemeValue<'gc>> {
         if let Some(constant) = self.folded_constant(value) {

@@ -1,6 +1,6 @@
 //! Copying terminators and frame states into a cloned region.
 
-use std::collections::HashMap;
+use crate::runtime::codegen::opt::HashMap;
 
 use cranelift_entity::EntityList;
 

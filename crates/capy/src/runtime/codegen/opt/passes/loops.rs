@@ -2,7 +2,7 @@
 //! [`licm`](super::licm), [`unroll`](super::unroll) and
 //! [`strength`](super::strength).
 
-use std::collections::HashSet;
+use crate::runtime::codegen::opt::HashSet;
 
 use cranelift_entity::SecondaryMap;
 
@@ -197,7 +197,7 @@ pub(super) fn ensure_preheader(func: &mut Func, lp: &Loop) -> Option<(Block, Vec
 }
 
 pub(super) fn loop_defined(func: &Func, lp: &Loop) -> HashSet<Value> {
-    let mut defined: HashSet<Value> = HashSet::new();
+    let mut defined: HashSet<Value> = HashSet::default();
     for &block in &lp.blocks {
         defined.extend(func.params(block).iter().copied());
         for &inst in &func.blocks[block].insts {
@@ -257,7 +257,7 @@ pub(super) fn outside_used_values(func: &Func, lp: &Loop) -> Vec<Value> {
         return found;
     }
     let live = super::reachable(func);
-    let mut seen: HashSet<Value> = HashSet::new();
+    let mut seen: HashSet<Value> = HashSet::default();
     for block in func.blocks.keys() {
         if lp.member[block] || !live[block] {
             continue;

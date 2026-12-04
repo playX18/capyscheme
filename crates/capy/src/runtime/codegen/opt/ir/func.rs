@@ -2,7 +2,7 @@
 //! dominators.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 use std::ops::{Index, IndexMut};
 use std::rc::Rc;
 
@@ -257,15 +257,15 @@ impl<'gc> Func<'gc> {
             generic_deps: Vec::new(),
             generic_cold: false,
             checks_invalid: false,
-            osr_checks: HashSet::new(),
-            cell_checks: HashMap::new(),
-            versioned: HashSet::new(),
-            unswitched: HashSet::new(),
-            peeled: HashSet::new(),
-            unrolled: HashSet::new(),
-            spec_blocked: HashSet::new(),
-            osr_unaliased: HashSet::new(),
-            cold_blocks: HashSet::new(),
+            osr_checks: HashSet::default(),
+            cell_checks: HashMap::default(),
+            versioned: HashSet::default(),
+            unswitched: HashSet::default(),
+            peeled: HashSet::default(),
+            unrolled: HashSet::default(),
+            spec_blocked: HashSet::default(),
+            osr_unaliased: HashSet::default(),
+            cold_blocks: HashSet::default(),
             dom_cache: RefCell::new(None),
             dom_scratch: Cell::new(Vec::new()),
         }

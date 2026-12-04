@@ -5,7 +5,7 @@
 //! timing is unchanged and OSR entries go to the clone. Replication
 //! ([`run_unroll`]) chains copies that each keep their exit test.
 
-use std::collections::{HashMap, HashSet};
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 
 use super::forward::def_inst;
 use super::lcssa::form_lcssa;
@@ -288,7 +288,7 @@ fn run_replicate(func: &mut Func) -> PassOutcome {
 /// values by guards, loads and pure operations.
 fn profitable(func: &Func, lp: &Loop) -> bool {
     let inst_block = inst_blocks(func);
-    let mut chain: HashSet<Value> = HashSet::new();
+    let mut chain: HashSet<Value> = HashSet::default();
     let known = |chain: &HashSet<Value>, value: Value| {
         chain.contains(&value) || invariant(func, lp, &inst_block, value)
     };
@@ -381,9 +381,9 @@ enum Entry {
 /// Makes `copies` clones of `lp` and chains them with the original.
 fn replicate(func: &mut Func, lp: &Loop, copies: usize, entry: Entry) {
     let header = lp.header;
-    let none = HashSet::new();
+    let none = HashSet::default();
     let clones: Vec<LoopClone> = (0..copies)
-        .map(|_| clone_loop(func, lp, &none, &none, &HashMap::new()))
+        .map(|_| clone_loop(func, lp, &none, &none, &HashMap::default()))
         .collect();
     let heads: Vec<Block> = clones.iter().map(|clone| clone.blocks[&header]).collect();
 

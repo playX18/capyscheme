@@ -11,7 +11,7 @@
 //! Facts are kept on a value's root: the value before any class or code
 //! check, so an alias and the object it checks share them.
 
-use std::collections::HashMap;
+use crate::runtime::codegen::opt::HashMap;
 
 use cranelift_entity::{EntityList, SecondaryMap};
 
@@ -505,7 +505,7 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
 
     let mut walk = Walk {
         stamps,
-        known: HashMap::new(),
+        known: HashMap::default(),
         undo: Vec::new(),
         subst: Subst::default(),
         dead: Vec::new(),
@@ -546,7 +546,7 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
     }
 
     if !walk.dead.is_empty() {
-        let dead: std::collections::HashSet<Inst> = walk.dead.iter().copied().collect();
+        let dead: crate::runtime::codegen::opt::HashSet<Inst> = walk.dead.iter().copied().collect();
         for (_, data) in func.blocks.iter_mut() {
             data.insts.retain(|inst| !dead.contains(inst));
         }

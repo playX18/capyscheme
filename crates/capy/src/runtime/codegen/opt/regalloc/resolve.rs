@@ -114,7 +114,7 @@ pub(crate) fn resolve(
         if ids.len() < 2 {
             continue;
         }
-        let mut starts: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+        let mut starts: crate::runtime::codegen::opt::HashMap<u32, usize> = crate::runtime::codegen::opt::HashMap::default();
         for &id in ids {
             for &(lo, _) in &asg.children[id].ranges {
                 starts.insert(lo, id);
@@ -256,7 +256,7 @@ pub(crate) fn resolve(
 /// rebuilt. If every slot access is such a reload, stores drop (`slot_free`).
 struct Remat<'a> {
     of: SecondaryMap<VReg, Option<Constant>>,
-    index: std::collections::HashMap<VReg, u32>,
+    index: crate::runtime::codegen::opt::HashMap<VReg, u32>,
     consts: Vec<Constant>,
     asg: &'a Assignment,
     /// The tagged source of each raw int with one `UntagInt`/`UntagInt64`
@@ -499,7 +499,7 @@ mod tests {
     }
 
     /// Applies `moves` to a register file and returns it.
-    fn run(moves: &[Move], file: &mut std::collections::HashMap<Loc, i32>) {
+    fn run(moves: &[Move], file: &mut crate::runtime::codegen::opt::HashMap<Loc, i32>) {
         for m in moves {
             let v = file[&m.src];
             file.insert(m.dst, v);
@@ -510,7 +510,7 @@ mod tests {
     fn swap_goes_through_the_scratch() {
         let moves = vec![mv(reg(1), reg(2)), mv(reg(2), reg(1))];
         let out = sequentialize(moves, scratch());
-        let mut file: std::collections::HashMap<Loc, i32> =
+        let mut file: crate::runtime::codegen::opt::HashMap<Loc, i32> =
             [(reg(1), 10), (reg(2), 20)].into_iter().collect();
         run(&out, &mut file);
         assert_eq!((file[&reg(1)], file[&reg(2)]), (20, 10));

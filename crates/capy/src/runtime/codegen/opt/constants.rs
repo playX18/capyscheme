@@ -1,6 +1,6 @@
 //! The per-unit constant table
 
-use std::collections::HashMap;
+use crate::runtime::codegen::opt::HashMap;
 
 use super::ir::func::Func;
 use super::ir::types::CodeSource;
@@ -19,7 +19,7 @@ impl<'gc> ConstantTable<'gc> {
     pub(crate) fn new() -> Self {
         Self {
             values: Vec::new(),
-            slots: HashMap::new(),
+            slots: HashMap::default(),
         }
     }
 

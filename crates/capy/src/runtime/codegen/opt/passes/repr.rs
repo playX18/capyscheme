@@ -1,6 +1,6 @@
 //! Representation selection.
 
-use std::collections::{HashMap, HashSet};
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 
 use cranelift_entity::{EntityList, EntityRef, SecondaryMap};
 
@@ -259,7 +259,7 @@ fn cuts_latches(
     cut: &HashSet<Block>,
     work: &mut usize,
 ) -> bool {
-    let mut seen: HashSet<Block> = HashSet::new();
+    let mut seen: HashSet<Block> = HashSet::default();
     let mut stack = vec![header];
     while let Some(x) = stack.pop() {
         *work += 1;
@@ -310,8 +310,8 @@ fn select_params(func: &mut Func, work: &mut usize) -> bool {
         }
     }
 
-    let mut ty: HashMap<Value, Ty> = HashMap::new();
-    let mut guard: HashMap<Value, Ty> = HashMap::new();
+    let mut ty: HashMap<Value, Ty> = HashMap::default();
+    let mut guard: HashMap<Value, Ty> = HashMap::default();
     let mut order: Vec<(Block, usize, Value)> = Vec::new();
     for &block in &rpo {
         if block == func.entry {
@@ -329,11 +329,11 @@ fn select_params(func: &mut Func, work: &mut usize) -> bool {
     }
 
     let range_analysis = range::analyze(func);
-    let mut fixnum_entry: HashSet<Value> = HashSet::new();
+    let mut fixnum_entry: HashSet<Value> = HashSet::default();
     // Parameters some guard accepts a wider integer for.
-    let mut wide_entry: HashSet<Value> = HashSet::new();
+    let mut wide_entry: HashSet<Value> = HashSet::default();
     // Guards on a header parameter in blocks that do not dominate the latches.
-    let mut partial: HashMap<Value, Vec<(Block, Ty, Op)>> = HashMap::new();
+    let mut partial: HashMap<Value, Vec<(Block, Ty, Op)>> = HashMap::default();
     for &g in &rpo {
         for &inst in &func.blocks[g].insts {
             *work += 1;
@@ -446,7 +446,7 @@ fn select_params(func: &mut Func, work: &mut usize) -> bool {
             break;
         }
     }
-    let mut entry_frame: HashMap<Block, Option<FrameState>> = HashMap::new();
+    let mut entry_frame: HashMap<Block, Option<FrameState>> = HashMap::default();
     for &(block, _, param) in &order {
         if guard.contains_key(&param) && !entry_frame.contains_key(&block) {
             entry_frame.insert(block, find_entry_frame(func, &dom, &inst_block, block));
@@ -459,7 +459,7 @@ fn select_params(func: &mut Func, work: &mut usize) -> bool {
         ty,
         guard,
         fixnum_entry,
-        forced: HashMap::new(),
+        forced: HashMap::default(),
         incoming,
         entry_frame,
         osr_blocks: func.osr.iter().map(|entry| entry.block).collect(),
@@ -541,7 +541,7 @@ fn select_params(func: &mut Func, work: &mut usize) -> bool {
 /// block of each such use.
 fn tagged_uses(func: &Func, cx: &Ctx) -> HashMap<Value, Vec<Block>> {
     let typed = |v: Value| matches!(cx.ty.get(&v), Some(Ty::I64 | Ty::Dbl));
-    let mut out: HashMap<Value, Vec<Block>> = HashMap::new();
+    let mut out: HashMap<Value, Vec<Block>> = HashMap::default();
     for (block, data) in func.blocks.iter() {
         if !cx.live[block] {
             continue;
@@ -752,7 +752,7 @@ fn apply(func: &mut Func, cx: &mut Ctx, selected: &[(Block, usize, Value, Ty)], 
         func.blocks[x].term = Some(term);
     }
 
-    let mut sel_ty: HashMap<Value, Ty> = HashMap::new();
+    let mut sel_ty: HashMap<Value, Ty> = HashMap::default();
     for &(_, _, p, t) in selected {
         func.values[p].ty = t.ir_type();
         sel_ty.insert(p, t);
@@ -761,10 +761,10 @@ fn apply(func: &mut Func, cx: &mut Ctx, selected: &[(Block, usize, Value, Ty)], 
     // A guard on a typed parameter is satisfied; every other use needing a
     // tagged value reads a box made at the start of its block.
     let mut subst = Subst::default();
-    let mut dead_guards: HashSet<Inst> = HashSet::new();
+    let mut dead_guards: HashSet<Inst> = HashSet::default();
     let blocks: Vec<Block> = func.blocks.keys().collect();
     for &block in &blocks {
-        let mut boxed: HashMap<Value, Value> = HashMap::new();
+        let mut boxed: HashMap<Value, Value> = HashMap::default();
         let mut new_boxes: Vec<Inst> = Vec::new();
         let insts = func.blocks[block].insts.clone();
         for inst in insts {
@@ -1023,7 +1023,7 @@ fn raw_frames(func: &mut Func, work: &mut usize) -> bool {
 /// only then.
 fn sink_u64_boxes(func: &mut Func, work: &mut usize) -> bool {
     let live = reachable(func);
-    let mut boxes = HashSet::new();
+    let mut boxes = HashSet::default();
     for block in func.blocks.keys() {
         if !live[block] {
             continue;

@@ -3,7 +3,7 @@
 //! runs one iteration, so OSR entries and odd counts run the right number.
 //! Each iteration keeps the header's guards and frame states.
 
-use std::collections::HashMap;
+use crate::runtime::codegen::opt::HashMap;
 
 use cranelift_entity::{EntityList, SecondaryMap};
 
@@ -239,7 +239,7 @@ pub(super) fn bound_invariant(
         seen.insert(value, result);
         result
     }
-    check(func, lp, inst_block, value, &mut HashMap::new())
+    check(func, lp, inst_block, value, &mut HashMap::default())
 }
 
 fn apply(func: &mut Func, lp: &Loop, plan: Plan) {
@@ -394,7 +394,7 @@ fn clone_header(
     HashMap<FrameState, FrameState>,
 ) {
     let new = func.new_block();
-    let mut map: HashMap<Value, Value> = HashMap::new();
+    let mut map: HashMap<Value, Value> = HashMap::default();
     for &param in func.params(old).to_vec().iter() {
         let ty = func.value_type(param);
         let copy = func.append_param(new, ty);
@@ -418,7 +418,7 @@ fn clone_header(
         }
     }
     let mut cloner = FrameCloner::default();
-    let mut frames = HashMap::new();
+    let mut frames = HashMap::default();
     for (inst, old_frame) in pending {
         let cloned = cloner.clone_frame(func, &|v| resolve(&map, v), old_frame);
         func.insts[inst].frame = Some(cloned);
@@ -438,7 +438,7 @@ fn clone_body(
     latch_target: Block,
 ) -> (Block, HashMap<Value, Value>) {
     let mut map: HashMap<Value, Value> = base.clone();
-    let mut block_map: HashMap<Block, Block> = HashMap::new();
+    let mut block_map: HashMap<Block, Block> = HashMap::default();
     for &block in blocks {
         let new = func.new_block();
         block_map.insert(block, new);

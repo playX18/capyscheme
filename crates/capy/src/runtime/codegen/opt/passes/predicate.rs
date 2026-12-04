@@ -5,7 +5,7 @@
 //! A failing test deopts to the loop entry frame, so baseline raises at the
 //! failing iteration. The loop's exit profile backs off repeated deopts.
 
-use std::collections::HashSet;
+use crate::runtime::codegen::opt::HashSet;
 
 use cranelift_entity::EntityList;
 
@@ -226,7 +226,7 @@ fn predicate_loop(func: &mut Func, lp: &super::loops::Loop) -> bool {
             .unwrap(),
         );
     }
-    let mut seen: HashSet<Value> = HashSet::new();
+    let mut seen: HashSet<Value> = HashSet::default();
     for check in &checks {
         if !seen.insert(check.base) {
             continue;

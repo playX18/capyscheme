@@ -3,7 +3,7 @@
 //! loop-counter products turned into carried values, and the floor shift
 //! `(x - (x & (2^j - 1))) >> k`, which is `x >> k` for `j <= k`.
 
-use std::collections::HashMap;
+use crate::runtime::codegen::opt::HashMap;
 
 use super::loops::Loop;
 use super::loops::{canon, find_loops, induction_step, int_const};
@@ -1092,7 +1092,7 @@ fn clone_entry_frame(
         memo.insert(frame, cloned);
         cloned
     }
-    let mut memo = HashMap::new();
+    let mut memo = HashMap::default();
     clone(func, frame, header_params, seed_params, &mut memo)
 }
 

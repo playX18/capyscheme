@@ -794,7 +794,7 @@ fn widen_u64_bits(func: &mut Func, rpo: &[Block]) -> bool {
 }
 
 fn widen_u64_bits_once(func: &mut Func, rpo: &[Block]) -> bool {
-    let mut uses: std::collections::HashMap<Value, u32> = std::collections::HashMap::new();
+    let mut uses: crate::runtime::codegen::opt::HashMap<Value, u32> = crate::runtime::codegen::opt::HashMap::default();
     for &block in rpo {
         for &inst in &func.blocks[block].insts {
             for &arg in func.args(inst) {
@@ -860,7 +860,7 @@ fn widen_u64_bits_once(func: &mut Func, rpo: &[Block]) -> bool {
     }
     // A guard goes once every use of its result is a rewritten operand;
     // another user still reads the signed value it checks.
-    let mut dropped = std::collections::HashSet::new();
+    let mut dropped = crate::runtime::codegen::opt::HashSet::default();
     for (boxed, bit, operands, guards) in &rewrites {
         func.insts[*bit].args = EntityList::from_slice(operands, &mut func.pool);
         func.insts[*boxed].op = Op::BoxU64;

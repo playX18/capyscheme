@@ -60,7 +60,7 @@ impl LirFunc {
 
     pub fn frame_regs(&self, values: &[FrameValue]) -> Vec<VReg> {
         let mut out = Vec::new();
-        let mut visiting = std::collections::HashSet::new();
+        let mut visiting = crate::runtime::codegen::opt::HashSet::default();
         for fv in values {
             self.push_frame_regs(fv.vreg, &mut out, &mut visiting);
         }
@@ -71,7 +71,7 @@ impl LirFunc {
         &self,
         vreg: VReg,
         out: &mut Vec<VReg>,
-        visiting: &mut std::collections::HashSet<VReg>,
+        visiting: &mut crate::runtime::codegen::opt::HashSet<VReg>,
     ) {
         if self.vregs[vreg].imm.is_some() {
             return;

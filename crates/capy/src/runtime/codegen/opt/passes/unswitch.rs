@@ -3,7 +3,7 @@
 //! test cannot fail, so effects are unchanged. The original loop stays, named
 //! only by OSR entries. Each loop is split once, bounding growth to 3x.
 
-use std::collections::{HashMap, HashSet};
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 
 use super::PassOutcome;
 use super::lcssa::form_lcssa;
@@ -97,9 +97,9 @@ fn apply(func: &mut Func, lp: &Loop, block: Block, cond: Value) -> bool {
     };
     let cond_pre = preheader_value(&header_params, &entry_args, cond);
 
-    let none = HashSet::new();
-    let taken = clone_loop(func, lp, &none, &none, &HashMap::from([(block, true)]));
-    let skipped = clone_loop(func, lp, &none, &none, &HashMap::from([(block, false)]));
+    let none = HashSet::default();
+    let taken = clone_loop(func, lp, &none, &none, &HashMap::from_iter([(block, true)]));
+    let skipped = clone_loop(func, lp, &none, &none, &HashMap::from_iter([(block, false)]));
     let then = func.edge(taken.blocks[&header], &entry_args);
     let otherwise = func.edge(skipped.blocks[&header], &entry_args);
     func.set_terminator(

@@ -4,7 +4,7 @@
 //! poll goes when its innermost loop's header also polls, unless the block lies
 //! on a cycle that avoids that header. Runs after the passes that copy loops.
 
-use std::collections::HashSet;
+use crate::runtime::codegen::opt::HashSet;
 
 use super::PassOutcome;
 use super::loops::{Loop, find_loops};
@@ -15,7 +15,7 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
     let dom = func.dom_tree();
     let loops = find_loops(func, &dom);
     let mut work = func.blocks.len();
-    let mut dead: HashSet<Inst> = HashSet::new();
+    let mut dead: HashSet<Inst> = HashSet::default();
     for (block, data) in func.blocks.iter() {
         let polls: Vec<Inst> = data
             .insts
@@ -71,7 +71,7 @@ fn polls_in(func: &Func, block: Block) -> bool {
 /// Whether `block` reaches itself inside `lp` without passing its header: a
 /// nested loop, or an irreducible cycle the natural loops do not see.
 fn on_cycle_avoiding(func: &Func, lp: &Loop, block: Block) -> bool {
-    let mut seen: HashSet<Block> = HashSet::new();
+    let mut seen: HashSet<Block> = HashSet::default();
     let mut stack = func.successors(block);
     while let Some(next) = stack.pop() {
         if next == block {

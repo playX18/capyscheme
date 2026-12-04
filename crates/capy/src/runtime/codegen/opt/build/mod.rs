@@ -15,7 +15,7 @@ mod text;
 
 use crate::runtime::interp::profile::ValueShape;
 use cranelift_entity::{EntityList, EntityRef};
-use std::collections::{HashMap, HashSet};
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 use std::mem::{offset_of, size_of};
 
 use crate::bytecode::def::{
@@ -126,7 +126,7 @@ fn prune_checks(func: &mut Func) {
         func.deps.is_empty() && func.class_deps.is_empty() && func.generic_deps.is_empty();
     let osr_checks = std::mem::take(&mut func.osr_checks);
     let cell_checks = std::mem::take(&mut func.cell_checks);
-    let mut dead = HashSet::new();
+    let mut dead = HashSet::default();
     for data in func.blocks.values() {
         for &inst in &data.insts {
             if func.insts[inst].op != Op::CheckNotInvalid || osr_checks.contains(&inst) {
@@ -222,7 +222,7 @@ fn drop_lazy_checks(func: &mut Func) {
             }
         }
     }
-    let mut position: HashMap<Inst, (Block, usize)> = HashMap::new();
+    let mut position: HashMap<Inst, (Block, usize)> = HashMap::default();
     for (block, data) in func.blocks.iter() {
         for (index, &inst) in data.insts.iter().enumerate() {
             position.insert(inst, (block, index));
@@ -237,11 +237,11 @@ fn drop_lazy_checks(func: &mut Func) {
             func.insts[inst].op == Op::CheckNotInvalid && !func.osr_checks.contains(&inst)
         })
         .collect();
-    let mut dead = HashSet::new();
+    let mut dead = HashSet::default();
     for check in checks {
         let (block, index) = position[&check];
         let mut covered = true;
-        let mut seen: HashSet<Block> = HashSet::new();
+        let mut seen: HashSet<Block> = HashSet::default();
         let mut work: Vec<(Block, usize)> = vec![(block, index)];
         let mut visited = 0;
         'walk: while let Some((block, end)) = work.pop() {
@@ -472,7 +472,7 @@ fn direct_arity_matches(code_block: &CodeBlock<'_>, argc: u32) -> bool {
 struct Builder<'s, 'gc> {
     ctx: MutationContext<'gc>,
     /// Variable cell names of the root registry for the JIT log, filled lazily.
-    var_names: Option<HashMap<u64, String>>,
+    var_names: Option<std::collections::HashMap<u64, String>>,
     /// The variable cell each folded constant was read from, so a log line
     /// about a call through it can name the global.
     folded_from: HashMap<Value, SchemeValue<'gc>>,
@@ -670,7 +670,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 .iter()
                 .position(|(start, end, _)| pc >= *start && pc < *end)
         };
-        let mut mv_only = HashSet::new();
+        let mut mv_only = HashSet::default();
         for block in live.blocks().iter() {
             if let Some((Instruction::OpReturnPointForward(_), _, len)) =
                 Instruction::decode_slice(code, block.start)
@@ -862,7 +862,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             pending_mv: None,
             mv_taken: None,
             mv_rest: None,
-            single_valued: HashMap::new(),
+            single_valued: HashMap::default(),
             rest_list: None,
             check_owed: Fire::No,
             record_tracking: crate::runtime::record_migrate::enabled(),
@@ -883,12 +883,12 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             entry_closure: None,
             label,
             var_names: None,
-            folded_from: HashMap::new(),
+            folded_from: HashMap::default(),
             preds,
             known_free: Vec::new(),
-            cond_frames: HashMap::new(),
-            cold_blocks: HashSet::new(),
-            aliases: HashMap::new(),
+            cond_frames: HashMap::default(),
+            cold_blocks: HashSet::default(),
+            aliases: HashMap::default(),
             noreturn_at: None,
         })
     }

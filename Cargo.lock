@@ -309,6 +309,7 @@ dependencies = [
  "env_logger",
  "errno",
  "flate2",
+ "foldhash 0.2.0",
  "gimli",
  "hostname",
  "icu",

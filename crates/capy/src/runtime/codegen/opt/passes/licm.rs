@@ -5,7 +5,7 @@
 //! entering the header; otherwise it could deopt on a path never taken.
 //! `CheckNotInvalid` never moves, since a call can invalidate the unit.
 
-use std::collections::{HashMap, HashSet};
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 
 use cranelift_entity::{EntityList, SecondaryMap};
 
@@ -146,7 +146,7 @@ impl Scan<'_> {
         {
             return None;
         }
-        self.frame_ok(&HashSet::new(), header_params, frame)
+        self.frame_ok(&HashSet::default(), header_params, frame)
             .then_some(frame)
     }
 
@@ -221,7 +221,7 @@ fn neutral_path_to(func: &Func, lp: &Loop, target: Block) -> bool {
         .into_iter()
         .filter(|&block| lp.member[block] && block != target)
         .collect();
-    let mut seen: HashSet<Block> = HashSet::new();
+    let mut seen: HashSet<Block> = HashSet::default();
     while let Some(block) = stack.pop() {
         if block == target || !seen.insert(block) {
             continue;
@@ -273,9 +273,9 @@ fn plan(
     } else {
         None
     };
-    let mut hoisted: HashSet<Inst> = HashSet::new();
+    let mut hoisted: HashSet<Inst> = HashSet::default();
     let mut order = Vec::new();
-    let mut spec = HashSet::new();
+    let mut spec = HashSet::default();
     // Whether every instruction of the header so far is neutral or moved.
     let mut prefix_clean = true;
     for &block in &lp.blocks {
@@ -434,7 +434,7 @@ fn apply(func: &mut Func, lp: &Loop, plan: &Plan) {
                 Step::Guard(_) => None,
             })
             .collect(),
-        copies: HashMap::new(),
+        copies: HashMap::default(),
     };
     // Copies needed by an instruction are made while mapping it, so they precede it.
     // A moved deopt branch ends the preheader block; the rest goes in the next.
@@ -540,8 +540,8 @@ pub(super) fn entry_frame_in(
             .iter()
             .flat_map(|&b| func.blocks[b].insts.iter().copied())
             .collect(),
-        moving: HashSet::new(),
-        copies: HashMap::new(),
+        moving: HashSet::default(),
+        copies: HashMap::default(),
     };
     hoist.frame(func, frame)
 }

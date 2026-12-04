@@ -4,7 +4,7 @@
 //! the same block with no call, safepoint or allocation between (still young,
 //! default nursery semantics).
 
-use std::collections::{HashMap, HashSet};
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 
 use cranelift_entity::SecondaryMap;
 
@@ -47,7 +47,7 @@ pub(super) struct Incoming(HashMap<Block, Vec<Vec<Value>>>);
 
 impl Incoming {
     pub(super) fn build(func: &Func) -> Self {
-        let mut incoming: HashMap<Block, Vec<Vec<Value>>> = HashMap::new();
+        let mut incoming: HashMap<Block, Vec<Vec<Value>>> = HashMap::default();
         for (_, data) in func.blocks.iter() {
             let Some(term) = &data.term else {
                 continue;
@@ -352,7 +352,7 @@ fn forward_loads(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> us
         }
     }
 
-    let mut avail: HashMap<Slot, Value> = HashMap::new();
+    let mut avail: HashMap<Slot, Value> = HashMap::default();
     let mut undo: Vec<Undo> = Vec::new();
     let mut marks: SecondaryMap<Block, usize> = SecondaryMap::new();
     let mut work = 0;
@@ -474,7 +474,7 @@ fn find_global(
     work: &mut usize,
 ) -> Option<Value> {
     let region = MemoryRanges::region(slot.region());
-    let mut seen: HashSet<Block> = HashSet::new();
+    let mut seen: HashSet<Block> = HashSet::default();
     let mut worklist: Vec<Block> = Vec::new();
     for &pred in &preds[root] {
         if seen.insert(pred) {
@@ -535,7 +535,7 @@ fn insert(avail: &mut HashMap<Slot, Value>, undo: &mut Vec<Undo>, slot: Slot, va
 
 pub(crate) fn run(func: &mut Func) -> PassOutcome {
     let mut subst = Subst::default();
-    let mut dead: HashSet<Inst> = HashSet::new();
+    let mut dead: HashSet<Inst> = HashSet::default();
     let mut work = elide_barriers(func, &mut dead);
     work += forward_loads(func, &mut subst, &mut dead);
 

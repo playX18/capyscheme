@@ -1,7 +1,6 @@
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 //! The Tier 2 optimizing compiler: build (bytecode to SSA), lower (SSA to LIR),
 //! allocate and emit, then add the unit's entry and re-heal stub and link.
-use std::collections::HashMap;
 use std::io;
 use std::rc::Rc;
 use std::sync::atomic::AtomicU32;
@@ -25,6 +24,11 @@ use crate::runtime::sabi::{self, regs};
 use crate::utils::flags;
 use cranelift_entity::EntityRef;
 use onlineasm::{PatchLocation, onlineasm};
+
+/// The maps of the optimizer. A fixed seed keeps compiles reproducible,
+/// and the keys are entity indices that need no protection from collisions.
+pub(crate) type HashMap<K, V> = std::collections::HashMap<K, V, foldhash::fast::FixedState>;
+pub(crate) type HashSet<T> = std::collections::HashSet<T, foldhash::fast::FixedState>;
 
 pub(crate) mod build;
 pub(crate) mod constants;
@@ -409,7 +413,7 @@ impl OptimizingCompiler {
         for (start, len) in data {
             emission.data_range(start, len);
         }
-        let labels = HashMap::new();
+        let labels = std::collections::HashMap::new();
         // The body is emitted before the unit's entry jump, so a perf range starting
         // at that jump would miss almost all the code.
         let prologue_off = image
@@ -541,7 +545,7 @@ fn late_targets<'gc>(
         }
         None
     };
-    let mut late = build::inline::LateTargets::new();
+    let mut late = build::inline::LateTargets::default();
     for block in func.reverse_postorder() {
         for &inst in &func.blocks[block].insts {
             let data = &func.insts[inst];

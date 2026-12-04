@@ -14,7 +14,7 @@ use aarch64 as arch;
 #[cfg(target_arch = "x86_64")]
 use x64 as arch;
 
-use std::collections::HashMap;
+use crate::runtime::codegen::opt::HashMap;
 
 use cranelift_entity::EntityRef;
 
@@ -503,8 +503,8 @@ impl<'a> Emitter<'a> {
             entry,
             owner,
             deopt_common,
-            blocks: HashMap::new(),
-            exits: HashMap::new(),
+            blocks: HashMap::default(),
+            exits: HashMap::default(),
             deferred: Vec::new(),
             relocs: Vec::new(),
             constants: input.constants,
@@ -514,8 +514,8 @@ impl<'a> Emitter<'a> {
             guards: 0,
             next_block: None,
             fused: None,
-            use_counts: HashMap::new(),
-            immediates: HashMap::new(),
+            use_counts: HashMap::default(),
+            immediates: HashMap::default(),
             t0_pending: None,
             t0_holds: None,
             osr,
@@ -1443,9 +1443,9 @@ impl<'a> Emitter<'a> {
             .enumerate()
             .map(|(i, &block)| (block, i))
             .collect();
-        let mut switch_targets: std::collections::HashSet<LBlock> =
-            std::collections::HashSet::new();
-        let mut loop_headers: std::collections::HashSet<LBlock> = std::collections::HashSet::new();
+        let mut switch_targets: crate::runtime::codegen::opt::HashSet<LBlock> =
+            crate::runtime::codegen::opt::HashSet::default();
+        let mut loop_headers: crate::runtime::codegen::opt::HashSet<LBlock> = crate::runtime::codegen::opt::HashSet::default();
         for (block, data) in func.blocks.iter() {
             let Some(term) = &data.term else {
                 continue;
@@ -1562,8 +1562,8 @@ impl<'a> Emitter<'a> {
 
     fn find_immediates(&mut self) {
         let func = self.func;
-        let mut defs: HashMap<VReg, u32> = HashMap::new();
-        let mut candidates: HashMap<VReg, i64> = HashMap::new();
+        let mut defs: HashMap<VReg, u32> = HashMap::default();
+        let mut candidates: HashMap<VReg, i64> = HashMap::default();
         for data in func.blocks.values() {
             for &p in &data.params {
                 *defs.entry(p).or_default() += 1;
@@ -1601,7 +1601,7 @@ impl<'a> Emitter<'a> {
             }
         }
         candidates.retain(|v, _| defs.get(v).copied() == Some(1));
-        let mut folded: HashMap<VReg, u32> = HashMap::new();
+        let mut folded: HashMap<VReg, u32> = HashMap::default();
         for data in func.blocks.values() {
             for inst in &data.insts {
                 if let Some(v) = Self::immediate_slot(inst)

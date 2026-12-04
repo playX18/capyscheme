@@ -2,7 +2,7 @@
 //! value should be at each operand; this replays moves and instructions over
 //! the CFG and rejects any use that does not find its vreg there.
 
-use std::collections::HashMap;
+use crate::runtime::codegen::opt::HashMap;
 
 use cranelift_entity::SecondaryMap;
 
@@ -28,7 +28,7 @@ pub(crate) fn check(
     }
 
     // The function entry defines its parameters where the allocation says.
-    let mut seed = State::new();
+    let mut seed = State::default();
     let entry_pos = num.from(func.entry);
     for &p in &func.blocks[func.entry].params {
         if let Some(loc) = alloc.loc_at(p, entry_pos) {

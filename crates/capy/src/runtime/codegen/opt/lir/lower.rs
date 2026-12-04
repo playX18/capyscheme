@@ -49,10 +49,10 @@ struct Lowerer<'a> {
     /// Constants are rebuilt near their uses so they do not live across calls:
     /// in each block that uses an immediate, in the nearest dominator outside
     /// the loop for a table or pool load. One register per (IR block, value).
-    local_consts: std::collections::HashMap<(Block, Value), VReg>,
-    const_cache: SecondaryMap<Block, std::collections::HashMap<Constant, VReg>>,
-    frame_consts: std::collections::HashMap<Value, VReg>,
-    closures: std::collections::HashSet<VReg>,
+    local_consts: crate::runtime::codegen::opt::HashMap<(Block, Value), VReg>,
+    const_cache: SecondaryMap<Block, crate::runtime::codegen::opt::HashMap<Constant, VReg>>,
+    frame_consts: crate::runtime::codegen::opt::HashMap<Value, VReg>,
+    closures: crate::runtime::codegen::opt::HashSet<VReg>,
     cur_block: Block,
     cur: LBlock,
 }
@@ -179,9 +179,9 @@ impl<'a> Lowerer<'a> {
     }
 
     fn number_store_kind(&self, value: Value) -> NumberStoreKind {
-        if self.number_store_fixnum(value, &mut std::collections::HashSet::new()) {
+        if self.number_store_fixnum(value, &mut crate::runtime::codegen::opt::HashSet::default()) {
             NumberStoreKind::Fixnum
-        } else if self.number_store_number(value, &mut std::collections::HashSet::new()) {
+        } else if self.number_store_number(value, &mut crate::runtime::codegen::opt::HashSet::default()) {
             NumberStoreKind::Number
         } else {
             NumberStoreKind::Any
@@ -191,7 +191,7 @@ impl<'a> Lowerer<'a> {
     fn number_store_fixnum(
         &self,
         value: Value,
-        seen: &mut std::collections::HashSet<Value>,
+        seen: &mut crate::runtime::codegen::opt::HashSet<Value>,
     ) -> bool {
         if !seen.insert(value) {
             return false;
@@ -215,7 +215,7 @@ impl<'a> Lowerer<'a> {
     fn number_store_number(
         &self,
         value: Value,
-        seen: &mut std::collections::HashSet<Value>,
+        seen: &mut crate::runtime::codegen::opt::HashSet<Value>,
     ) -> bool {
         if !seen.insert(value) {
             return false;
@@ -240,8 +240,8 @@ impl<'a> Lowerer<'a> {
         &self,
         block: Block,
         index: u32,
-        seen: &mut std::collections::HashSet<Value>,
-        check: fn(&Self, Value, &mut std::collections::HashSet<Value>) -> bool,
+        seen: &mut crate::runtime::codegen::opt::HashSet<Value>,
+        check: fn(&Self, Value, &mut crate::runtime::codegen::opt::HashSet<Value>) -> bool,
     ) -> bool {
         let mut found = false;
         for (_, data) in self.func.blocks.iter() {
@@ -376,7 +376,7 @@ impl<'a> Lowerer<'a> {
         &mut self,
         frame: FrameState,
         value: Value,
-        markers: &mut std::collections::HashMap<Value, VReg>,
+        markers: &mut crate::runtime::codegen::opt::HashMap<Value, VReg>,
         building: &mut Vec<Value>,
     ) -> Result<VReg, String> {
         let func = self.func;
@@ -423,7 +423,7 @@ impl<'a> Lowerer<'a> {
     fn frame_values(&mut self, frame: FrameState) -> Result<Vec<FrameValue>, String> {
         let func = self.func;
         let mut out = Vec::new();
-        let mut markers = std::collections::HashMap::new();
+        let mut markers = crate::runtime::codegen::opt::HashMap::default();
         let mut building = Vec::new();
         for value in func.frame_placed_values(frame) {
             let vreg = self.frame_vreg(frame, value, &mut markers, &mut building)?;

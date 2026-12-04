@@ -81,7 +81,7 @@ pub type SitePath = Vec<(usize, u32)>;
 
 /// The code block each call site calls, found by optimizing an earlier
 /// build: the callee is a closure the function allocates or has checked.
-pub type LateTargets<'gc> = std::collections::HashMap<SitePath, Gc<'gc, CodeBlock<'gc>>>;
+pub type LateTargets<'gc> = crate::runtime::codegen::opt::HashMap<SitePath, Gc<'gc, CodeBlock<'gc>>>;
 
 impl<'gc> InlineCx<'gc> {
     pub fn root(

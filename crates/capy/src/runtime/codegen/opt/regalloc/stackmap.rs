@@ -1,7 +1,7 @@
 //! Stack maps: the tagged spill slots live at each safepoint, and where each
 //! deopt value lives at its exit.
 
-use std::collections::{HashMap, HashSet};
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 
 use cranelift_entity::{PrimaryMap, SecondaryMap};
 
@@ -243,8 +243,8 @@ pub(crate) fn build(
             pos: pos::early(g),
             exit: e,
             table: Vec::new(),
-            memo: HashMap::new(),
-            visiting: HashSet::new(),
+            memo: HashMap::default(),
+            visiting: HashSet::default(),
         };
         let mut locs = Vec::with_capacity(func.exits[e].values.len());
         for fv in &func.exits[e].values {

@@ -11,6 +11,7 @@ crate-type = ["cdylib", "rlib"]
 cc = "1"
 
 [dependencies]
+foldhash = "0.2"
 atomic.workspace = true
 bitflags.workspace = true
 bytemuck.workspace = true

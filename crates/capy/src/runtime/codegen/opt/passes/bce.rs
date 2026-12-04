@@ -1,7 +1,7 @@
 //! Bounds-check elimination.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 use std::mem::offset_of;
 
 use cranelift_entity::{EntityList, EntityRef, SecondaryMap};
@@ -260,7 +260,7 @@ impl<'f> Ctx<'f> {
         for &block in analysis.rpo() {
             reachable[block] = true;
         }
-        let mut incoming: HashMap<Block, Vec<(Block, Vec<Value>)>> = HashMap::new();
+        let mut incoming: HashMap<Block, Vec<(Block, Vec<Value>)>> = HashMap::default();
         for &pred in analysis.rpo() {
             let Some(term) = &func.blocks[pred].term else {
                 continue;
@@ -280,11 +280,11 @@ impl<'f> Ctx<'f> {
             subst: Subst::default(),
             incoming,
             inst_block: inst_blocks(func),
-            relations: HashMap::new(),
+            relations: HashMap::default(),
             relations_work: 0,
             skip_osr,
             osr_blocks: func.osr.iter().map(|entry| entry.block).collect(),
-            reach: RefCell::new(HashMap::new()),
+            reach: RefCell::new(HashMap::default()),
         };
         ctx.solve_relations();
         ctx
@@ -742,7 +742,7 @@ impl<'f> Ctx<'f> {
     }
 
     fn scaled(&self, value: Value) -> Option<Scaled> {
-        let mut visiting = HashSet::new();
+        let mut visiting = HashSet::default();
         match self.scaled_at(value, 0, &mut visiting) {
             Walk::Found(scaled) => Some(scaled),
             _ => None,
@@ -916,7 +916,7 @@ impl<'f> Ctx<'f> {
         if let Some(&known) = self.reach.borrow().get(&(from, to)) {
             return known;
         }
-        let mut seen: HashSet<Block> = HashSet::new();
+        let mut seen: HashSet<Block> = HashSet::default();
         let mut stack: Vec<Block> = Vec::new();
         let successors = |block: Block| -> Vec<Block> {
             self.func.blocks[block]

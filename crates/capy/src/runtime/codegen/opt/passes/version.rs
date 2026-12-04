@@ -3,7 +3,7 @@
 //! a clone without the guards or the original loop, whose error timing is
 //! unchanged.
 
-use std::collections::{HashMap, HashSet};
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 
 use cranelift_entity::EntityList;
 
@@ -147,7 +147,7 @@ fn apply(func: &mut Func, lp: &Loop, guards: &[Guard]) {
     };
 
     let mut chain: Vec<(Op, Value)> = Vec::new();
-    let mut seen: HashSet<(Op, Value)> = HashSet::new();
+    let mut seen: HashSet<(Op, Value)> = HashSet::default();
     for guard in guards {
         let operand = preheader_value(&header_params, &entry_args, guard.operand);
         if seen.insert((guard.test, operand)) {
@@ -155,8 +155,8 @@ fn apply(func: &mut Func, lp: &Loop, guards: &[Guard]) {
         }
     }
 
-    let mut removed: HashSet<Inst> = HashSet::new();
-    let mut untagged: HashSet<Inst> = HashSet::new();
+    let mut removed: HashSet<Inst> = HashSet::default();
+    let mut untagged: HashSet<Inst> = HashSet::default();
     for guard in guards {
         match func.insts[guard.inst].op {
             Op::CheckClass(_) | Op::CheckCode(_) => {
@@ -168,7 +168,7 @@ fn apply(func: &mut Func, lp: &Loop, guards: &[Guard]) {
             _ => {}
         }
     }
-    let clone = clone_loop(func, lp, &removed, &untagged, &HashMap::new());
+    let clone = clone_loop(func, lp, &removed, &untagged, &HashMap::default());
 
     // The test chain: each false arm runs the original loop, the last true
     // arm enters the clone.
@@ -233,8 +233,8 @@ pub(super) fn clone_loop(
     folds: &HashMap<Block, bool>,
 ) -> LoopClone {
     let mut clone = LoopClone {
-        blocks: HashMap::new(),
-        values: HashMap::new(),
+        blocks: HashMap::default(),
+        values: HashMap::default(),
     };
     for &block in &lp.blocks {
         let new = func.new_block();

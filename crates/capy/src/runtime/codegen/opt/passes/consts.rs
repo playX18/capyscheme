@@ -4,7 +4,7 @@
 //! constant and type, so it dominates every use and frames may name it anywhere.
 //! Lowering places each one near its uses again (`lir::schedule`).
 
-use std::collections::HashMap;
+use crate::runtime::codegen::opt::HashMap;
 use std::collections::hash_map::Entry;
 
 use super::{Subst, replace_uses};
@@ -15,7 +15,7 @@ use crate::runtime::codegen::opt::ir::inst::Op;
 /// equal ones. Returns whether anything moved or merged.
 pub(crate) fn place(func: &mut Func) -> bool {
     let entry = func.entry;
-    let mut first = HashMap::new();
+    let mut first = HashMap::default();
     let mut subst = Subst::default();
     let mut placed = Vec::new();
     let mut changed = false;

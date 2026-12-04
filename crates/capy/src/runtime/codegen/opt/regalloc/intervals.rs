@@ -1,6 +1,8 @@
 //! Live segments, fixed constraints and the initial pieces of each vreg.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 
 use cranelift_entity::{EntityRef, SecondaryMap};
 
@@ -209,7 +211,7 @@ fn legalize_tail_call(func: &mut LirFunc, b: LBlock) {
         }) => args.clone(),
         _ => return,
     };
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     for (i, &arg) in args.iter().enumerate() {
         if seen.insert(arg) {
             continue;
@@ -574,7 +576,7 @@ pub(crate) fn build(
             }
         }
 
-        let mut flushed = HashSet::new();
+        let mut flushed = HashSet::default();
         for &p in &data.params {
             let hi = open.remove(&p).unwrap_or(from + 1);
             segs[p].push((from, hi));
