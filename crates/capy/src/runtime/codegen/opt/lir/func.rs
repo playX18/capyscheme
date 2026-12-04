@@ -12,6 +12,9 @@ pub struct LirFunc {
     /// The frame word `fp[reg]` of each entry parameter loaded from there and never
     /// overwritten, usable as its spill slot. Empty when none qualifies.
     pub param_homes: Vec<Option<u32>>,
+    /// Profile-derived frequency of each source block, relative to the entry. A block
+    /// missing here runs as often as the entry.
+    pub source_freq: crate::runtime::codegen::opt::HashMap<Block, f32>,
 }
 
 impl LirFunc {
@@ -42,6 +45,7 @@ impl LirFunc {
             safepoints: PrimaryMap::new(),
             remats: PrimaryMap::new(),
             param_homes: Vec::new(),
+            source_freq: Default::default(),
         }
     }
 

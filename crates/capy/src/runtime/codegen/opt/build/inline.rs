@@ -1112,6 +1112,22 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             .filter_map(|&block| splice.blocks[block])
             .collect();
         self.cold_blocks.extend(cold);
+        let hints: Vec<(Block, BranchHint)> = candidate
+            .body
+            .branch_hints
+            .iter()
+            .filter_map(|(&block, hint)| {
+                Some((
+                    splice.blocks[block]?,
+                    BranchHint {
+                        then: splice.blocks[hint.then]?,
+                        otherwise: splice.blocks[hint.otherwise]?,
+                        then_prob: hint.then_prob,
+                    },
+                ))
+            })
+            .collect();
+        self.func.branch_hints.extend(hints);
 
         for dep in &candidate.body.deps {
             if !self

@@ -148,8 +148,20 @@ pub struct Func<'gc> {
     /// procedure. Read by the inliner to size a callee by its hot path; not
     /// kept up to date by the passes.
     pub cold_blocks: HashSet<Block>,
+    /// The profiled branches, by the block each ends. A pass that retargets or swaps the
+    /// arms of a branch leaves its hint stale, which [`Func::block_frequencies`] ignores.
+    pub branch_hints: HashMap<Block, BranchHint>,
     dom_cache: RefCell<Option<DomCache>>,
     dom_scratch: Cell<Vec<u32>>,
+}
+
+/// How a profiled conditional branch split: the chance of `then`, which `otherwise` takes
+/// the rest of.
+#[derive(Clone, Copy, Debug)]
+pub struct BranchHint {
+    pub then: Block,
+    pub otherwise: Block,
+    pub then_prob: f32,
 }
 
 struct DomCache {
@@ -266,6 +278,7 @@ impl<'gc> Func<'gc> {
             spec_blocked: HashSet::default(),
             osr_unaliased: HashSet::default(),
             cold_blocks: HashSet::default(),
+            branch_hints: HashMap::default(),
             dom_cache: RefCell::new(None),
             dom_scratch: Cell::new(Vec::new()),
         }

@@ -199,6 +199,9 @@ fn copy_onto_edge(func: &mut Func, join: Block, source: Block, position: usize) 
     if func.cold_blocks.contains(&join) {
         func.cold_blocks.insert(copy);
     }
+    if let Some(hint) = func.branch_hints.get(&join).copied() {
+        func.branch_hints.insert(copy, hint);
+    }
     func.edit_term(source, |func, term| {
         let edge = term
             .edges_mut()

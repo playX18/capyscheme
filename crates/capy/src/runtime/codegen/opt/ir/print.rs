@@ -297,6 +297,12 @@ impl Display for Func<'_> {
                 Some(term) => write_terminator(self, f, term)?,
                 None => f.write_str("<no terminator>")?,
             }
+            if let Some(hint) = self.branch_hints.get(&block) {
+                write!(f, " ; p({})={:.3}", hint.then, hint.then_prob)?;
+            }
+            if self.cold_blocks.contains(&block) {
+                f.write_str(" ; cold")?;
+            }
             writeln!(f)?;
         }
         writeln!(f, "}}")?;

@@ -6,6 +6,7 @@
 #![allow(deprecated)]
 
 pub mod frame_state;
+pub mod freq;
 pub mod func;
 pub mod inst;
 pub mod print;

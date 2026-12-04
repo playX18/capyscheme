@@ -29,7 +29,7 @@ use crate::runtime::codegen::opt::ir::frame_state::{
     CallSite, FrameState, FrameStateData, ReturnedValues,
 };
 use crate::runtime::codegen::opt::ir::func::{
-    Block, CaseClause, Func, OsrEntry, RestInfo, Value, ValueDef, reverse_postorder,
+    Block, BranchHint, CaseClause, Func, OsrEntry, RestInfo, Value, ValueDef, reverse_postorder,
 };
 use crate::runtime::codegen::opt::ir::inst::{
     Cmp, Constant, Edge, EffectFlags, Effects, Helper, Inst, MemoryRegion, Op, PrimRef, Repr,
@@ -568,6 +568,12 @@ struct Builder<'s, 'gc> {
     /// [`Builder::note_cold_call`]), lowered next.
     noreturn_at: Option<usize>,
 }
+
+/// Executions of a conditional jump before its profile gives the branch a probability.
+const MIN_BRANCH_SAMPLES: u64 = 16;
+
+/// Executions before an arm that never ran is cold.
+const MIN_COLD_ARM_SAMPLES: u64 = 64;
 
 /// The most extra arguments a scalar-mode variadic procedure takes by value.
 const MAX_REST_SCALARS: u32 = 3;
@@ -3921,12 +3927,52 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.note_record_cond(cond, pc)?;
         let then = self.edge_to(then_pc)?;
         let otherwise = self.edge_to(otherwise_pc)?;
+        self.note_branch_profile(pc, taken_when, [(then, then_pc), (otherwise, otherwise_pc)]);
         self.terminate(Terminator::Branch {
             cond,
             then,
             otherwise,
         });
         Ok(Flow::Terminated)
+    }
+
+    /// Records the profiled split of the branch at `pc` ending the current block, and marks
+    /// an arm that never ran cold when it has no other way in. `arms` are the `then` and
+    /// `otherwise` edges with their pcs.
+    fn note_branch_profile(&mut self, pc: usize, taken_when: bool, arms: [(Edge, usize); 2]) {
+        let Some((taken, not_taken)) = profile::branch_counts(self.buffer, pc) else {
+            return;
+        };
+        let counts = if taken_when {
+            [taken, not_taken]
+        } else {
+            [not_taken, taken]
+        };
+        let total = u64::from(taken) + u64::from(not_taken);
+        let [(then, _), (otherwise, _)] = arms;
+        if total < MIN_BRANCH_SAMPLES || then.block == otherwise.block {
+            return;
+        }
+        self.func.branch_hints.insert(
+            self.cur,
+            BranchHint {
+                then: then.block,
+                otherwise: otherwise.block,
+                then_prob: (counts[0] as f32 + 0.5) / (total as f32 + 1.0),
+            },
+        );
+        if total < MIN_COLD_ARM_SAMPLES {
+            return;
+        }
+        for ((edge, arm_pc), count) in arms.into_iter().zip(counts) {
+            let sole_entry = self
+                .live
+                .block_at(arm_pc)
+                .is_some_and(|block| self.preds[block].len() == 1);
+            if count == 0 && sole_entry {
+                self.cold_blocks.insert(edge.block);
+            }
+        }
     }
 
     fn safepoint(&mut self, pc: usize) -> Result<(), String> {

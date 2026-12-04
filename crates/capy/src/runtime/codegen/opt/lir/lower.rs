@@ -28,7 +28,8 @@ const BYTEVECTOR_CONTENTS_FIELD: u32 = 1;
 
 pub fn lower(func: &Func<'_>, name: &str) -> Result<LirFunc, String> {
     let sched = schedule::schedule(func);
-    let lir = Lowerer::new(func, &sched).run()?;
+    let mut lir = Lowerer::new(func, &sched).run()?;
+    lir.source_freq = func.block_frequencies();
     lir.verify()?;
     if opt().dump.iter().any(|stage| stage == "lir") {
         dump(&lir, name);
