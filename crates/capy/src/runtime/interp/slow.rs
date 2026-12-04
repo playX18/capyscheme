@@ -537,10 +537,12 @@ macro_rules! compare_slow_arm {
         let (op, _) = def::$op::decode_from_ptr($operands, $width);
         let x = *CallFrame::create($fp).register(op.lhs);
         let y = *CallFrame::create($fp).register(op.rhs);
-        let profile = &(*def::$op::metadata_ptr($md, op.metadata_id)).profile;
-        profile.observe_operands(x, y);
-        profile.observe_result(None, false);
-        if !!$thunk($ctx, x, y) == $sense {
+        let entry = &*def::$op::metadata_ptr($md, op.metadata_id);
+        entry.profile.observe_operands(x, y);
+        entry.profile.observe_result(None, false);
+        let taken = !!$thunk($ctx, x, y) == $sense;
+        entry.branch.record(taken);
+        if taken {
             $ip.offset(op.target as isize)
         } else {
             $next_ip
