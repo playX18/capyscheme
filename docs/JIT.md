@@ -60,7 +60,11 @@ way as in baseline.
    function is built and optimized once more with that site inlined
    (`CAPY_OPT_LATE_INLINE`, default on). Record
    accessors and generic dispatch are devirtualized in `build/records.rs` and
-   `build/generics.rs`.
+   `build/generics.rs`. A `set!` of a variable or cell is a
+   `check.unwatched` guard and a plain store, so it clobbers only that cell;
+   it falls back to the runtime call where the exit profile blocked the
+   guard. Firing a watchpoint clears the variable's set, so stores take the
+   fast path again until a unit folds the variable once more.
 2. **Passes** (`passes/`). See the next section.
 3. **Constants** (`constants.rs`). The constant table and code slots of the unit.
 4. **Lower** (`lir/`). SSA becomes architecture-neutral LIR on virtual
@@ -74,7 +78,9 @@ way as in baseline.
    it, blocks stay in reverse postorder.
 7. **Emit** (`emit/`, `emit/x64.rs`, `emit/aarch64.rs`). The `onlineasm!` macro generates the function
    prologue, the blocks in allocation order, then the slow paths and deopt code.
-8. **Deopt** (`deopt/`). A failed guard jumps to its exit. Deopt code saves
+8. **Deopt** (`deopt/`). A failed guard jumps to its exit. Exits with the
+   same frame, guard kind, locations and remat table share one deopt point
+   and its stub. Deopt code saves
    the registers and calls `capy_opt_deopt` (`deopt/runtime.rs`). That function
    rebuilds the baseline frames, including inlined callees and objects that
    scalar replacement removed, and returns the baseline resume address.
@@ -82,7 +88,7 @@ way as in baseline.
 
 ### Fixpoint
 
-`passes::run` (`passes/mod.rs`) runs the passes repeatedly until nothing changes. Each function gets a budget of `DEFAULT_GAS` work units (400,000). Each pass is charged for the instructions and blocks it visits. When the budget runs out, the driver stops optimizing.
+`passes::run` (`passes/mod.rs`) runs the passes repeatedly until nothing changes. Each function gets a budget of `DEFAULT_GAS` work units (400,000). Each pass is charged for the instructions and blocks it visits. When the budget runs out, the driver stops optimizing. A branch or switch on a constant that the last round left is folded afterwards, since lowering gives a boolean constant no raw register.
 
 ### Passes
 
@@ -107,16 +113,17 @@ until the flag is set.
 | `strength` | always | Multiplies by powers of two become shifts or adds. Quotient, remainder and modulo by constants fold, using range facts. |
 | `repr` | always | Typed block parameters, so a loop-carried fixnum or flonum stays raw. A tagged value on an entry edge gets a guard there that deopts with the block's entry state (a loop header's poll frame), unless the exit profile has blocked speculation at that pc. Runs before `predicate`, which needs a raw counter, and before the unrollers, so they copy raw loops. Raw frame states. |
 | `predicate` | `CAPY_OPT_PREDICATE` (default on) | In a counted loop over a vector or bytevector, replaces the per-iteration index checks with one test in the preheader. Runs before the unrollers. |
-| `unroll` | always | 2x unrolling of counted loops with a canonical `±1` counter. A pair cut short runs one iteration through a second header copy. |
+| `unroll` | always | Unrolls counted loops with a canonical `±1` counter: 4x for at most 24 hot instructions and an ordering test (`<`, `<=`, `>`, `>=`), else 2x. The header tests the first and last iteration of a group, and a group cut short runs one iteration through the last header copy. Calls may sit only in the builder's cold blocks. |
 | `unroll_all` | `CAPY_OPT_UNROLL_ALL` (off) | Replicates small innermost loops that are not counted. |
 | `forward` | always | Store-to-load forwarding within an extended basic block. Removes write barriers on objects allocated in the same block. |
+| `carry` | `CAPY_OPT_CARRY` (default on) | In an innermost loop whose only write to a field, free variable or variable cell is a store every iteration, the value comes around in a header parameter: the preheader loads it (behind a class test when the cell is untyped), each latch passes the last store, and the loads no store reaches read the parameter. The stores stay, so memory is current at deopts and exits. |
 | `bce` | always | Drops bounds checks that a dominating `index < length` test and a non-negative counter prove. |
 | `pea` | always | Partial escape analysis (Stadler et al., CGO 2014). Allocations that escape on some paths move to those paths, objects that never escape become their fields, and a `make-variable` box that does not escape becomes SSA values. Frame states name the removed objects, and deopt rebuilds them. |
 | `dce` | always | Dead pure instructions and unreachable blocks. Values named by a live frame state stay live. |
 | `strip` | `CAPY_OPT_STRIP_MINE` (default on) | Once, after the rounds. A counted loop without calls runs in chunks of `CAPY_OPT_STRIP_CHUNK` steps (1024) inside an outer loop that holds the safepoint poll. A loop that range facts bound to one chunk loses its poll. |
 | `polls` | always | Once, after `strip`. Drops a poll whose block is not a loop header when the header of its innermost loop polls and no cycle through the block avoids that header, so the copies `peel`, `unroll` and `version` make poll once per trip. |
 
-Loads and stores name a memory region (`MemoryRegion` in `ir/inst.rs`), and a write kills only loads of the regions it writes. Pair `car` and `cdr`, vector elements, bytevector contents and closure free variables are regions of their own. Free variables are written only while their closure is built, so calls do not clobber them, and immutable record fields load from the fixed region.
+Loads and stores name a memory region (`MemoryRegion` in `ir/inst.rs`), and a write kills only loads of the regions it writes. A constant-index vector or record element and a field at the same word are one slot to `forward` and `carry`. Pair `car` and `cdr`, vector elements, bytevector contents and closure free variables are regions of their own. Free variables are written only while their closure is built, so calls do not clobber them, and immutable record fields load from the fixed region.
 
 
 ## Template contexts
@@ -379,6 +386,7 @@ Defaults are in `utils/flags.rs`.
 - `CAPY_OPT_UNROLL_ALL`: replicate small non-counted innermost loops. Off by default.
 - `CAPY_OPT_CE`, `CAPY_OPT_JOIN_DUP`, `CAPY_OPT_LATE_INLINE`: conditional
   elimination, join duplication and late inlining. On by default.
+- `CAPY_OPT_CARRY`: loop-carried reads of stored slots. On by default.
 - `CAPY_OPT_VERIFY=1`: verify the IR after every pass. Always on in debug builds. The IR after
   building and after the pipeline, and the LIR after lowering, are verified in every build.
 - `CAPY_OPT_REGALLOC=kind[,kind...]`: the register allocator, `LSRA` or `Greedy`.
