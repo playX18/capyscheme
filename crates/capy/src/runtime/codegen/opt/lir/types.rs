@@ -204,6 +204,8 @@ pub enum Test {
     CodeOfClosure(CodeRef),
     /// The unit has not been invalidated (reads its invalid word).
     NotInvalid,
+    /// The variable has no watchpoint.
+    Unwatched,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

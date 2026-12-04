@@ -169,8 +169,11 @@ pub(super) fn def_inst(func: &Func, value: Value) -> Option<Inst> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Slot {
+/// A memory word. Field slots name their word by object and word index, so a
+/// constant-index element and a field at the same word are one slot; the
+/// region only says which writes may clobber it.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Slot {
     Field {
         obj: Value,
         field: u32,
@@ -190,8 +193,60 @@ enum Slot {
     },
 }
 
+impl PartialEq for Slot {
+    fn eq(&self, other: &Self) -> bool {
+        match (*self, *other) {
+            (
+                Slot::Field { obj, field, .. },
+                Slot::Field {
+                    obj: o, field: f, ..
+                },
+            ) => obj == o && field == f,
+            (
+                Slot::Free { closure, index },
+                Slot::Free {
+                    closure: c,
+                    index: i,
+                },
+            ) => closure == c && index == i,
+            (Slot::Cell { cell }, Slot::Cell { cell: c }) => cell == c,
+            (
+                Slot::Element {
+                    vector,
+                    index,
+                    region,
+                },
+                Slot::Element {
+                    vector: v,
+                    index: i,
+                    region: r,
+                },
+            ) => vector == v && index == i && region == r,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Slot {}
+
+impl std::hash::Hash for Slot {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match *self {
+            Slot::Field { obj, field, .. } => (obj, field).hash(state),
+            Slot::Free { closure, index } => (closure, index).hash(state),
+            Slot::Cell { cell } => cell.hash(state),
+            Slot::Element {
+                vector,
+                index,
+                region,
+            } => (vector, index, region).hash(state),
+        }
+    }
+}
+
 impl Slot {
-    fn region(self) -> MemoryRegion {
+    pub(super) fn region(self) -> MemoryRegion {
         match self {
             Slot::Field { region, .. } | Slot::Element { region, .. } => region,
             Slot::Free { .. } => MemoryRegion::ClosureFree,
@@ -202,7 +257,7 @@ impl Slot {
 
 /// The slot an instruction reads or writes, with the stored value for a
 /// store (`None` for a load).
-fn access(func: &Func, subst: &Subst, inst: Inst) -> Option<(Slot, Option<Value>)> {
+pub(super) fn access(func: &Func, subst: &Subst, inst: Inst) -> Option<(Slot, Option<Value>)> {
     let data = &func.insts[inst];
     let args = func.args(inst);
     let obj = |v| object(func, subst, v);
@@ -237,18 +292,8 @@ fn access(func: &Func, subst: &Subst, inst: Inst) -> Option<(Slot, Option<Value>
             },
             Some(args[1]),
         ),
-        Op::LoadCell => (
-            Slot::Cell {
-                cell: subst.resolve(args[0]),
-            },
-            None,
-        ),
-        Op::StoreCell => (
-            Slot::Cell {
-                cell: subst.resolve(args[0]),
-            },
-            Some(args[1]),
-        ),
+        Op::LoadCell => (Slot::Cell { cell: obj(args[0]) }, None),
+        Op::StoreCell => (Slot::Cell { cell: obj(args[0]) }, Some(args[1])),
         Op::LoadElement => (
             Slot::Element {
                 vector: obj(args[0]),
@@ -283,6 +328,24 @@ fn access(func: &Func, subst: &Subst, inst: Inst) -> Option<(Slot, Option<Value>
             Some(args[2]),
         ),
         _ => return None,
+    };
+    let slot = match slot {
+        (
+            Slot::Element {
+                vector,
+                index: IndexKey::Num(n),
+                region: MemoryRegion::VectorElements,
+            },
+            stored,
+        ) if n >= 0 => (
+            Slot::Field {
+                obj: vector,
+                field: n as u32 + 1,
+                region: MemoryRegion::VectorElements,
+            },
+            stored,
+        ),
+        other => other,
     };
     Some(slot)
 }
@@ -510,7 +573,7 @@ fn find_global(
 }
 
 /// Whether the value `prev` can stand for a load's `result`.
-fn usable(func: &Func, prev: Value, result: Value) -> bool {
+pub(super) fn usable(func: &Func, prev: Value, result: Value) -> bool {
     let (from, to) = (func.value_type(prev), func.value_type(result));
 
     from != Type::Bool && from.is_subtype_of(to) && VRepr::of_type(from) == VRepr::of_type(to)

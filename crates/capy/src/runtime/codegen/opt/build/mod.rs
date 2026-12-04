@@ -13,9 +13,9 @@ mod records;
 mod scheme_records;
 mod text;
 
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 use crate::runtime::interp::profile::ValueShape;
 use cranelift_entity::{EntityList, EntityRef};
-use crate::runtime::codegen::opt::{HashMap, HashSet};
 use std::mem::{offset_of, size_of};
 
 use crate::bytecode::def::{
@@ -1445,15 +1445,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                     index: op.constant.0,
                 });
                 let value = self.reg(op.src.0)?;
-                // The pool cell is a `Variable`; the helper fires its watchpoints, or units that
-                // folded it would not be invalidated.
                 let frame = self.frame(pc, pc)?;
-                let _ = self.value_op(
-                    Op::CallHelper(Helper::VariableSet.helper_ref()),
-                    &[cell, value],
-                    Type::Any,
-                    Some(frame),
-                );
+                self.variable_set(pc, cell, value, frame);
                 Ok(Flow::Next)
             }
             Instruction::OpFreeRef(op) => {
@@ -1959,12 +1952,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 let var = self.reg(op.var.0)?;
                 let cell = self.check_class(var, ClassRef::VARIABLE, frame);
                 let value = self.reg(op.src.0)?;
-                let _ = self.value_op(
-                    Op::CallHelper(Helper::VariableSet.helper_ref()),
-                    &[cell, value],
-                    Type::Any,
-                    Some(frame),
-                );
+                self.variable_set(pc, cell, value, frame);
                 Ok(Flow::Next)
             }
 
@@ -2983,6 +2971,24 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(self.value_op(op, args, Type::Any, Some(frame)))
     }
 
+    /// Stores `value` in the variable `cell`. A watched variable deopts, and the
+    /// baseline's store fires the watchpoints of the units that folded it. Where
+    /// that keeps happening, the store calls the helper, which fires them itself.
+    fn variable_set(&mut self, pc: usize, cell: Value, value: Value, frame: FrameState) {
+        if (self.blocked)(pc) {
+            let _ = self.value_op(
+                Op::CallHelper(Helper::VariableSet.helper_ref()),
+                &[cell, value],
+                Type::Any,
+                Some(frame),
+            );
+            return;
+        }
+        self.effect_op(Op::CheckUnwatched, &[cell], Some(frame));
+        self.write_barrier(cell, value);
+        self.effect_op(Op::StoreCell, &[cell, value], None);
+    }
+
     fn write_barrier(&mut self, obj: Value, value: Value) {
         if let ValueDef::Inst(inst) = self.func.value_def(value)
             && matches!(
@@ -3228,16 +3234,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             self.set(dst, result)?;
             return Ok(Flow::Next);
         }
-        // Stores through the helper, which deopts if the write breaks this unit's
-        // assumption; a non-variable deopts first.
         if args.len() == 2 && Primitive::from_id(prim as u16) == Some(Primitive::VariableSet) {
             let cell = self.check_class(operands[0], ClassRef::VARIABLE, frame);
-            let _ = self.value_op(
-                Op::CallHelper(Helper::VariableSet.helper_ref()),
-                &[cell, operands[1]],
-                Type::Any,
-                Some(frame),
-            );
+            self.variable_set(self.pc, cell, operands[1], frame);
             let result = self.undef();
             self.set(dst, result)?;
             return Ok(Flow::Next);

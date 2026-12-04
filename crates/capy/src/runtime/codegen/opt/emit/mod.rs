@@ -1445,7 +1445,8 @@ impl<'a> Emitter<'a> {
             .collect();
         let mut switch_targets: crate::runtime::codegen::opt::HashSet<LBlock> =
             crate::runtime::codegen::opt::HashSet::default();
-        let mut loop_headers: crate::runtime::codegen::opt::HashSet<LBlock> = crate::runtime::codegen::opt::HashSet::default();
+        let mut loop_headers: crate::runtime::codegen::opt::HashSet<LBlock> =
+            crate::runtime::codegen::opt::HashSet::default();
         for (block, data) in func.blocks.iter() {
             let Some(term) = &data.term else {
                 continue;
@@ -3234,6 +3235,13 @@ impl<'a> Emitter<'a> {
                 onlineasm!(*self.asm(); bqneq {T1}, {T2}, {fail};);
             }
             Test::NotInvalid => self.branch_invalid(fail),
+            Test::Unwatched => {
+                let watch = self
+                    .masm
+                    .assembler()
+                    .mem(s, crate::runtime::variable::WATCH_OFFSET);
+                onlineasm!(*self.asm(); loadq {T1}, {watch}; bqneq {T1}, 0, {fail};);
+            }
         }
         Ok(())
     }

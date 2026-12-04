@@ -136,6 +136,7 @@ impl Display for Op {
             Op::CheckBytevector => f.write_str("check.bytevector"),
             Op::CheckCode(code) => write!(f, "check.code {code}"),
             Op::CheckNotInvalid => write!(f, "check.not-invalid"),
+            Op::CheckUnwatched => write!(f, "check.unwatched"),
             Op::Box(repr) => write!(f, "box.{repr}"),
             Op::Unbox(repr) => write!(f, "unbox.{repr}"),
             Op::Int64ToInt32 => write!(f, "int64.to.int32"),

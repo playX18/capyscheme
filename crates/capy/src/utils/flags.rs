@@ -611,6 +611,9 @@ define_flags! {
     opt_ce: Bool, "CAPY_OPT_CE", Some("--opt-ce"), "1", "jit",
         "Optimizing tier: conditional elimination on stamps. Type tests and eq? tests against '(), #t and #f fold on both arms of a branch, with kind sets joined at block parameters (a pair or '() is a list), and the class, number and character checks they prove are dropped. On by default.";
 
+    opt_carry: Bool, "CAPY_OPT_CARRY", Some("--opt-carry"), "1", "jit",
+        "Optimizing tier: loop-carried read elimination. In an innermost loop that stores to one field, free variable or variable cell once per iteration, the loads of it take the stored value through a loop header parameter instead of reading memory. The store stays. On by default.";
+
     opt_join_dup: Bool, "CAPY_OPT_JOIN_DUP", Some("--opt-join-dup"), "1", "jit",
         "Optimizing tier: join duplication. A small block entered several ways that ends in a branch is copied onto each incoming edge whose arguments decide the branch, so the copy's test folds. Only joins whose values are not read past them are copied. On by default.";
 

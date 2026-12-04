@@ -395,6 +395,10 @@ pub enum Op {
     CheckCode(CodeRef),
     /// `[] -> none`. Deopts once the unit has been invalidated.
     CheckNotInvalid,
+    /// `[variable] -> none`. Deopts while a watchpoint is installed on the
+    /// variable, so the store after it need not fire one. A compile on another
+    /// thread installs watchpoints, so the check stays with its store.
+    CheckUnwatched,
 
     /// `[v] -> Any`. `Box(Repr::Int64)` gives a fixnum or allocates a one-limb
     /// `BIGINT`, which has no GC fields and is written before any safepoint (see
@@ -732,6 +736,7 @@ impl Op {
         match self {
             Op::Const(_) | Op::CheckNotInvalid | Op::Safepoint => Some(0),
             Op::CheckInt32
+            | Op::CheckUnwatched
             | Op::CheckInt64
             | Op::CheckFitsI32
             | Op::CheckBigIntFits64
@@ -861,6 +866,7 @@ impl Op {
         !matches!(
             self,
             Op::CheckNotInvalid
+                | Op::CheckUnwatched
                 | Op::Store { .. }
                 | Op::StoreCell
                 | Op::StoreFree { .. }
@@ -890,6 +896,7 @@ impl Op {
                 | Op::CheckBytevector
                 | Op::CheckCode(_)
                 | Op::CheckNotInvalid
+                | Op::CheckUnwatched
                 | Op::VectorLength
                 | Op::CheckIndex
                 | Op::CheckIndexRaw
@@ -1110,6 +1117,9 @@ impl Op {
             Op::CheckNotInvalid => {
                 Effects::read(MemoryRegion::Runtime, SemanticEffects::NONE).checked()
             }
+            Op::CheckUnwatched => {
+                Effects::read(MemoryRegion::Runtime, SemanticEffects::NONE).checked()
+            }
             // A fixed word reads the same on every execution, so the load
             // does not depend on mutable state. It is still control
             // dependent: its object must be the right kind.
@@ -1309,12 +1319,10 @@ impl MemoryRanges {
     );
     /// Every region an arbitrary call may read. [`MemoryRegion::Fixed`] is
     /// not in it.
-    pub const TOP: Self =
-        Self(((1 << (MemoryRegion::Unknown as u8 + 1)) - 1) | Self::HEAP.0);
+    pub const TOP: Self = Self(((1 << (MemoryRegion::Unknown as u8 + 1)) - 1) | Self::HEAP.0);
     /// Every region an arbitrary call may write: [`MemoryRanges::TOP`] without
     /// closure free variables.
-    pub const CALL_WRITES: Self =
-        Self(Self::TOP.0 & !(1 << MemoryRegion::ClosureFree as u8));
+    pub const CALL_WRITES: Self = Self(Self::TOP.0 & !(1 << MemoryRegion::ClosureFree as u8));
     /// The words of [`MemoryRegion::Fixed`].
     pub const FIXED: Self = Self::region(MemoryRegion::Fixed);
 

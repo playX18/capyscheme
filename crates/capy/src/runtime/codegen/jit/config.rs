@@ -121,6 +121,8 @@ pub(crate) struct OptConfig {
     /// From `CAPY_OPT_JOIN_DUP`: copy joins onto edges that decide their
     /// branch.
     pub(crate) join_dup: bool,
+    /// From `CAPY_OPT_CARRY`: loop-carried read elimination.
+    pub(crate) carry: bool,
     /// From `CAPY_OPT_STRIP_MINE`: strip mining of counted loops.
     pub(crate) strip_mine: bool,
     /// From `CAPY_OPT_STRIP_CHUNK`: iterations between two polls.
@@ -203,6 +205,7 @@ impl OptConfig {
             ce: flags::opt_ce(),
             late_inline: flags::opt_late_inline(),
             join_dup: flags::opt_join_dup(),
+            carry: flags::opt_carry(),
             strip_mine: flags::opt_strip_mine(),
             strip_chunk: flags::opt_strip_chunk(),
             layout: flags::opt_layout(),

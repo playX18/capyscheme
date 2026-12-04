@@ -181,7 +181,9 @@ impl<'a> Lowerer<'a> {
     fn number_store_kind(&self, value: Value) -> NumberStoreKind {
         if self.number_store_fixnum(value, &mut crate::runtime::codegen::opt::HashSet::default()) {
             NumberStoreKind::Fixnum
-        } else if self.number_store_number(value, &mut crate::runtime::codegen::opt::HashSet::default()) {
+        } else if self
+            .number_store_number(value, &mut crate::runtime::codegen::opt::HashSet::default())
+        {
             NumberStoreKind::Number
         } else {
             NumberStoreKind::Any
@@ -655,6 +657,15 @@ impl<'a> Lowerer<'a> {
                     exit,
                 });
                 self.alias(inst, src)?;
+            }
+            Op::CheckUnwatched => {
+                let src = self.reg(args[0])?;
+                let exit = self.exit(frame, GuardKind::Watched)?;
+                self.push(LirInst::Guard {
+                    test: Test::Unwatched,
+                    src: Some(src),
+                    exit,
+                });
             }
             Op::CheckNotInvalid => {
                 let exit = self.exit(frame, GuardKind::Invalidated)?;

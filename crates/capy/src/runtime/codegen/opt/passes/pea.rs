@@ -1877,10 +1877,7 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
             };
         }
         match op {
-            Op::Load {
-                field,
-                region,
-            } if region.is_heap() => match field_pos(shape, nf, field) {
+            Op::Load { field, region } if region.is_heap() => match field_pos(shape, nf, field) {
                 Some(FieldPos::Length) => {
                     if result.is_some_and(|r| func.value_type(r) == Type::Int32) {
                         constant!(Constant::Int32(nf as i32))
@@ -1889,10 +1886,7 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
                 Some(FieldPos::Data(i)) if result.is_some() => forward!(fields[i]),
                 _ => {}
             },
-            Op::Store {
-                field,
-                region,
-            } if region.is_heap() => {
+            Op::Store { field, region } if region.is_heap() => {
                 if let Some(FieldPos::Data(i)) = field_pos(shape, nf, field) {
                     set_field!(i, args[1])
                 }
@@ -1920,6 +1914,11 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
             Op::StoreCell => {
                 if shape == Shape::Variable {
                     set_field!(0, args[1])
+                }
+            }
+            Op::CheckUnwatched => {
+                if shape == Shape::Variable {
+                    delete!()
                 }
             }
             Op::CallHelper(helper) => {

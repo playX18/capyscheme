@@ -5,6 +5,7 @@
 //! leaves the IR valid, so the pipeline may stop between passes.
 
 pub(crate) mod bce;
+mod carry;
 pub(crate) mod ce;
 mod clone;
 pub(crate) mod consts;
@@ -70,7 +71,7 @@ struct PassDef {
     run: fn(&mut Func) -> PassOutcome,
 }
 
-const PIPELINE: [PassDef; 20] = [
+const PIPELINE: [PassDef; 21] = [
     PassDef {
         name: "simplify",
         run: simplify::run,
@@ -141,6 +142,10 @@ const PIPELINE: [PassDef; 20] = [
     PassDef {
         name: "forward",
         run: forward::run,
+    },
+    PassDef {
+        name: "carry",
+        run: carry::run,
     },
     PassDef {
         name: "bce",

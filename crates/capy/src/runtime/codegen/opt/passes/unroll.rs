@@ -256,7 +256,6 @@ fn apply(func: &mut Func, lp: &Loop, plan: Plan) {
     let (body1_entry, _) = clone_body(func, &body, header, &hot_map, mid);
     let (body2_entry, _) = clone_body(func, &body, header, &mid_map, hot);
 
-    // `hot`: the original test. A false test leaves the loop; a true test
     // moves on to the second check.
     let cond_hot = resolve(&hot_map, plan.cond);
     let exit_args = remap_args(func, &plan.exit_edge, |value| resolve(&hot_map, value));
