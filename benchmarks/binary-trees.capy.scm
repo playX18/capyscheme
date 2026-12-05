@@ -1,4 +1,4 @@
-(import (capy) (core thread) (core arithmetic) (scheme process-context))
+(import (capy) (only (core thread) go thread-join) (only (scheme process-context) command-line))
 
 (define (item-check tree)
   (define left (car tree))
@@ -12,7 +12,7 @@
     (cons (bottom-up-tree (- depth 1)) (bottom-up-tree (- depth 1)))
     (cons '() '())))
 
-(define n (string->number (cadr (command-line))))
+(define n (string->number (car (reverse (command-line)))))
 (define min-depth 4)
 (define max-depth (if (< n (+ 2 min-depth)) (+ 2 min-depth) n))
 (define stretch-depth (+ max-depth 1))
