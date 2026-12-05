@@ -22,8 +22,7 @@ version = "4.0.0"
 
 [workspace.dependencies]
 onlineasm = "0.4.6"
-# Fork with Regional, IncrementalMarkSweep and ConcurrentGenImmix. IncrementalMarkSweep needs
-# `eager_sweeping`.
+# Fork with experimental MMTk features for Capy, currently IncrementalMarkSweep, Regional and ConcurrentGenImmix plans.
 mmtk = { git = "https://github.com/playX18/mmtk-core", branch = "capy", default-features = false, features = [
     "eager_sweeping",
 ] }
