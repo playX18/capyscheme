@@ -3,11 +3,11 @@ use crate::heap::Gc;
 use crate::runtime::codegen::jit::context::DecodedInstruction;
 use crate::runtime::codegen::template::ArithShape;
 use crate::runtime::codegen::template::metadata_kind;
-use crate::runtime::interp::profile::{BranchProfile, ValueShape};
 use crate::runtime::interp::profile::{
     ARITH_RHS_SHIFT, ARITH_WIDE_RATIONAL, NUMBER_BIGNUM, NUMBER_COMPLEX, NUMBER_FIXNUM,
     NUMBER_FLONUM, NUMBER_KIND_MASK, NUMBER_NON_NUMBER, NUMBER_RATNUM,
 };
+use crate::runtime::interp::profile::{BranchProfile, ValueShape};
 use crate::runtime::interp::profile::{CALL_IC_CASES, CallLinkInfo, GenericCacheEntry, LINK_MEGA};
 use crate::runtime::objectmodel::{CodeBlock, CodeBuffer, Value as SchemeValue};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};

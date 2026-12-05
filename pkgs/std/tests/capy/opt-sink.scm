@@ -45,6 +45,15 @@
 (set! sum-big sum-big)
 (set! fill-first fill-first)
 
+;; The field leaves the fixnum range without overflowing an int64.
+(define (scale a n)
+  (let loop ([i 0])
+    (when (< i n)
+      (acc-total-set! a (* 256 (acc-total a)))
+      (loop (+ i 1))))
+  (acc-total a))
+(set! scale scale)
+
 (define (warm thunk)
   (do ([i 0 (+ i 1)]) ((= i 3000)) (thunk)))
 
@@ -73,5 +82,8 @@
 
 (warm (lambda () (fill-first (vector 0) 10)))
 (test-equal "vector element" 200 (fill-first (vector 0) 100))
+
+(warm (lambda () (scale (make-acc 1) 2)))
+(test-equal "past the fixnum range" (expt 256 6) (scale (make-acc 1) 6))
 
 (test-end "opt store sinking")

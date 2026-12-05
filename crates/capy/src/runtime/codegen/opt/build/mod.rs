@@ -561,6 +561,7 @@ struct Builder<'s, 'gc> {
     /// Blocks that call an error or slow-path procedure, or call something
     /// whose single result is dead. Paths into them are cold.
     cold_blocks: HashSet<Block>,
+    cold_edges: HashSet<(Block, Block)>,
     /// Loop header parameters and the value each always equals, when an OSR
     /// entry keeps the parameter in the IR (see [`Self::resolved`]).
     aliases: HashMap<Value, Value>,
@@ -894,6 +895,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             known_free: Vec::new(),
             cond_frames: HashMap::default(),
             cold_blocks: HashSet::default(),
+            cold_edges: HashSet::default(),
             aliases: HashMap::default(),
             noreturn_at: None,
         })
@@ -2978,9 +2980,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(self.value_op(op, args, Type::Any, Some(frame)))
     }
 
-    /// Stores `value` in the variable `cell`. A watched variable deopts, and the
-    /// baseline's store fires the watchpoints of the units that folded it. Where
-    /// that keeps happening, the store calls the helper, which fires them itself.
+    /// A watched variable deopts, unless that keeps happening: then the store
+    /// calls the helper, which fires the watchpoints.
     fn variable_set(&mut self, pc: usize, cell: Value, value: Value, frame: FrameState) {
         if (self.blocked)(pc) {
             let _ = self.value_op(
@@ -3966,6 +3967,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             return;
         }
         for ((edge, arm_pc), count) in arms.into_iter().zip(counts) {
+            if count == 0 {
+                self.cold_edges.insert((self.cur, edge.block));
+            }
             let sole_entry = self
                 .live
                 .block_at(arm_pc)

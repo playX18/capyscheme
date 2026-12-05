@@ -82,9 +82,7 @@ impl<'gc> Variable<'gc> {
 
     pub fn fire_watch(self: Gc<'gc, Self>, ctx: MutationContext<'gc>) {
         if let Some(set) = self.watch.get() {
-            // The slot empties, so stores take the unwatched fast paths again
-            // until another unit folds the variable. The value goes before the
-            // slot: an install registers, then fences (`AcqRel`) before
+            // Release pairs with the `AcqRel` fence an install makes before
             // rereading the value.
             std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
             barrier::field!(Gc::write(ctx, self), Variable, watch)

@@ -331,7 +331,7 @@ fn worker_loop(ctl: &ServiceCtl) {
                 // A Tier 2 failure leaves the baseline unit usable, so it
                 // never sets `build_failed`.
                 if ctl.should_terminate() {
-                    finish_optimized(ctx, code_block, id, generation, Err(()));
+                    let _ = code_block.abort_opt(generation);
                 } else {
                     finish_optimized(ctx, code_block, id, generation, result);
                 }

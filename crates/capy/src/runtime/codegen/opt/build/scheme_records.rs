@@ -89,7 +89,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let args = self.func.args(inst);
         match self.func.insts[inst].op {
             Op::TestClass(class) => class == ClassRef::TUPLE,
-            Op::CmpI32(_) => args.iter().any(|&arg| {
+            Op::CmpI32(_) | Op::CmpI64(_) => args.iter().any(|&arg| {
                 let raw = int_source(&self.func, arg);
                 op_of(&self.func, raw) == Some(Op::VectorLength)
             }),
@@ -175,6 +175,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let cx = RecordCx {
             cond_frames: &self.cond_frames,
             cold_blocks: &self.cold_blocks,
+            cold_edges: &self.cold_edges,
             blocked: self.blocked,
             shapes: &shapes,
         };
@@ -187,6 +188,8 @@ pub(super) struct RecordCx<'a> {
     pub(super) cond_frames: &'a HashMap<Value, FrameState>,
     /// Blocks that start an error or slow path.
     pub(super) cold_blocks: &'a HashSet<Block>,
+    /// Branch edges, by source and target block, that never ran.
+    pub(super) cold_edges: &'a HashSet<(Block, Block)>,
     /// Whether speculation is blocked at a pc.
     pub(super) blocked: &'a dyn Fn(usize) -> bool,
     pub(super) shapes: &'a HashMap<Value, RecordShape>,
@@ -352,8 +355,7 @@ impl Rewrite<'_, '_, '_> {
                     else {
                         return false;
                     };
-                    let args = self.func.edge_args(otherwise).to_vec();
-                    if !self.follow_to_cold(otherwise.block, &args, &HashMap::default()) {
+                    if !self.edge_cold(block, otherwise, &HashMap::default()) {
                         return false;
                     }
                     any = true;
@@ -372,8 +374,7 @@ impl Rewrite<'_, '_, '_> {
                             return false;
                         };
                         let edge = term.edges()[index];
-                        let args = self.func.edge_args(&edge).to_vec();
-                        if !self.follow_to_cold(edge.block, &args, &known) {
+                        if !self.edge_cold(block, &edge, &known) {
                             return false;
                         }
                         any = true;
@@ -383,6 +384,18 @@ impl Rewrite<'_, '_, '_> {
             }
         }
         any
+    }
+
+    /// Whether `edge` out of `from` never ran by its branch profile, or leads only to
+    /// cold code.
+    fn edge_cold(
+        &self,
+        from: Block,
+        edge: &crate::runtime::codegen::opt::ir::inst::Edge,
+        known: &HashMap<Value, u64>,
+    ) -> bool {
+        self.cx.cold_edges.contains(&(from, edge.block))
+            || self.follow_to_cold(edge.block, self.func.edge_args(edge), known)
     }
 
     /// Whether control entering `block` with `args` reaches only cold code, a deopt
@@ -509,12 +522,10 @@ impl Rewrite<'_, '_, '_> {
                     else {
                         break;
                     };
-                    let args = self.func.edge_args(&otherwise).to_vec();
                     let Some(frame) = deopt_frame_of(self, cond) else {
                         break;
                     };
-                    if least > size || !self.follow_to_cold(otherwise.block, &args, &HashMap::default())
-                    {
+                    if least > size || !self.edge_cold(block, &otherwise, &HashMap::default()) {
                         break;
                     }
                     let n = self
@@ -547,11 +558,10 @@ impl Rewrite<'_, '_, '_> {
                     else {
                         break;
                     };
-                    let args = self.func.edge_args(&otherwise).to_vec();
                     let Some(frame) = deopt_frame_of(self, cond) else {
                         break;
                     };
-                    if !self.follow_to_cold(otherwise.block, &args, &HashMap::default()) {
+                    if !self.edge_cold(block, &otherwise, &HashMap::default()) {
                         break;
                     }
                     self.retarget_miss(block, None, frame);
@@ -679,7 +689,7 @@ impl Rewrite<'_, '_, '_> {
                 Op::TestClass(ClassRef::TUPLE) if strip_checks(self.func, args[0]) == obj => {
                     Link::Tuple { block: pred }
                 }
-                Op::CmpI32(cmp) => {
+                Op::CmpI32(cmp) | Op::CmpI64(cmp) => {
                     let (a, b) = (
                         int_source(self.func, args[0]),
                         int_source(self.func, args[1]),
@@ -866,12 +876,15 @@ fn op_of(func: &Func<'_>, value: Value) -> Option<Op> {
 
 /// The raw int32 under a fixnum's checks and boxes.
 fn int_source(func: &Func<'_>, mut value: Value) -> Value {
-    for _ in 0..4 {
+    for _ in 0..6 {
         let ValueDef::Inst(inst) = func.value_def(value) else {
             break;
         };
         match func.insts[inst].op {
-            Op::CheckInt32 | Op::Unbox(Repr::Int32) | Op::Box(Repr::Int32) => {
+            Op::CheckInt32
+            | Op::CheckInt64
+            | Op::Unbox(Repr::Int32 | Repr::Int64)
+            | Op::Box(Repr::Int32 | Repr::Int64) => {
                 value = func.args(inst)[0];
             }
             _ => break,
@@ -1042,6 +1055,7 @@ mod tests {
         let cx = RecordCx {
             cond_frames: &cond_frames,
             cold_blocks: &cold_blocks,
+            cold_edges: &HashSet::default(),
             blocked,
             shapes: &shapes,
         };
@@ -1303,6 +1317,7 @@ mod tests {
         let cx = RecordCx {
             cond_frames: &cond_frames,
             cold_blocks: &cold_blocks,
+            cold_edges: &HashSet::default(),
             blocked: &|_| false,
             shapes: &shapes,
         };

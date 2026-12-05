@@ -1,10 +1,6 @@
-//! Loop-carried read elimination.
-//!
-//! In an innermost loop that stores to one field, free variable or variable
-//! cell every iteration and reads it, the value comes around the loop in
-//! a header parameter instead of from memory: the loop entry passes one load
-//! made in the preheader, and each back edge passes the value just stored.
-//! The store stays, so memory is current wherever the loop deopts or exits.
+//! Loop-carried read elimination: a slot an innermost loop stores every
+//! iteration reaches its reads through a header parameter, not memory.
+//! The store stays.
 
 use super::forward::{Slot, access, usable};
 use super::loops::{Loop, ensure_preheader, find_loops, loop_defined};
@@ -26,12 +22,11 @@ struct Access {
 
 /// How the preheader reads the slot's value on loop entry.
 #[derive(Clone, Copy)]
-enum Entry {
+pub(super) enum Entry {
     /// The root is an object: load from it.
     Load,
-    /// The root is any value, so the load sits behind a class test. A root of
-    /// another class passes `#f`, which no read sees: the loop's own check of
-    /// the root deopts first.
+    /// The load sits behind a class test; another class passes `#f`, which the
+    /// loop's own check deopts on before any read.
     Tested(ClassRef),
 }
 
@@ -177,6 +172,7 @@ fn plan(func: &Func, dom: &DomTree, lp: &Loop) -> Option<Plan> {
         };
         let Some((root, entry)) = entry(func, slot, &defined_inside)
             .or_else(|| checked_base(func, slot, &accesses, &defined_inside))
+            .or_else(|| dominating_base(func, dom, lp, slot))
         else {
             continue;
         };
@@ -236,6 +232,30 @@ fn checked_base(
         };
         (typed && checked && !inside(base)).then_some((base, Entry::Load))
     })
+}
+
+/// The object of an access to the slot that runs on every path into the loop, as
+/// in a peeled first iteration: reading the slot again before the loop is safe.
+pub(super) fn dominating_base(
+    func: &Func,
+    dom: &DomTree,
+    lp: &Loop,
+    slot: Slot,
+) -> Option<(Value, Entry)> {
+    let none = Subst::default();
+    func.blocks
+        .keys()
+        .filter(|&b| !lp.member[b] && dom.is_reachable(b) && dom.dominates(b, lp.header))
+        .find_map(|b| {
+            func.blocks[b].insts.iter().find_map(|&inst| {
+                let accesses = matches!(
+                    func.insts[inst].op,
+                    Op::Load { .. } | Op::Store { .. } | Op::LoadElement | Op::StoreElement
+                );
+                (accesses && access(func, &none, inst).is_some_and(|(s, _)| s == slot))
+                    .then(|| (func.args(inst)[0], Entry::Load))
+            })
+        })
 }
 
 /// The object the slot is in, defined before the loop, and how to read it there.

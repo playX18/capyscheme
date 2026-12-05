@@ -1,11 +1,6 @@
-//! Deopt to the last state.
-//!
-//! A guard reached from an earlier deopt point of the same bytecode frame,
-//! with no write to an existing object, call or fence on any path between
-//! them, resumes at that point's state: the interpreter re-runs the bytecodes
-//! in between, which compute the same values from the same memory. Guards
-//! then share frames, so they share deopt points and keep fewer values alive.
-//! The exit profile still charges each guard's own pc (`Func::guard_pc`).
+//! Deopt to the last state: a guard with no write, call or fence since an
+//! earlier state of the same frame resumes there and the interpreter re-runs
+//! the bytecodes between. The exit profile keys on `Func::guard_pc`.
 
 use super::loops::find_loops;
 use super::{reachable, writes_existing};

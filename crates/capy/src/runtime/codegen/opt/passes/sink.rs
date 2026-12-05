@@ -1,33 +1,28 @@
-//! Store sinking.
-//!
-//! In an innermost loop with no calls, a field that `carry` passes around in a
-//! header parameter is written only on the way out: each exit stores the value
-//! the field has there. Every frame state in the loop lists the store as
-//! pending, so a deopt makes it before the interpreter resumes.
+//! Store sinking: in an innermost loop without calls, a field lives in tagged
+//! block parameters and is stored only on the exit edges. Frame states in the
+//! loop list the store as pending, so a deopt makes it first.
 
+use super::carry::dominating_base;
 use super::forward::{Slot, access};
-use super::loops::{Loop, find_loops, loop_defined};
-use super::{Subst, writes_existing};
+use super::loops::{Loop, ensure_preheader, find_loops, loop_defined};
+use super::{Subst, replace_uses, writes_existing};
 use crate::runtime::codegen::jit::config::opt;
 use crate::runtime::codegen::opt::ir::frame_state::{FrameState, PendingStore};
-use crate::runtime::codegen::opt::ir::func::{Block, Func, Value, ValueDef};
+use crate::runtime::codegen::opt::ir::func::{Block, DomTree, Func, Value, ValueDef};
 use crate::runtime::codegen::opt::ir::inst::{
-    EffectFlags, Inst, MemoryRanges, MemoryRegion, Op, Terminator,
+    EffectFlags, Inst, MemoryRanges, MemoryRegion, Op, Repr, Terminator,
 };
+use crate::runtime::codegen::opt::ir::types::Type;
 use crate::runtime::codegen::opt::lir::VRepr;
 use crate::runtime::codegen::opt::{HashMap, HashSet};
+use cranelift_entity::EntityList;
 use cranelift_entity::SecondaryMap;
 
-/// A field of one loop whose stores move to the exits.
 struct Plan {
     obj: Value,
     field: u32,
     region: MemoryRegion,
-    stores: Vec<Inst>,
-    /// The field's value at the end of each loop block.
-    out: SecondaryMap<Block, Option<Value>>,
-    /// The value at the start of the header: the carried parameter.
-    carried: Value,
+    accesses: HashSet<Inst>,
 }
 
 pub(super) fn run(func: &mut Func) -> usize {
@@ -41,13 +36,13 @@ pub(super) fn run(func: &mut Func) -> usize {
         let found = loops
             .iter()
             .filter(|lp| innermost(&loops, lp))
-            .find_map(|lp| plan(func, lp).map(|plan| (lp, plan)));
+            .find_map(|lp| plan(func, &dom, lp).map(|plan| (lp, plan)));
         let Some((lp, plan)) = found else { break };
         log::debug!(
             target: crate::heap::logging::JIT_LOG_TARGET,
-            " sink: {} stores of word {} in the loop at {}",
-            plan.stores.len(),
+            " sink: word {} of {} in the loop at {}",
             plan.field,
+            plan.obj,
             lp.header
         );
         apply(func, lp, &plan);
@@ -62,86 +57,154 @@ fn innermost(loops: &[Loop], lp: &Loop) -> bool {
         .any(|other| other.header != lp.header && lp.member[other.header])
 }
 
-fn plan(func: &Func, lp: &Loop) -> Option<Plan> {
-    let subst = Subst::default();
-    let defined = loop_defined(func, lp);
+fn plan(func: &Func, dom: &DomTree, lp: &Loop) -> Option<Plan> {
+    let none = Subst::default();
     for &block in &lp.blocks {
         let data = &func.blocks[block];
         if !matches!(
             data.term,
-            Some(Terminator::Jump(_) | Terminator::Branch { .. } | Terminator::Switch { .. })
-                | Some(Terminator::Deopt { .. } | Terminator::Unreachable)
+            Some(
+                Terminator::Jump(_)
+                    | Terminator::Branch { .. }
+                    | Terminator::Switch { .. }
+                    | Terminator::Deopt { .. }
+                    | Terminator::Unreachable
+            )
         ) {
             return None;
         }
         for &inst in &data.insts {
             let op = func.insts[inst].op;
-            if op.is_call() || op.effects().flags.contains(EffectFlags::MAY_CALL) {
+            if (op.is_call() && op != Op::Safepoint)
+                || op.effects().flags.contains(EffectFlags::MAY_CALL)
+            {
                 return None;
             }
         }
     }
-    // A field stored through two different values is left alone.
-    let mut groups: Vec<(Slot, Option<Value>, Vec<Inst>)> = Vec::new();
+    let preds = func.predecessors();
+    let rpo: HashMap<Block, usize> = func
+        .reverse_postorder()
+        .into_iter()
+        .enumerate()
+        .map(|(i, b)| (b, i))
+        .collect();
+    for &block in &lp.blocks {
+        if block != lp.header && preds[block].iter().any(|&p| rpo[&p] >= rpo[&block]) {
+            return None;
+        }
+    }
+    let defined = loop_defined(func, lp);
+    let mut tried: HashSet<Slot> = HashSet::default();
     for &block in &lp.blocks {
         for &inst in &func.blocks[block].insts {
-            let Some((slot @ Slot::Field { .. }, Some(value))) = access(func, &subst, inst) else {
+            let Some((slot @ Slot::Field { field, region, .. }, Some(_))) =
+                access(func, &none, inst)
+            else {
                 continue;
             };
             if !matches!(func.insts[inst].op, Op::Store { .. } | Op::StoreElement)
-                || VRepr::of_type(func.value_type(value)) != VRepr::Tagged
+                || !tried.insert(slot)
             {
                 continue;
             }
             let obj = func.args(inst)[0];
-            match groups.iter_mut().find(|(s, _, _)| *s == slot) {
-                Some((_, o, stores)) if *o == Some(obj) => stores.push(inst),
-                Some((_, o, _)) => *o = None,
-                None => groups.push((slot, Some(obj), vec![inst])),
+            if defined.contains(&obj) {
+                continue;
+            }
+            let typed = matches!(
+                func.value_type(obj),
+                Type::Heap(_) | Type::Vector | Type::Pair
+            );
+            if !typed && dominating_base(func, dom, lp, slot).is_none() {
+                continue;
+            }
+            if let Some(accesses) = field_accesses(func, lp, slot, obj, region) {
+                return Some(Plan {
+                    obj,
+                    field,
+                    region,
+                    accesses,
+                });
             }
         }
     }
-    groups.into_iter().find_map(|(slot, obj, stores)| {
-        let obj = obj.filter(|obj| !defined.contains(obj))?;
-        let Slot::Field { field, region, .. } = slot else {
-            return None;
-        };
-        plan_field(func, lp, slot, obj, field, region, stores)
-    })
+    None
 }
 
-fn plan_field(
+/// The loads and stores of `slot` in the loop, if nothing else there touches its
+/// region and every store writes a tagged value through `obj`.
+fn field_accesses(
     func: &Func,
     lp: &Loop,
     slot: Slot,
     obj: Value,
-    field: u32,
     region: MemoryRegion,
-    stores: Vec<Inst>,
-) -> Option<Plan> {
+) -> Option<HashSet<Inst>> {
+    let none = Subst::default();
     let range = MemoryRanges::region(region);
-    let own: HashSet<Inst> = stores.iter().copied().collect();
-    let stored: HashSet<Value> = stores
-        .iter()
-        .map(|&s| *func.args(s).last().unwrap())
-        .collect();
+    let mut accesses = HashSet::default();
+    let mut barriers = Vec::new();
+    let mut stored = HashSet::default();
     for &block in &lp.blocks {
         for &inst in &func.blocks[block].insts {
-            if own.contains(&inst) {
-                continue;
-            }
             let op = func.insts[inst].op;
             let args = func.args(inst);
-            if op == Op::WriteBarrier && args[0] == obj && stored.contains(&args[1]) {
+            if op == Op::WriteBarrier {
+                barriers.push((args[0], args[1]));
                 continue;
             }
-            if op.effects().reads.overlaps(range) || writes_existing(op).overlaps(range) {
-                return None;
+            match access(func, &none, inst) {
+                Some((s, value)) if s == slot => {
+                    if let Some(value) = value {
+                        if args[0] != obj || VRepr::of_type(func.value_type(value)) != VRepr::Tagged
+                        {
+                            return None;
+                        }
+                        stored.insert(value);
+                    }
+                    accesses.insert(inst);
+                }
+                Some((Slot::Field { field, .. }, _)) if !matches!(slot, Slot::Field { field: f, .. } if f == field) =>
+                    {}
+                _ => {
+                    if op.effects().reads.overlaps(range) || writes_existing(op).overlaps(range) {
+                        return None;
+                    }
+                }
             }
         }
     }
+    barriers
+        .iter()
+        .all(|&(o, v)| o != obj || stored.contains(&v))
+        .then_some(accesses)
+}
 
-    let carried = carried_param(func, lp, slot)?;
+fn apply(func: &mut Func, lp: &Loop, plan: &Plan) {
+    let (pre, _) = ensure_preheader(func, lp).expect("a reachable loop has an entry");
+    let init = func
+        .push_inst(
+            pre,
+            Op::Load {
+                field: plan.field,
+                region: plan.region,
+            },
+            &[plan.obj],
+            Some(Type::Any),
+            None,
+        )
+        .expect("a load has a result");
+    let header_value = func.append_param(lp.header, Type::Any);
+    func.edit_term(pre, |func, term| {
+        term.for_each_edge_mut(|edge| {
+            if edge.block == lp.header {
+                edge.args.push(init, &mut func.pool);
+            }
+            true
+        });
+    });
+
     let preds = func.predecessors();
     let order: Vec<Block> = func
         .reverse_postorder()
@@ -149,86 +212,9 @@ fn plan_field(
         .filter(|&b| lp.member[b])
         .collect();
     let mut out: SecondaryMap<Block, Option<Value>> = SecondaryMap::new();
-    for &block in &order {
-        let mut cur = if block == lp.header {
-            carried
-        } else {
-            let mut agreed = None;
-            for &pred in &preds[block] {
-                let value = out[pred]?;
-                if agreed.is_some_and(|a| a != value) {
-                    return None;
-                }
-                agreed = Some(value);
-            }
-            agreed?
-        };
-        for &inst in &func.blocks[block].insts {
-            if own.contains(&inst) {
-                cur = *func.args(inst).last().unwrap();
-            }
-        }
-        out[block] = Some(cur);
-    }
-
-    let index = header_param_index(func, lp, carried)?;
-    for &block in &lp.blocks {
-        let term = func.blocks[block].term.as_ref()?;
-        for edge in term.edges() {
-            if edge.block == lp.header && func.edge_args(&edge)[index] != out[block]? {
-                return None;
-            }
-        }
-    }
-    for &block in &lp.blocks {
-        for succ in func.successors(block) {
-            if !lp.member[succ] && preds[succ].len() != 1 {
-                return None;
-            }
-        }
-    }
-    Some(Plan {
-        obj,
-        field,
-        region,
-        stores,
-        out,
-        carried,
-    })
-}
-
-/// The header parameter whose entry value is a load of `slot`.
-fn carried_param(func: &Func, lp: &Loop, slot: Slot) -> Option<Value> {
-    let subst = Subst::default();
-    let preds = func.predecessors();
-    let entries: Vec<Block> = preds[lp.header]
-        .iter()
-        .copied()
-        .filter(|&p| !lp.member[p])
-        .collect();
-    let [entry] = entries[..] else { return None };
-    let term = func.blocks[entry].term.as_ref()?;
-    let edges = term.edges();
-    let edge = edges.iter().find(|edge| edge.block == lp.header)?;
-    let args = func.edge_args(edge);
-    let params = func.params(lp.header);
-    args.iter().zip(params.iter()).find_map(|(&arg, &param)| {
-        let ValueDef::Inst(load) = func.value_def(arg) else {
-            return None;
-        };
-        matches!(access(func, &subst, load), Some((s, None)) if s == slot).then_some(param)
-    })
-}
-
-fn header_param_index(func: &Func, lp: &Loop, param: Value) -> Option<usize> {
-    func.params(lp.header).iter().position(|&p| p == param)
-}
-
-fn apply(func: &mut Func, lp: &Loop, plan: &Plan) {
-    let preds = func.predecessors();
-    let mut cache: HashMap<(FrameState, Value), FrameState> = HashMap::default();
+    let mut frames: HashMap<(FrameState, Value), FrameState> = HashMap::default();
     let mut with_store = |func: &mut Func, frame: FrameState, value: Value| {
-        *cache.entry((frame, value)).or_insert_with(|| {
+        *frames.entry((frame, value)).or_insert_with(|| {
             let mut data = func.frames[frame].clone();
             data.stores.push(PendingStore {
                 obj: plan.obj,
@@ -238,34 +224,37 @@ fn apply(func: &mut Func, lp: &Loop, plan: &Plan) {
             func.push_frame(data)
         })
     };
-    let own: HashSet<Inst> = plan.stores.iter().copied().collect();
-    let stored: HashSet<Value> = plan
-        .stores
-        .iter()
-        .map(|&s| *func.args(s).last().unwrap())
-        .collect();
-    let blocks: Vec<Block> = lp.blocks.iter().copied().collect();
-    for &block in &blocks {
+    let mut subst = Subst::default();
+    let mut joins: Vec<Block> = Vec::new();
+    for &block in &order {
         let mut cur = if block == lp.header {
-            plan.carried
+            header_value
         } else {
-            plan.out[preds[block][0]].expect("every loop block has a value")
+            let values: Vec<Value> = preds[block]
+                .iter()
+                .map(|&p| out[p].expect("a forward predecessor is done"))
+                .collect();
+            if values.iter().all(|&v| v == values[0]) {
+                values[0]
+            } else {
+                joins.push(block);
+                func.append_param(block, Type::Any)
+            }
         };
-        let insts = func.blocks[block].insts.clone();
         let mut dead: HashSet<Inst> = HashSet::default();
-        for inst in insts {
+        for inst in func.blocks[block].insts.clone() {
             let op = func.insts[inst].op;
-            if own.contains(&inst) {
-                cur = *func.args(inst).last().unwrap();
+            if plan.accesses.contains(&inst) {
+                match func.insts[inst].result {
+                    Some(result) => subst.add(result, cur),
+                    None => cur = *func.args(inst).last().expect("a store has a value"),
+                }
                 dead.insert(inst);
                 continue;
             }
-            if op == Op::WriteBarrier {
-                let args = func.args(inst);
-                if args[0] == plan.obj && stored.contains(&args[1]) {
-                    dead.insert(inst);
-                    continue;
-                }
+            if op == Op::WriteBarrier && func.args(inst)[0] == plan.obj {
+                dead.insert(inst);
+                continue;
             }
             if let Some(frame) = func.insts[inst].frame {
                 func.insts[inst].frame = Some(with_store(func, frame, cur));
@@ -276,21 +265,82 @@ fn apply(func: &mut Func, lp: &Loop, plan: &Plan) {
             let frame = with_store(func, frame, cur);
             func.set_terminator(block, Terminator::Deopt { frame });
         }
+        out[block] = Some(cur);
+    }
+
+    for &block in &order {
+        let value = out[block].expect("every loop block is done");
         for succ in func.successors(block) {
-            if lp.member[succ] {
+            if succ == lp.header || joins.contains(&succ) {
+                func.edit_term(block, |func, term| {
+                    term.for_each_edge_mut(|edge| {
+                        if edge.block == succ {
+                            edge.args.push(value, &mut func.pool);
+                        }
+                        true
+                    });
+                });
+            } else if !lp.member[succ] {
+                let targets = if preds[succ].len() == 1 {
+                    vec![succ]
+                } else {
+                    split_exits(func, block, succ)
+                };
+                for target in targets {
+                    for op in [
+                        Op::Store {
+                            field: plan.field,
+                            region: plan.region,
+                        },
+                        Op::WriteBarrier,
+                    ] {
+                        func.push_inst(target, op, &[plan.obj, value], None, None);
+                        let inst = func.blocks[target].insts.pop().expect("just pushed");
+                        func.blocks[target].insts.insert(0, inst);
+                    }
+                }
+            }
+        }
+    }
+    replace_uses(func, &subst);
+    unbox_checks(func, lp);
+}
+
+/// A block on each edge from `block` to `succ`, which has other predecessors.
+fn split_exits(func: &mut Func, block: Block, succ: Block) -> Vec<Block> {
+    let mut mids = Vec::new();
+    func.edit_term(block, |func, term| {
+        term.for_each_edge_mut(|edge| {
+            if edge.block == succ {
+                let args = edge.args.as_slice(&func.pool).to_vec();
+                let mid = func.new_block();
+                let onward = func.edge(succ, &args);
+                func.set_terminator(mid, Terminator::Jump(onward));
+                *edge = func.edge(mid, &[]);
+                mids.push(mid);
+            }
+            true
+        });
+    });
+    mids
+}
+
+/// `check.int64 (box.int64 x)` deopts only when `x` is outside the fixnum
+/// range: promoted loads pass the boxed value along.
+fn unbox_checks(func: &mut Func, lp: &Loop) {
+    for &block in &lp.blocks {
+        for inst in func.blocks[block].insts.clone() {
+            if func.insts[inst].op != Op::CheckInt64 {
                 continue;
             }
-            let value = plan.out[block].expect("every loop block has a value");
-            for op in [
-                Op::Store {
-                    field: plan.field,
-                    region: plan.region,
-                },
-                Op::WriteBarrier,
-            ] {
-                func.push_inst(succ, op, &[plan.obj, value], None, None);
-                let inst = func.blocks[succ].insts.pop().expect("just pushed");
-                func.blocks[succ].insts.insert(0, inst);
+            let ValueDef::Inst(boxed) = func.value_def(func.args(inst)[0]) else {
+                continue;
+            };
+            if func.insts[boxed].op == Op::Box(Repr::Int64) {
+                let raw = func.args(boxed)[0];
+                let data = &mut func.insts[inst];
+                data.op = Op::CheckFitsI32;
+                data.args = EntityList::from_slice(&[raw], &mut func.pool);
             }
         }
     }

@@ -273,8 +273,6 @@ pub(crate) fn run(func: &mut Func, name: &str) -> Result<PipelineStats, String> 
             dump(func, name, "polls", stats.rounds);
         }
     }
-    // Frames gain pending stores here, which no pass before lowering but
-    // `fsa` keeps.
     let sunk = sink::run(func);
     if sunk > 0 && config.verify {
         verify(func)

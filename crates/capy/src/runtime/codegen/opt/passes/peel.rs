@@ -312,6 +312,19 @@ fn profitable(func: &Func, lp: &Loop) -> bool {
                 chain.insert(result);
             }
         }
+        if let Some(Terminator::Branch {
+            cond,
+            then,
+            otherwise,
+        }) = &func.blocks[block].term
+            && known(&chain, *cond)
+            && [then, otherwise].iter().any(|edge| {
+                !lp.member[edge.block]
+                    && matches!(func.blocks[edge.block].term, Some(Terminator::Deopt { .. }))
+            })
+        {
+            return true;
+        }
     }
     false
 }

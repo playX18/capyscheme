@@ -36,9 +36,7 @@ pub struct FrameStateData {
     /// Objects escape analysis removed, with their field values at this point,
     /// rebuilt on deopt. A chain's innermost state lists every object it names.
     pub virtuals: Vec<VirtualObject>,
-    /// Stores `passes::sink` moved past this point, in program order. A deopt
-    /// makes them before it rebuilds the frames. Only a chain's innermost state
-    /// has them.
+    /// Stores `passes::sink` moved past this point, which a deopt makes first.
     pub stores: Vec<PendingStore>,
 }
 

@@ -88,7 +88,8 @@ pub type SitePath = Vec<(usize, u32)>;
 
 /// The code block each call site calls, found by optimizing an earlier
 /// build: the callee is a closure the function allocates or has checked.
-pub type LateTargets<'gc> = crate::runtime::codegen::opt::HashMap<SitePath, Gc<'gc, CodeBlock<'gc>>>;
+pub type LateTargets<'gc> =
+    crate::runtime::codegen::opt::HashMap<SitePath, Gc<'gc, CodeBlock<'gc>>>;
 
 impl<'gc> InlineCx<'gc> {
     pub fn root(
@@ -109,7 +110,11 @@ impl<'gc> InlineCx<'gc> {
 
     /// The path of the call whose return pc is `next` in the current body.
     fn site_path(&self, next: usize) -> SitePath {
-        let pcs = self.sites.iter().copied().chain(std::iter::once(next as u32));
+        let pcs = self
+            .sites
+            .iter()
+            .copied()
+            .chain(std::iter::once(next as u32));
         self.chain
             .iter()
             .zip(pcs)
@@ -271,7 +276,9 @@ fn structural_refusal(
             return Err("it is a recursive tail call".to_string());
         }
         if copies > MAX_RECURSIVE_COPIES {
-            return Err(format!("it is recursive and {copies} copies are already inlined"));
+            return Err(format!(
+                "it is recursive and {copies} copies are already inlined"
+            ));
         }
         if facts.size > MAX_RECURSIVE_INSTRUCTIONS {
             return Err(format!(

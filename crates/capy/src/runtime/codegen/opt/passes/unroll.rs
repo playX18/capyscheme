@@ -1,8 +1,5 @@
-//! Unrolls canonical counted loops (counter step `±1`) by a factor of 2 or 4:
-//! a new header tests the first and the last iteration of a group. A group cut
-//! short enters the last header copy, which runs one iteration, so OSR entries
-//! and leftover counts run the right number. Each iteration keeps the header's
-//! guards and frame states. Calls may sit only in the builder's cold blocks.
+//! Unrolls counted loops (step `±1`) by 2 or 4. A new header tests a group's
+//! first and last iteration; a group cut short runs the last header copy once.
 
 use crate::runtime::codegen::opt::HashMap;
 
