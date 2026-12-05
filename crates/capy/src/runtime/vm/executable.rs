@@ -9,7 +9,10 @@ pub fn write_executable(launcher: &Path, payload: &[u8], out: &Path) -> std::io:
     let image = std::fs::read(launcher)?;
     #[cfg(target_os = "macos")]
     check_header_room(&image)?;
-    let mut name = out.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    let mut name = out
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
     name.push(format!(".tmp-{}", std::process::id()));
     let tmp = out.with_file_name(name);
     write_image(&image, payload, &tmp)
