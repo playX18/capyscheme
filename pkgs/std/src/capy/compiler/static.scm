@@ -8,7 +8,7 @@
   (export static-link)
   (import (rnrs)
     (rnrs hashtables)
-    (capy)
+    (except (capy) filter for-all fxmod partition |#%app|)
     (only (srfi 1) filter-map)
     (only (srfi 13) string-join string-suffix?)
     (core pretty-print)
@@ -696,9 +696,20 @@
           (not (defines? n sym))
           (shadow-target sym)))
 
+      ;; The library a procedure of the node N belongs to: its name as the expander gave it, #f for
+      ;; the program. The merged linklet has no other way to say.
+      (define (owned-meta n meta)
+        (let ([key (node-key n)])
+          (cons (cons 'library (and (not (and (pair? key) (eq? (car key) '%program))) key))
+            (if (list? meta) meta '()))))
+
       (define (rewrite n t)
         (let rw ([t t])
           (cond
+            [(proc? t)
+              (let ([t (term-map-children t rw)])
+                (make-proc (term-src t) (proc-args t) (proc-body t) (owned-meta n (proc-meta t))
+                  (proc-ids t)))]
             [(global-ref? t) (rewrite-ref n t)]
             [(and (primref? t) (boot-defined-target n (primref-prim t)))
               => (lambda (tg) (lvar-term (term-src t) (primref-prim t) (cadr tg)))]
@@ -713,7 +724,7 @@
                 (if tg
                   (target-set t tg value)
                   (make-global-set (term-src t) (global-set-key t) (global-set-name t)
-                    (global-set-slot t) value)))]
+                    (global-set-slot t) value (global-set-id t))))]
             [else (term-map-children t rw)])))
 
       (define (origin-term name)
@@ -997,7 +1008,7 @@
                                  (hashtable-ref interesting s #f)))
                              (lambda (s) (hashtable-ref library s #f)))]
                    [stale (filter (lambda (s) (not (known? s))) (unique-keys (cdr entry)))])
-              (unless (or (null? stale) (and (eq? (car entry) 'library) (not library-check?)))
+              (unless (or (null? stale) (and (eq? (car entry) 'exported) (not library-check?)))
                 (format (current-error-port) ";; static: ~a names in the effect tables that nothing defines: ~s~%"
                   (car entry) stale))))
           (effect-table-names))))

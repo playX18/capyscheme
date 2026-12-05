@@ -10,6 +10,8 @@ pub enum GuardKind {
     Code,
     /// The post-call invalidation check.
     Invalidated,
+    /// A variable store found a watchpoint to fire.
+    Watched,
     /// An int32 add/sub/multiply overflow.
     IntOverflow,
     /// An int64 value that leaves the fixnum range when it is boxed.
@@ -48,6 +50,7 @@ impl GuardKind {
             GuardKind::Class => "class",
             GuardKind::Code => "code",
             GuardKind::Invalidated => "invalidated",
+            GuardKind::Watched => "watched",
             GuardKind::IntOverflow => "int-overflow",
             GuardKind::Int64Range => "int64-range",
             GuardKind::BigInt => "bigint",

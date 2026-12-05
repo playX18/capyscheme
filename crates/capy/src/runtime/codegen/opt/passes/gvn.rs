@@ -5,13 +5,15 @@
 //! write to their region; a call clobbers all regions, a safepoint none.
 //! Allocations and other effects are never merged.
 
-use std::collections::{HashMap, HashSet};
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 
 use cranelift_entity::SecondaryMap;
 
 use super::{PassOutcome, Subst, is_load, replace_uses, writes_existing};
 use crate::runtime::codegen::opt::ir::func::{Block, Func, Value, ValueDef};
-use crate::runtime::codegen::opt::ir::inst::{Constant, Inst, MemoryRanges, Op, Repr, Terminator};
+use crate::runtime::codegen::opt::ir::inst::{
+    Cmp, Constant, Inst, MemoryRanges, Op, Repr, Terminator,
+};
 use crate::runtime::codegen::opt::ir::types::{ClassRef, Type};
 
 type PureKey = (Op, Vec<Value>);
@@ -93,9 +95,29 @@ fn numbered(op: Op) -> bool {
     )
 }
 
+/// Whether `op` gives the same result with its two operands swapped, so its
+/// key can take them in a fixed order. Float addition and multiplication are
+/// left out: which NaN payload they return depends on operand order.
+fn commutative(op: Op) -> bool {
+    matches!(
+        op,
+        Op::AddI32
+            | Op::MulI32
+            | Op::AddI64
+            | Op::MulI64
+            | Op::AddI32Ovf
+            | Op::MulI32Ovf
+            | Op::BitI32(_)
+            | Op::BitI64(_)
+            | Op::EqBits
+            | Op::CmpI32(Cmp::Eq | Cmp::Ne)
+            | Op::CmpI64(Cmp::Eq | Cmp::Ne)
+    )
+}
+
 pub(super) fn run(func: &mut Func) -> PassOutcome {
     let mut subst = Subst::default();
-    let mut dead: HashSet<Inst> = HashSet::new();
+    let mut dead: HashSet<Inst> = HashSet::default();
     let mut work = number_pure(func, &mut subst, &mut dead);
     work += number_loads(func, &mut subst, &mut dead);
 
@@ -156,12 +178,12 @@ fn fold_known_branches(func: &mut Func) -> bool {
             _ => None,
         }
     };
-    let mut known: HashMap<Value, bool> = HashMap::new();
+    let mut known: HashMap<Value, bool> = HashMap::default();
     let mut rewrites: Vec<(Block, Terminator)> = Vec::new();
     let mut stack = vec![Visit::Enter(func.entry)];
     let mut pushed: SecondaryMap<Block, Option<Value>> = SecondaryMap::new();
     let same = Subst::default();
-    let mut checked: HashSet<(ClassRef, Value)> = HashSet::new();
+    let mut checked: HashSet<(ClassRef, Value)> = HashSet::default();
     let mut checked_log: Vec<(ClassRef, Value)> = Vec::new();
     let mut checked_marks: SecondaryMap<Block, usize> = SecondaryMap::new();
     // Whether `cond` is a class test that a dominating check decided.
@@ -286,11 +308,11 @@ fn number_pure(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> usiz
         }
     }
 
-    let mut avail: HashMap<PureKey, Value> = HashMap::new();
+    let mut avail: HashMap<PureKey, Value> = HashMap::default();
     let mut added: SecondaryMap<Block, Vec<PureKey>> = SecondaryMap::new();
     // The first value seen for each constant. It only names the constant in
     // keys, so it need not dominate the instructions that use it.
-    let mut constants: HashMap<Constant, Value> = HashMap::new();
+    let mut constants: HashMap<Constant, Value> = HashMap::default();
     let mut work = 0;
     let mut stack = vec![Visit::Enter(func.entry)];
     while let Some(visit) = stack.pop() {
@@ -323,6 +345,10 @@ fn number_pure(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> usiz
                             })
                             .collect()
                     };
+                    let mut args = args;
+                    if commutative(data.op) && args.len() == 2 && args[1] < args[0] {
+                        args.swap(0, 1);
+                    }
                     let key = (data.op, args);
                     match avail.get(&key) {
                         Some(&prev) => {
@@ -383,7 +409,7 @@ fn number_loads(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> usi
         }
     }
 
-    let mut avail: HashMap<LoadKey, (Value, MemoryRanges)> = HashMap::new();
+    let mut avail: HashMap<LoadKey, (Value, MemoryRanges)> = HashMap::default();
     let mut undo: Vec<Undo> = Vec::new();
     let mut marks: SecondaryMap<Block, usize> = SecondaryMap::new();
     let mut work = 0;

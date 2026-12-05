@@ -186,7 +186,12 @@ pub(crate) unsafe fn stress_tick(
     let block = crate::runtime::objectmodel::Closure::code_block(
         crate::runtime::objectmodel::Closure::from_value(closure),
     );
-    let _ = crate::runtime::codegen::jit::compile::invalidate_optimized(ctx, block, image);
+    let _ = crate::runtime::codegen::jit::compile::invalidate_optimized(
+        ctx,
+        block,
+        image,
+        crate::runtime::codegen::recorder::Invalidation::Lazy,
+    );
     if break_assumption(image) {
         evict();
     }

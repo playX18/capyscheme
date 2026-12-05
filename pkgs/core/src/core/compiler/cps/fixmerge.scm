@@ -4,7 +4,7 @@
 ;; is a term link, runs after `reify-graph!'.
 (library (core compiler cps fixmerge)
   (export merge-nested-groups!)
-  (import (core) (capy) (core compiler cps graph))
+  (import (core) (core compiler cps graph))
 
   (define (merge-nested-groups! g root)
     (let ([visited (make-eqv-hashtable)])

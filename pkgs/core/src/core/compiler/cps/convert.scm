@@ -15,7 +15,9 @@
     assertion-violation* ensure-string ensure-pair prim-box cached-prim-box
     convert-il)
   (import
-    (core) (capy)
+    (core) (only (capy)
+      &term call-with-continuation-mark fix-body make-linklet receive variable-bound?
+      variable-ref variable-set! variable? with-continuation-mark)
     (core compiler cps graph)
     (core compiler cps primitives)
     (prefix (core compiler tree-il terms) il:))
@@ -103,6 +105,16 @@
 
   (define (convert-il il)
     (define lvars (make-eq-hashtable))
+    (define owner #f)
+
+    ;; The library a linklet of NAME belongs to, as the expander named it, or #f for a program.
+    (define (linklet-owner name)
+      (and (pair? name) (not (eq? (car name) '%program)) name))
+
+    (define (owned-meta meta)
+      (if (and owner (or (not meta) (list? meta)) (not (safe-assq 'library meta)))
+        (cons (cons 'library owner) (or meta '()))
+        meta))
 
     (define (bind-new! sym id)
       (let ([lvar (make-lvar sym id)])
@@ -125,7 +137,7 @@
       (let* ([source (il-sourcev t)]
              [args (il:proc-args t)]
              [body (il:proc-body t)]
-             [meta (il:proc-meta t)]
+             [meta (owned-meta (il:proc-meta t))]
              [ids (il:proc-ids t)]
              [name (let ([e (safe-assq 'name meta)]) (if e (cdr e) #f))])
         (let loop ([ls-args args] [ls-ids ids] [acc '()])
@@ -266,7 +278,12 @@
                               (if (pair? ls)
                                 (loop (cdr ls) (cons (bind-new! (car ls) #f) acc))
                                 (reverse acc)))]
-                       [body (conv (il:linklet-term-body t))])
+                       [outer owner]
+                       [body (begin
+                               (set! owner (linklet-owner name))
+                               (let ([body (conv (il:linklet-term-body t))])
+                                 (set! owner outer)
+                                 body))])
                   (make-cterm 'linklet source (vector name imports exports lvs body meta) #f #f #f))]
               [else (assertion-violation 'cps-toplevel "unsupported Tree IL term" t)]))]))
 

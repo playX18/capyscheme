@@ -449,11 +449,6 @@ thunks! {
 
 }
 
-unsafe extern "llvm-intrinsic" {
-    #[link_name = "llvm.returnaddress"]
-    fn returnaddress(_: i32) -> *const u8;
-}
-
 // Exception constructors invoke Scheme from Rust, which is error prone; building the
 // conditions directly would be better.
 

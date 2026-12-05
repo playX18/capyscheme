@@ -18,6 +18,7 @@ pub mod masm;
 pub mod operation;
 pub(crate) mod opt;
 pub(crate) mod reclaim;
+pub(crate) mod recorder;
 pub(crate) mod reload;
 pub(crate) mod reloc;
 pub mod slow;

@@ -1029,6 +1029,10 @@ impl<T: Targets, S: SpecSource> Slow for CompiledContext<'_, T, S> {
 }
 
 impl<T: Targets, S: SpecSource> Speculation for CompiledContext<'_, T, S> {
+    fn counts_branches(&self) -> bool {
+        false
+    }
+
     fn arith_site(&mut self, kind: usize, field: usize) -> ArithSpec {
         self.spec.arith_site(&self.insn, kind, field)
     }

@@ -2,6 +2,7 @@
 
 use onlineasm::onlineasm;
 
+use crate::bytecode::def::OpcodeId;
 use crate::bytecode::def::{
     OpJump, OpJumpIfEq, OpJumpIfFalse, OpJumpIfFixnum, OpJumpIfGreater, OpJumpIfGreaterEqual,
     OpJumpIfLess, OpJumpIfLessEqual, OpJumpIfNotEq, OpJumpIfNotFixnum, OpJumpIfNotGreater,
@@ -11,14 +12,95 @@ use crate::bytecode::def::{
     OpSwitchFixnum, OpSwitchSymbol,
 };
 use crate::runtime::codegen::masm::{Cmp, Masm};
+use crate::runtime::codegen::stubs;
 use crate::runtime::codegen::template::{
-    ArithShape, Condition, Operand, SlowPath, TemplateContext, ftmp, tmp,
+    ArithShape, Condition, Operand, SlowPath, TemplateContext, emit_branch_register_immediate,
+    emit_branch_register_register, ftmp, metadata_field_offset, tmp,
 };
+use crate::runtime::interp::profile::BranchProfile;
 use crate::runtime::interp::profile::{
     ARITH_FIX_FLON, ARITH_FIXNUMS, ARITH_FLON_FIX, ARITH_FLON_FLON,
 };
 use crate::runtime::objectmodel::Value;
 use crate::runtime::sabi::{builtin_class_ids, regs};
+use std::mem::offset_of;
+
+/// Bumps the [`BranchProfile`] counter for the outcome `test` selects. `base` addresses the
+/// profile shifted by `delta` bytes; `test` jumps to its label when the branch is
+/// `jumps_when_taken`, and falls through otherwise.
+fn count_branch(
+    masm: &mut Masm,
+    base: onlineasm::VReg,
+    scratch: onlineasm::VReg,
+    delta: i32,
+    jumps_when_taken: bool,
+    test: impl FnOnce(&mut Masm, onlineasm::Label),
+) {
+    let taken = offset_of!(BranchProfile, taken) as i32 + delta;
+    let not_taken = offset_of!(BranchProfile, not_taken) as i32 + delta;
+    let (jumped, fell) = if jumps_when_taken {
+        (taken, not_taken)
+    } else {
+        (not_taken, taken)
+    };
+    let jump = masm.label();
+    let done = masm.label();
+    test(masm, jump);
+    stubs::emit_bump_counter(masm, base, fell as usize, scratch);
+    onlineasm!(*masm.assembler(); jmp {done};);
+    masm.bind(jump);
+    stubs::emit_bump_counter(masm, base, jumped as usize, scratch);
+    masm.bind(done);
+}
+
+fn emit_compare_branch(
+    masm: &mut Masm,
+    cond: Condition,
+    a: Operand,
+    b: Operand,
+    label: onlineasm::Label,
+) {
+    match (a, b) {
+        (Operand::Register(a), Operand::Register(b)) => {
+            emit_branch_register_register(masm, cond, a, b, label)
+        }
+        (Operand::Register(a), Operand::Immediate(b)) => {
+            emit_branch_register_immediate(masm, cond, a, b, label)
+        }
+        _ => unreachable!("a counted branch compares a register with a register or constant"),
+    }
+}
+
+/// Counts a branch in the metadata of kind `kind`, whose [`BranchProfile`] is field `field`.
+fn count_test<C: TemplateContext>(
+    masm: &mut Masm,
+    context: &mut C,
+    kind: usize,
+    field: usize,
+    jumps_when_taken: bool,
+    test: impl FnOnce(&mut Masm, onlineasm::Label),
+) {
+    context.metadata(masm, kind, field, tmp::T0, tmp::T3);
+    count_branch(masm, tmp::T0, tmp::T3, 0, jumps_when_taken, test);
+}
+
+/// `branch_if` that first counts the outcome in the instruction's branch profile.
+fn counted_branch_if<C: TemplateContext>(
+    masm: &mut Masm,
+    context: &mut C,
+    (kind, field): (usize, usize),
+    cond: Condition,
+    a: Operand,
+    b: Operand,
+    target: usize,
+) {
+    if context.counts_branches() {
+        count_test(masm, context, kind, field, true, |masm, label| {
+            emit_compare_branch(masm, cond, a, b, label)
+        });
+    }
+    context.branch_if(masm, cond, a, b, target);
+}
 
 pub fn op_jump<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.jump(masm, OpJump::OPERAND_TARGET);
@@ -26,8 +108,10 @@ pub fn op_jump<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
 
 pub fn op_jump_if_true<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.load_register(masm, OpJumpIfTrue::OPERAND_COND, tmp::T1);
-    context.branch_if(
+    counted_branch_if(
         masm,
+        context,
+        (OpJumpIfTrue::METADATA_KIND, OpJumpIfTrue::METADATA_BRANCH),
         Condition::Ne,
         Operand::Register(tmp::T1),
         Operand::Immediate(Value::VALUE_FALSE),
@@ -37,8 +121,10 @@ pub fn op_jump_if_true<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
 
 pub fn op_jump_if_false<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.load_register(masm, OpJumpIfFalse::OPERAND_COND, tmp::T1);
-    context.branch_if(
+    counted_branch_if(
         masm,
+        context,
+        (OpJumpIfFalse::METADATA_KIND, OpJumpIfFalse::METADATA_BRANCH),
         Condition::Eq,
         Operand::Register(tmp::T1),
         Operand::Immediate(Value::VALUE_FALSE),
@@ -48,8 +134,10 @@ pub fn op_jump_if_false<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
 
 pub fn op_jump_if_null<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.load_register(masm, OpJumpIfNull::OPERAND_SRC, tmp::T1);
-    context.branch_if(
+    counted_branch_if(
         masm,
+        context,
+        (OpJumpIfNull::METADATA_KIND, OpJumpIfNull::METADATA_BRANCH),
         Condition::Eq,
         Operand::Register(tmp::T1),
         Operand::Immediate(Value::VALUE_NULL),
@@ -59,8 +147,13 @@ pub fn op_jump_if_null<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
 
 pub fn op_jump_if_not_null<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.load_register(masm, OpJumpIfNotNull::OPERAND_SRC, tmp::T1);
-    context.branch_if(
+    counted_branch_if(
         masm,
+        context,
+        (
+            OpJumpIfNotNull::METADATA_KIND,
+            OpJumpIfNotNull::METADATA_BRANCH,
+        ),
         Condition::Ne,
         Operand::Register(tmp::T1),
         Operand::Immediate(Value::VALUE_NULL),
@@ -70,6 +163,16 @@ pub fn op_jump_if_not_null<C: TemplateContext>(masm: &mut Masm, context: &mut C)
 
 pub fn op_jump_if_pair<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.load_register(masm, OpJumpIfPair::OPERAND_SRC, tmp::T1);
+    if context.counts_branches() {
+        count_test(
+            masm,
+            context,
+            OpJumpIfPair::METADATA_KIND,
+            OpJumpIfPair::METADATA_BRANCH,
+            false,
+            |masm, label| pair_test(masm, tmp::T1, tmp::T3, label),
+        );
+    }
     let fall = masm.label();
     pair_test(masm, tmp::T1, tmp::T0, fall);
     context.jump(masm, OpJumpIfPair::OPERAND_TARGET);
@@ -79,6 +182,16 @@ pub fn op_jump_if_pair<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
 
 pub fn op_jump_if_not_pair<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.load_register(masm, OpJumpIfNotPair::OPERAND_SRC, tmp::T1);
+    if context.counts_branches() {
+        count_test(
+            masm,
+            context,
+            OpJumpIfNotPair::METADATA_KIND,
+            OpJumpIfNotPair::METADATA_BRANCH,
+            true,
+            |masm, label| pair_test(masm, tmp::T1, tmp::T3, label),
+        );
+    }
     let taken = masm.label();
     pair_test(masm, tmp::T1, tmp::T0, taken);
     context.next(masm);
@@ -98,6 +211,18 @@ pub fn op_jump_if_fixnum<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.load_register(masm, OpJumpIfFixnum::OPERAND_SRC, tmp::T1);
     let taken = masm.label();
     let number_tag = regs::NUMBER_TAG;
+    if context.counts_branches() {
+        count_test(
+            masm,
+            context,
+            OpJumpIfFixnum::METADATA_KIND,
+            OpJumpIfFixnum::METADATA_BRANCH,
+            true,
+            |masm, label| {
+                onlineasm!(*masm.assembler(); bqaeq {tmp::T1}, {number_tag}, {label};);
+            },
+        );
+    }
     onlineasm!(*masm.assembler();
         bqaeq {tmp::T1}, {number_tag}, {taken};
     );
@@ -109,6 +234,18 @@ pub fn op_jump_if_not_fixnum<C: TemplateContext>(masm: &mut Masm, context: &mut 
     context.load_register(masm, OpJumpIfNotFixnum::OPERAND_SRC, tmp::T1);
     let taken = masm.label();
     let number_tag = regs::NUMBER_TAG;
+    if context.counts_branches() {
+        count_test(
+            masm,
+            context,
+            OpJumpIfNotFixnum::METADATA_KIND,
+            OpJumpIfNotFixnum::METADATA_BRANCH,
+            true,
+            |masm, label| {
+                onlineasm!(*masm.assembler(); bqb {tmp::T1}, {number_tag}, {label};);
+            },
+        );
+    }
     onlineasm!(*masm.assembler();
         bqb {tmp::T1}, {number_tag}, {taken};
     );
@@ -118,8 +255,13 @@ pub fn op_jump_if_not_fixnum<C: TemplateContext>(masm: &mut Masm, context: &mut 
 
 pub fn op_jump_if_undefined<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.load_register(masm, OpJumpIfUndefined::OPERAND_SRC, tmp::T1);
-    context.branch_if(
+    counted_branch_if(
         masm,
+        context,
+        (
+            OpJumpIfUndefined::METADATA_KIND,
+            OpJumpIfUndefined::METADATA_BRANCH,
+        ),
         Condition::Eq,
         Operand::Register(tmp::T1),
         Operand::Immediate(Value::VALUE_UNDEFINED),
@@ -129,8 +271,13 @@ pub fn op_jump_if_undefined<C: TemplateContext>(masm: &mut Masm, context: &mut C
 
 pub fn op_jump_if_not_undefined<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.load_register(masm, OpJumpIfNotUndefined::OPERAND_SRC, tmp::T1);
-    context.branch_if(
+    counted_branch_if(
         masm,
+        context,
+        (
+            OpJumpIfNotUndefined::METADATA_KIND,
+            OpJumpIfNotUndefined::METADATA_BRANCH,
+        ),
         Condition::Ne,
         Operand::Register(tmp::T1),
         Operand::Immediate(Value::VALUE_UNDEFINED),
@@ -141,8 +288,10 @@ pub fn op_jump_if_not_undefined<C: TemplateContext>(masm: &mut Masm, context: &m
 pub fn op_jump_if_eq<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.load_register(masm, OpJumpIfEq::OPERAND_LHS, tmp::T1);
     context.load_register(masm, OpJumpIfEq::OPERAND_RHS, tmp::T2);
-    context.branch_if(
+    counted_branch_if(
         masm,
+        context,
+        (OpJumpIfEq::METADATA_KIND, OpJumpIfEq::METADATA_BRANCH),
         Condition::Eq,
         Operand::Register(tmp::T1),
         Operand::Register(tmp::T2),
@@ -153,8 +302,10 @@ pub fn op_jump_if_eq<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
 pub fn op_jump_if_not_eq<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.load_register(masm, OpJumpIfNotEq::OPERAND_LHS, tmp::T1);
     context.load_register(masm, OpJumpIfNotEq::OPERAND_RHS, tmp::T2);
-    context.branch_if(
+    counted_branch_if(
         masm,
+        context,
+        (OpJumpIfNotEq::METADATA_KIND, OpJumpIfNotEq::METADATA_BRANCH),
         Condition::Ne,
         Operand::Register(tmp::T1),
         Operand::Register(tmp::T2),
@@ -193,8 +344,15 @@ macro_rules! numeric_jump {
             } else if shape.emit_fixnum() {
                 masm.check_fixnums(tmp::T1, tmp::T2, tmp::T3, slow);
             }
+            let to_branch = (metadata_field_offset(OpcodeId::$Op, $Op::METADATA_BRANCH)
+                - metadata_field_offset(OpcodeId::$Op, $Op::METADATA_PROFILE)) as i32;
             if shape.emit_fixnum() {
                 masm.maybe_or_profile_immediate(context.profiling(), tmp::T0, ARITH_FIXNUMS, tmp::T3);
+                if context.counts_branches() {
+                    count_branch(masm, tmp::T0, tmp::T3, to_branch, true, |masm, label| {
+                        emit_branch_register_register(masm, $cond, tmp::T1, tmp::T2, label)
+                    });
+                }
                 context.branch_if(
                     masm,
                     $cond,
@@ -238,11 +396,16 @@ macro_rules! numeric_jump {
                     masm.unbox_double_fpr(ftmp::F0, tmp::T1, tmp::T3);
                     masm.unbox_double_fpr(ftmp::F1, tmp::T2, tmp::T3);
                 }
-                masm.flonum_cmp_bool(tmp::T0, ftmp::F0, ftmp::F1, $taken);
+                masm.flonum_cmp_bool(tmp::T3, ftmp::F0, ftmp::F1, $taken);
+                if context.counts_branches() {
+                    count_branch(masm, tmp::T0, tmp::T1, to_branch, true, |masm, label| {
+                        emit_branch_register_immediate(masm, $jump, tmp::T3, Value::VALUE_FALSE, label)
+                    });
+                }
                 context.branch_if(
                     masm,
                     $jump,
-                    Operand::Register(tmp::T0),
+                    Operand::Register(tmp::T3),
                     Operand::Immediate(Value::VALUE_FALSE),
                     $Op::OPERAND_TARGET,
                 );

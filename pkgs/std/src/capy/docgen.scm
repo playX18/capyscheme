@@ -1,6 +1,10 @@
 (library (capy docgen)
   (export document-modules docgen-main)
-  (import (core) (core sorting) (capy) (srfi 13) (srfi 180))
+  (import (core) (core sorting) (only (capy)
+      current-library-registry env-for-each env-public-interface implementation-version
+      instance-ref instance-symbols library-instance macro? procedure-documentation
+      procedure-sourcev read-line registered-library-keys resolve-env string-split
+      variable-bound? variable-ref write-string) (except (srfi 13) string->list string-copy string-downcase string-fill! string-for-each string-hash string-titlecase string-upcase) (srfi 180))
 
   ;; Extracts documentation for libraries: walks the requested modules at runtime (covering native
   ;; procedures, whose doc capy-derive attaches) and merges `;;` comment blocks from the source

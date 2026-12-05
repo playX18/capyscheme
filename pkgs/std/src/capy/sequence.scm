@@ -40,7 +40,7 @@
     for/last for*/last)
 
   (import (rnrs)
-          (capy))
+          (except (capy) filter for-all fxmod partition |#%app|))
 
   ;; NEXT! returns all values belonging to one sequence element.
   (define-record-type (iterator %make-iterator iterator?)

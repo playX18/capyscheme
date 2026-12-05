@@ -22,7 +22,7 @@
     window-size-width
     window-size-height)
   (import (rnrs)
-    (rename (capy)
+    (rename (except (capy) filter for-all fxmod partition |#%app|)
       (term/enable-raw-mode! raw-enable-raw-mode!)
       (term/disable-raw-mode! raw-disable-raw-mode!)
       (term/raw-mode-enabled? raw-raw-mode-enabled?)

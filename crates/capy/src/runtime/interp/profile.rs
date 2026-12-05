@@ -179,7 +179,7 @@ macro_rules! no_gc_refs {
         }
     )*};
 }
-no_gc_refs!(ArithProfile, ValueProfile, ArrayProfile);
+no_gc_refs!(ArithProfile, ValueProfile, ArrayProfile, BranchProfile);
 
 // SAFETY: the only GC reference is the stored word, traced in place.
 unsafe impl<T: ?Sized> Trace for GcCell<T> {
@@ -200,6 +200,58 @@ pub struct ArithProfile(pub AtomicU32);
 pub struct ValueProfile(pub AtomicU32);
 #[derive(Default)]
 pub struct ArrayProfile(pub AtomicU32);
+
+/// How often a conditional jump was taken and fell through, each saturating at
+/// [`HIT_SATURATION`]. Compiled code addresses the fields by offset.
+#[derive(Default)]
+#[repr(C)]
+pub struct BranchProfile {
+    pub taken: AtomicU32,
+    pub not_taken: AtomicU32,
+}
+
+impl BranchProfile {
+    #[inline(always)]
+    pub fn record(&self, taken: bool) {
+        let counter = if taken { &self.taken } else { &self.not_taken };
+        let count = counter.load(Relaxed);
+        if count < HIT_SATURATION {
+            counter.store(count + 1, Relaxed);
+        }
+    }
+
+    pub fn counts(&self) -> (u32, u32) {
+        (self.taken.load(Relaxed), self.not_taken.load(Relaxed))
+    }
+}
+
+impl Clone for BranchProfile {
+    fn clone(&self) -> Self {
+        let (taken, not_taken) = self.counts();
+        Self {
+            taken: AtomicU32::new(taken),
+            not_taken: AtomicU32::new(not_taken),
+        }
+    }
+}
+impl std::fmt::Debug for BranchProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("BranchProfile")
+            .field(&self.counts())
+            .finish()
+    }
+}
+impl PartialEq for BranchProfile {
+    fn eq(&self, other: &Self) -> bool {
+        self.counts() == other.counts()
+    }
+}
+impl Eq for BranchProfile {}
+impl std::hash::Hash for BranchProfile {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.counts().hash(state);
+    }
+}
 
 // Metadata structs derive `Clone`, `Debug` and equality, so the atomic cells implement
 // them over relaxed loads. Races only affect tests and dumps.

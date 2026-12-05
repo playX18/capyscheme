@@ -13,7 +13,7 @@
     make-waker)
 
   (import (rnrs)
-    (capy)
+    (except (capy) filter for-all fxmod partition |#%app|)
     (capy generator))
 
   (define-record-type waker

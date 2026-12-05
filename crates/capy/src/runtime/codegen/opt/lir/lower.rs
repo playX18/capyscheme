@@ -28,7 +28,8 @@ const BYTEVECTOR_CONTENTS_FIELD: u32 = 1;
 
 pub fn lower(func: &Func<'_>, name: &str) -> Result<LirFunc, String> {
     let sched = schedule::schedule(func);
-    let lir = Lowerer::new(func, &sched).run()?;
+    let mut lir = Lowerer::new(func, &sched).run()?;
+    lir.source_freq = func.block_frequencies();
     lir.verify()?;
     if opt().dump.iter().any(|stage| stage == "lir") {
         dump(&lir, name);
@@ -46,14 +47,15 @@ struct Lowerer<'a> {
     /// limb is in `int128_hi`.
     vregs: SecondaryMap<Value, Option<VReg>>,
     int128_hi: SecondaryMap<Value, Option<VReg>>,
-    /// Immediate constants are rebuilt in each block that uses them, so they
-    /// never live across a call or take a spill slot. There is one register per
-    /// (IR block, value).
-    local_consts: std::collections::HashMap<(Block, Value), VReg>,
-    const_cache: SecondaryMap<Block, std::collections::HashMap<Constant, VReg>>,
-    frame_consts: std::collections::HashMap<Value, VReg>,
-    closures: std::collections::HashSet<VReg>,
+    /// Constants are rebuilt near their uses so they do not live across calls:
+    /// in each block that uses an immediate, in the nearest dominator outside
+    /// the loop for a table or pool load. One register per (IR block, value).
+    local_consts: crate::runtime::codegen::opt::HashMap<(Block, Value), VReg>,
+    const_cache: SecondaryMap<Block, crate::runtime::codegen::opt::HashMap<Constant, VReg>>,
+    frame_consts: crate::runtime::codegen::opt::HashMap<Value, VReg>,
+    closures: crate::runtime::codegen::opt::HashSet<VReg>,
     cur_block: Block,
+    cur_inst: Option<Inst>,
     cur: LBlock,
 }
 
@@ -73,6 +75,7 @@ impl<'a> Lowerer<'a> {
             const_cache: SecondaryMap::new(),
             frame_consts: Default::default(),
             cur_block: func.entry,
+            cur_inst: None,
             cur,
         }
     }
@@ -161,13 +164,7 @@ impl<'a> Lowerer<'a> {
             return None;
         };
         match self.func.insts[inst].op {
-            Op::Const(
-                c @ (Constant::Int32(_)
-                | Constant::Int64(_)
-                | Constant::Bits(_)
-                | Constant::Block { .. }
-                | Constant::Double(_)),
-            ) => Some(c),
+            Op::Const(c) => Some(c),
             _ => None,
         }
     }
@@ -185,9 +182,11 @@ impl<'a> Lowerer<'a> {
     }
 
     fn number_store_kind(&self, value: Value) -> NumberStoreKind {
-        if self.number_store_fixnum(value, &mut std::collections::HashSet::new()) {
+        if self.number_store_fixnum(value, &mut crate::runtime::codegen::opt::HashSet::default()) {
             NumberStoreKind::Fixnum
-        } else if self.number_store_number(value, &mut std::collections::HashSet::new()) {
+        } else if self
+            .number_store_number(value, &mut crate::runtime::codegen::opt::HashSet::default())
+        {
             NumberStoreKind::Number
         } else {
             NumberStoreKind::Any
@@ -197,7 +196,7 @@ impl<'a> Lowerer<'a> {
     fn number_store_fixnum(
         &self,
         value: Value,
-        seen: &mut std::collections::HashSet<Value>,
+        seen: &mut crate::runtime::codegen::opt::HashSet<Value>,
     ) -> bool {
         if !seen.insert(value) {
             return false;
@@ -221,7 +220,7 @@ impl<'a> Lowerer<'a> {
     fn number_store_number(
         &self,
         value: Value,
-        seen: &mut std::collections::HashSet<Value>,
+        seen: &mut crate::runtime::codegen::opt::HashSet<Value>,
     ) -> bool {
         if !seen.insert(value) {
             return false;
@@ -246,8 +245,8 @@ impl<'a> Lowerer<'a> {
         &self,
         block: Block,
         index: u32,
-        seen: &mut std::collections::HashSet<Value>,
-        check: fn(&Self, Value, &mut std::collections::HashSet<Value>) -> bool,
+        seen: &mut crate::runtime::codegen::opt::HashSet<Value>,
+        check: fn(&Self, Value, &mut crate::runtime::codegen::opt::HashSet<Value>) -> bool,
     ) -> bool {
         let mut found = false;
         for (_, data) in self.func.blocks.iter() {
@@ -270,26 +269,41 @@ impl<'a> Lowerer<'a> {
         found
     }
 
-    /// The register of immediate `c` in the current block, one per distinct constant,
-    /// emitting its `Const` at first use.
-    fn const_vreg(&mut self, c: Constant) -> VReg {
-        if let Some(&vreg) = self.const_cache.get(self.cur_block).and_then(|m| m.get(&c)) {
+    /// The register of constant `c` in `block`, emitting its `Const` at first
+    /// use. `block` is the current block or an already lowered dominator, where
+    /// the `Const` goes before the terminator.
+    fn const_vreg(&mut self, block: Block, c: Constant) -> VReg {
+        if let Some(&vreg) = self.const_cache.get(block).and_then(|m| m.get(&c)) {
             return vreg;
         }
         let vreg = self.out.new_vreg(VRepr::of_constant(c), None);
-        self.push(LirInst::Const {
+        let inst = LirInst::Const {
             dst: vreg,
             value: c,
-        });
-        self.const_cache[self.cur_block].insert(c, vreg);
+        };
+        if block == self.cur_block {
+            self.push(inst);
+        } else {
+            let lir_block = self.blocks[block].expect("a dominator is lowered first");
+            self.out.blocks[lir_block].insts.push(inst);
+        }
+        self.const_cache[block].insert(c, vreg);
         vreg
     }
 
+    /// The block whose copy of constant `c` serves the current block.
+    fn const_home(&self, c: Constant) -> Block {
+        match c {
+            Constant::Table(_) | Constant::Pool { .. } => self.sched.outside_loops(self.cur_block),
+            _ => self.cur_block,
+        }
+    }
+
     fn reg(&self, value: Value) -> Result<VReg, String> {
-        if self.immediate(value).is_some() {
+        if let Some(c) = self.immediate(value) {
             return self
                 .local_consts
-                .get(&(self.cur_block, value))
+                .get(&(self.const_home(c), value))
                 .copied()
                 .ok_or_else(|| {
                     format!("{value} is used before it is rebuilt in {}", self.cur_block)
@@ -306,11 +320,12 @@ impl<'a> Lowerer<'a> {
     /// value that has not been emitted yet.
     fn ensure(&mut self, value: Value) -> Result<VReg, String> {
         if let Some(c) = self.immediate(value) {
-            if let Some(&vreg) = self.local_consts.get(&(self.cur_block, value)) {
+            let home = self.const_home(c);
+            if let Some(&vreg) = self.local_consts.get(&(home, value)) {
                 return Ok(vreg);
             }
-            let vreg = self.const_vreg(c);
-            self.local_consts.insert((self.cur_block, value), vreg);
+            let vreg = self.const_vreg(home, c);
+            self.local_consts.insert((home, value), vreg);
             return Ok(vreg);
         }
         if let Some(vreg) = self.vregs[value] {
@@ -345,7 +360,10 @@ impl<'a> Lowerer<'a> {
         if let Some(frame) = func.insts[inst].frame {
             self.ensure_frame(frame)?;
         }
-        self.emit(inst)
+        let outer = self.cur_inst.replace(inst);
+        let lowered = self.emit(inst);
+        self.cur_inst = outer;
+        lowered
     }
 
     fn ensure_frame(&mut self, frame: FrameState) -> Result<(), String> {
@@ -366,7 +384,7 @@ impl<'a> Lowerer<'a> {
         &mut self,
         frame: FrameState,
         value: Value,
-        markers: &mut std::collections::HashMap<Value, VReg>,
+        markers: &mut crate::runtime::codegen::opt::HashMap<Value, VReg>,
         building: &mut Vec<Value>,
     ) -> Result<VReg, String> {
         let func = self.func;
@@ -413,7 +431,7 @@ impl<'a> Lowerer<'a> {
     fn frame_values(&mut self, frame: FrameState) -> Result<Vec<FrameValue>, String> {
         let func = self.func;
         let mut out = Vec::new();
-        let mut markers = std::collections::HashMap::new();
+        let mut markers = crate::runtime::codegen::opt::HashMap::default();
         let mut building = Vec::new();
         for value in func.frame_placed_values(frame) {
             let vreg = self.frame_vreg(frame, value, &mut markers, &mut building)?;
@@ -435,7 +453,11 @@ impl<'a> Lowerer<'a> {
     fn exit(&mut self, frame: Option<FrameState>, kind: GuardKind) -> Result<DeoptExit, String> {
         let frame = frame.ok_or("a deopt has no frame state")?;
         let values = self.frame_values(frame)?;
-        Ok(self.out.new_exit(frame, values, kind))
+        let guard_pc = self
+            .cur_inst
+            .and_then(|inst| self.func.guard_pc.get(&inst).copied())
+            .unwrap_or(self.func.frames[frame].pc);
+        Ok(self.out.new_exit(frame, values, kind, guard_pc))
     }
 
     fn safepoint(&mut self, frame: Option<FrameState>) -> Result<SafePoint, String> {
@@ -537,22 +559,7 @@ impl<'a> Lowerer<'a> {
         let frame = func.insts[inst].frame;
         let args = func.args(inst);
         match op {
-            Op::Const(constant) => {
-                if let Some(&vreg) = self
-                    .const_cache
-                    .get(self.cur_block)
-                    .and_then(|m| m.get(&constant))
-                {
-                    self.alias(inst, vreg)?;
-                    return Ok(());
-                }
-                let dst = self.define_as(inst, VRepr::of_constant(constant))?;
-                self.push(LirInst::Const {
-                    dst,
-                    value: constant,
-                });
-                self.const_cache[self.cur_block].insert(constant, dst);
-            }
+            Op::Const(_) => return Err("a constant is rebuilt where it is used".into()),
             Op::CheckInt32 => {
                 let src = self.reg(args[0])?;
                 let exit = self.exit(frame, GuardKind::Fixnum)?;
@@ -660,6 +667,15 @@ impl<'a> Lowerer<'a> {
                     exit,
                 });
                 self.alias(inst, src)?;
+            }
+            Op::CheckUnwatched => {
+                let src = self.reg(args[0])?;
+                let exit = self.exit(frame, GuardKind::Watched)?;
+                self.push(LirInst::Guard {
+                    test: Test::Unwatched,
+                    src: Some(src),
+                    exit,
+                });
             }
             Op::CheckNotInvalid => {
                 let exit = self.exit(frame, GuardKind::Invalidated)?;
@@ -1326,7 +1342,7 @@ impl<'a> Lowerer<'a> {
             }
             Op::CheckBound { len, raw } => {
                 let index = self.reg(args[0])?;
-                let length = self.const_vreg(Constant::Int32(len as i32));
+                let length = self.const_vreg(self.cur_block, Constant::Int32(len as i32));
                 if raw {
                     let exit = self.exit(frame, GuardKind::Range)?;
                     self.push(LirInst::GuardIndex {
@@ -1730,7 +1746,7 @@ impl<'a> Lowerer<'a> {
         frame: Option<FrameState>,
         kind: GuardKind,
     ) -> Result<(), String> {
-        let zero = self.const_vreg(Constant::Int32(0));
+        let zero = self.const_vreg(self.cur_block, Constant::Int32(0));
         let exit = self.exit(frame, kind)?;
         self.push(LirInst::GuardCmp {
             cmp: Cmp::Ge,
@@ -1738,7 +1754,7 @@ impl<'a> Lowerer<'a> {
             rhs: zero,
             exit,
         });
-        let max = self.const_vreg(Constant::Int32(i32::MAX));
+        let max = self.const_vreg(self.cur_block, Constant::Int32(i32::MAX));
         let exit = self.exit(frame, kind)?;
         self.push(LirInst::GuardCmp {
             cmp: Cmp::Le,

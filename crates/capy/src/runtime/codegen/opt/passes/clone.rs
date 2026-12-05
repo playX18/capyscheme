@@ -1,6 +1,6 @@
 //! Copying terminators and frame states into a cloned region.
 
-use std::collections::HashMap;
+use crate::runtime::codegen::opt::HashMap;
 
 use cranelift_entity::EntityList;
 
@@ -45,6 +45,7 @@ impl FrameCloner {
             .parent
             .map(|parent| self.clone_frame(func, value, parent));
         let cloned = func.push_frame(FrameStateData {
+            stores: Vec::new(),
             code: data.code,
             pc: data.pc,
             closure,

@@ -5,7 +5,7 @@
 //! records effects in tables. The function changes after the whole analysis
 //! settles; any failure ([`Giveup`]) leaves it untouched.
 
-use std::collections::{HashMap, HashSet};
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 
 use cranelift_entity::{EntityList, EntityRef, SecondaryMap};
 
@@ -214,13 +214,10 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
         changed: false,
         work,
     };
-    if !crate::runtime::codegen::jit::config::opt().pea {
-        return outcome;
-    }
     let dom = func.dom_tree();
     let rpo: Vec<Block> = dom.rpo().to_vec();
     let mut objs = Vec::new();
-    let mut inst_obj: HashMap<Inst, u32> = HashMap::new();
+    let mut inst_obj: HashMap<Inst, u32> = HashMap::default();
     for &block in &rpo {
         for &inst in &func.blocks[block].insts {
             if let Some(obj) = candidate_of(func, inst) {
@@ -487,8 +484,8 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
         for (i, &b) in rpo.iter().enumerate() {
             rpo_num[b] = i as i64;
         }
-        let mut reserved = HashSet::from([func.entry]);
-        let mut osr_blocks = HashSet::new();
+        let mut reserved = HashSet::from_iter([func.entry]);
+        let mut osr_blocks = HashSet::default();
         for entry in &func.osr {
             reserved.insert(entry.block);
             osr_blocks.insert(entry.block);
@@ -496,7 +493,7 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
         for clause in &func.case_clauses {
             reserved.insert(clause.block);
         }
-        let mut inst_block = HashMap::new();
+        let mut inst_block = HashMap::default();
         for &b in rpo {
             for (i, &inst) in func.blocks[b].insts.iter().enumerate() {
                 inst_block.insert(inst, (b, i));
@@ -514,29 +511,29 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
             reserved,
             osr_blocks,
             inst_block,
-            alias: HashMap::new(),
-            fwd: HashMap::new(),
-            deleted: HashSet::new(),
-            new_args: HashMap::new(),
-            rewrites: HashMap::new(),
-            retarget: HashMap::new(),
-            ins_before: HashMap::new(),
-            ins_end: HashMap::new(),
-            ins_edge: HashMap::new(),
-            new_term: HashMap::new(),
-            frame_desc: HashMap::new(),
-            named: HashSet::new(),
+            alias: HashMap::default(),
+            fwd: HashMap::default(),
+            deleted: HashSet::default(),
+            new_args: HashMap::default(),
+            rewrites: HashMap::default(),
+            retarget: HashMap::default(),
+            ins_before: HashMap::default(),
+            ins_end: HashMap::default(),
+            ins_edge: HashMap::default(),
+            new_term: HashMap::default(),
+            frame_desc: HashMap::default(),
+            named: HashSet::default(),
             temps: Vec::new(),
-            idx_table: HashMap::new(),
+            idx_table: HashMap::default(),
             incoming: SecondaryMap::new(),
-            in_pos: HashMap::new(),
+            in_pos: HashMap::default(),
             block_edges: SecondaryMap::new(),
             has_back: SecondaryMap::new(),
-            edge_out: HashMap::new(),
-            eargs: HashMap::new(),
-            block_in: HashMap::new(),
+            edge_out: HashMap::default(),
+            eargs: HashMap::default(),
+            block_in: HashMap::default(),
             new_params: SecondaryMap::new(),
-            param_rec: HashMap::new(),
+            param_rec: HashMap::default(),
             removed: SecondaryMap::new(),
             store_sites: vec![Vec::new(); k],
             load_sites: vec![Vec::new(); k],
@@ -544,15 +541,15 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
             allocated: vec![false; k],
             dropped: vec![Vec::new(); k],
             imported: vec![false; k],
-            merge_input: HashMap::new(),
-            merge_imports: HashMap::new(),
-            loop_merge_of: HashMap::new(),
+            merge_input: HashMap::default(),
+            merge_imports: HashMap::default(),
+            loop_merge_of: HashMap::default(),
             call_obs: Vec::new(),
             progress: false,
             stores_folded: 0,
             stores_emitted: 0,
             used: SecondaryMap::new(),
-            reach_cache: HashMap::new(),
+            reach_cache: HashMap::default(),
             ext: SecondaryMap::new(),
             live: SecondaryMap::new(),
             virtual_frames: 0,
@@ -718,7 +715,7 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
                 Shape::Pair => {
                     let store = Op::Store {
                         field: i as u32,
-                        region: MemoryRegion::Heap,
+                        region: MemoryRegion::of_field(ClassRef::PAIR, i as u32),
                     };
                     self.emit(place, store, vec![m, mj], None, None);
                 }
@@ -920,7 +917,7 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
         };
         for &k in seen {
             let mut work = succs(k);
-            let mut visited = HashSet::new();
+            let mut visited = HashSet::default();
             while let Some(j) = work.pop() {
                 if j == k {
                     return Some(k);
@@ -1177,7 +1174,7 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
                     place,
                     Op::Load {
                         field: i as u32,
-                        region: MemoryRegion::Heap,
+                        region: MemoryRegion::of_field(ClassRef::PAIR, i as u32),
                     },
                     vec![w1],
                     Some(Type::Any),
@@ -1355,9 +1352,9 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
         let mut out = State::new();
         // Inputs of a new merged object: after this block they are known only
         // through the parameter.
-        let mut merged_inputs: HashSet<u32> = HashSet::new();
+        let mut merged_inputs: HashSet<u32> = HashSet::default();
         if !self.reserved.contains(&c) && !self.ext[c] {
-            let mut positions: HashMap<u32, HashSet<usize>> = HashMap::new();
+            let mut positions: HashMap<u32, HashSet<usize>> = HashMap::default();
             let mut keys_of: Vec<Vec<Key>> = Vec::with_capacity(np);
             for i in 0..np {
                 let mut keys = Vec::with_capacity(fwd.len());
@@ -1510,9 +1507,9 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
         let mut fin = Vec::new();
         // The merged objects of this header whose back-edge object was
         // checked through their parameter.
-        let mut through_param: HashSet<u32> = HashSet::new();
+        let mut through_param: HashSet<u32> = HashSet::default();
         // How many parameters each virtual object of the edge comes in.
-        let mut positions: HashMap<u32, usize> = HashMap::new();
+        let mut positions: HashMap<u32, usize> = HashMap::default();
         for &a in &av {
             if let Key::Obj(k) = self.key(&st, a)? {
                 *positions.entry(k).or_default() += 1;
@@ -1880,10 +1877,7 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
             };
         }
         match op {
-            Op::Load {
-                field,
-                region: MemoryRegion::Heap,
-            } => match field_pos(shape, nf, field) {
+            Op::Load { field, region } if region.is_heap() => match field_pos(shape, nf, field) {
                 Some(FieldPos::Length) => {
                     if result.is_some_and(|r| func.value_type(r) == Type::Int32) {
                         constant!(Constant::Int32(nf as i32))
@@ -1892,10 +1886,7 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
                 Some(FieldPos::Data(i)) if result.is_some() => forward!(fields[i]),
                 _ => {}
             },
-            Op::Store {
-                field,
-                region: MemoryRegion::Heap,
-            } => {
+            Op::Store { field, region } if region.is_heap() => {
                 if let Some(FieldPos::Data(i)) = field_pos(shape, nf, field) {
                     set_field!(i, args[1])
                 }
@@ -1923,6 +1914,11 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
             Op::StoreCell => {
                 if shape == Shape::Variable {
                     set_field!(0, args[1])
+                }
+            }
+            Op::CheckUnwatched => {
+                if shape == Shape::Variable {
+                    delete!()
                 }
             }
             Op::CallHelper(helper) => {
@@ -2374,7 +2370,7 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
 }
 
 fn apply(func: &mut Func, fx: Effects, objs: &[Obj], rpo: &[Block]) -> Res<()> {
-    let mut inst_cand: HashMap<Inst, u32> = HashMap::new();
+    let mut inst_cand: HashMap<Inst, u32> = HashMap::default();
     for (k, o) in objs.iter().enumerate() {
         if let Some(inst) = o.inst {
             inst_cand.insert(inst, k as u32);
@@ -2383,7 +2379,7 @@ fn apply(func: &mut Func, fx: Effects, objs: &[Obj], rpo: &[Block]) -> Res<()> {
 
     // The final arguments of every edge of the reachable blocks, or a giveup
     // before any change.
-    let mut finals: HashMap<Block, Vec<Vec<Value>>> = HashMap::new();
+    let mut finals: HashMap<Block, Vec<Vec<Value>>> = HashMap::default();
     for &b in rpo {
         let mut list = Vec::new();
         for (k, &target) in fx.block_edges[b].iter().enumerate() {
@@ -2422,8 +2418,8 @@ fn apply(func: &mut Func, fx: Effects, objs: &[Obj], rpo: &[Block]) -> Res<()> {
     }
 
     let mut frames = FrameMaker {
-        cache: HashMap::new(),
-        osr: HashMap::new(),
+        cache: HashMap::default(),
+        osr: HashMap::default(),
     };
 
     for &b in rpo {
@@ -2618,6 +2614,7 @@ impl FrameMaker {
             .collect();
         virtuals.extend(entries.iter().cloned());
         func.push_frame(FrameStateData {
+            stores: Vec::new(),
             code: data.code,
             pc: data.pc,
             closure: g(data.closure),
@@ -2655,6 +2652,7 @@ impl FrameMaker {
                         .map_or(v, |&(_, to)| to)
                 };
                 let fs = func.push_frame(FrameStateData {
+                    stores: Vec::new(),
                     code: data.code,
                     pc: data.pc,
                     closure: g(data.closure),

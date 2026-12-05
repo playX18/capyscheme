@@ -86,19 +86,23 @@
   (define-syntax define-condition-type
     (lambda (x)
       (syntax-case x ()
-        ((_ condition-type supertype
-            constructor
-            predicate
+        ((_ type-name supertype
+            make-name
+            pred-name
             (cond-fields cond-accessors)
             ...)
           (with-syntax (((rec-accessors ...) (generate-temporaries (syntax (cond-fields ...)))))
             (syntax (begin
-                     (define-record-type (condition-type constructor temp)
+                     (define-record-type (type-name make-name temp)
                        (parent supertype)
                        (nongenerative)
                        (fields (immutable cond-fields rec-accessors) ...))
-                     (define predicate
-                       (condition-predicate (record-type-descriptor condition-type)))
+                     (define pred-name
+                       (condition-predicate (record-type-descriptor type-name)))
                      (define cond-accessors
-                       (condition-accessor (record-type-descriptor condition-type) rec-accessors))
+                       (condition-accessor (record-type-descriptor type-name) rec-accessors))
+                     ...
+                     (declare-role type-name condition-type (parent supertype))
+                     (declare-role pred-name predicate (record type-name))
+                     (declare-role cond-accessors accessor (record type-name) (field 'cond-fields))
                      ...))))))))

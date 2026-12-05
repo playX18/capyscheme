@@ -1,6 +1,6 @@
 (import (rnrs)
   (srfi 64)
-  (capy)
+  (except (capy) filter for-all fxmod partition |#%app|)
   (capy cst-reader))
 
 (test-begin "capy cst-reader")
@@ -53,8 +53,8 @@
 
 (let ((doc (parse "(a (b c")))
   (test-equal "unclosed list at end of file" '(read/unclosed read/unclosed) (error-codes doc))
-  (test-equal "unclosed delimiters are reported at their opening position"
-    '((1 3) (1 0))
+  (test-equal "unclosed delimiters are reported at their opening position, in reading order"
+    '((1 0) (1 3))
     (map error-pos (cst-document-errors doc)))
   (test-equal "the partial form is a closed list" '(a (b c))
     (syntax->datum (cst-form-syntax (car (cst-document-forms doc)))))
@@ -84,8 +84,8 @@
        (doc (parse text)))
   (test-equal "recovered forms" 3 (length (cst-document-forms doc)))
   (test-equal "every unclosed list is reported" '(read/unclosed read/unclosed) (error-codes doc))
-  (test-equal "reported at the opening parenthesis, innermost first"
-    '((2 2) (1 0))
+  (test-equal "reported at the opening parenthesis, in reading order"
+    '((1 0) (2 2))
     (map error-pos (cst-document-errors doc)))
   (test-equal "the later forms are intact"
     '((define (h) 1) (display 2))
@@ -134,8 +134,10 @@
   (check "typing in a comment" "(0)\n(a)\n\n; a note\n(b)\n(c)\n(d)")
   (check "a form after a form" "(0)\n(a)\n\n; note\n(b)(z)\n(c)\n(d)")
   (check "gluing onto a form" "(0)\n(a)\n\n; note\n(b)q\n(c)\n(d)")
-  (check "an unclosed form" "(0)\n(a)\n\n; note\n(b\n(c)\n(d)")
-  (check "after the last form" "(0)\n(a)\n\n; note\n(b)\n(c)\n(d)\n(e"))
+  (test-assert "a new unclosed form is left to a full read, which may recover from it"
+    (not (cst-read-document-incremental doc "(0)\n(a)\n\n; note\n(b\n(c)\n(d)" "test.scm")))
+  (test-assert "an unclosed form at the end too"
+    (not (cst-read-document-incremental doc "(0)\n(a)\n\n; note\n(b)\n(c)\n(d)\n(e" "test.scm"))))
 
 
 ;; The (datum line col end-line end-col) of the syntax objects below STX, outermost first.
@@ -275,5 +277,40 @@
   (test-equal "forms after a fold-case directive are read with it, in an incremental parse too"
     '((foo) (bar) (baz))
     (map (lambda (f) (syntax->datum (cst-form-syntax f))) (cst-document-forms doc))))
+
+(let* ((doc (parse "(a b)\n(c (d\n(e)\n(f]\n"))
+       (forms (cst-document-forms doc)))
+  (test-equal "a form with read errors is repaired, the others are not" '(#f #t #f #t)
+    (map cst-form-repaired? forms))
+  (test-equal "a repaired form still has syntax" '((a b) (c (d)) (e) (f))
+    (map (lambda (f) (syntax->datum (cst-form-syntax f))) forms))
+  (test-equal "the errors of a form are those that start inside it"
+    '(() (read/unclosed read/unclosed) () (read/mismatched))
+    (map (lambda (f) (map cst-error-code (cst-form-errors f))) forms)))
+
+(let ((doc (parse "(a))\n#;")))
+  (test-equal "an error outside every form repairs none" '(#f) (map cst-form-repaired? (cst-document-forms doc))))
+
+(let* ((old (parse "(a)\n; about b\n(b)\n(c)\n"))
+       (new-text "(a)\n; about b\n(z)\n(c)\n")
+       (new (cst-read-document-incremental old new-text "test.scm")))
+  (test-assert "the first form is reused" (eq? (car (cst-document-forms old)) (car (cst-document-forms new))))
+  (test-equal "the comment before the form after the edit is kept" 3
+    (length (cst-form-prelude (cadr (cst-document-forms new)))))
+  (test-equal "the result is the fresh read"
+    (map (lambda (f) (list (cst-form-start-byte f) (cst-form-end-byte f) (length (cst-form-prelude f))))
+      (cst-document-forms (parse new-text)))
+    (map (lambda (f) (list (cst-form-start-byte f) (cst-form-end-byte f) (length (cst-form-prelude f))))
+      (cst-document-forms new))))
+
+(test-assert "a change that touches the end of the form before it is not reused"
+  (let* ((old (parse "ab (c)"))
+         (new (cst-read-document-incremental old "abx(c)" "test.scm")))
+    (or (not new)
+      (equal? (map (lambda (f) (syntax->datum (cst-form-syntax f))) (cst-document-forms new))
+        (list 'abx '(c))))))
+
+(test-assert "no incremental read after an unbalanced delimiter"
+  (not (cst-read-document-incremental (parse "(a\n(b)\n(c)") "(a\n(b)\n(d)" "test.scm")))
 
 (test-end "capy cst-reader")

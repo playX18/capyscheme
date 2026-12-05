@@ -26,6 +26,9 @@ pub struct Schedule {
     /// The floating values placed in each block, in value order. Value order
     /// is a topological order of the definitions.
     at_block: SecondaryMap<Block, Vec<Value>>,
+    /// For each block, its nearest dominator outside every loop the block is
+    /// in: the block itself when it is in no loop.
+    outside_loops: SecondaryMap<Block, Option<Block>>,
 }
 
 impl Schedule {
@@ -35,6 +38,10 @@ impl Schedule {
 
     pub fn values_in(&self, block: Block) -> &[Value] {
         &self.at_block[block]
+    }
+
+    pub fn outside_loops(&self, block: Block) -> Block {
+        self.outside_loops[block].unwrap_or(block)
     }
 }
 
@@ -76,7 +83,19 @@ pub fn schedule(func: &Func<'_>) -> Schedule {
     for &block in dom.rpo() {
         at_block[block].sort();
     }
-    Schedule { placed, at_block }
+    let mut outside_loops: SecondaryMap<Block, Option<Block>> = SecondaryMap::new();
+    for &block in dom.rpo() {
+        let up = dom
+            .idom(block)
+            .and_then(|parent| outside_loops[parent])
+            .filter(|&up| depth[up] < depth[block]);
+        outside_loops[block] = Some(up.unwrap_or(block));
+    }
+    Schedule {
+        placed,
+        at_block,
+        outside_loops,
+    }
 }
 
 struct Scheduler<'a> {

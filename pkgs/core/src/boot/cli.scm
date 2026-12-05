@@ -1,6 +1,27 @@
 (library (boot cli)
   (export enter eval-string eval-string/value enter-compiler)
-  (import (capy)
+  (import (only (capy)
+      %boot-header-requires %compile-boot-file %debuggable? %fresh-auto-compile
+      %load-compiled-path %load-extensions %load-path %record-migration-enable!
+      &compilation-errors *compile-backtrace-key* *simple-logger* - ... = and append apply
+      assertion-violation begin call-with-input-string canonicalize-path-string car cdr
+      char=? compilation-errors-condition? compile-barrier-kind! compile-file
+      compile-output-directory compile-warning-handler compile-wpo? cond
+      condition-compilation-diagnostics condition-message condition-who cons
+      current-directory current-error-port current-library-registry current-library-view
+      current-namespace current-output-port define disassembly display else eof-object?
+      eq? equal? error eval exit exp filter flush-output-port for-each format
+      gc-logging-enable! if implementation-name implementation-version install-compat!
+      install-r6rs! install-r7rs! instance-ref lambda length let let* library
+      library-instance line linker-libmap-view linker-view-key lint-calls? list load
+      load-program log log-level log:debug log:error log:info log:max-level
+      log:set-logger! log:set-max-level! log:trace log:warn make-reader map member
+      message-condition? namespace-import! newline not null? open-input-string or pair?
+      print put-string read read-datum resolve-env reverse runtime-stats-enable!
+      runtime-stats-report set! set-program-arguments! statistics string string->number
+      string->symbol string-append string-length string-ref string=? substring take
+      the-core-env unit-live-reload! unit-track-reloads! use-debug-level! warning
+      who-condition? with-exception-handler write zero?)
     (core control)
     (core repl)
     (core flags))
@@ -118,6 +139,8 @@
           'allowed '("human" "json"))
         (flag "lint"
           "Warn about code that is probably wrong: calls of known procedures with the wrong number of arguments")
+        (flag "types"
+          "Check the declared types of the code: the definitions that (: name type) declares against their bodies, and the calls of declared procedures")
         (flag "wpo"
           "Also write the .wpo file next to the output: the tree-IL of the libraries of the file, which --static merges instead of expanding the source again")
         (flag "static" "Link the program and everything it depends on into one boot-less fasl (needs --output)")
@@ -533,6 +556,8 @@
     (define json-errors? (equal? (flag-ref res "error-format") "json"))
     (when (flag-ref res "lint")
       ((lib-ref '(boot units) 'lint-calls?) #t))
+    (when (flag-ref res "types")
+      ((lib-ref '(boot units) 'check-types?) #t))
     (when (and wpo (or static boot-expander))
       (cli-error "--wpo cannot be combined with --static or --boot-expander"))
     (when wpo

@@ -110,7 +110,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.value_op(
             Op::Load {
                 field,
-                region: MemoryRegion::Heap,
+                region: MemoryRegion::of_field(ClassRef::PAIR, field),
             },
             &[pair],
             Type::Any,

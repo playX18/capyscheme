@@ -2,7 +2,7 @@
 
 (library (core compiler cfg prim)
   (export prim=? prim-name prim-name-string)
-  (import (core) (capy))
+  (import (core))
 
   (define (prim=? a b) (eq? a b))
   (define (prim-name p) p)

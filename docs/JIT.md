@@ -53,9 +53,18 @@ way as in baseline.
    `FrameState` (`ir/frame_state.rs`) that references the bytecode frames to rebuild.
    Speculation comes from the profile words (`build/profile.rs`). Each
    arithmetic site gets a plan (`build/arith.rs`), and each call site uses its
-   recorded callees (`build/calls.rs`). Inlining is in `build/inline.rs`. Record
+   recorded callees (`build/calls.rs`). Inlining is in `build/inline.rs`; a
+   recursive call, self calls included, inlines one level when it is not a
+   tail call and the body is at most 48 instructions. When the passes show
+   that a call the build kept calls a closure the function allocates, the
+   function is built and optimized once more with that site inlined
+   (`CAPY_OPT_LATE_INLINE`, default on). Record
    accessors and generic dispatch are devirtualized in `build/records.rs` and
-   `build/generics.rs`.
+   `build/generics.rs`. A `set!` of a variable or cell is a
+   `check.unwatched` guard and a plain store, so it clobbers only that cell;
+   it falls back to the runtime call where the exit profile blocked the
+   guard. Firing a watchpoint clears the variable's set, so stores take the
+   fast path again until a unit folds the variable once more.
 2. **Passes** (`passes/`). See the next section.
 3. **Constants** (`constants.rs`). The constant table and code slots of the unit.
 4. **Lower** (`lir/`). SSA becomes architecture-neutral LIR on virtual
@@ -69,7 +78,12 @@ way as in baseline.
    it, blocks stay in reverse postorder.
 7. **Emit** (`emit/`, `emit/x64.rs`, `emit/aarch64.rs`). The `onlineasm!` macro generates the function
    prologue, the blocks in allocation order, then the slow paths and deopt code.
-8. **Deopt** (`deopt/`). A failed guard jumps to its exit. Deopt code saves
+8. **Deopt** (`deopt/`). A failed guard jumps to its exit. Exits with the
+   same frame, guard kind, guard pc, locations and remat table share one
+   deopt point and its stub. A point's `pc` is where the interpreter resumes;
+   its `guard_pc` is the bytecode whose check failed, which the exit profile
+   and speculation blocking count. Before rebuilding frames, deopt makes the
+   point's pending stores (see `sink`). Deopt code saves
    the registers and calls `capy_opt_deopt` (`deopt/runtime.rs`). That function
    rebuilds the baseline frames, including inlined callees and objects that
    scalar replacement removed, and returns the baseline resume address.
@@ -77,9 +91,11 @@ way as in baseline.
 
 ### Fixpoint
 
-`passes::run` (`passes/mod.rs`) runs the passes repeatedly until nothing changes. Each function gets a budget of `DEFAULT_GAS` work units (400,000). Each pass is charged for the instructions and blocks it visits. When the budget runs out, the driver stops optimizing.
+`passes::run` (`passes/mod.rs`) runs the passes repeatedly until nothing changes. Each function gets a budget of `DEFAULT_GAS` work units (400,000). Each pass is charged for the instructions and blocks it visits. When the budget runs out, the driver stops optimizing. A branch or switch on a constant that the last round left is folded afterwards, since lowering gives a boolean constant no raw register.
 
 ### Passes
+
+Constants live at the front of the entry block, one per constant and type (`passes/consts.rs`, applied after building and after every pass). They dominate every use and no loop contains one, so invariance, entry frames and hoisting need no case for them. Lowering rebuilds each constant where it is used, so none lives across a call: an immediate in every block that uses it, a table or pool constant (a load) once per loop nest, in the nearest dominator outside the loop.
 
 The passes run in this order. "always" means the pass has no toggle and runs on
 every compile. "off" means the flag defaults to 0, and the pass does nothing
@@ -90,24 +106,29 @@ until the flag is set.
 | `simplify` | always | Constant folding on raw bits, branch folding, trivial block parameters, block merging. |
 | `range` | always | Forward interval analysis on `Int32`/`Int64`. Proves guards succeed, branches constant, and checked i64 arithmetic cannot overflow. |
 | `typeprop` | always | Removes redundant guards along the dominator tree. A `CheckInt32` under a `TestInt32` branch becomes a plain unbox. |
-| `gvn` | always | Dominator-scoped value numbering of pure values and guards. Also forwards loads past non-clobbering code in an extended basic block. |
+| `ce` | `CAPY_OPT_CE` (default on) | Conditional elimination on stamps (`ir/stamp.rs`): a value's set of kinds (fixnum, pair, `'()`, closure, ...) and its exact class or closure code. An optimistic fixpoint joins the stamps of each block parameter's edges, so a parameter fed `'()` and a pair is a list. A walk of the dominator tree narrows a tested value on both arms of its branch and after each check, folds type and `eq?` tests, and drops the checks it proves. With `CAPY_OPT_JOIN_DUP` (default on) it then copies a small join that ends in a branch onto each edge whose arguments decide that branch, when no value of the join is read past it. |
+| `gvn` | always | Dominator-scoped value numbering of pure values and guards. Commutative integer, bitwise and equality operations number in either operand order. Also forwards loads past non-clobbering code in an extended basic block. |
 | `devirt` | always | Turns a `CallGeneric` on a closure with known code into a `CallKnown`. The return policy is kept. |
 | `peel` | always | Copies the first iteration of a loop out of it when its guards test loop-invariant values. `typeprop` and `gvn` then remove the in-loop guards, and `licm` can hoist the loads. |
 | `licm` | always; `CAPY_OPT_SPEC_HOIST` (off) also hoists guards out of conditional blocks | Moves invariant pure operations, loads and header guards to a preheader. The innermost loop goes first, one move per step. |
 | `version` | `CAPY_OPT_VERSION` (off) | Duplicates a loop behind a pure test on the invariant guards. The fast clone has no guards, and the original loop runs otherwise. |
 | `unswitch` | `CAPY_OPT_UNSWITCH` (off) | Splits a loop on a loop-invariant branch into two clones, each with the branch folded to one arm. |
 | `strength` | always | Multiplies by powers of two become shifts or adds. Quotient, remainder and modulo by constants fold, using range facts. |
+| `repr` | always | Typed block parameters, so a loop-carried fixnum or flonum stays raw. A tagged value on an entry edge gets a guard there that deopts with the block's entry state (a loop header's poll frame), unless the exit profile has blocked speculation at that pc. Runs before `predicate`, which needs a raw counter, and before the unrollers, so they copy raw loops. Raw frame states. |
 | `predicate` | `CAPY_OPT_PREDICATE` (default on) | In a counted loop over a vector or bytevector, replaces the per-iteration index checks with one test in the preheader. Runs before the unrollers. |
-| `unroll` | always | 2x unrolling of counted loops with a canonical `±1` counter. The original header stays as the one-iteration tail. |
+| `unroll` | always | Unrolls counted loops with a canonical `±1` counter: 4x for at most 24 hot instructions and an ordering test (`<`, `<=`, `>`, `>=`), else 2x. The header tests the first and last iteration of a group, and a group cut short runs one iteration through the last header copy. Calls may sit only in the builder's cold blocks. |
 | `unroll_all` | `CAPY_OPT_UNROLL_ALL` (off) | Replicates small innermost loops that are not counted. |
 | `forward` | always | Store-to-load forwarding within an extended basic block. Removes write barriers on objects allocated in the same block. |
+| `carry` | `CAPY_OPT_CARRY` (default on) | In an innermost loop whose only write to a field, free variable or variable cell is a store every iteration, the value comes around in a header parameter: the preheader loads it (through a class-checked object defined before the loop, or behind a class test when the cell is untyped), each latch passes the last store, and the loads no store reaches read the parameter. The stores stay, so memory is current at deopts and exits. |
 | `bce` | always | Drops bounds checks that a dominating `index < length` test and a non-negative counter prove. |
-| `pea` | `CAPY_OPT_PEA` (default on) | Partial escape analysis (Stadler et al., CGO 2014). Replaces SROA and Cells passes. |
-| `sroa` | `CAPY_OPT_PEA=0` | Whole-function escape analysis. Scalar-replaces pairs, closures, envs, vectors, tuples and instances that do not escape. Frame states name the objects, and deopt rebuilds them. |
-| `cells` | `CAPY_OPT_PEA=0` | Local cell elimination. A `make-variable` box that cannot escape becomes SSA values. Deopt rebuilds the variable from a remat descriptor. |
-| `repr` | always | Typed block parameters, so a loop-carried flonum stays in an FPR. Raw frame states. |
+| `pea` | always | Partial escape analysis (Stadler et al., CGO 2014). Allocations that escape on some paths move to those paths, objects that never escape become their fields, and a `make-variable` box that does not escape becomes SSA values. Frame states name the removed objects, and deopt rebuilds them. |
 | `dce` | always | Dead pure instructions and unreachable blocks. Values named by a live frame state stay live. |
 | `strip` | `CAPY_OPT_STRIP_MINE` (default on) | Once, after the rounds. A counted loop without calls runs in chunks of `CAPY_OPT_STRIP_CHUNK` steps (1024) inside an outer loop that holds the safepoint poll. A loop that range facts bound to one chunk loses its poll. |
+| `polls` | always | Once, after `strip`. Drops a poll whose block is not a loop header when the header of its innermost loop polls and no cycle through the block avoids that header, so the copies `peel`, `unroll` and `version` make poll once per trip. |
+| `sink` | `CAPY_OPT_SINK` (default on) | Once, after `polls`. In an innermost loop without calls, a tagged field that `carry` passes in a header parameter is stored only on the exit edges. Every frame state in the loop lists the store as pending, with the value it has there, so a deopt makes it first. A loop that reads the field's region any other way, or whose exits join other edges, keeps its stores. |
+| `fsa` | `CAPY_OPT_FSA` (default on) | Once, last. A guard reached from an earlier deopt point of the same bytecode frame, with no call, fence or write to an existing object between them on any path, resumes at that point's state: the interpreter runs the bytecodes in between again. States never cross a loop header, and an earlier state may keep at most two values alive that the guard's own does not. |
+
+Loads and stores name a memory region (`MemoryRegion` in `ir/inst.rs`), and a write kills only loads of the regions it writes. A constant-index vector or record element and a field at the same word are one slot to `forward` and `carry`. Pair `car` and `cdr`, vector elements, bytevector contents and closure free variables are regions of their own. Free variables are written only while their closure is built, so calls do not clobber them, and immutable record fields load from the fixed region.
 
 
 ## Template contexts
@@ -368,6 +389,11 @@ Defaults are in `utils/flags.rs`.
 - `CAPY_OPT_PREDICATE`, `CAPY_OPT_STRIP_MINE`: bounds-check predication and loop strip mining. On by
   default. `CAPY_OPT_STRIP_CHUNK=n` sets the steps between two polls (default 1024).
 - `CAPY_OPT_UNROLL_ALL`: replicate small non-counted innermost loops. Off by default.
+- `CAPY_OPT_CE`, `CAPY_OPT_JOIN_DUP`, `CAPY_OPT_LATE_INLINE`: conditional
+  elimination, join duplication and late inlining. On by default.
+- `CAPY_OPT_CARRY`: loop-carried reads of stored slots. On by default.
+- `CAPY_OPT_SINK`: store sinking out of loops without calls. On by default.
+- `CAPY_OPT_FSA`: guards resume at the last state before them. On by default.
 - `CAPY_OPT_VERIFY=1`: verify the IR after every pass. Always on in debug builds. The IR after
   building and after the pipeline, and the LIR after lowering, are verified in every build.
 - `CAPY_OPT_REGALLOC=kind[,kind...]`: the register allocator, `LSRA` or `Greedy`.

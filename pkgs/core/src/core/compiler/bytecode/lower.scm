@@ -5,7 +5,8 @@
 ;; r[base-1] stays free. Registers live across the call are the mask of the return point.
 (library (core compiler bytecode lower)
   (export compile-program compile-procedure dense-span-for-keys)
-  (import (core) (capy)
+  (import (core) (only (capy)
+      env-ref hash make-env time variable-ref variable-set!)
     (core compiler cfg ir)
     (core compiler bytecode prims)
     (core compiler bytecode regalloc)

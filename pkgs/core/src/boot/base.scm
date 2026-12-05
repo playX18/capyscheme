@@ -683,23 +683,40 @@
               #t
               #f)))))
 
-    (define (match clauses alternate)
+    ;; TRAILING is the `else` clause after CLAUSES, or an empty list.
+    (define (match clauses alternate trailing)
       (syntax-case clauses ()
-        (((condition form ...) . rest)
-          (if (condition-matches? #'condition)
-            #'(begin form ...)
-            (match #'rest alternate)))
+        ((clause . rest)
+          (syntax-case #'clause ()
+            ((condition form ...)
+              (if (condition-matches? #'condition)
+                (begin
+                  (observe-inactive! #'rest 'unreached)
+                  (observe-inactive! trailing 'unreached)
+                  #'(begin form ...))
+                (begin
+                  (observe-inactive! #'(clause) 'condition)
+                  (match #'rest alternate trailing))))))
         (() (alternate))))
 
-    (syntax-case x (else)
-      ((_ clause ... (else form ...))
+    (define (else-clause? clause)
+      (syntax-case clause (else)
+        ((else form ...) #t)
+        (_ #f)))
+
+    (syntax-case x ()
+      ((_ clause ... last)
+        (else-clause? #'last)
         (match #'(clause ...)
           (lambda ()
-            #'(begin form ...))))
+            (syntax-case #'last ()
+              ((_ form ...) #'(begin form ...))))
+          #'(last)))
       ((_ clause ...)
         (match #'(clause ...)
           (lambda ()
-            (syntax-violation 'cond-expand "unfulfilled cond-expand" x)))))))
+            (syntax-violation 'cond-expand "unfulfilled cond-expand" x))
+          #'())))))
 
 (define-syntax require-extension
   (lambda (x)
@@ -1655,7 +1672,8 @@
                 [getter-name getter-name])
     #'((%define-shared-generic getter-name)
        (define-method (getter-name (obj class-name))
-        (slot-ref obj 'slot-name)))))
+        (slot-ref obj 'slot-name))
+       (declare-role getter-name accessor (record class-name) (field 'slot-name)))))
 
 (define-for-syntax (%define-class-setter-forms class-name slot-name setter-name)
   (with-syntax ([class-name class-name]
@@ -1664,7 +1682,8 @@
     #'((%define-shared-generic setter-name)
        (define-method (setter-name (obj class-name) value)
         (slot-set! obj 'slot-name value)
-        value))))
+        value)
+       (declare-role setter-name mutator (record class-name) (field 'slot-name)))))
 
 (define-for-syntax (%define-class-accessor-forms class-name slot-name accessor-name)
   (with-syntax ([class-name class-name]
@@ -1676,7 +1695,8 @@
         (slot-ref obj 'slot-name))
        (define-method ((setter accessor-name) (obj class-name) value)
         (slot-set! obj 'slot-name value)
-        value))))
+        value)
+       (declare-role accessor-name accessor (record class-name) (field 'slot-name)))))
 
 (define-for-syntax (%define-class-slot-accessor-forms form class-name slot)
   (syntax-case slot ()
@@ -1749,6 +1769,12 @@
                       (map (lambda (slot)
                             (%define-class-slot-accessor-forms form name slot))
                         slot-list))]
+                  [(slot-name ...)
+                    (map (lambda (slot)
+                          (syntax-case slot ()
+                            [name (identifier? #'name) #'name]
+                            [(name . _) #'name]))
+                      slot-list)]
                   [metaclass-value (or metaclass #'#f)]
                   [redefined-value redefined-value]
                   [(seal-form ...) seal-forms]
@@ -1763,6 +1789,7 @@
             #:default-initargs (list default-initarg ...)
             #:metaclass metaclass-value
             #:applicable applicable-value))
+         (declare-role name class (supers super ...) (slots 'slot-name ...))
          (class-post-initialize
           name
           (list #:name 'name
@@ -1919,14 +1946,17 @@
                (define name
                  (%remember-generic! (expansion-env) 'name
                    (%define-generic-object 'name 'signature (lambda () maker))))
+               (declare-role name generic)
                option-form
                ...)))))
     (syntax-case x (setter)
       [(_ name)
         (identifier? #'name)
-        #'(define name
+        #'(begin
+           (define name
             (%remember-generic! (expansion-env) 'name
-              (%define-generic-object 'name '(name) (lambda () (make-generic 'name)))))]
+              (%define-generic-object 'name '(name) (lambda () (make-generic 'name)))))
+           (declare-role name generic))]
       [(_ name option value ...)
         (and (identifier? #'name)
           (or (keyword? (syntax->datum #'option))
@@ -1940,10 +1970,12 @@
         (expand-setter-generic #'name #'1 #'(option value ...))]
       [(_ name required-dispatch-args)
         (identifier? #'name)
-        #'(define name
+        #'(begin
+           (define name
             (%remember-generic! (expansion-env) 'name
               (%define-generic-object 'name '(name required-dispatch-args)
-                (lambda () (make-generic 'name required-dispatch-args)))))]
+                (lambda () (make-generic 'name required-dispatch-args)))))
+           (declare-role name generic))]
       [(_ name required-dispatch-args option value ...)
         (identifier? #'name)
         (expand-generic #'name #'required-dispatch-args #'(option value ...))]
@@ -2221,6 +2253,11 @@
                       [qualifiers-value (datum->syntax x qualifiers)]
                       [no-next-value (not mentions?)]
                       [cursor-value cursor?]
+                      [(role ...)
+                        (if (identifier? generic)
+                          (list #`(declare-role #,generic method
+                                   (on #,@(filter identifier? specializers))))
+                          '())]
                       [(var ...) vars]
                       [(specializer ...) specializers]
                       [required-count (datum->syntax form required)]
@@ -2233,6 +2270,7 @@
           (if rest-var
             (with-syntax ([rest-id rest-var])
               #'(begin
+                 role ...
                  check ...
                  (add-method! generic-id
                    (list specializer ...)
@@ -2246,6 +2284,7 @@
                    'qualifiers-value
                    cursor-value)))
             #'(begin
+               role ...
                check ...
                (add-method! generic-id
                  (list specializer ...)

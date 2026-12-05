@@ -4,7 +4,7 @@
 //! are rewritten to them (Braun et al. on-the-fly construction), so a clone only
 //! needs to re-point exit edge arguments.
 
-use std::collections::{HashMap, HashSet};
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 
 use cranelift_entity::SecondaryMap;
 
@@ -39,7 +39,7 @@ pub(super) fn form_lcssa(func: &mut Func, lp: &Loop) -> bool {
     }
     let dom = func.dom_tree();
     let inst_block = inst_blocks(func);
-    let mut def_block: HashMap<Value, Block> = HashMap::new();
+    let mut def_block: HashMap<Value, Block> = HashMap::default();
     for &value in &live_outs {
         let block = match func.value_def(value) {
             ValueDef::Param { block, .. } => block,
@@ -53,8 +53,8 @@ pub(super) fn form_lcssa(func: &mut Func, lp: &Loop) -> bool {
     let defined = loop_defined(func, lp);
 
     // `defs` maps (exit block, live-out) to the exit block's parameter.
-    let mut defs: HashMap<(Block, Value), Value> = HashMap::new();
-    let mut exits: HashSet<Block> = HashSet::new();
+    let mut defs: HashMap<(Block, Value), Value> = HashMap::default();
+    let mut exits: HashSet<Block> = HashSet::default();
     for &src in &lp.blocks {
         let Some(mut term) = func.blocks[src].term.take() else {
             continue;
@@ -114,7 +114,7 @@ pub(super) fn form_lcssa(func: &mut Func, lp: &Loop) -> bool {
         preds: func.predecessors(),
         reach,
         defs,
-        memo: HashMap::new(),
+        memo: HashMap::default(),
     };
     let live_set: HashSet<Value> = live_outs.iter().copied().collect();
     let blocks: Vec<Block> = func.blocks.keys().collect();
@@ -131,7 +131,7 @@ pub(super) fn form_lcssa(func: &mut Func, lp: &Loop) -> bool {
         if used.is_empty() {
             continue;
         }
-        let mut values: HashMap<Value, Value> = HashMap::new();
+        let mut values: HashMap<Value, Value> = HashMap::default();
         for value in used {
             let reaching = updater.read(func, block, value);
             values.insert(value, reaching);
@@ -167,7 +167,7 @@ fn rewrite_block(func: &mut Func, block: Block, values: HashMap<Value, Value>) {
     }
     if let Some(term) = func.blocks[block].term.clone() {
         let map = LoopClone {
-            blocks: HashMap::new(),
+            blocks: HashMap::default(),
             values: values.clone(),
         };
         let rebuilt = clone_term(func, &map, &mut cloner, &term);

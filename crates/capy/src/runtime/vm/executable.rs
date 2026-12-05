@@ -9,6 +9,21 @@ pub fn write_executable(launcher: &Path, payload: &[u8], out: &Path) -> std::io:
     let image = std::fs::read(launcher)?;
     #[cfg(target_os = "macos")]
     check_header_room(&image)?;
+    let mut name = out
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    name.push(format!(".tmp-{}", std::process::id()));
+    let tmp = out.with_file_name(name);
+    write_image(&image, payload, &tmp)
+        .and_then(|()| std::fs::rename(&tmp, out))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+}
+
+fn write_image(image: &[u8], payload: &[u8], out: &Path) -> std::io::Result<()> {
+    let image = image.to_vec();
     let mut file = std::fs::File::create(out)?;
     #[cfg(target_os = "macos")]
     {

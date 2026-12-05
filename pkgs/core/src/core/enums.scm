@@ -44,4 +44,6 @@
                   (or (for-all (lambda (e) (memq e '(symbol1 ...)))
                        (syntax->datum (syntax (symbol3 (... ...)))))
                     (syntax-violation 'constructor-syntax "excpectd symbols which belong to the universe" x))
-                  (syntax (constructor '(symbol3 (... ...))))))))))))))))
+                  (syntax (constructor '(symbol3 (... ...))))))))
+          (declare-role type-name enumeration (symbols 'symbol1 ...))
+          (declare-role constructor-syntax enumeration-constructor (enumeration type-name))))))))))

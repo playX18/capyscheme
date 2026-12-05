@@ -1,6 +1,6 @@
 //! Dead code elimination.
 
-use std::collections::HashSet;
+use crate::runtime::codegen::opt::HashSet;
 
 use cranelift_entity::{EntityList, SecondaryMap};
 
@@ -76,10 +76,10 @@ fn prune_virtuals(func: &mut Func) -> bool {
     if func.frames.values().all(|data| data.virtuals.is_empty()) {
         return false;
     }
-    let mut needed: HashSet<(FrameState, Value)> = HashSet::new();
+    let mut needed: HashSet<(FrameState, Value)> = HashSet::default();
     for head in func.frames.keys().collect::<Vec<_>>() {
         let mut work = func.frame_placed_values(head);
-        let mut seen: HashSet<Value> = HashSet::new();
+        let mut seen: HashSet<Value> = HashSet::default();
         while let Some(value) = work.pop() {
             if !seen.insert(value) {
                 continue;
@@ -196,6 +196,7 @@ mod tests {
         let p = push(&mut func, entry, Op::Remat(RematKind::Pair), &[], Type::Any);
         let q = push(&mut func, entry, Op::Remat(RematKind::Pair), &[], Type::Any);
         let frame = func.push_frame(FrameStateData {
+            stores: Vec::new(),
             code: CodeRef::from_u32(0),
             pc: 0,
             closure: x,
@@ -292,6 +293,7 @@ mod tests {
             Type::Any,
         );
         let frame = func.push_frame(FrameStateData {
+            stores: Vec::new(),
             code: CodeRef::from_u32(0),
             pc: 0,
             closure: x,

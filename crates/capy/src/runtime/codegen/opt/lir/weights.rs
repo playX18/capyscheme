@@ -1,5 +1,6 @@
 //! Static block weights for layout and register allocation. With no runtime
-//! profile they are structural: each enclosing loop raises a block's weight.
+//! profile they are structural: each enclosing loop raises a block's weight. Branch
+//! profiles scale a block by how often its source block runs.
 
 use cranelift_entity::SecondaryMap;
 
@@ -112,7 +113,13 @@ pub(crate) fn block_weights(func: &LirFunc) -> SecondaryMap<LBlock, u64> {
     let mut weights: SecondaryMap<LBlock, u64> = SecondaryMap::with_default(1);
     for block in func.blocks.keys() {
         let entry = u64::from(block == func.entry) * 8;
-        weights[block] = 1 + 8 * loops[block] + entry;
+        let structural = 1 + 8 * loops[block] + entry;
+        let freq = func.blocks[block]
+            .source
+            .and_then(|source| func.source_freq.get(&source))
+            .copied()
+            .unwrap_or(1.0);
+        weights[block] = ((structural as f32 * freq).round() as u64).max(1);
     }
     weights
 }

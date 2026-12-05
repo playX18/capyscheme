@@ -5,7 +5,8 @@
     optimized-program? optimized-program-ssa optimized-program-graph-cps
     optimized-program-stats
     optimization-stats? optimization-stats-ref)
-  (import (core) (capy)
+  (import (core) (only (capy)
+      compile-debug-level)
     (core compiler cps graph)
     (only (core compiler cps convert) graph-function-program-graph
       graph-function-program-entry graph-function-program-root)
@@ -207,7 +208,7 @@
             (and dump-graph?
               (let ([root (read-term-link g (graph-function-program-root program))])
                 (unless root (error 'optimize-graph-func-to-ssa "graph root is dead"))
-                (render-graph g root)))]
+                (render-graph-sections g root)))]
            ;; Reify before group merging (the merge needs `is-reified').  The
            ;; merge changes no bindings or uses, so the reify info stays valid.
            [reify (phase-timed "scheme.opt.reify" (lambda () (reify-graph! g entry)))])
@@ -806,7 +807,7 @@
         (replace-with-existing-body! st g active-link term body)
         (let* ([choose (lambda (g site return-cont binders fns)
                          (choose-contification-insertion st g site return-cont binders fns))]
-               [owner-of (lambda (f) (st-function-owner-def st f))]
+               [owner-of (lambda (f) (or (st-function-owner-def st f) 'dead))]
                [scc (lambda () (scc:find-candidate choose g active-link term live body owner-of))]
                [dom (lambda () (dom:find-candidate choose g active-link term live body owner-of))]
                [candidate

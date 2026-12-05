@@ -5,7 +5,7 @@
 //! values); instruction results follow from operands. Guards and unboxing
 //! share one key ([`canon`]), so a branch refines the tagged value too.
 
-use std::collections::{HashMap, HashSet};
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 
 use cranelift_entity::SecondaryMap;
 
@@ -153,7 +153,7 @@ fn analyze_from<'a>(func: &'a Func<'a>, skip_osr: bool) -> Analysis<'a> {
     let osr_blocks: HashSet<Block> = if skip_osr {
         func.osr.iter().map(|entry| entry.block).collect()
     } else {
-        HashSet::new()
+        HashSet::default()
     };
     let mut incoming: SecondaryMap<Block, Vec<(Block, usize)>> = SecondaryMap::new();
     for &pred in &rpo {
@@ -245,12 +245,12 @@ impl<'a> Analysis<'a> {
     }
 
     pub(super) fn range_of(&self, block: Block, value: Value) -> Option<(i64, i64)> {
-        let mut memo = Memo::new();
+        let mut memo = Memo::default();
         self.interval_ctx(block, value, None, &mut memo).bounds()
     }
 
     pub(super) fn proves_fixnum(&self, block: Block, value: Value) -> bool {
-        let mut memo = Memo::new();
+        let mut memo = Memo::default();
         self.func.value_type(value) == Type::Any
             && matches!(
                 self.interval_ctx(block, value, None, &mut memo),
@@ -278,7 +278,7 @@ impl<'a> Analysis<'a> {
         if lo < 0 {
             return false;
         }
-        let mut memo = Memo::new();
+        let mut memo = Memo::default();
         let Some(length) = vector_length(self, block, vector, None, &mut memo) else {
             return false;
         };
@@ -294,7 +294,7 @@ impl<'a> Analysis<'a> {
         let inst = def_inst(self.func, cond)?;
         let data = &self.func.insts[inst];
         let args = self.func.args(inst);
-        let mut memo = Memo::new();
+        let mut memo = Memo::default();
         match data.op {
             Op::CmpI32(cmp) | Op::CmpI64(cmp) => {
                 if canon(self.func, args[0]) == canon(self.func, args[1]) {
@@ -642,7 +642,7 @@ impl<'a> Analysis<'a> {
             edges.push((pred, edge, refs));
         }
 
-        let mut keys: HashSet<Value> = HashSet::new();
+        let mut keys: HashSet<Value> = HashSet::default();
         for (_, _, refs) in &edges {
             keys.extend(
                 refs.keys()
@@ -657,7 +657,7 @@ impl<'a> Analysis<'a> {
         let mut param_states: Vec<Vec<State>> = Vec::with_capacity(edges.len());
         let mut key_states: Vec<Vec<State>> = Vec::with_capacity(edges.len());
         for (pred, edge, refs) in &edges {
-            let mut memo = Memo::new();
+            let mut memo = Memo::default();
             let mut states = Vec::with_capacity(params.len());
             for index in 0..params.len() {
                 let state = match self.func.edge_args(edge).get(index) {
@@ -674,7 +674,7 @@ impl<'a> Analysis<'a> {
             key_states.push(states);
         }
 
-        let mut out: HashMap<Value, State> = HashMap::new();
+        let mut out: HashMap<Value, State> = HashMap::default();
         for (index, &param) in params.iter().enumerate() {
             let state = param_states
                 .iter()
@@ -737,7 +737,7 @@ impl<'a> Analysis<'a> {
     /// The facts a branch edge into an arm proves about its comparison
     /// operands, keyed by canonical value.
     fn edge_refinements(&self, pred: Block, k: usize) -> HashMap<Value, State> {
-        let mut out = HashMap::new();
+        let mut out = HashMap::default();
         let Some(term) = &self.func.blocks[pred].term else {
             return out;
         };
@@ -762,7 +762,7 @@ impl<'a> Analysis<'a> {
             return out;
         };
         let args = self.func.args(inst);
-        let mut memo = Memo::new();
+        let mut memo = Memo::default();
         match self.func.insts[inst].op {
             Op::CmpI32(cmp) | Op::CmpI64(cmp) => {
                 let cmp = if positive { cmp } else { cmp.negated() };
@@ -1251,7 +1251,7 @@ fn widening(func: &Func, analysis: &Analysis, block: Block, value: Value) -> Opt
 }
 
 fn wide_uses(func: &Func) -> HashSet<Value> {
-    let mut wide = HashSet::new();
+    let mut wide = HashSet::default();
     for (_, block) in func.blocks.iter() {
         for &inst in &block.insts {
             if matches!(

@@ -518,6 +518,7 @@
     bitwise-length
     bitwise-bit-count
     make-variable-transformer
+    make-type-alias-transformer
     identifier?
     bound-identifier=?
     free-identifier=?
@@ -1415,6 +1416,9 @@
     %process-spawn*
     %process-kill
     %process-exec
+    %cpu-count
+    %set-process-priority!
+    %set-thread-background!
     %search-load-path
 
     %native-fork-thread
@@ -1485,6 +1489,7 @@
     _
     ...
     make-variable-transformer
+    make-type-alias-transformer
     identifier?
     bound-identifier=?
     free-identifier=?
@@ -1496,6 +1501,9 @@
     capture-lookup
     datum
     define-property
+    declare-role
+    declare-type
+    annotate-type
     unsyntax
     unsyntax-splicing)
   (import (capy))

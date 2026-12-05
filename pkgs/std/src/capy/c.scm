@@ -57,29 +57,31 @@
 (library (capy c)
   (export c-include c-include-library c-cache-directory c-native-available?
     c-include-report with-c-out c-out-ref)
-  (import (rnrs) (capy) (capy c driver) (capy c runtime))
+  (import (rnrs) (except (capy) filter for-all fxmod partition |#%app|) (capy c driver) (capy c runtime))
 
-  (define (unquote-literal d)
-    (if (and (pair? d) (eq? (car d) 'quote) (pair? (cdr d)))
-      (cadr d)
-      d))
+  ;; The datum of an option value; `'x` stands for x.
+  (define (option-value value)
+    (syntax-case value (quote)
+      [(quote v) (syntax->datum #'v)]
+      [_ (syntax->datum value)]))
 
-  ;; ((#:key value) ...) -> alist of (symbol . datum)
+  ;; (#:key value ...) as syntax -> alist of (symbol . datum)
   (define (parse-options who options)
     (let loop ([rest options] [acc '()])
-      (cond
-        [(null? rest) (reverse acc)]
-        [(and (keyword? (car rest)) (pair? (cdr rest)))
-          (loop (cddr rest)
-            (cons (cons (keyword->symbol (car rest)) (unquote-literal (cadr rest))) acc))]
-        [else (syntax-violation who "expected #:keyword value pairs" options)])))
+      (syntax-case rest ()
+        [() (reverse acc)]
+        [(key value . more)
+          (keyword? (syntax->datum #'key))
+          (loop #'more
+            (cons (cons (keyword->symbol (syntax->datum #'key)) (option-value #'value)) acc))]
+        [_ (syntax-violation who "expected #:keyword value pairs" (syntax->datum rest))])))
 
   (define-syntax c-include
     (lambda (stx)
       (syntax-case stx ()
         [(k header option ...)
           (let ([name (syntax->datum #'header)]
-                [options (parse-options 'c-include (syntax->datum #'(option ...)))])
+                [options (parse-options 'c-include #'(option ...))])
             (unless (string? name)
               (syntax-violation 'c-include "header name must be a string" stx #'header))
             (let* ([prefix (let ([p (assq 'prefix options)]) (and p (cdr p)))]

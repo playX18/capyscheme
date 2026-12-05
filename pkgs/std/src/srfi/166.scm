@@ -21,7 +21,7 @@
           (scheme inexact)
           (scheme repl)
           (scheme write)
-          (srfi 1)
+          (except (srfi 1) assoc for-each member)
           (prefix (srfi 125) 125:)
           (srfi 128)
           (srfi 130)

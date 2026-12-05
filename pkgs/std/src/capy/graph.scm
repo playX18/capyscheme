@@ -37,7 +37,7 @@
   (import
     (rnrs)
     (rnrs hashtables)
-    (capy)
+    (except (capy) filter for-all fxmod partition |#%app|)
     (capy binary-heap)
     (only (core) iota)
     (srfi 214))

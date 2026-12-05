@@ -2,7 +2,7 @@
 
 (library (core compiler cfg finish)
   (export finish-procedure)
-  (import (core) (capy)
+  (import (core) 
     (core compiler cfg rest)
     (core compiler cfg effects)
     (core compiler cfg switch)

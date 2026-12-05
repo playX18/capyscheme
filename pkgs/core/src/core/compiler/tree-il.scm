@@ -5,11 +5,24 @@
 
 (library (core compiler tree-il)
   (export
-
-    tree-il->scheme)
+    tree-il->scheme
+    tree-il->rows)
   (import (core)
     (core compiler tree-il terms)
-    (capy)
+    (core compiler listing)
+    (only (capy)
+      application-operands application-operator application? constant-value constant? fix-body
+      fix-ids fix-lhs fix-rhs fix? global-ref-name global-ref-slot global-ref? global-set-name
+      global-set-slot global-set-value global-set? identity if-else if-test if-then if?
+      inverse let-body let-ids let-lhs let-rhs let-style let? linklet-term-body
+      linklet-term-slots linklet-term? lref-sym lref? lset-name lset-sym lset-value lset?
+      primcall-args primcall-prim primcall? primref-prim primref? proc-args proc-body proc-ids
+      proc? receive receive-consumer receive-ids receive-producer receive-vars receive?
+      sequence-head sequence-tail sequence? syntax-error syntax-error-term-children
+      syntax-error-term-diagnostic syntax-error-term? syntax-expression syntax? term-src term?
+      unbound-variable-term-name unbound-variable-term-value unbound-variable-term?
+      values-values values? variable? void? wcm-key wcm-mark wcm-result wcm?
+      with-continuation-mark)
     (core match))
 
   (define (take-while proc lst)
@@ -24,7 +37,17 @@
     (if (and (vector? d) (> (vector-length d) 3)) (vector-ref d 3) "syntax error"))
 
   (define (tree-il->scheme term . option-arg)
-    (define options (if (null? option-arg) '() (car option-arg)))
+    (render-tree-il term (if (null? option-arg) '() (car option-arg)) #f))
+
+  ;; TERM as the rows of its Scheme rendering, each with the source of the term it renders.
+  (define (tree-il->rows term . option-arg)
+    (let ([sources (make-eq-hashtable)])
+      (datum->rows
+        (render-tree-il term (if (null? option-arg) '() (car option-arg)) sources)
+        (lambda (datum) (hashtable-ref sources datum #f)))))
+
+  ;; SOURCES is #f, or a table that receives the source of the term for each list it renders.
+  (define (render-tree-il term options sources)
     (define rename-lexicals?
       (or (memq 'denoise-lexicals? options)
         (memq 'strip-numeric-suffixes? options)))
@@ -337,6 +360,12 @@
                   `(,style ,(map binding-pair aliases rhs*) ,body*))))])))
 
     (define (emit term env used)
+      (let ([datum (emit-term term env used)])
+        (when (and sources (pair? datum) (not (void? term)) (not (hashtable-contains? sources datum)))
+          (hashtable-set! sources datum (term-src term)))
+        datum))
+
+    (define (emit-term term env used)
       (cond
         [(constant? term)
           `(quote ,(constant-value term))]

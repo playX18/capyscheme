@@ -4,7 +4,8 @@
 
 (library (core compiler city-hash)
   (export symbol-raw-hash city-hash-64)
-  (import (core) (capy))
+  (import (core) (only (capy)
+      hash))
 
   (define mask64 #xFFFFFFFFFFFFFFFF)
   (define k0 #xc3a5c85c97cb3127)

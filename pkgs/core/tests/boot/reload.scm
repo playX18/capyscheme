@@ -1,6 +1,6 @@
 ;;; Hot reloading: `(core reload)` redefines libraries whose sources changed.
 
-(import (srfi 64) (rnrs) (rnrs eval) (capy) (core parameters) (core reload))
+(import (srfi 64) (rnrs) (rnrs eval) (except (capy) filter for-all fxmod partition |#%app|) (core parameters) (core reload))
 
 (define dir
   (string-append (or (getenv "TMPDIR") "/tmp") "/capy-reload-"

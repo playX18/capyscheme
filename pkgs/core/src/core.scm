@@ -403,6 +403,9 @@
     define-method
     define-method-combination
     define-property
+    declare-role
+    declare-type
+    annotate-type
     define-values
     let-values
     let*-values
@@ -805,6 +808,7 @@
     make-undefined-violation
     make-uuid
     make-variable-transformer
+    make-type-alias-transformer
     make-vector
     make-violation
     make-warning
@@ -1185,7 +1189,7 @@
     ;; Keyword-aware application, `lambda`, `define` and `apply` replace
     ;; the primitive ones, which stay available as `|#%plain-app|` etc.
     (except (core primitives) |#%app| lambda define apply)
-    (rename (core primitives) (|#%app| |#%plain-app|))
+    (rename (only (core primitives) |#%app|) (|#%app| |#%plain-app|))
     (rename (core kw)
       (new-app |#%app|)
       (new-lambda lambda)

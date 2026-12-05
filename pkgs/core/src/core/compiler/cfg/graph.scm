@@ -1,7 +1,7 @@
 ;; CFG graph utilities.
 (library (core compiler cfg graph)
   (export loop-blocks block-successors)
-  (import (core) (capy) (core compiler cfg ir))
+  (import (core) (core compiler cfg ir))
 
   ;; The successors of `block' within `procedure': terminator successors plus
   ;; the entry block when the block tail-calls the procedure itself.

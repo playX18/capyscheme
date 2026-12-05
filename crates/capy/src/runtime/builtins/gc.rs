@@ -109,6 +109,25 @@ pub mod gc {
         Value::from(Str::new(ctx, snapshot.to_string(), true))
     }
 
+    /// The most memory the process has had resident, in bytes. MMTk does not return pages to the
+    /// system, so this is also about what the process holds now.
+    #[scheme(name = "peak-resident-bytes")]
+    pub fn peak_resident_bytes() -> Value<'gc> {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+        let ok = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } == 0;
+        let max = if ok {
+            unsafe { usage.assume_init() }.ru_maxrss.max(0) as u64
+        } else {
+            0
+        };
+        let bytes = if cfg!(target_os = "macos") {
+            max
+        } else {
+            max * 1024
+        };
+        Number::from_u64(ctx, bytes).into_value(ctx)
+    }
+
     #[scheme(name = "gc-statistics")]
     pub fn gc_statistics() -> Value<'gc> {
         let used = crate::heap::GC

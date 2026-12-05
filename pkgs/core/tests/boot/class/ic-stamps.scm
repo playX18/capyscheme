@@ -1,6 +1,6 @@
 (import (srfi 64)
         (rnrs)
-        (capy))
+        (except (capy) filter for-all fxmod partition |#%app|))
 
 (test-begin "boot class ic stamps")
 

@@ -1,8 +1,8 @@
 //! Functions: blocks with parameters, the instruction and value arenas, and
 //! dominators.
 
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
 use std::ops::{Index, IndexMut};
 use std::rc::Rc;
 
@@ -141,6 +141,9 @@ pub struct Func<'gc> {
     pub peeled: HashSet<Block>,
     pub unrolled: HashSet<Block>,
     pub spec_blocked: HashSet<u32>,
+    /// The pc of the bytecode a guard checks, when its frame resumes earlier
+    /// (`passes::fsa`). Exit profiles key on it.
+    pub guard_pc: HashMap<Inst, u32>,
     /// Allocations with no other reference before an OSR entry, computed on the
     /// builder's output (`passes::osralias`). Passes never add to it.
     pub osr_unaliased: HashSet<Inst>,
@@ -148,8 +151,20 @@ pub struct Func<'gc> {
     /// procedure. Read by the inliner to size a callee by its hot path; not
     /// kept up to date by the passes.
     pub cold_blocks: HashSet<Block>,
+    /// The profiled branches, by the block each ends. A pass that retargets or swaps the
+    /// arms of a branch leaves its hint stale, which [`Func::block_frequencies`] ignores.
+    pub branch_hints: HashMap<Block, BranchHint>,
     dom_cache: RefCell<Option<DomCache>>,
     dom_scratch: Cell<Vec<u32>>,
+}
+
+/// How a profiled conditional branch split: the chance of `then`, which `otherwise` takes
+/// the rest of.
+#[derive(Clone, Copy, Debug)]
+pub struct BranchHint {
+    pub then: Block,
+    pub otherwise: Block,
+    pub then_prob: f32,
 }
 
 struct DomCache {
@@ -257,15 +272,17 @@ impl<'gc> Func<'gc> {
             generic_deps: Vec::new(),
             generic_cold: false,
             checks_invalid: false,
-            osr_checks: HashSet::new(),
-            cell_checks: HashMap::new(),
-            versioned: HashSet::new(),
-            unswitched: HashSet::new(),
-            peeled: HashSet::new(),
-            unrolled: HashSet::new(),
-            spec_blocked: HashSet::new(),
-            osr_unaliased: HashSet::new(),
-            cold_blocks: HashSet::new(),
+            osr_checks: HashSet::default(),
+            cell_checks: HashMap::default(),
+            versioned: HashSet::default(),
+            unswitched: HashSet::default(),
+            peeled: HashSet::default(),
+            unrolled: HashSet::default(),
+            spec_blocked: HashSet::default(),
+            guard_pc: HashMap::default(),
+            osr_unaliased: HashSet::default(),
+            cold_blocks: HashSet::default(),
+            branch_hints: HashMap::default(),
             dom_cache: RefCell::new(None),
             dom_scratch: Cell::new(Vec::new()),
         }

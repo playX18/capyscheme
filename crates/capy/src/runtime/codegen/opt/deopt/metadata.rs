@@ -46,6 +46,12 @@ pub(crate) enum DeoptDest {
         from: u32,
         cnt: u32,
     },
+    /// The object of the pending store that the next value completes.
+    StoreObject,
+    /// The value of a pending store into word `word` of the last `StoreObject`.
+    StoreWord {
+        word: u32,
+    },
 }
 
 /// Destinations of the values of `frame`, in [`Func::frame_values`] order:
@@ -88,6 +94,12 @@ pub(crate) fn deopt_dests(func: &Func<'_>, frame: FrameState) -> Vec<DeoptDest> 
             },
             None => DeoptDest::Register { frame: index, reg },
         }));
+    }
+    for store in &func.frames[frame].stores {
+        dests.extend([
+            DeoptDest::StoreObject,
+            DeoptDest::StoreWord { word: store.word },
+        ]);
     }
     dests
 }

@@ -8,6 +8,7 @@ use super::*;
 use crate::bytecode::def::Instruction;
 use crate::runtime::codegen::opt::ir::frame_state::VirtualObject;
 use crate::runtime::codegen::opt::ir::inst::InstData;
+use crate::runtime::codegen::recorder;
 use crate::runtime::objectmodel::proc::Closure;
 
 /// The deepest inlining nest. The root is depth 0.
@@ -16,6 +17,13 @@ pub(super) const MAX_DEPTH: u32 = 5;
 pub(super) const MAX_CALLEE_INSTRUCTIONS: usize = 64;
 /// The bytecode instructions all inlined callees of a root may add up to.
 pub(super) const ROOT_BUDGET: u32 = 256;
+/// The most copies of one procedure an inlining nest may hold besides its
+/// outermost: a recursive call inlines this many levels and then calls.
+const MAX_RECURSIVE_COPIES: usize = 1;
+/// The largest callee a recursive call inlines, in bytecode instructions.
+/// Each level copies every recursive call of the body, so only small bodies
+/// (`fib`, `tak`, a tree walk) are worth it.
+const MAX_RECURSIVE_INSTRUCTIONS: usize = 48;
 /// The most targets a polymorphic site inlines.
 pub(super) const MAX_POLY: usize = 4;
 
@@ -67,7 +75,21 @@ pub(super) struct InlineCx<'gc> {
     /// The code blocks being built, outermost first, as rooted values. Only
     /// compared, never dereferenced beyond the comparison.
     pub chain: Vec<crate::runtime::objectmodel::Value<'gc>>,
+    /// The return pc of each inlined call on the way to the current body:
+    /// `sites[i]` is the call in `chain[i]` that inlined `chain[i + 1]`.
+    pub sites: Vec<u32>,
+    /// Call sites whose callee an earlier build of the root found known.
+    pub hints: Rc<LateTargets<'gc>>,
 }
+
+/// A call site: for each frame from the root down, its code block's bytecode
+/// address and its return pc.
+pub type SitePath = Vec<(usize, u32)>;
+
+/// The code block each call site calls, found by optimizing an earlier
+/// build: the callee is a closure the function allocates or has checked.
+pub type LateTargets<'gc> =
+    crate::runtime::codegen::opt::HashMap<SitePath, Gc<'gc, CodeBlock<'gc>>>;
 
 impl<'gc> InlineCx<'gc> {
     pub fn root(
@@ -81,7 +103,28 @@ impl<'gc> InlineCx<'gc> {
             depth: 0,
             remaining: Rc::new(Cell::new(ROOT_BUDGET)),
             chain: vec![code_block],
+            sites: Vec::new(),
+            hints: Rc::default(),
         }
+    }
+
+    /// The path of the call whose return pc is `next` in the current body.
+    fn site_path(&self, next: usize) -> SitePath {
+        let pcs = self
+            .sites
+            .iter()
+            .copied()
+            .chain(std::iter::once(next as u32));
+        self.chain
+            .iter()
+            .zip(pcs)
+            .map(|(code, pc)| {
+                let entry = code
+                    .try_as::<CodeBlock>()
+                    .map_or(0, |block| block.buffer.entry() as usize);
+                (entry, pc)
+            })
+            .collect()
     }
 
     pub fn disabled() -> Self {
@@ -209,6 +252,7 @@ fn structural_refusal(
     callee_code: &[u8],
     argc: u32,
     limit: usize,
+    tail: bool,
 ) -> Result<(), String> {
     if cx.depth >= MAX_DEPTH {
         return Err(format!("inlining depth {} is the limit", cx.depth));
@@ -226,10 +270,22 @@ fn structural_refusal(
             cx.remaining.get()
         ));
     }
-    // Recursive calls stay calls: an inlined body would call itself through
-    // the caller's frame, and the direct-call path is the cheaper fix.
-    if cx.chain.contains(&callee) {
-        return Err("it is already inlined into the caller (recursive)".to_string());
+    let copies = cx.chain.iter().filter(|&&code| code == callee).count();
+    if copies > 0 {
+        if tail {
+            return Err("it is a recursive tail call".to_string());
+        }
+        if copies > MAX_RECURSIVE_COPIES {
+            return Err(format!(
+                "it is recursive and {copies} copies are already inlined"
+            ));
+        }
+        if facts.size > MAX_RECURSIVE_INSTRUCTIONS {
+            return Err(format!(
+                "it is recursive and {} instructions is over {MAX_RECURSIVE_INSTRUCTIONS}",
+                facts.size
+            ));
+        }
     }
     if callee
         .try_as::<crate::runtime::objectmodel::CodeBlock>()
@@ -320,11 +376,49 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.func.codes.push(source)
     }
 
+    /// The code block this build is lowering: the root, or the callee being built for a splice.
+    pub(super) fn current_block(
+        &self,
+    ) -> Option<Gc<'gc, crate::runtime::objectmodel::CodeBlock<'gc>>> {
+        self.inline
+            .chain
+            .last()?
+            .try_as::<crate::runtime::objectmodel::CodeBlock>()
+    }
+
+    fn record_not_inlined(&self, pc: usize, callee: Option<&str>, why: &str) {
+        if recorder::on()
+            && let Some(block) = self.current_block()
+        {
+            recorder::not_inlined(
+                self.ctx,
+                block,
+                pc,
+                callee,
+                super::calls::refusal_name(why),
+                why,
+            );
+        }
+    }
+
+    fn record_inlined(&self, pc: usize, callee: &str, size: usize, hits: u32, native: bool) {
+        if recorder::on()
+            && let Some(block) = self.current_block()
+        {
+            let depth = self.inline.depth + 1;
+            recorder::inlined(self.ctx, block, pc, callee, size, hits, depth, native);
+            if !native {
+                recorder::speculate_target(self.ctx, block, pc, callee, hits);
+            }
+        }
+    }
+
     /// Logs that the call at `pc` is not inlined. `callee` names what it
     /// calls when that is known: the one profiled target, or the global the
     /// callee register was folded from.
     fn refuse(&self, pc: usize, callee: Option<&str>, why: &str) {
         super::calls::refused(why);
+        self.record_not_inlined(pc, callee, why);
         if !log::log_enabled!(target: crate::heap::logging::JIT_LOG_TARGET, log::Level::Info) {
             return;
         }
@@ -339,6 +433,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     fn skip_target(&self, pc: usize, callee: &str, why: &str) {
         super::calls::refused(why);
         super::calls::target_skipped();
+        self.record_not_inlined(pc, Some(callee), why);
         log::info!(
             target: crate::heap::logging::JIT_LOG_TARGET,
             "  opt: no inlining of target {callee} at pc {pc} of {}: {why}",
@@ -398,7 +493,40 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
             return Ok(None);
         }
-        let (site_hits, targets, poly) = match profile::call_shape(self.buffer, pc) {
+        let hinted = if self.inline.hints.is_empty() {
+            None
+        } else {
+            self.inline.hints.get(&self.inline.site_path(next)).copied()
+        };
+        let shape = profile::call_shape(self.buffer, pc);
+        // The optimized earlier build proved what the site calls here,
+        // whatever else it called elsewhere. The site keeps its own heat, so
+        // a cold site stays cold.
+        let shape = match (hinted, shape) {
+            (None, shape) => shape,
+            (Some(_), shape @ Some(CallShape::Mono(None))) => shape,
+            (Some(callee), Some(CallShape::Mono(Some(target)))) => {
+                Some(CallShape::Mono(Some(profile::CallTarget {
+                    callee,
+                    hits: target.hits,
+                })))
+            }
+            (Some(callee), Some(CallShape::Poly(targets))) => {
+                let hits = targets
+                    .iter()
+                    .map(|target| u64::from(target.hits))
+                    .sum::<u64>()
+                    .min(u64::from(u32::MAX)) as u32;
+                Some(CallShape::Mono(Some(profile::CallTarget { callee, hits })))
+            }
+            (Some(callee), Some(CallShape::Mega) | None) => {
+                Some(CallShape::Mono(Some(profile::CallTarget {
+                    callee,
+                    hits: FULL_HIT_CREDIT,
+                })))
+            }
+        };
+        let (site_hits, targets, poly) = match shape {
             Some(CallShape::Mono(Some(target))) => (target.hits, vec![target], false),
             Some(CallShape::Mono(None)) => {
                 {
@@ -533,6 +661,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 buffer.code(),
                 argc,
                 limit,
+                tail,
             )
             .and_then(|()| inline_score(target.hits, min_hits, &facts, &caller, self.inline.depth));
             // A size or score refusal may stem from cold code (error checks, record slow
@@ -548,6 +677,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                     buffer.code(),
                     argc,
                     MAX_HOT_PATH_CALLEE_INSTRUCTIONS,
+                    tail,
                 )
                 .is_ok();
             if let Err(why) = decision.as_ref()
@@ -576,6 +706,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             let mut cx = self.inline.clone();
             cx.depth += 1;
             cx.chain.push(callee_value);
+            cx.sites.push(next as u32);
             let blocked = |at: usize| target.callee.speculation_blocked(at as u32);
             let callee_label = crate::runtime::objectmodel::proc::procedure_label(target.callee);
             // The callee is the one constant closure the site calls: its free
@@ -828,6 +959,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                     code,
                 )?;
                 self.cur = rest;
+                self.record_inlined(pc, &candidate.label, candidate.size, candidate.hits, false);
                 log::info!(
                     target: crate::heap::logging::JIT_LOG_TARGET,
                     "  opt: inlined {} instructions of {} at pc {pc} of {} ({} hits, depth {}, {} of {count})",
@@ -866,6 +998,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 let edge = self.func.edge(cont, &edge_args);
                 self.terminate(Terminator::Jump(edge));
                 self.cur = rest;
+                self.record_inlined(pc, &arm.label, 0, arm.hits, true);
                 log::info!(
                     target: crate::heap::logging::JIT_LOG_TARGET,
                     "  opt: inlined native {} at pc {pc} of {} ({} hits, depth {}, {} of {count})",
@@ -924,6 +1057,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 candidate,
                 code,
             )?;
+            self.record_inlined(pc, &candidate.label, candidate.size, candidate.hits, false);
             log::info!(
                 target: crate::heap::logging::JIT_LOG_TARGET,
                 "  opt: inlined {} instructions of {} at pc {pc} of {} ({} hits, depth {}, 1 of 1)",
@@ -985,6 +1119,22 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             .filter_map(|&block| splice.blocks[block])
             .collect();
         self.cold_blocks.extend(cold);
+        let hints: Vec<(Block, BranchHint)> = candidate
+            .body
+            .branch_hints
+            .iter()
+            .filter_map(|(&block, hint)| {
+                Some((
+                    splice.blocks[block]?,
+                    BranchHint {
+                        then: splice.blocks[hint.then]?,
+                        otherwise: splice.blocks[hint.otherwise]?,
+                        then_prob: hint.then_prob,
+                    },
+                ))
+            })
+            .collect();
+        self.func.branch_hints.extend(hints);
 
         for dep in &candidate.body.deps {
             if !self
@@ -1558,6 +1708,7 @@ impl<'a, 'gc> Splice<'a, 'gc> {
             });
         }
         let new = FrameStateData {
+            stores: Vec::new(),
             code: self.code(data.code)?,
             pc: data.pc,
             closure: self.value(data.closure)?,

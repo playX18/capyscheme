@@ -7,7 +7,7 @@
     reify-free-vars-function-of-binder reify-free-vars-continuation-of-binder
     reify-free-vars-continuation-value?
     binder-set->list)
-  (import (core) (capy) (core compiler cps graph))
+  (import (core) (core compiler cps graph))
 
   (define-record-type (reify-info make-reify-info reify-info?)
     (fields entrypoint functions continuations free-vars))

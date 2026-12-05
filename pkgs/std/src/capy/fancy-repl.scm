@@ -13,7 +13,7 @@
     fancy-repl-history-load
     fancy-repl-history-save!)
 
-  (import (capy)
+  (import (except (capy) file-name-separator? filter for-all fxmod partition print receive |#%app|)
     (capy session)
     (capy term line)
     (capy term style)
@@ -22,7 +22,7 @@
     (core exceptions)
     (core files)
     (core parameters)
-    (core primitives)
+    (except (core primitives) |#%app|)
     (only (core repl) current-exception-printer)
     (rnrs)
     (srfi 8))

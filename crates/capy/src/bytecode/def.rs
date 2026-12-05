@@ -6,7 +6,7 @@
 use bytecodegen::bytecode_list;
 
 use crate::runtime::interp::profile::{
-    ArithProfile, ArrayProfile, CallLinkInfo, SlotSite, ValueProfile,
+    ArithProfile, ArrayProfile, BranchProfile, CallLinkInfo, SlotSite, ValueProfile,
 };
 
 pub use super::operand::*;
@@ -74,12 +74,18 @@ bytecode_list! {
                 #[relocatable(relative_start)]
                 target: i32,
             }
+            metadata {
+                branch: BranchProfile,
+            }
         }
         OpJumpIfFalse {
             args {
                 cond: Register,
                 #[relocatable(relative_start)]
                 target: i32,
+            }
+            metadata {
+                branch: BranchProfile,
             }
         }
         OpJumpIfNull {
@@ -88,12 +94,18 @@ bytecode_list! {
                 #[relocatable(relative_start)]
                 target: i32,
             }
+            metadata {
+                branch: BranchProfile,
+            }
         }
         OpJumpIfNotNull {
             args {
                 src: Register,
                 #[relocatable(relative_start)]
                 target: i32,
+            }
+            metadata {
+                branch: BranchProfile,
             }
         }
         OpJumpIfPair {
@@ -102,12 +114,18 @@ bytecode_list! {
                 #[relocatable(relative_start)]
                 target: i32,
             }
+            metadata {
+                branch: BranchProfile,
+            }
         }
         OpJumpIfNotPair {
             args {
                 src: Register,
                 #[relocatable(relative_start)]
                 target: i32,
+            }
+            metadata {
+                branch: BranchProfile,
             }
         }
         OpJumpIfFixnum {
@@ -116,12 +134,18 @@ bytecode_list! {
                 #[relocatable(relative_start)]
                 target: i32,
             }
+            metadata {
+                branch: BranchProfile,
+            }
         }
         OpJumpIfNotFixnum {
             args {
                 src: Register,
                 #[relocatable(relative_start)]
                 target: i32,
+            }
+            metadata {
+                branch: BranchProfile,
             }
         }
         OpJumpIfUndefined {
@@ -130,12 +154,18 @@ bytecode_list! {
                 #[relocatable(relative_start)]
                 target: i32,
             }
+            metadata {
+                branch: BranchProfile,
+            }
         }
         OpJumpIfNotUndefined {
             args {
                 src: Register,
                 #[relocatable(relative_start)]
                 target: i32,
+            }
+            metadata {
+                branch: BranchProfile,
             }
         }
         OpJumpIfEq {
@@ -145,6 +175,9 @@ bytecode_list! {
                 #[relocatable(relative_start)]
                 target: i32,
             }
+            metadata {
+                branch: BranchProfile,
+            }
         }
         OpJumpIfNotEq {
             args {
@@ -152,6 +185,9 @@ bytecode_list! {
                 rhs: Register,
                 #[relocatable(relative_start)]
                 target: i32,
+            }
+            metadata {
+                branch: BranchProfile,
             }
         }
         OpJumpIfLess {
@@ -163,6 +199,7 @@ bytecode_list! {
             }
             metadata {
                 profile: ArithProfile,
+                branch: BranchProfile,
             }
         }
         OpJumpIfLessEqual {
@@ -174,6 +211,7 @@ bytecode_list! {
             }
             metadata {
                 profile: ArithProfile,
+                branch: BranchProfile,
             }
         }
         OpJumpIfNumberEqual {
@@ -185,6 +223,7 @@ bytecode_list! {
             }
             metadata {
                 profile: ArithProfile,
+                branch: BranchProfile,
             }
         }
         OpJumpIfGreaterEqual {
@@ -196,6 +235,7 @@ bytecode_list! {
             }
             metadata {
                 profile: ArithProfile,
+                branch: BranchProfile,
             }
         }
         OpJumpIfGreater {
@@ -207,6 +247,7 @@ bytecode_list! {
             }
             metadata {
                 profile: ArithProfile,
+                branch: BranchProfile,
             }
         }
         OpJumpIfNotLess {
@@ -218,6 +259,7 @@ bytecode_list! {
             }
             metadata {
                 profile: ArithProfile,
+                branch: BranchProfile,
             }
         }
         OpJumpIfNotLessEqual {
@@ -229,6 +271,7 @@ bytecode_list! {
             }
             metadata {
                 profile: ArithProfile,
+                branch: BranchProfile,
             }
         }
         OpJumpIfNotNumberEqual {
@@ -240,6 +283,7 @@ bytecode_list! {
             }
             metadata {
                 profile: ArithProfile,
+                branch: BranchProfile,
             }
         }
         OpJumpIfNotGreaterEqual {
@@ -251,6 +295,7 @@ bytecode_list! {
             }
             metadata {
                 profile: ArithProfile,
+                branch: BranchProfile,
             }
         }
         OpJumpIfNotGreater {
@@ -262,6 +307,7 @@ bytecode_list! {
             }
             metadata {
                 profile: ArithProfile,
+                branch: BranchProfile,
             }
         }
         OpSwitchFixnum { args { src: Register, table: PoolReference } }

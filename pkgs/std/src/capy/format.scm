@@ -14,7 +14,7 @@
     current-indent-rules)
   (import (rnrs)
     (rnrs hashtables)
-    (capy)
+    (except (capy) filter for-all fxmod partition |#%app|)
     (capy cst-reader))
 
   (define default-indent-rules

@@ -4,7 +4,7 @@ mod arith;
 mod bits;
 pub(crate) mod calls;
 mod generics;
-mod inline;
+pub(crate) mod inline;
 mod instance;
 pub mod liveness;
 mod object;
@@ -13,9 +13,9 @@ mod records;
 mod scheme_records;
 mod text;
 
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 use crate::runtime::interp::profile::ValueShape;
 use cranelift_entity::{EntityList, EntityRef};
-use std::collections::{HashMap, HashSet};
 use std::mem::{offset_of, size_of};
 
 use crate::bytecode::def::{
@@ -29,7 +29,7 @@ use crate::runtime::codegen::opt::ir::frame_state::{
     CallSite, FrameState, FrameStateData, ReturnedValues,
 };
 use crate::runtime::codegen::opt::ir::func::{
-    Block, CaseClause, Func, OsrEntry, RestInfo, Value, ValueDef, reverse_postorder,
+    Block, BranchHint, CaseClause, Func, OsrEntry, RestInfo, Value, ValueDef, reverse_postorder,
 };
 use crate::runtime::codegen::opt::ir::inst::{
     Cmp, Constant, Edge, EffectFlags, Effects, Helper, Inst, MemoryRegion, Op, PrimRef, Repr,
@@ -54,11 +54,13 @@ struct ApplySite {
 
 type Regs = Vec<Option<Value>>;
 
-/// Lowers `code_block`'s bytecode to SSA, with no speculation.
+/// Lowers `code_block`'s bytecode to SSA. `late` names call sites whose callee an
+/// optimized earlier build found, to inline as if their profile named it.
 pub fn build<'gc>(
     mutation: MutationContext<'gc>,
     code_block: Gc<'gc, CodeBlock<'gc>>,
     root_closure: Option<Gc<'gc, crate::runtime::objectmodel::proc::Closure<'gc>>>,
+    late: std::rc::Rc<inline::LateTargets<'gc>>,
 ) -> Result<Func<'gc>, String> {
     let buffer = code_block.buffer;
     // Blocked pcs, where speculation failed too often, stay on baseline.
@@ -83,7 +85,11 @@ pub fn build<'gc>(
         _ => Vec::new(),
     };
     let label = crate::runtime::objectmodel::proc::procedure_label(code_block);
-    let inline = || inline::InlineCx::root(true, true, root_value);
+    let inline = || {
+        let mut cx = inline::InlineCx::root(true, true, root_value);
+        cx.hints = late.clone();
+        cx
+    };
 
     let mut func = Builder::new(
         mutation,
@@ -120,7 +126,7 @@ fn prune_checks(func: &mut Func) {
         func.deps.is_empty() && func.class_deps.is_empty() && func.generic_deps.is_empty();
     let osr_checks = std::mem::take(&mut func.osr_checks);
     let cell_checks = std::mem::take(&mut func.cell_checks);
-    let mut dead = HashSet::new();
+    let mut dead = HashSet::default();
     for data in func.blocks.values() {
         for &inst in &data.insts {
             if func.insts[inst].op != Op::CheckNotInvalid || osr_checks.contains(&inst) {
@@ -216,7 +222,7 @@ fn drop_lazy_checks(func: &mut Func) {
             }
         }
     }
-    let mut position: HashMap<Inst, (Block, usize)> = HashMap::new();
+    let mut position: HashMap<Inst, (Block, usize)> = HashMap::default();
     for (block, data) in func.blocks.iter() {
         for (index, &inst) in data.insts.iter().enumerate() {
             position.insert(inst, (block, index));
@@ -231,11 +237,11 @@ fn drop_lazy_checks(func: &mut Func) {
             func.insts[inst].op == Op::CheckNotInvalid && !func.osr_checks.contains(&inst)
         })
         .collect();
-    let mut dead = HashSet::new();
+    let mut dead = HashSet::default();
     for check in checks {
         let (block, index) = position[&check];
         let mut covered = true;
-        let mut seen: HashSet<Block> = HashSet::new();
+        let mut seen: HashSet<Block> = HashSet::default();
         let mut work: Vec<(Block, usize)> = vec![(block, index)];
         let mut visited = 0;
         'walk: while let Some((block, end)) = work.pop() {
@@ -466,7 +472,7 @@ fn direct_arity_matches(code_block: &CodeBlock<'_>, argc: u32) -> bool {
 struct Builder<'s, 'gc> {
     ctx: MutationContext<'gc>,
     /// Variable cell names of the root registry for the JIT log, filled lazily.
-    var_names: Option<HashMap<u64, String>>,
+    var_names: Option<std::collections::HashMap<u64, String>>,
     /// The variable cell each folded constant was read from, so a log line
     /// about a call through it can name the global.
     folded_from: HashMap<Value, SchemeValue<'gc>>,
@@ -555,6 +561,7 @@ struct Builder<'s, 'gc> {
     /// Blocks that call an error or slow-path procedure, or call something
     /// whose single result is dead. Paths into them are cold.
     cold_blocks: HashSet<Block>,
+    cold_edges: HashSet<(Block, Block)>,
     /// Loop header parameters and the value each always equals, when an OSR
     /// entry keeps the parameter in the IR (see [`Self::resolved`]).
     aliases: HashMap<Value, Value>,
@@ -562,6 +569,12 @@ struct Builder<'s, 'gc> {
     /// [`Builder::note_cold_call`]), lowered next.
     noreturn_at: Option<usize>,
 }
+
+/// Executions of a conditional jump before its profile gives the branch a probability.
+const MIN_BRANCH_SAMPLES: u64 = 16;
+
+/// Executions before an arm that never ran is cold.
+const MIN_COLD_ARM_SAMPLES: u64 = 64;
 
 /// The most extra arguments a scalar-mode variadic procedure takes by value.
 const MAX_REST_SCALARS: u32 = 3;
@@ -664,7 +677,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 .iter()
                 .position(|(start, end, _)| pc >= *start && pc < *end)
         };
-        let mut mv_only = HashSet::new();
+        let mut mv_only = HashSet::default();
         for block in live.blocks().iter() {
             if let Some((Instruction::OpReturnPointForward(_), _, len)) =
                 Instruction::decode_slice(code, block.start)
@@ -856,7 +869,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             pending_mv: None,
             mv_taken: None,
             mv_rest: None,
-            single_valued: HashMap::new(),
+            single_valued: HashMap::default(),
             rest_list: None,
             check_owed: Fire::No,
             record_tracking: crate::runtime::record_migrate::enabled(),
@@ -877,12 +890,13 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             entry_closure: None,
             label,
             var_names: None,
-            folded_from: HashMap::new(),
+            folded_from: HashMap::default(),
             preds,
             known_free: Vec::new(),
-            cond_frames: HashMap::new(),
-            cold_blocks: HashSet::new(),
-            aliases: HashMap::new(),
+            cond_frames: HashMap::default(),
+            cold_blocks: HashSet::default(),
+            cold_edges: HashSet::default(),
+            aliases: HashMap::default(),
             noreturn_at: None,
         })
     }
@@ -1077,6 +1091,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                     .zip(osr_params.iter().copied())
                     .collect();
                 let frame = self.func.push_frame(FrameStateData {
+                    stores: Vec::new(),
                     code: root(),
                     pc,
                     closure: osr_params[closure],
@@ -1439,15 +1454,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                     index: op.constant.0,
                 });
                 let value = self.reg(op.src.0)?;
-                // The pool cell is a `Variable`; the helper fires its watchpoints, or units that
-                // folded it would not be invalidated.
                 let frame = self.frame(pc, pc)?;
-                let _ = self.value_op(
-                    Op::CallHelper(Helper::VariableSet.helper_ref()),
-                    &[cell, value],
-                    Type::Any,
-                    Some(frame),
-                );
+                self.variable_set(pc, cell, value, frame);
                 Ok(Flow::Next)
             }
             Instruction::OpFreeRef(op) => {
@@ -1953,12 +1961,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 let var = self.reg(op.var.0)?;
                 let cell = self.check_class(var, ClassRef::VARIABLE, frame);
                 let value = self.reg(op.src.0)?;
-                let _ = self.value_op(
-                    Op::CallHelper(Helper::VariableSet.helper_ref()),
-                    &[cell, value],
-                    Type::Any,
-                    Some(frame),
-                );
+                self.variable_set(pc, cell, value, frame);
                 Ok(Flow::Next)
             }
 
@@ -2424,6 +2427,25 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 return Ok(Flow::Next);
             }
         }
+        // A self call inlines one level of the recursion; the copy's own
+        // self calls stay calls.
+        if self_call && !self.apply_opaque() {
+            let call_frame = self.return_point_frame(next, point_base)?;
+            if let Some(result) = self.try_inline(
+                pc,
+                next,
+                callee_reg,
+                first_arg,
+                argc,
+                (values, call_frame),
+                false,
+                false,
+            )? {
+                self.set(dst, result[0])?;
+                self.pending_return = Some(next);
+                return Ok(Flow::Next);
+            }
+        }
         let mut operands = vec![self.reg(callee_reg)?];
         operands.extend(self.regs(first_arg..first_arg + argc)?);
 
@@ -2622,6 +2644,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 });
                 return Ok(Flow::Next);
             }
+        }
+        // A self call inlines one level of the recursion; the copy's own
+        // self calls stay calls.
+        if !self.apply_opaque() && !taking {
             let call_frame = self.frame(mv_pc, next)?;
             self.func.frames[call_frame].returned = Some(ReturnedValues {
                 base,
@@ -2651,7 +2677,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 return Ok(Flow::Next);
             }
         }
-        if !self_call && !self.apply_opaque() && taking {
+        if !self.apply_opaque() && taking {
             let call_frame = self.frame(mv_pc, next)?;
             self.func.frames[call_frame].returned = Some(ReturnedValues {
                 base,
@@ -2954,6 +2980,23 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(self.value_op(op, args, Type::Any, Some(frame)))
     }
 
+    /// A watched variable deopts, unless that keeps happening: then the store
+    /// calls the helper, which fires the watchpoints.
+    fn variable_set(&mut self, pc: usize, cell: Value, value: Value, frame: FrameState) {
+        if (self.blocked)(pc) {
+            let _ = self.value_op(
+                Op::CallHelper(Helper::VariableSet.helper_ref()),
+                &[cell, value],
+                Type::Any,
+                Some(frame),
+            );
+            return;
+        }
+        self.effect_op(Op::CheckUnwatched, &[cell], Some(frame));
+        self.write_barrier(cell, value);
+        self.effect_op(Op::StoreCell, &[cell, value], None);
+    }
+
     fn write_barrier(&mut self, obj: Value, value: Value) {
         if let ValueDef::Inst(inst) = self.func.value_def(value)
             && matches!(
@@ -3022,7 +3065,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let value = self.value_op(
             Op::Load {
                 field,
-                region: MemoryRegion::Heap,
+                region: MemoryRegion::of_field(class, field),
             },
             &[obj],
             Type::Any,
@@ -3049,7 +3092,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.effect_op(
             Op::Store {
                 field,
-                region: MemoryRegion::Heap,
+                region: MemoryRegion::of_field(class, field),
             },
             &[obj, value],
             None,
@@ -3199,16 +3242,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             self.set(dst, result)?;
             return Ok(Flow::Next);
         }
-        // Stores through the helper, which deopts if the write breaks this unit's
-        // assumption; a non-variable deopts first.
         if args.len() == 2 && Primitive::from_id(prim as u16) == Some(Primitive::VariableSet) {
             let cell = self.check_class(operands[0], ClassRef::VARIABLE, frame);
-            let _ = self.value_op(
-                Op::CallHelper(Helper::VariableSet.helper_ref()),
-                &[cell, operands[1]],
-                Type::Any,
-                Some(frame),
-            );
+            self.variable_set(self.pc, cell, operands[1], frame);
             let result = self.undef();
             self.set(dst, result)?;
             return Ok(Flow::Next);
@@ -3451,7 +3487,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 self.value_op(
                     Op::Load {
                         field: 0,
-                        region: MemoryRegion::Heap,
+                        region: MemoryRegion::Car,
                     },
                     &[pair],
                     Type::Any,
@@ -3463,7 +3499,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 self.value_op(
                     Op::Load {
                         field: 1,
-                        region: MemoryRegion::Heap,
+                        region: MemoryRegion::Cdr,
                     },
                     &[pair],
                     Type::Any,
@@ -3893,12 +3929,55 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.note_record_cond(cond, pc)?;
         let then = self.edge_to(then_pc)?;
         let otherwise = self.edge_to(otherwise_pc)?;
+        self.note_branch_profile(pc, taken_when, [(then, then_pc), (otherwise, otherwise_pc)]);
         self.terminate(Terminator::Branch {
             cond,
             then,
             otherwise,
         });
         Ok(Flow::Terminated)
+    }
+
+    /// Records the profiled split of the branch at `pc` ending the current block, and marks
+    /// an arm that never ran cold when it has no other way in. `arms` are the `then` and
+    /// `otherwise` edges with their pcs.
+    fn note_branch_profile(&mut self, pc: usize, taken_when: bool, arms: [(Edge, usize); 2]) {
+        let Some((taken, not_taken)) = profile::branch_counts(self.buffer, pc) else {
+            return;
+        };
+        let counts = if taken_when {
+            [taken, not_taken]
+        } else {
+            [not_taken, taken]
+        };
+        let total = u64::from(taken) + u64::from(not_taken);
+        let [(then, _), (otherwise, _)] = arms;
+        if total < MIN_BRANCH_SAMPLES || then.block == otherwise.block {
+            return;
+        }
+        self.func.branch_hints.insert(
+            self.cur,
+            BranchHint {
+                then: then.block,
+                otherwise: otherwise.block,
+                then_prob: (counts[0] as f32 + 0.5) / (total as f32 + 1.0),
+            },
+        );
+        if total < MIN_COLD_ARM_SAMPLES {
+            return;
+        }
+        for ((edge, arm_pc), count) in arms.into_iter().zip(counts) {
+            if count == 0 {
+                self.cold_edges.insert((self.cur, edge.block));
+            }
+            let sole_entry = self
+                .live
+                .block_at(arm_pc)
+                .is_some_and(|block| self.preds[block].len() == 1);
+            if count == 0 && sole_entry {
+                self.cold_blocks.insert(edge.block);
+            }
+        }
     }
 
     fn safepoint(&mut self, pc: usize) -> Result<(), String> {
@@ -4300,6 +4379,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
         }
         Ok(self.func.push_frame(FrameStateData {
+            stores: Vec::new(),
             code: root(),
             pc: state_pc as u32,
             closure,

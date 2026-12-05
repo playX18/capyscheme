@@ -125,6 +125,11 @@ pub(crate) fn refused(why: &str) {
     REFUSED[classify(why) as usize].fetch_add(1, Relaxed);
 }
 
+/// The name of the refusal kind of an inliner message, as the exit report prints it.
+pub(crate) fn refusal_name(why: &str) -> &'static str {
+    NAMES[classify(why) as usize]
+}
+
 /// The refusal kind for an inliner message. The messages are the ones
 /// `inline.rs` builds, so this matches on their wording.
 fn classify(why: &str) -> Refusal {

@@ -1933,6 +1933,41 @@ pub mod io_ops {
         Value::new(unsafe { libc::kill(pid, signal) } == 0)
     }
 
+    /// `(%cpu-count)`: the processors this process may use, which honours cgroup quotas and CPU affinity.
+    #[scheme(name = "%cpu-count")]
+    pub fn cpu_count() -> Value<'gc> {
+        let n = std::thread::available_parallelism().map_or(1, |n| n.get());
+        Value::new(n as i32)
+    }
+
+    /// `(%set-process-priority! nice)`: sets the nice value of this process; returns whether the OS accepted it.
+    #[scheme(name = "%set-process-priority!")]
+    pub fn set_process_priority(nice: i32) -> Value<'gc> {
+        let ok = unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, nice) } == 0;
+        Value::new(ok)
+    }
+
+    /// `(%set-thread-background! on?)`: on macOS moves the calling thread into or out of the background
+    /// QoS band; returns whether the OS accepted it. Elsewhere it does nothing and returns #f.
+    #[scheme(name = "%set-thread-background!")]
+    pub fn set_thread_background(on: Value<'gc>) -> Value<'gc> {
+        #[cfg(target_os = "macos")]
+        {
+            let value = if on.as_bool() {
+                libc::PRIO_DARWIN_BG
+            } else {
+                0
+            };
+            let ok = unsafe { libc::setpriority(libc::PRIO_DARWIN_THREAD, 0, value) } == 0;
+            Value::new(ok)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = on;
+            Value::new(false)
+        }
+    }
+
     /// `(%process-exec program argv)`: replaces this process with the path `program` (no `PATH` search),
     /// `argv[0]` being its name. Returns only by raising an I/O error.
     #[scheme(name = "%process-exec")]

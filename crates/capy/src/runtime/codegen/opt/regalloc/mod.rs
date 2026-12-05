@@ -287,6 +287,10 @@ pub struct Allocation {
     pub deopt: PrimaryMap<DeoptExit, Vec<DeoptLoc>>,
     /// The remat descriptors of each exit, indexed by `DeoptLoc::Materialize`.
     pub remat: PrimaryMap<DeoptExit, Vec<RematDesc>>,
+    /// The deopt point each exit enters. Exits with one frame, guard kind,
+    /// set of locations and remat table share a point and its stub.
+    pub exit_point: SecondaryMap<DeoptExit, u32>,
+    pub points: Vec<DeoptExit>,
     /// The registers each yieldpoint saves across its yield, and their slots.
     pub polls: SecondaryMap<SafePoint, Vec<stackmap::PollSave>>,
     /// The representative of the affinity group of each coalesced vreg.
@@ -437,6 +441,7 @@ fn complete(
     let spill_slots_before_polls = asg.spill_slots;
     let polls = stackmap::reserve_poll_saves(func, num, &mut asg);
     let (deopt, remat) = stackmap::build(func, num, &asg, regs, &polls)?;
+    let (exit_point, points) = group_exits(func, &deopt, &remat);
 
     let mut pieces: SecondaryMap<VReg, Vec<Piece>> = SecondaryMap::new();
     for v in func.vregs.keys() {
@@ -463,10 +468,41 @@ fn complete(
         pieces,
         deopt,
         remat,
+        exit_point,
+        points,
         polls,
         group: asg.groups.clone(),
         homes: asg.homes.clone(),
     })
+}
+
+/// Numbers the deopt points: an exit that describes the same frame as an
+/// earlier one, from the same locations, reuses its point.
+fn group_exits(
+    func: &LirFunc,
+    deopt: &PrimaryMap<DeoptExit, Vec<DeoptLoc>>,
+    remat: &PrimaryMap<DeoptExit, Vec<RematDesc>>,
+) -> (SecondaryMap<DeoptExit, u32>, Vec<DeoptExit>) {
+    let mut exit_point: SecondaryMap<DeoptExit, u32> = SecondaryMap::new();
+    let mut points: Vec<DeoptExit> = Vec::new();
+    let mut by_frame: crate::runtime::codegen::opt::HashMap<_, Vec<u32>> =
+        crate::runtime::codegen::opt::HashMap::default();
+    for (exit, data) in func.exits.iter() {
+        let same = by_frame
+            .entry((data.frame, data.kind, data.guard_pc))
+            .or_default();
+        let found = same.iter().copied().find(|&point| {
+            let other = points[point as usize];
+            deopt[other] == deopt[exit] && remat[other] == remat[exit]
+        });
+        exit_point[exit] = found.unwrap_or_else(|| {
+            let point = points.len() as u32;
+            points.push(exit);
+            same.push(point);
+            point
+        });
+    }
+    (exit_point, points)
 }
 
 pub fn check(

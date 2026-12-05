@@ -6,7 +6,7 @@
     foreign-library-function
     foreign-library-handle
     ->foreign-library)
-  (import (except (capy) define)
+  (import (except (capy) file-name-separator? define)
     (except (core primitives) define)
     (rename (only (core kw) new-define) (new-define define))
     (core foreign)

@@ -31,7 +31,7 @@
           make-random-source-generator
           gsampling)
   (import (rnrs) (only (scheme base) parameterize make-parameter) (scheme case-lambda) (scheme complex)
-          (srfi 27) (srfi 133) (srfi 158))
+          (srfi 27) (except (srfi 133) list->vector vector->list vector-fill! vector-for-each vector-map) (srfi 158))
   (begin
     (define (square x) (* x x))
 (define current-random-source (make-parameter default-random-source))

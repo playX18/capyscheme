@@ -6,7 +6,9 @@ use super::assign::{
 };
 use crate::runtime::codegen::opt::lir::{LirInst, Role};
 use cranelift_entity::EntityRef;
-use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BinaryHeap};
+
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 
 use super::intervals::{Assign, Built};
 use super::liveness::Numbering;
@@ -186,7 +188,7 @@ fn solve(
     colored: &[usize],
     coalesce: bool,
 ) -> Result<Assignment, String> {
-    let mut reg_ranges: HashMap<PhysReg, RegisterRange> = HashMap::new();
+    let mut reg_ranges: HashMap<PhysReg, RegisterRange> = HashMap::default();
 
     for (&r, ranges) in &built.fixed {
         reg_ranges.entry(r).or_default().add(FIXED, ranges);
@@ -277,7 +279,7 @@ fn solve(
         return Err(format!("a piece of {} was left unplaced", c.vreg));
     }
 
-    let grouped: std::collections::HashSet<VReg> =
+    let grouped: crate::runtime::codegen::opt::HashSet<VReg> =
         groups.iter().flat_map(|&(m, rep)| [m, rep]).collect();
     let mut asg = finish(func, num, pieces, &grouped);
 
@@ -531,7 +533,7 @@ impl Greedy<'_> {
         // must never take.
         let pool = self.regs.pool(self.class_of(id));
         out.retain(|&r| pool.contains(&r) && self.allowed(id, r));
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         out.retain(|r| seen.insert(*r));
         out
     }
@@ -650,7 +652,7 @@ impl Greedy<'_> {
 
         for r in order {
             let mut conflicts_spill_cost = 0.0f64;
-            let mut visited: HashSet<usize> = HashSet::new();
+            let mut visited: HashSet<usize> = HashSet::default();
             if let Some(rr) = self.reg_ranges.get(&r) {
                 rr.for_each_conflict(&ranges, |_, _, owner| {
                     if owner == FIXED {
@@ -904,7 +906,7 @@ impl Greedy<'_> {
 
         // The clobber at an instruction is reached once per candidate
         // register, so what depends only on the instruction is cached.
-        let mut sites: HashMap<u32, bool> = HashMap::new();
+        let mut sites: HashMap<u32, bool> = HashMap::default();
 
         let mut best_split_reg: Option<PhysReg> = None;
         let split_cost_limit = if SPLIT_MULTIPLIER > 0.0 {
@@ -1296,8 +1298,8 @@ impl Greedy<'_> {
     /// representative unit.
     fn coalesce_tmps(&mut self) {
         // The live range of each vreg, and the unit that is its unplaced piece.
-        let mut live: HashMap<usize, Vec<(u32, u32)>> = HashMap::new();
-        let mut unit_of: HashMap<usize, usize> = HashMap::new();
+        let mut live: HashMap<usize, Vec<(u32, u32)>> = HashMap::default();
+        let mut unit_of: HashMap<usize, usize> = HashMap::default();
         for (id, c) in self.pieces.children.iter().enumerate() {
             live.entry(c.vreg.index())
                 .or_default()
@@ -1311,7 +1313,7 @@ impl Greedy<'_> {
         }
 
         let mut cost: BTreeMap<Pair, f64> = BTreeMap::new();
-        let mut co: HashMap<usize, HashSet<usize>> = HashMap::new();
+        let mut co: HashMap<usize, HashSet<usize>> = HashMap::default();
         for (v, hints) in self.built.hints.iter() {
             for h in hints {
                 let (a, b) = (v.index(), h.partner.index());
@@ -1408,7 +1410,7 @@ impl Greedy<'_> {
                     .all(|&y| !overlap(x, y) || co.get(&x).is_some_and(|s| s.contains(&y)))
             })
         };
-        let mut group_of: HashMap<usize, usize> = HashMap::new();
+        let mut group_of: HashMap<usize, usize> = HashMap::default();
         let mut groups: Vec<Vec<usize>> = Vec::new();
         for ((a, b), _) in moves {
             match (group_of.get(&a).copied(), group_of.get(&b).copied()) {

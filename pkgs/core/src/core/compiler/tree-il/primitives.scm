@@ -2,7 +2,21 @@
   (export interesting-primitive-names
     resolve-primitives
     expand-primitives)
-  (import (capy)
+  (import (only (capy)
+      $set-attachments! $winders &proc acons application-operands application-operator
+      application? ash constant-value constant? core-hash-put! current-continuation-marks do*
+      exact-integer? expand fluid-ref fluid-set! fx*/ovf? fx+/ovf? fx-/ovf? fxlogand fxlogior
+      fxlogxor global-ref-key global-ref-name global-ref-slot global-ref? hash identity inf?
+      instance-variable library-instance logbit? logtest lref? make-application make-constant
+      make-if make-let make-lref make-primcall make-primref make-receive make-sequence
+      make-syntax make-values make-variable nil? pointer-ref/f32 pointer-ref/f64
+      pointer-ref/s16 pointer-ref/s32 pointer-ref/s64 pointer-ref/s8 pointer-ref/u16
+      pointer-ref/u32 pointer-ref/u64 pointer-ref/u8 pointer-set!/f32 pointer-set!/f64
+      pointer-set!/s16 pointer-set!/s32 pointer-set!/s64 pointer-set!/s8 pointer-set!/u16
+      pointer-set!/u32 pointer-set!/u64 pointer-set!/u8 primcall-args primcall-prim primcall?
+      primref-prim primref? proc-args proc-body proc-ids proc? receive root-library-registry
+      self-evaluating? term-src tuple-size variable-bound? variable-ref variable-set!
+      variable?)
     (core match)
     (core)
     (core compiler tree-il fold)

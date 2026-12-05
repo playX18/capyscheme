@@ -6,7 +6,8 @@
     make-inline-stats inline-stats? inline-stats-calls-inlined
     inline-stats-functions-inlined inline-stats-dead-functions
     inline-stats-add zero-inline-stats)
-  (import (core) (capy) (core compiler cps graph) (core compiler cps clone)
+  (import (core) (only (capy)
+      hash) (core compiler cps graph) (core compiler cps clone)
     (core compiler cps scc-contify) (core compiler cps inline-chain))
 
   (define-record-type (inline-stats make-inline-stats inline-stats?)

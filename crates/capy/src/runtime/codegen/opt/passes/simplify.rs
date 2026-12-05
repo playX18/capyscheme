@@ -522,6 +522,17 @@ fn negated_flag(func: &Func, value: Value) -> Option<Value> {
     Some(func.args(boxed)[0])
 }
 
+/// Folds every terminator [`fold_terminator`] can. Rounds that run out of gas
+/// may leave a branch on a constant, which lowering has no register for.
+pub(super) fn fold_terminators(func: &mut Func) -> bool {
+    let blocks: Vec<Block> = func.blocks.keys().collect();
+    let mut changed = false;
+    for block in blocks {
+        changed |= fold_terminator(func, block);
+    }
+    changed
+}
+
 /// Folds a branch or switch on a constant into a jump, and a branch whose
 /// arms agree into a jump. Returns whether it changed.
 fn fold_terminator(func: &mut Func, block: Block) -> bool {
@@ -794,7 +805,8 @@ fn widen_u64_bits(func: &mut Func, rpo: &[Block]) -> bool {
 }
 
 fn widen_u64_bits_once(func: &mut Func, rpo: &[Block]) -> bool {
-    let mut uses: std::collections::HashMap<Value, u32> = std::collections::HashMap::new();
+    let mut uses: crate::runtime::codegen::opt::HashMap<Value, u32> =
+        crate::runtime::codegen::opt::HashMap::default();
     for &block in rpo {
         for &inst in &func.blocks[block].insts {
             for &arg in func.args(inst) {
@@ -860,7 +872,7 @@ fn widen_u64_bits_once(func: &mut Func, rpo: &[Block]) -> bool {
     }
     // A guard goes once every use of its result is a rewritten operand;
     // another user still reads the signed value it checks.
-    let mut dropped = std::collections::HashSet::new();
+    let mut dropped = crate::runtime::codegen::opt::HashSet::default();
     for (boxed, bit, operands, guards) in &rewrites {
         func.insts[*bit].args = EntityList::from_slice(operands, &mut func.pool);
         func.insts[*boxed].op = Op::BoxU64;

@@ -1,4 +1,4 @@
-(import (scheme base) (srfi 64) (srfi 99))
+(import (except (scheme base) define-record-type) (srfi 64) (srfi 99))
 
 (test-begin "srfi 99")
 

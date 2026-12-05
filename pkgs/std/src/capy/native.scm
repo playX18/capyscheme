@@ -6,7 +6,7 @@
 
 (library (capy native)
   (export require-native-extension native-extension-ref)
-  (import (rnrs) (capy))
+  (import (rnrs) (except (capy) filter for-all fxmod partition |#%app|))
 
   ;; NAME in MODULE (a library name), as registered by a loaded extension.
   (define (native-extension-ref module name)

@@ -2,7 +2,7 @@
 #!r6rs
 (library (common par)
   (export parmap)
-  (import (rnrs) (only (capy) format) (core thread) (srfi 1))
+  (import (rnrs) (only (capy) format) (core thread) (except (srfi 1) fold-right remove assoc for-each member))
 
   (define (parmap n proc lst)
     "Parallel map using N threads over lst1 ... lstN"

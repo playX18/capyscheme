@@ -761,7 +761,9 @@ op! { fn op_jump<W>(ip, fp, th, clo, md, dt, w) {
 
 op! { fn op_jump_if_true<W>(ip, fp, th, clo, md, dt, w) {
     let op = decode!(OpJumpIfTrue, W, ip);
-    let target = if fp[op.cond].as_bool() {
+    let taken = fp[op.cond].as_bool();
+    (*md.entry::<def::OpJumpIfTrue>(op.metadata_id)).branch.record(taken);
+    let target = if taken {
         ip.offset(op.target as isize)
     } else {
         ip.add(def::OpJumpIfTrue::size_static::<W>())
@@ -771,10 +773,12 @@ op! { fn op_jump_if_true<W>(ip, fp, th, clo, md, dt, w) {
 
 op! { fn op_jump_if_false<W>(ip, fp, th, clo, md, dt, w) {
     let op = decode!(OpJumpIfFalse, W, ip);
-    let target = if fp[op.cond].as_bool() {
-        ip.add(def::OpJumpIfFalse::size_static::<W>())
-    } else {
+    let taken = !fp[op.cond].as_bool();
+    (*md.entry::<def::OpJumpIfFalse>(op.metadata_id)).branch.record(taken);
+    let target = if taken {
         ip.offset(op.target as isize)
+    } else {
+        ip.add(def::OpJumpIfFalse::size_static::<W>())
     };
     next!(target, fp, th, clo, md, dt)
 }}
@@ -784,7 +788,9 @@ macro_rules! type_branch {
         op! { fn $yes<W>(ip, fp, th, clo, md, dt, w) {
             let op = decode!($YesOp, W, ip);
             let $v = fp[op.src];
-            let target = if $test {
+            let taken = $test;
+            (*md.entry::<def::$YesOp>(op.metadata_id)).branch.record(taken);
+            let target = if taken {
                 ip.offset(op.target as isize)
             } else {
                 ip.add(def::$YesOp::size_static::<W>())
@@ -794,10 +800,12 @@ macro_rules! type_branch {
         op! { fn $no<W>(ip, fp, th, clo, md, dt, w) {
             let op = decode!($NoOp, W, ip);
             let $v = fp[op.src];
-            let target = if $test {
-                ip.add(def::$NoOp::size_static::<W>())
-            } else {
+            let taken = !$test;
+            (*md.entry::<def::$NoOp>(op.metadata_id)).branch.record(taken);
+            let target = if taken {
                 ip.offset(op.target as isize)
+            } else {
+                ip.add(def::$NoOp::size_static::<W>())
             };
             next!(target, fp, th, clo, md, dt)
         }}
@@ -837,7 +845,9 @@ op! { fn op_jump_if_eq<W>(ip, fp, th, clo, md, dt, w) {
     let op = decode!(OpJumpIfEq, W, ip);
     let x = fp[op.lhs];
     let y = fp[op.rhs];
-    let target = if x.bits() == y.bits() {
+    let taken = x.bits() == y.bits();
+    (*md.entry::<def::OpJumpIfEq>(op.metadata_id)).branch.record(taken);
+    let target = if taken {
         ip.offset(op.target as isize)
     } else {
         ip.add(def::OpJumpIfEq::size_static::<W>())
@@ -849,7 +859,9 @@ op! { fn op_jump_if_not_eq<W>(ip, fp, th, clo, md, dt, w) {
     let op = decode!(OpJumpIfNotEq, W, ip);
     let x = fp[op.lhs];
     let y = fp[op.rhs];
-    let target = if x.bits() != y.bits() {
+    let taken = x.bits() != y.bits();
+    (*md.entry::<def::OpJumpIfNotEq>(op.metadata_id)).branch.record(taken);
+    let target = if taken {
         ip.offset(op.target as isize)
     } else {
         ip.add(def::OpJumpIfNotEq::size_static::<W>())
@@ -864,8 +876,11 @@ macro_rules! numeric_jump {
             let x = fp[op.lhs];
             let y = fp[op.rhs];
             if x.is_int32() && y.is_int32() {
-                (*md.entry::<def::$Op>(op.metadata_id)).profile.observe_fixnums();
-                let target = if (x.as_int32() $op y.as_int32()) == $sense {
+                let entry = &*md.entry::<def::$Op>(op.metadata_id);
+                entry.profile.observe_fixnums();
+                let taken = (x.as_int32() $op y.as_int32()) == $sense;
+                entry.branch.record(taken);
+                let target = if taken {
                     ip.offset(op.target as isize)
                 } else {
                     ip.add(def::$Op::size_static::<W>())

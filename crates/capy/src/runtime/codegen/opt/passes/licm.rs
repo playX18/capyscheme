@@ -5,12 +5,12 @@
 //! entering the header; otherwise it could deopt on a path never taken.
 //! `CheckNotInvalid` never moves, since a call can invalidate the unit.
 
-use std::collections::{HashMap, HashSet};
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 
 use cranelift_entity::{EntityList, SecondaryMap};
 
 use super::gvn::existing_writes;
-use super::loops::{Loop, ensure_preheader, find_loops, header_param_invariant, inst_blocks};
+use super::loops::{Loop, ensure_preheader, find_loops, inst_blocks};
 use super::{PassOutcome, clobbers, is_load};
 use crate::runtime::codegen::jit::config::opt;
 use crate::runtime::codegen::opt::ir::frame_state::{FrameState, FrameStateData, VirtualObject};
@@ -54,7 +54,6 @@ pub(super) fn run(func: &mut Func) -> PassOutcome {
 fn pure_hoistable(op: Op) -> bool {
     let effects = op.effects();
     op.has_result()
-        && !matches!(op, Op::Const(_))
         && !op.can_deopt()
         && !op.is_call()
         && effects.writes.is_empty()
@@ -64,7 +63,15 @@ fn pure_hoistable(op: Op) -> bool {
 
 /// A load behind an in-loop class test may see any value once hoisted (and a
 /// dependent load would dereference a fixnum), so only typed objects qualify.
-fn load_base_is_object(func: &Func, inst: Inst) -> bool {
+pub(super) fn load_base_is_object(func: &Func, inst: Inst) -> bool {
+    // A free variable's index is in bounds only for the closures of one code
+    // block: hoisted out of a test of the code, it may read past the object.
+    if matches!(func.insts[inst].op, Op::LoadFree { .. }) {
+        return func
+            .args(inst)
+            .first()
+            .is_some_and(|&v| matches!(func.value_type(v), Type::Closure(Some(_))));
+    }
     func.args(inst).first().is_some_and(|&v| {
         matches!(
             func.value_type(v),
@@ -91,6 +98,7 @@ fn guard_hoistable(op: Op) -> bool {
     op.can_deopt()
         && op.effects().writes.is_empty()
         && op != Op::CheckNotInvalid
+        && op != Op::CheckUnwatched
         && op != Op::Box(Repr::Int64)
         && !matches!(op, Op::SlotGet { .. } | Op::SlotPut { .. })
 }
@@ -112,16 +120,8 @@ impl Scan<'_> {
     /// Whether `v` has the same value on every iteration, given the
     /// instructions already chosen (`hoisted`).
     fn invariant(&self, hoisted: &HashSet<Inst>, v: Value) -> bool {
-        match self.func.value_def(v) {
-            ValueDef::Param { block, .. } => {
-                !self.lp.member[block] || header_param_invariant(self.func, self.lp, v)
-            }
-            ValueDef::Inst(def) => match self.inst_block[def] {
-                _ if matches!(self.func.insts[def].op, Op::Const(_)) => true,
-                Some(block) if self.lp.member[block] => hoisted.contains(&def),
-                _ => true,
-            },
-        }
+        super::loops::invariant(self.func, self.lp, self.inst_block, v)
+            || matches!(self.func.value_def(v), ValueDef::Inst(def) if hoisted.contains(&def))
     }
 
     /// Whether every value of `frame` can be read in the preheader.
@@ -138,18 +138,7 @@ impl Scan<'_> {
     }
 
     fn entry_frame(&self, header_params: &[Value]) -> Option<FrameState> {
-        let mut frame = None;
-        for &inst in &self.func.blocks[self.lp.header].insts {
-            let data = &self.func.insts[inst];
-            if data.op == Op::Safepoint || data.op.can_deopt() {
-                frame = data.frame;
-                break;
-            }
-            if !neutral(data.op) {
-                return None;
-            }
-        }
-        let frame = frame?;
+        let frame = super::loops::entry_frame(self.func, self.lp.header)?;
         let data = &self.func.frames[frame];
         if data.parent.is_some()
             || data.returned.is_some()
@@ -158,7 +147,7 @@ impl Scan<'_> {
         {
             return None;
         }
-        self.frame_ok(&HashSet::new(), header_params, frame)
+        self.frame_ok(&HashSet::default(), header_params, frame)
             .then_some(frame)
     }
 
@@ -233,7 +222,7 @@ fn neutral_path_to(func: &Func, lp: &Loop, target: Block) -> bool {
         .into_iter()
         .filter(|&block| lp.member[block] && block != target)
         .collect();
-    let mut seen: HashSet<Block> = HashSet::new();
+    let mut seen: HashSet<Block> = HashSet::default();
     while let Some(block) = stack.pop() {
         if block == target || !seen.insert(block) {
             continue;
@@ -285,9 +274,9 @@ fn plan(
     } else {
         None
     };
-    let mut hoisted: HashSet<Inst> = HashSet::new();
+    let mut hoisted: HashSet<Inst> = HashSet::default();
     let mut order = Vec::new();
-    let mut spec = HashSet::new();
+    let mut spec = HashSet::default();
     // Whether every instruction of the header so far is neutral or moved.
     let mut prefix_clean = true;
     for &block in &lp.blocks {
@@ -446,7 +435,7 @@ fn apply(func: &mut Func, lp: &Loop, plan: &Plan) {
                 Step::Guard(_) => None,
             })
             .collect(),
-        copies: HashMap::new(),
+        copies: HashMap::default(),
     };
     // Copies needed by an instruction are made while mapping it, so they precede it.
     // A moved deopt branch ends the preheader block; the rest goes in the next.
@@ -552,8 +541,8 @@ pub(super) fn entry_frame_in(
             .iter()
             .flat_map(|&b| func.blocks[b].insts.iter().copied())
             .collect(),
-        moving: HashSet::new(),
-        copies: HashMap::new(),
+        moving: HashSet::default(),
+        copies: HashMap::default(),
     };
     hoist.frame(func, frame)
 }
@@ -620,6 +609,7 @@ impl Hoist {
         }
         let parent = data.parent.map(|parent| self.frame(func, parent));
         func.push_frame(FrameStateData {
+            stores: Vec::new(),
             code: data.code,
             pc: data.pc,
             closure,
@@ -727,6 +717,7 @@ mod tests {
         // The guard's frame is the spliced callee's, with the caller's frame
         // as its parent.
         let site = func.push_frame(FrameStateData {
+            stores: Vec::new(),
             code: CodeRef::new(0),
             pc: 0,
             closure: x_param,
@@ -739,6 +730,7 @@ mod tests {
             virtuals: Vec::new(),
         });
         let inlined = func.push_frame(FrameStateData {
+            stores: Vec::new(),
             code: CodeRef::new(0),
             pc: 0,
             closure: x_param,
@@ -842,6 +834,7 @@ mod tests {
                 }
             };
             let guard_frame = func.push_frame(FrameStateData {
+                stores: Vec::new(),
                 code: CodeRef::new(0),
                 pc: 0,
                 closure: x,

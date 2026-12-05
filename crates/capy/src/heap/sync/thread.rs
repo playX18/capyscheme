@@ -824,6 +824,8 @@ impl Thread {
         // seen by the enumeration or allocates here, never missed.
         crate::runtime::profile::note_thread_bound(this);
         crate::runtime::profile::maybe_arm_from_env();
+        #[cfg(all(not(windows), any(target_arch = "x86_64", target_arch = "aarch64")))]
+        crate::runtime::codegen::recorder::start();
     }
 
     /// Stop participating in collections before `std::process::exit` tears the

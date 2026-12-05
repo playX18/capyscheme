@@ -264,9 +264,10 @@ pub(crate) fn subtract_ranges(a: &[(u32, u32)], b: &[(u32, u32)]) -> Vec<(u32, u
 pub(crate) struct Coherence {
     /// Register-to-slot boundaries `(vreg, position)` inside a block that
     /// need no store.
-    pub skip: std::collections::HashSet<(VReg, u32)>,
+    pub skip: crate::runtime::codegen::opt::HashSet<(VReg, u32)>,
     /// Register-to-slot edge moves `(vreg, predecessor)` that need no store.
-    pub skip_edge: std::collections::HashSet<(VReg, crate::runtime::codegen::opt::lir::LBlock)>,
+    pub skip_edge:
+        crate::runtime::codegen::opt::HashSet<(VReg, crate::runtime::codegen::opt::lir::LBlock)>,
     /// Positions where the slot holds the value and a later piece reads it,
     /// beyond the stack pieces themselves: the slot is reserved there.
     pub extents: SecondaryMap<VReg, Vec<(u32, u32)>>,
@@ -278,8 +279,8 @@ pub(crate) fn coherence(
     children: &[Child],
     homes: &SecondaryMap<VReg, bool>,
 ) -> Coherence {
+    use crate::runtime::codegen::opt::HashMap;
     use crate::runtime::codegen::opt::lir::LBlock;
-    use std::collections::HashMap;
 
     let mut out = Coherence::default();
     let mut segs: SecondaryMap<VReg, Vec<(u32, u32, bool)>> = SecondaryMap::new();
@@ -385,7 +386,7 @@ pub(crate) fn coherence(
         let kills: &[u32] = if func.is_gc_root(v) { &kills } else { &[] };
         let mut list = std::mem::take(&mut segs[v]);
         list.sort_unstable();
-        let mut blocks: HashMap<LBlock, Info> = HashMap::new();
+        let mut blocks: HashMap<LBlock, Info> = HashMap::default();
         for &(lo, hi, stack) in &list {
             let mut at = lo;
             while at < hi {
@@ -489,7 +490,7 @@ pub(crate) fn coherence(
 
 pub(crate) fn select_homes(
     func: &LirFunc,
-    grouped: &std::collections::HashSet<VReg>,
+    grouped: &crate::runtime::codegen::opt::HashSet<VReg>,
 ) -> Vec<(VReg, u32)> {
     use crate::runtime::codegen::opt::lir::{LirTerm, Role, VRepr};
 
@@ -542,7 +543,7 @@ pub(crate) fn finish(
     func: &LirFunc,
     num: &Numbering,
     pieces: Pieces,
-    grouped: &std::collections::HashSet<VReg>,
+    grouped: &crate::runtime::codegen::opt::HashSet<VReg>,
 ) -> Assignment {
     let homes = select_homes(func, grouped);
     let mut is_home: SecondaryMap<VReg, bool> = SecondaryMap::new();

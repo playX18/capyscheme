@@ -37,6 +37,7 @@ pub(crate) fn const_bool(func: &mut Func<'_>, block: Block, value: bool) -> Valu
 /// An empty frame state whose only value is `closure`.
 pub(crate) fn frame(func: &mut Func<'_>, closure: Value) -> FrameState {
     func.push_frame(FrameStateData {
+        stores: Vec::new(),
         code: CodeRef::new(0),
         pc: 0,
         closure,

@@ -20,7 +20,13 @@
     analyze-procedure
     eliminate-dead-instructions
     instruction-effects terminator-effects cfg-primitive-effects)
-  (import (core) (capy) (core compiler cfg ir))
+  (import (core) (only (capy)
+      exact-integer? fx*/ovf? fx+/ovf? fx-/ovf? pointer-ref/f32 pointer-ref/f64
+      pointer-ref/s16 pointer-ref/s32 pointer-ref/s64 pointer-ref/s8 pointer-ref/u16
+      pointer-ref/u32 pointer-ref/u64 pointer-ref/u8 pointer-set!/f32 pointer-set!/f64
+      pointer-set!/s16 pointer-set!/s32 pointer-set!/s64 pointer-set!/s8 pointer-set!/u16
+      pointer-set!/u32 pointer-set!/u64 pointer-set!/u8 variable-bound? variable-ref
+      variable-set! variable?) (core compiler cfg ir))
 
   (define (bits-contains? a b) (= (bitwise-and a b) b))
   (define (bits-overlaps? a b) (not (= (bitwise-and a b) 0)))

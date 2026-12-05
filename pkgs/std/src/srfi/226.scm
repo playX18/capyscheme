@@ -130,7 +130,7 @@
       host:)
     (prefix (only (core primitives) make-thread-parameter) host:)
     (only (core hashtables) make-weak-hashtable)
-    (rename (except (capy)
+    (rename (except (capy) filter for-all fxmod partition |#%app|
              call-with-continuation-mark
              with-continuation-mark
              continuation-mark-set->list

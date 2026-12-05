@@ -1,7 +1,8 @@
 ;; Text rendering of the CFG
 (library (core compiler cfg pretty)
-  (export render-program render-value)
-  (import (core) (capy) (core compiler cfg ir))
+  (export render-program render-program-sections render-value)
+  (import (core) (only (capy)
+      receive) (core compiler cfg ir) (core compiler listing))
 
   (define (join strings sep)
     (if (null? strings)
@@ -21,10 +22,13 @@
       [(string? v) v]
       [else (call-with-string-output-port (lambda (port) (display v port)))]))
 
+  ;; One section per procedure: its header, each block with its instructions and terminator, and
+  ;; a blank row. A row has the source of its instruction or terminator, else that of its block.
+  (define (render-program-sections program)
+    (map render-procedure (program-procedures program)))
+
   (define (render-program program)
-    (apply string-append
-      (map (lambda (p) (string-append (render-procedure p) "\n"))
-        (program-procedures program))))
+    (sections->string (render-program-sections program)))
 
   (define (string-trim-both s)
     (define (ws? c) (char-whitespace? c))
@@ -37,18 +41,34 @@
     (let ([name (render-procedure-name p)]
           [params (render-uvars (cfg-proc-params p))]
           [blocks (list-sort (lambda (a b) (< (block-id a) (block-id b))) (cfg-proc-blocks p))])
-      (string-append
-        "fn " (render-code-id (cfg-proc-code p)) " " (string-trim-both name) "(" params ") {\n"
-        (apply string-append (map (lambda (b) (string-append (render-block b) "\n")) blocks))
-        "}\n")))
+      (make-section (cfg-proc-source p)
+        (append
+          (list (make-row (string-append "fn " (render-code-id (cfg-proc-code p)) " "
+                            (string-trim-both name) "(" params ") {")
+                  (cfg-proc-source p)))
+          (apply append (map render-block blocks))
+          (list (make-row "}" #f) (make-row "" #f))))))
 
   (define (render-block b)
-    (string-append
-      "block" (num->str (block-id b)) ":\n"
-      (apply string-append
-        (map (lambda (i) (string-append "    " (render-instruction i) "\n"))
-          (block-instructions b)))
-      "    " (render-terminator (block-terminator b)) "\n"))
+    (append
+      (list (make-row (string-append "block" (num->str (block-id b)) ":") (block-source b)))
+      (map (lambda (i)
+             (make-row (string-append "    " (render-instruction i))
+               (or (instruction-source i) (block-source b))))
+        (block-instructions b))
+      (list (make-row (string-append "    " (render-terminator (block-terminator b)))
+              (or (terminator-source (block-terminator b)) (block-source b))))))
+
+  (define (instruction-source i)
+    (cond
+      [(insn-cache-ref? i) (insn-cache-ref-source i)]
+      [(insn-cache-set? i) (insn-cache-set-source i)]
+      [(insn-prim-call? i) (insn-prim-call-source i)]
+      [(insn-rest-to-list? i) (insn-rest-to-list-source i)]
+      [(insn-rest-ref? i) (insn-rest-ref-source i)]
+      [(insn-rest-length? i) (insn-rest-length-source i)]
+      [(insn-rest-predicate? i) (insn-rest-predicate-source i)]
+      [else #f]))
 
   (define (render-instruction i)
     (cond

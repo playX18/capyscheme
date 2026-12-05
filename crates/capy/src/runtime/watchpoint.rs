@@ -13,6 +13,7 @@ use crate::heap::weak::Weak;
 use crate::heap::{Gc, Trace};
 use crate::runtime::MutationContext;
 use crate::runtime::codegen::jit::compile::invalidate_optimized;
+use crate::runtime::codegen::recorder::Invalidation;
 use crate::runtime::interp::slow::clear_slot_site;
 use crate::runtime::objectmodel::class::GenericDescriptor;
 use crate::runtime::objectmodel::{CodeBlock, CodeBuffer, CodeImage, Value};
@@ -149,7 +150,7 @@ impl<'gc> Dependent<'gc> {
             }
             Self::Code { block, image } => {
                 if let (Some(block), Some(image)) = (block.upgrade(ctx), image.upgrade(ctx)) {
-                    if invalidate_optimized(ctx, block, image).is_some() {
+                    if invalidate_optimized(ctx, block, image, Invalidation::Assumption).is_some() {
                         block
                             .watch_invalidations
                             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

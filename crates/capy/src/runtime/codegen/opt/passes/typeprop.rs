@@ -2,7 +2,7 @@
 //! a guard goes when a dominating guard or branch, a box of the same raw
 //! kind, or the operand's type already proves it.
 
-use std::collections::{HashMap, HashSet};
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 
 use cranelift_entity::{EntityList, SecondaryMap};
 
@@ -374,8 +374,18 @@ fn process(
         }
         Op::CheckBigIntFits64 => {
             if let Some(raw) = boxed_from(func, scope, args[0], Op::Box(Repr::Int64)) {
-                remove(scope, inst, result, raw);
+                return remove(scope, inst, result, raw);
             }
+            // A fixnum fits, and its int64 payload is the dominating unbox.
+            let canonical = scope.object(func, args[0]);
+            if let Some(&prev) = scope.avail.get(&(Op::Unbox(Repr::Int64), canonical, None)) {
+                return remove(scope, inst, result, prev);
+            }
+            let key = (op, canonical, None);
+            if let Some(&prev) = scope.avail.get(&key) {
+                return remove(scope, inst, result, prev);
+            }
+            record(scope, key, result, added);
         }
         Op::CheckU64 => {
             if let Some(raw) = boxed_from(func, scope, args[0], Op::BoxU64) {
@@ -509,7 +519,7 @@ fn param_facts(func: &Func, rpo: &[Block], osr_blocks: &HashSet<Block>) -> HashM
             incoming[edge.block].push(func.edge_args(&edge));
         }
     }
-    let mut facts: HashMap<Value, Fact> = HashMap::new();
+    let mut facts: HashMap<Value, Fact> = HashMap::default();
     loop {
         let mut changed = false;
         for &block in rpo {

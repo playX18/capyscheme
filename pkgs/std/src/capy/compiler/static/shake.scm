@@ -23,7 +23,7 @@
     describe-term)
   (import (rnrs)
     (rnrs hashtables)
-    (capy)
+    (except (capy) filter for-all fxmod partition |#%app|)
     (core compiler tree-il terms)
     (capy compiler static effects))
 

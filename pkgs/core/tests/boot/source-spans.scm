@@ -1,7 +1,7 @@
 (import (scheme base)
   (scheme read)
   (srfi 64)
-  (capy))
+  (except (capy) apply assoc bytevector-copy bytevector-copy! char-ready? define error exact-integer? expt for-each input-port-open? lambda let-syntax letrec-syntax map member output-port-open? peek-u8 read-bytevector read-bytevector! read-line read-string read-u8 string->list string->utf8 string-copy syntax-error u8-ready? utf8->string vector->list vector-map write-bytevector write-string write-u8 |#%app|))
 
 (test-begin "boot source spans")
 

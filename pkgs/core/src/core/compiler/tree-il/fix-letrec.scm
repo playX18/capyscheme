@@ -5,7 +5,9 @@
   (export fix-letrec)
   (import
     (core)
-    (capy)
+    (only (capy)
+      make-constant make-fix make-let make-lset make-sequence make-void proc-args proc-body
+      proc-ids proc? receive term-src)
     (core pattern-match)
     (core persistent-set)
     (core compiler tree-il fold)

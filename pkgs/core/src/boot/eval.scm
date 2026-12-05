@@ -59,54 +59,21 @@
       (lambda ()
         (current-program-load saved)))))
 
-(define (form-head-is? form heads)
-  (let ([d (syntax->datum form)])
-    (and (pair? d) (memq (car d) heads) #t)))
-
 (define (sps-file? filename)
   (let ([n (string-length filename)])
     (and (> n 4) (string=? (substring filename (- n 4) n) ".sps"))))
 
 
-;; Returns syntax objects for a syntax form, so diagnostics keep source spans.
-(define (import-form-specs f)
-  (let ([e (if (syntax? f) (syntax-expression f) f)])
-    (if (and (pair? e) (list? (cdr e)))
-      (cdr e)
-      (cdr (syntax->datum f)))))
-
-(define (program-forms forms filename)
-  (and (current-program-load) filename
-    (not (let loop ([fs forms])
-           (and (pair? fs)
-             (or (form-head-is? (car fs) '(library define-library)) (loop (cdr fs))))))
-    (let ([imports (filter (lambda (f) (form-head-is? f '(import))) forms)])
-      (and (or (pair? imports) (sps-file? filename))
-        (list
-          (cons 'library
-            (cons (list '%program (string->symbol filename))
-              (cons '(export)
-                (cons (cons 'import
-                        (apply append (map import-form-specs imports)))
-                  (filter (lambda (f) (not (form-head-is? f '(import)))) forms))))))))))
-
-;; Expands forms X0 of FILENAME (or #f) in E to linklet terms, collecting recoverable errors
-;; in SINK, in `expansion-error-mode` MODE.
-(define (expand-forms-to-terms x0 e filename mode sink)
-  (define key (and filename (file-unit-key filename)))
-  (define x (or (and filename (program-forms x0 filename)) x0))
-  (define declared? #f)
+;; Expands forms X0 of FILENAME (or #f) in E to an `expanded-unit`, collecting recoverable errors
+;; in SINK under `expansion-error-mode` MODE. The expander decides whether X0 is a program.
+(define (expand-forms-to-unit x0 e filename mode sink)
   (call-with-expansion-errors mode sink
     (lambda ()
-      (expand-file-units x e key
-        (lambda (exp)
-          (if (not declared?)
-            (begin
-              (set! declared? #t)
-              (unit-predeclare! (current-unit) x syntax->datum)))
-          (%runtime-stats-timed-psyntax
-            (lambda ()
-              (macroexpand exp 'c '(compile load eval)))))))))
+      (expand-unit x0 e (and filename (file-unit-key filename)) filename (current-program-load)
+        (and filename (sps-file? filename)) %runtime-stats-timed-psyntax))))
+
+(define (expand-forms-to-terms x0 e filename mode sink)
+  (expanded-unit-terms (expand-forms-to-unit x0 e filename mode sink)))
 
 (define (compile-tree-il x0 e . maybe-filename)
   (define sink (make-diagnostic-sink))
@@ -551,9 +518,6 @@
                       (linker-run-thunk unit (script-env)))))))]))))))
     )
 
-(define (library-form? x)
-  (and (pair? x) (memq (car x) '(library define-library)) #t))
-
 (define (eval x . m)
   (let ([env (if (or (null? m) (not (car m))) (script-env) (car m))])
     (if (and (namespace? env)
@@ -569,7 +533,7 @@
 
 (define (%eval* x env)
   (begin
-    (if (library-form? x)
+    (if (top-level-library-form? x (script-env))
       (begin
         (for-each
           (lambda (term) (linker-run-thunk (lambda () (primitive-eval term)) (script-env)))

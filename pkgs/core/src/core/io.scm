@@ -185,13 +185,6 @@
     (core io assistants)
     (core enums))
 
-  (define lf 'lf)
-  (define cr 'cr)
-  (define crlf 'crlf)
-  (define nel 'nel)
-  (define crnel 'crnel)
-  (define ls 'ls)
-
   (define-syntax file-options->bits
     (syntax-rules ()
       ((_ x who args)

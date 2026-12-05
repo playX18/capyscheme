@@ -1,6 +1,6 @@
 (import (srfi 64)
         (rnrs)
-        (capy)
+        (except (capy) filter for-all fxmod partition |#%app|)
         (capy mop))
 
 ;; Redefinitions are top-level forms. A second `define-class` of one name in

@@ -1,4 +1,4 @@
-(import (rnrs) (srfi 64) (srfi 151))
+(import (rnrs) (srfi 64) (except (srfi 151) bitwise-if))
 
 (test-begin "srfi 151")
 

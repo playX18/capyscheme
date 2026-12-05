@@ -11,7 +11,7 @@
     graph-worklist-get-function-binder! graph-worklist-add-dead-binding!
     graph-worklist-get-dead-binding! graph-worklist-add-occurrences!
     graph-worklist-add-known-occurrences! graph-worklist-get-next-live-subterm!)
-  (import (core) (capy) (core compiler cps graph))
+  (import (core) (core compiler cps graph))
 
   ;; FIFO queue: a front list and a reversed rear list
 

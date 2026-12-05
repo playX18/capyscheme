@@ -32,7 +32,7 @@
           bag-unique-size bag-element-count bag-for-each-unique bag-fold-unique
           bag-increment! bag-decrement!
           bag->set bag->alist alist->bag)
-  (import (rnrs) (only (core lists) make-list) (srfi 128))
+  (import (rnrs) (only (core lists) make-list) (except (srfi 128) string-ci-hash string-hash symbol-hash))
 
   (define-record-type (%set make-set* set?)
     (fields (immutable cmp %set-cmp)

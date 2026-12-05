@@ -3,6 +3,8 @@
 ;;; path, (append PATH), stderr also `stdout`). Collected output is read as written, so children
 ;;; never block on full pipes. See `process-wait`, `process-wait-any`, `run` and `run-jobs`. Exit
 ;;; status is the exit code, or the negated number of the terminating signal.
+;;; `cpu-count` honours cgroups and affinity. `set-process-priority!` sets the nice value;
+;;; `set-thread-background!` does the macOS background band (#f elsewhere). Both return success.
 ;;;   (run/string "git" '("rev-parse" "HEAD"))          ; => "4f1c2e9...\n"
 
 (library (capy process)
@@ -38,7 +40,10 @@
     process-pool-start!
     process-pool-wait!
     run-jobs
-    exec-process)
+    exec-process
+    (rename %cpu-count cpu-count)
+    (rename %set-process-priority! set-process-priority!)
+    (rename %set-thread-background! set-thread-background!))
   (import (except (rnrs) define)
     (rename (only (core kw) new-define) (new-define define))
     (only (capy)
@@ -48,7 +53,10 @@
       %process-spawn*
       %process-wait
       %process-kill
-      %process-exec)
+      %process-exec
+      %cpu-count
+      %set-process-priority!
+      %set-thread-background!)
     (rename (only (capy) term/nonblocking!) (term/nonblocking! set-nonblocking!))
     (capy channel)
     (core thread))

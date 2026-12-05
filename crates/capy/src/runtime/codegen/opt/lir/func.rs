@@ -12,6 +12,9 @@ pub struct LirFunc {
     /// The frame word `fp[reg]` of each entry parameter loaded from there and never
     /// overwritten, usable as its spill slot. Empty when none qualifies.
     pub param_homes: Vec<Option<u32>>,
+    /// Profile-derived frequency of each source block, relative to the entry. A block
+    /// missing here runs as often as the entry.
+    pub source_freq: crate::runtime::codegen::opt::HashMap<Block, f32>,
 }
 
 impl LirFunc {
@@ -42,6 +45,7 @@ impl LirFunc {
             safepoints: PrimaryMap::new(),
             remats: PrimaryMap::new(),
             param_homes: Vec::new(),
+            source_freq: Default::default(),
         }
     }
 
@@ -60,7 +64,7 @@ impl LirFunc {
 
     pub fn frame_regs(&self, values: &[FrameValue]) -> Vec<VReg> {
         let mut out = Vec::new();
-        let mut visiting = std::collections::HashSet::new();
+        let mut visiting = crate::runtime::codegen::opt::HashSet::default();
         for fv in values {
             self.push_frame_regs(fv.vreg, &mut out, &mut visiting);
         }
@@ -71,7 +75,7 @@ impl LirFunc {
         &self,
         vreg: VReg,
         out: &mut Vec<VReg>,
-        visiting: &mut std::collections::HashSet<VReg>,
+        visiting: &mut crate::runtime::codegen::opt::HashSet<VReg>,
     ) {
         if self.vregs[vreg].imm.is_some() {
             return;
@@ -670,10 +674,12 @@ impl LirFunc {
         frame: FrameState,
         values: Vec<FrameValue>,
         kind: GuardKind,
+        guard_pc: u32,
     ) -> DeoptExit {
         self.exits.push(DeoptExitData {
             frame,
             values,
+            guard_pc,
             kind,
         })
     }

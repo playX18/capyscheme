@@ -2,7 +2,7 @@
 
 (define-library (capy args parser)
   (import (scheme base)
-    (srfi 1)
+    (except (srfi 1) assoc for-each member)
     (capy args option)
     (capy args grammar)
     (capy args help optional)

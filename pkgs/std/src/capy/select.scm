@@ -29,19 +29,19 @@
       (define (parse clause)
         (syntax-case clause (recv send timeout default =>)
           [((recv ch) => proc)
-            (list 'case
+            (list 'clause
               #'(vector 'recv ch #f)
               #'(lambda (v ok) (proc v ok)))]
           [((recv ch) body ...)
-            (list 'case
+            (list 'clause
               #'(vector 'recv ch #f)
               #'(lambda (v ok) body ...))]
           [((send ch val) body ...)
-            (list 'case
+            (list 'clause
               #'(vector 'send ch val)
               #'(lambda (v ok) body ...))]
           [((timeout secs) body ...)
-            (list 'case
+            (list 'clause
               #'(let ([t (make-timer secs)])
                   (vector 'recv (timer-channel t) t))
               #'(lambda (v ok) body ...))]
@@ -51,7 +51,7 @@
       (syntax-case stx ()
         [(_ clause ...)
           (let* ([parsed (map parse (syntax-list #'(clause ...)))]
-                 [cases (filter (lambda (p) (eq? (car p) 'case)) parsed)]
+                 [cases (filter (lambda (p) (eq? (car p) 'clause)) parsed)]
                  [defaults (filter (lambda (p) (eq? (car p) 'default)) parsed)]
                  [case-exprs (map cadr cases)]
                  [handler-exprs (append (map caddr cases) (map caddr defaults))]

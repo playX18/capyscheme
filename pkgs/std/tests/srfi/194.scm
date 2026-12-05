@@ -1,4 +1,4 @@
-(import (rnrs) (scheme base) (srfi 64) (srfi 194) (srfi 158))
+(import (rnrs) (except (scheme base) apply assoc bytevector-copy bytevector-copy! define define-record-type error expt for-each lambda let-syntax letrec-syntax map member string->list string->utf8 string-copy utf8->string vector->list vector-map) (srfi 64) (srfi 194) (srfi 158))
 
 (test-begin "srfi 194")
 

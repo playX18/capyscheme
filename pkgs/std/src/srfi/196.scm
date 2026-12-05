@@ -21,7 +21,7 @@
           range->list range->generator range->vector)
   (import (scheme base)
           (scheme case-lambda)
-          (srfi 1)
+          (except (srfi 1) assoc for-each member)
           (srfi 145))
   (begin
     (define (vector-unfold f len . seeds)

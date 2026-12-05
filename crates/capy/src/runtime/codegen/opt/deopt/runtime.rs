@@ -18,6 +18,7 @@ use crate::runtime::codegen::opt::build::MAX_INLINED_EXTRAS;
 use crate::runtime::codegen::opt::ir::inst::{Constant, RematKind};
 use crate::runtime::codegen::opt::lir::GuardKind;
 use crate::runtime::codegen::opt::regalloc::{DeoptLoc, Loc, RematDesc};
+use crate::runtime::codegen::recorder::{self, Invalidation};
 use crate::runtime::codegen::slow::resume_addr;
 use crate::runtime::codegen::unit::{CodeUnit, DeoptPoint};
 use crate::runtime::interp::markers;
@@ -114,6 +115,7 @@ unsafe fn deoptimize<'gc>(
             (*dest, value)
         })
         .collect::<Vec<(_, _)>>();
+    make_pending_stores(mutator, exit, &values);
 
     let nframes = point.frames.len().max(1);
     let closure_of = |frame: usize| -> Value<'gc> {
@@ -222,6 +224,7 @@ unsafe fn deoptimize<'gc>(
             DeoptDest::Closure { .. } | DeoptDest::Register { .. } => {}
             DeoptDest::RestScalar { .. } | DeoptDest::RestTail { .. } => {}
             DeoptDest::RestArea { .. } => {}
+            DeoptDest::StoreObject | DeoptDest::StoreWord { .. } => {}
         }
     }
     // Clear registers no value names, so the frame keeps no raw spill bits.
@@ -434,7 +437,7 @@ unsafe fn deoptimize<'gc>(
 
     if outdated {
         outer.refresh_for_reload();
-        let _ = invalidate_optimized(mutator, outer, owner);
+        let _ = invalidate_optimized(mutator, outer, owner, Invalidation::Reload);
     }
 
     let spent = !lazy && !outdated && {
@@ -445,13 +448,13 @@ unsafe fn deoptimize<'gc>(
                 .exits
                 .lock()
                 .unwrap_or_else(|err| err.into_inner());
-            body.record(point.pc);
+            body.record(point.guard_pc);
         }
         let mut profile = outer.exits.lock().unwrap_or_else(|err| err.into_inner());
         let spent = if nframes > 1 {
             profile.count_unit_exit()
         } else {
-            profile.record(point.pc)
+            profile.record(point.guard_pc)
         };
         if spent && !already_invalid {
             profile.reset_unit();
@@ -461,15 +464,35 @@ unsafe fn deoptimize<'gc>(
     if spent && !already_invalid {
         // Only the block's current unit charges the recompile budget; a superseded one
         // patches its own entry and returns `None`.
-        if let Some(generation) = invalidate_optimized(mutator, outer, owner) {
+        if let Some(generation) =
+            invalidate_optimized(mutator, outer, owner, Invalidation::ExitBudget)
+        {
             outer.note_recompile(generation);
         }
     }
 
+    if recorder::on() {
+        let exits = innermost_block
+            .exits
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .exits_at(point.guard_pc);
+        let blocked = innermost_block.speculation_blocked(point.guard_pc);
+        recorder::deopt(
+            mutator,
+            outer,
+            innermost_block,
+            unit.id,
+            point,
+            exits,
+            blocked,
+            outdated || (spent && !already_invalid),
+        );
+    }
     if crate::utils::flags::jit_stats() {
         let (call_pc, code) = match point.inlined {
             Some(site) => (site.call_pc, site.code),
-            None => (point.pc, 0),
+            None => (point.guard_pc, 0),
         };
         super::exits::record_exit_site(owner.as_ptr() as usize, call_pc, code, point.guard, || {
             crate::runtime::objectmodel::proc::procedure_label(innermost_block)
@@ -717,6 +740,40 @@ fn constant_value<'gc>(
                 );
             }
             root.buffer.constant(index as usize)
+        }
+    }
+}
+
+/// Makes the stores the optimized code had not made yet, in program order.
+fn make_pending_stores<'gc>(
+    ctx: MutationContext<'gc>,
+    exit: usize,
+    values: &[(DeoptDest, Value<'gc>)],
+) {
+    let mut obj: Option<Value<'gc>> = None;
+    for &(dest, value) in values {
+        match dest {
+            DeoptDest::StoreObject => obj = Some(value),
+            DeoptDest::StoreWord { word } => {
+                let Some(obj) = obj.filter(|obj| obj.is_cell()) else {
+                    fatal(exit, "a pending store has no heap object")
+                };
+                let mc: crate::heap::mutator::Mutation<'gc> = ctx.into();
+                // SAFETY: `obj` is a live object the optimized code stores into at
+                // word `word`, as `StoreField` and `StoreElement` address it. The
+                // barrier goes first, as SATB requires.
+                unsafe {
+                    mc.raw_object_reference_write(
+                        obj.as_cell_raw(),
+                        crate::heap::ptr::ObjectSlot::from_address(mmtk::util::Address::ZERO),
+                        crate::heap::object::GcObject::NULL,
+                    );
+                    (obj.bits() as *mut u64)
+                        .add(word as usize)
+                        .write(value.bits());
+                }
+            }
+            _ => {}
         }
     }
 }

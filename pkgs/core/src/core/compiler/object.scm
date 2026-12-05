@@ -4,7 +4,11 @@
   (export program->datum write-compiled-program compiled-program->bytevector
           load-compiled-program directory-header strip-spans? set-strip-spans!
           procedure-metadata)
-  (import (core) (capy)
+  (import (core) (only (capy)
+      %load-program-bytevector alist? application-operands application-operator application?
+      fasl-write fasl-write->bytevector linklet-term-exports linklet-term-imports
+      linklet-term-meta linklet-term-name linklet-term? make-linklet-directory primcall-args
+      primcall-prim primcall? primref-prim primref?)
     (core compiler bytecode types)
     (core compiler tree-il terms))
 

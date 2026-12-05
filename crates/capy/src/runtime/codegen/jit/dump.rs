@@ -29,6 +29,27 @@ pub fn listing_for<'gc>(code_block: Gc<'gc, CodeBlock<'gc>>) -> Option<String> {
     Some(render(&snapshot, code, code_block.buffer.pool()))
 }
 
+/// The native instructions of `bytes` as if loaded at `address`, each as its address, length,
+/// mnemonic and operands. Bytes capstone cannot decode end the list.
+pub fn disassemble_bytes(bytes: &[u8], address: u64) -> Vec<(u64, usize, String, String)> {
+    native_disassembler()
+        .disasm_all(bytes, address)
+        .map(|instructions| {
+            instructions
+                .iter()
+                .map(|instruction| {
+                    (
+                        instruction.address(),
+                        instruction.len(),
+                        instruction.mnemonic().unwrap_or("?").to_string(),
+                        instruction.op_str().unwrap_or("").to_string(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Write `code_block`'s listing and ELF to `CAPY_JIT_DUMP_DIR`, if set.
 /// Failures warn and leave compilation alone: dumps are debugging aids.
 pub(crate) fn maybe_dump<'gc>(code_block: Gc<'gc, CodeBlock<'gc>>) {

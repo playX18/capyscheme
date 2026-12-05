@@ -6,7 +6,7 @@
 ;; did not exist yet); parsed headers become compile-time dependencies of the includer.
 (library (capy c driver)
   (export c-include-library c-cache-directory c-native-available? c-include-report)
-  (import (rnrs) (capy) (capy crypto sha256) (capy encoding hex) (core io process) (capy c gen)
+  (import (rnrs) (except (capy) filter for-all fxmod partition system |#%app|) (capy crypto sha256) (capy encoding hex) (core io process) (capy c gen)
     (only (srfi 13) string-join))
 
 

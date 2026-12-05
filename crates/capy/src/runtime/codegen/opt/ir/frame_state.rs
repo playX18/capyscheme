@@ -36,6 +36,17 @@ pub struct FrameStateData {
     /// Objects escape analysis removed, with their field values at this point,
     /// rebuilt on deopt. A chain's innermost state lists every object it names.
     pub virtuals: Vec<VirtualObject>,
+    /// Stores `passes::sink` moved past this point, which a deopt makes first.
+    pub stores: Vec<PendingStore>,
+}
+
+/// Word `word` of `obj` holds `value` here, though the optimized code has not
+/// written it yet. `value` is tagged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PendingStore {
+    pub obj: Value,
+    pub word: u32,
+    pub value: Value,
 }
 
 /// F1: a named alias is in the chain's `virtuals` or defined by a dominating
@@ -63,6 +74,10 @@ impl FrameStateData {
             for field in object.fields.iter_mut() {
                 *field = f(*field);
             }
+        }
+        for store in self.stores.iter_mut() {
+            store.obj = f(store.obj);
+            store.value = f(store.value);
         }
     }
 }
@@ -107,7 +122,8 @@ impl Func<'_> {
     }
 
     /// The values written into the rebuilt frames, innermost first, closure before
-    /// registers. This is the order of `deopt_dests`.
+    /// registers, then each pending store's object and value. This is the order
+    /// of `deopt_dests`.
     pub fn frame_placed_values(&self, frame: FrameState) -> Vec<Value> {
         let mut values = Vec::new();
         let mut cur = Some(frame);
@@ -116,6 +132,9 @@ impl Func<'_> {
             values.push(data.closure);
             values.extend(data.registers.iter().map(|&(_, v)| v));
             cur = data.parent;
+        }
+        for store in &self.frames[frame].stores {
+            values.extend([store.obj, store.value]);
         }
         values
     }

@@ -88,6 +88,63 @@
 (define identifier-binding #f)
 (define resolve-r6rs-interface #f)
 (define $sc-define-property! #f)
+(define expand-unit #f)
+(define top-level-library-form? #f)
+(define top-level-definition? #f)
+(define form-calls? #f)
+(define read-unit-header #f)
+(define observe-inactive! #f)
+
+;; The top of a source file, read without expanding or loading anything. KIND is `boot` (starts
+;; with `|#%require|`), `libraries`, `program` (starts with `import`) or `other`. REQUIRES and
+;; IMPORTS are `import-ref`s of a boot file, LIBRARIES its `library-header`s.
+(define <unit-header>
+  (let* ((rtd (make-record-type-descriptor '<unit-header> #f #f #f #f
+                '#((immutable kind) (immutable requires) (immutable libraries) (immutable imports))))
+         (rcd (make-record-constructor-descriptor rtd #f #f)))
+    (make-record-type '<unit-header> rtd rcd)))
+(define make-unit-header (record-constructor (record-type-rcd <unit-header>)))
+(define unit-header-kind (record-accessor (record-type-rtd <unit-header>) 0))
+(define unit-header-requires (record-accessor (record-type-rtd <unit-header>) 1))
+(define unit-header-libraries (record-accessor (record-type-rtd <unit-header>) 2))
+(define unit-header-imports (record-accessor (record-type-rtd <unit-header>) 3))
+
+;; A library the code declares: its NAME without the version, the span of the name, the
+;; `import-ref`s of its import sets and its `cond-expand` branches, and the names it EXPORTS.
+(define <library-header>
+  (let* ((rtd (make-record-type-descriptor '<library-header> #f #f #f #f
+                '#((immutable name) (immutable span) (immutable imports) (immutable exports))))
+         (rcd (make-record-constructor-descriptor rtd #f #f)))
+    (make-record-type '<library-header> rtd rcd)))
+(define make-library-header (record-constructor (record-type-rcd <library-header>)))
+(define library-header-name (record-accessor (record-type-rtd <library-header>) 0))
+(define library-header-span (record-accessor (record-type-rtd <library-header>) 1))
+(define library-header-imports (record-accessor (record-type-rtd <library-header>) 2))
+(define library-header-exports (record-accessor (record-type-rtd <library-header>) 3))
+
+;; The library an import set names, without version, and the span of that name.
+(define <import-ref>
+  (let* ((rtd (make-record-type-descriptor '<import-ref> #f #f #f #f
+                '#((immutable name) (immutable span))))
+         (rcd (make-record-constructor-descriptor rtd #f #f)))
+    (make-record-type '<import-ref> rtd rcd)))
+(define make-import-ref (record-constructor (record-type-rcd <import-ref>)))
+(define import-ref-name (record-accessor (record-type-rtd <import-ref>) 0))
+(define import-ref-span (record-accessor (record-type-rtd <import-ref>) 1))
+
+;; What expanding the top-level forms of a file made: KIND is `program` (the forms are the body
+;; of the program of the file, whose imports are its own), `libraries` (the file defines libraries) or
+;; `forms` (neither: forms of a namespace). LIBRARIES are the keys of the libraries the terms define.
+(define <expanded-unit>
+  (let* ((rtd (make-record-type-descriptor '<expanded-unit> #f #f #f #f
+                '#((immutable kind) (immutable libraries) (immutable terms))))
+         (rcd (make-record-constructor-descriptor rtd #f #f)))
+    (make-record-type '<expanded-unit> rtd rcd)))
+(define make-expanded-unit (record-constructor (record-type-rcd <expanded-unit>)))
+(define expanded-unit? (record-predicate (record-type-rtd <expanded-unit>)))
+(define expanded-unit-kind (record-accessor (record-type-rtd <expanded-unit>) 0))
+(define expanded-unit-libraries (record-accessor (record-type-rtd <expanded-unit>) 1))
+(define expanded-unit-terms (record-accessor (record-type-rtd <expanded-unit>) 2))
 (define <variable-transformer>
   (let* ((rtd (make-record-type-descriptor '<variable-transformer> #f #f #f #f '#((immutable proc))))
          (rcd (make-record-constructor-descriptor rtd #f #f)))
@@ -108,6 +165,21 @@
 (define make-auxiliary-transformer (record-constructor (record-type-rcd <auxiliary-transformer>)))
 (define auxiliary-transformer? (record-predicate (record-type-rtd <auxiliary-transformer>)))
 (define auxiliary-transformer-name (record-accessor (record-type-rtd <auxiliary-transformer>) 0))
+
+;; The transformer `define-type` binds the name of a type alias to. PARAMS is a syntax object that
+;; lists the `'a` forms of its parameters and BODY the syntax object of the type it stands for. Any use
+;; of the name as an expression is a syntax error.
+(define <type-alias-transformer>
+  (let* ((rtd (make-record-type-descriptor '<type-alias-transformer> #f #f #f #f
+                '#((immutable name) (immutable params) (immutable body))))
+         (rcd (make-record-constructor-descriptor rtd #f #f)))
+    (make-record-type '<type-alias-transformer> rtd rcd)))
+
+(define make-type-alias-transformer (record-constructor (record-type-rcd <type-alias-transformer>)))
+(define type-alias-transformer? (record-predicate (record-type-rtd <type-alias-transformer>)))
+(define type-alias-transformer-name (record-accessor (record-type-rtd <type-alias-transformer>) 0))
+(define type-alias-transformer-params (record-accessor (record-type-rtd <type-alias-transformer>) 1))
+(define type-alias-transformer-body (record-accessor (record-type-rtd <type-alias-transformer>) 2))
 
 ;; The labels of local auxiliary syntax keywords, mapped to their names. A label is a unique
 ;; vector, so a keyword is told apart by its label after the environment is gone.
@@ -156,6 +228,8 @@
           [else file]))
       ;; the file is read while the library expands: a change of it recompiles the library
       (note-compile-dependency! path)
+      (let ((obs (current-expansion-observer)))
+        (if obs (obs 'include (syntax-sourcev filename) path)))
       (call-with-input-file
         path
         proc))))
@@ -291,19 +365,8 @@
 
   (define-syntax-rule (match e cs ...) (simple-match e cs ...))
 
-  ;;; Error recovery
-  ;;
-  ;; When the expander collects errors (`expansion-error-mode`, see units.scm) it does not stop at the
-  ;; first one: the recovery points R1 to R5 and R8 of docs/LSP-PLAN.md record the diagnostic of an
-  ;; error in the sink and go on with a `&syntax-error` term in place of the form that failed. In
-  ;; `raise` mode nothing here does anything but call the code it guards.
-  ;;
-  ;;   R1  a top-level form                  `parse1` of `expand-top-sequence`, `expand/recover`
-  ;;   R2  a form of a body                  `expand-body`
-  ;;   R3  a core form                       `expand-expr`
-  ;;   R4  a macro use                       `expand-macro-with-frame`
-  ;;   R5  the definition of a transformer   `expand-and-install-macro`, `eval-local-transformer`
-  ;;   R8  a macro that does not end         `charge-expansion-fuel!`
+  ;; In `expansion-error-mode` collect, a form that fails records its diagnostic and expands to a
+  ;; `&syntax-error` term so expansion goes on; in `raise` mode the guards only call their code.
   (define <error-form>
     (let* ((rtd (make-record-type-descriptor '<error-form> #f #f #f #f '#((immutable diagnostic))))
            (rcd (make-record-constructor-descriptor rtd #f #f)))
@@ -532,6 +595,478 @@
             (make-proc (term-src val) (proc-args val) (proc-body val)
               (acons 'name (if (syntax? name) (syntax->datum name) name) meta) (proc-ids val))))
         val)))
+  ;;; The expansion observer, `current-expansion-observer`: #f, or a procedure called as
+  ;;; (obs EVENT arg ...) at each event site (scope, bind, ref, literal, macro-step, data, role,
+  ;;; import-*, ...). A site reads it once and does nothing more when it is #f.
+  ;;;
+  ;;; The scope that is current is a continuation mark, so it ends with the expansion of its form.
+  (define scope-mark-key '|expansion-scope 5ddbd8ce-0ba4-4715-a609-daf4271c8a63|)
+
+  (define (current-scope obs)
+    (or (continuation-mark-set-first (current-continuation-marks) scope-mark-key #f)
+      (obs 'unit (unit-key (current-unit)) #f 'program)))
+
+  (define (call-with-scope obs kind extent thunk)
+    (let ((id (obs 'scope (current-scope obs) extent kind)))
+      (call-with-continuation-mark scope-mark-key id thunk)))
+
+  ;; The map of F over LIST with the scope ID current, when it is not #f: the right-hand sides of a
+  ;; `let` are not in the scope of its variables.
+  (define (map-in-scope id f list)
+    (if id
+      (map (lambda (x) (call-with-continuation-mark scope-mark-key id (lambda () (f x)))) list)
+      (map f list)))
+
+  ;; BODY in a scope of KIND over the span EXTENT; OBS is the observer, or #f.
+  (define-syntax-rule (in-scope (obs kind extent) body ...)
+    (let ((obs (current-expansion-observer)))
+      (if obs
+        (call-with-scope obs kind extent (lambda () body ...))
+        (let () body ...))))
+
+  ;; The mark of a macro expansion is a vector, the unique name of the expansion; `top` and the
+  ;; anti-mark are not. An identifier with such a mark was written by a macro.
+  (define (macro-marks? marks)
+    (and (pair? marks) (or (vector? (car marks)) (macro-marks? (cdr marks)))))
+  (define (id-introduced? id w)
+    (call-with-values
+      (lambda () (id-sym-name&marks id w))
+      (lambda (name marks) (macro-marks? marks))))
+
+  (define (observe-binder! obs id var form w)
+    (obs 'bind var (id-sym-name id) 'lexical (source-annotation id) form (current-scope obs)
+      (id-introduced? id w)))
+  (define (observe-binders! obs ids vars form w)
+    (let lp ((ids ids) (vars vars))
+      (if (and (pair? ids) (pair? vars))
+        (begin
+          (observe-binder! obs (car ids) (car vars) form w)
+          (lp (cdr ids) (cdr vars))))))
+  (define (observe-pattern-binders! obs ids vars pat)
+    (let ((form (source-annotation pat)))
+      (let lp ((ids ids) (vars vars))
+        (if (pair? ids)
+          (begin
+            (obs 'bind (car vars) (id-sym-name (car ids)) 'pattern-variable
+              (source-annotation (car ids)) form (current-scope obs)
+              (id-introduced? (car ids) empty-wrap))
+            (lp (cdr ids) (cdr vars)))))))
+  (define (observe-macro-binder! obs id label form w)
+    (obs 'bind label (id-sym-name id) 'macro (source-annotation id) form (current-scope obs)
+      (id-introduced? id w)))
+  (define (observe-lexical-ref! obs span var write? introduced? . operator?)
+    (obs 'ref span 'lexical var write? introduced? #f #f #f (pair? operator?)))
+  ;; VALUE and MOD are what the global was built from: the name it was written as, and the module
+  ;; it is looked up in.
+  (define (observe-global-ref! obs span key name write? introduced? value mod . operator?)
+    (let ((kind (if (equal? key (unit-key (current-unit))) 'global 'import)))
+      (obs 'ref span kind (cons key name) write? introduced?
+        (and (eq? kind 'import) (own-environment? mod)
+          (observed-via obs (if (syntax? value) (syntax-expression value) value)))
+        #f
+        (and (eq? kind 'global) (current-scope obs))
+        (pair? operator?))))
+
+  ;; The KIND and TARGET of a `ref` for the identifier ID in the wrap W, as `resolve-identifier`
+  ;; finds its binding: `lexical` and the label or variable, or `global` or `import` and `(key . name)`.
+  (define (observed-binding id w mod)
+    (define (global mod sym)
+      (let ((origin (or (cond
+                          ((not mod) (env-origin (expansion-env) sym))
+                          ((equal? mod '(primitive)) #f)
+                          (else (env-origin (resolve-env (cdr mod) #t #t) sym)))
+                        (cons (unit-key (current-unit)) sym))))
+        (let ((kind (if (equal? (car origin) (unit-key (current-unit))) 'global 'import)))
+          (values kind origin (and (eq? kind 'import) (own-environment? mod) sym)))))
+    (let ((n (id-var-name id w mod)))
+      (cond
+        ((global-property-label? n)
+          (global (global-property-label-module n) (global-property-label-symbol n)))
+        ((syntax? n)
+          (if (eq? n id)
+            (observed-binding (syntax-expression n) (syntax-wrap n) (or (syntax-module n) mod))
+            (observed-binding n w mod)))
+        ((symbol? n) (global (or (and (syntax? id) (syntax-module id)) mod) n))
+        (else (values 'lexical n #f)))))
+  ;; Whether MOD, the module an identifier is looked up in, is the environment being expanded.
+  (define (own-environment? mod)
+    (or (not mod)
+      (and (pair? mod) (not (eq? (car mod) 'primitive)) (equal? (cdr mod) (unit-key (current-unit))))))
+  ;; The ids of the import sites of the unit that provide the name SYM, or #f.
+  (define (observed-via obs sym)
+    (and (symbol? sym) (obs 'via (unit-key (current-unit)) sym)))
+  ;; Tells OBS that the identifier ID, at SPAN, is a use of the keyword, literal or pattern literal
+  ;; it resolves to, by EVENT (`ref` or `literal`).
+  (define (observe-keyword! obs event span id w mod)
+    (if (vector? span)
+      (call-with-values
+        (lambda () (observed-binding id w mod))
+        (lambda (kind target sym)
+          (if (eq? event 'ref)
+            (obs 'ref span kind target #f (id-introduced? id w) (observed-via obs sym) #t
+              (and (eq? kind 'global) (current-scope obs)))
+            (obs 'literal span kind target (id-introduced? id w) (observed-via obs sym)))))))
+  ;; The keywords `syntax-type` classifies a form by that nothing else of the expansion reads again.
+  (define (observe-special-keyword! type e w mod)
+    (if (and (current-expansion-observer)
+          (memq type '(local-syntax begin export re-export export! export-syntax re-export-syntax
+                       import require provide library library-unit define-library
+                       include-library-declarations define-property declare-role declare-type define-syntax
+                       define-syntax-parameter define)))
+      (observe-keyword-head! e w mod)))
+  ;; SPAN when it is that of text the user wrote, else #f: a form a macro made has the span of the
+  ;; use it came from.
+  (define (written-span span)
+    (and (vector? span) (not (eq? (vector-ref span 7) 'macro)) span))
+  ;; Tells OBS the datum D, which a `quote` or a `quote-syntax` under the wrap W consumes unexpanded,
+  ;; as data of KIND. A datum that has its own span is one region; one a macro built is told by what
+  ;; it was built from, since the span it has is the macro's.
+  (define (observe-datum! obs d kind w)
+    (let* ((span (written-span (source-annotation d)))
+           (introduced? (id-introduced? d w))
+           (x (if (syntax? d) (syntax-expression d) d)))
+      (cond
+        ((and span (not (and introduced? (or (pair? x) (vector? x)))))
+          (obs 'data span kind introduced? '()))
+        ((pair? x)
+          (let lp ((x x))
+            (cond
+              ((pair? x) (observe-datum! obs (car x) kind w) (lp (cdr x)))
+              ((null? x) #f)
+              (else (observe-datum! obs x kind w)))))
+        ((vector? x) (observe-datum! obs (vector->list x) kind w)))))
+  (define (quasiquote-holes template)
+    (let walk ((x template) (level 0) (out '()))
+      (let ((x (if (syntax? x) (syntax-expression x) x)))
+        (cond
+          ((pair? x)
+            (let ((head (let ((h (car x))) (and (id? h) (id-sym-name h)))))
+              (cond
+                ((and (memq head '(unquote unquote-splicing)) (pair? (cdr x)))
+                  (if (= level 0)
+                    (cons (source-annotation (cadr x)) out)
+                    (walk (cdr x) (- level 1) out)))
+                ((and (eq? head 'quasiquote) (pair? (cdr x)))
+                  (walk (cdr x) (+ level 1) out))
+                (else (walk (cdr x) level (walk (car x) level out))))))
+          ((vector? x) (walk (vector->list x) level out))
+          (else out)))))
+  (define (syntax-template-holes template r mod)
+    (let walk ((x template) (out '()))
+      (syntax-case x ()
+        ((a . d) (walk #'d (walk #'a out)))
+        (#(v ...) (walk #'(v ...) out))
+        (id
+          (id? #'id)
+          (call-with-values
+            (lambda () (resolve-identifier #'id empty-wrap r mod #f))
+            (lambda (type value mod)
+              (if (eq? type 'syntax) (cons (source-annotation #'id) out) out))))
+        (_ out))))
+  ;; Tells the observer what `(declare-role id role detail ...)`, the form E under the wrap W, says,
+  ;; unless a macro wrote ID: nothing the user sees is named by it. LABEL->VAR gives the variable
+  ;; of the local binding that has a label.
+  (define (observe-role! e w mod label->var)
+    (let ((obs (current-expansion-observer)))
+      (if obs
+        (syntax-case e ()
+          [(_ id role detail ...)
+            (and (id? #'id) (id? #'role) (not (id-introduced? #'id w)))
+            (let lp ((details (syntax->list* #'(detail ...))) (out '()) (derivation #f))
+              (if (null? details)
+                (obs 'role (role-target #'id w mod label->var) (id-sym-name #'role)
+                  (reverse out) derivation (source-annotation #'id))
+                (syntax-case (car details) ()
+                  [(key value ...)
+                    (id? #'key)
+                    (let ((values* (syntax->list* #'(value ...))))
+                      (if (eq? (id-sym-name #'key) 'derivation)
+                        (lp (cdr details) out (map role-part values*))
+                        (lp (cdr details)
+                          (cons (cons (id-sym-name #'key)
+                                  (map (lambda (v) (role-value v w mod label->var)) values*))
+                            out)
+                          derivation)))]
+                  [_ (lp (cdr details) out derivation)])))]
+          [_ #f]))))
+  (define (role-target id w mod label->var)
+    (call-with-values
+      (lambda () (observed-binding id w mod))
+      (lambda (kind target sym) (if (eq? kind 'lexical) (label->var target) target))))
+  (define (role-value v w mod label->var)
+    (syntax-case v ()
+      [(q x)
+        (and (id? #'q) (eq? (id-sym-name #'q) 'quote))
+        (if (id? #'x)
+          (list 'name (id-sym-name #'x) (source-annotation #'x))
+          (list 'datum (strip #'x)))]
+      [id
+        (id? #'id)
+        (call-with-values
+          (lambda () (observed-binding #'id w mod))
+          (lambda (kind target sym)
+            (list 'binding kind (if (eq? kind 'lexical) (label->var target) target))))]
+      [_ (list 'datum (strip v))]))
+  ;; A part of the name a definer derived: a string, or the identifier whose name it took.
+  (define (role-part v)
+    (if (id? v)
+      (list 'name (id-sym-name v) (source-annotation v))
+      (strip v)))
+  (define (label->var-in labels bindings r)
+    (lambda (label)
+      (let lp ((labels labels) (bindings bindings))
+        (cond
+          ((pair? labels)
+            (if (eq? (car labels) label)
+              (if (eq? (binding-type (car bindings)) 'lexical) (binding-value (car bindings)) label)
+              (lp (cdr labels) (cdr bindings))))
+          (else
+            (let ((b (assq-ref r label)))
+              (if (and b (eq? (binding-type b) 'lexical)) (binding-value b) label)))))))
+  ;;; Type declarations
+  ;;;
+;;; `(declare-type KIND operand ...)` is what the forms of `(capy types)` expand to; it expands to
+;;; nothing. The forms stay syntax objects until their body is parsed, then `(core types declarations)`
+;;; checks them. `(annotate-type KIND expr form)` is the same for `ann` and `cast`, and expands to EXPR.
+
+  (define (type-library-procedure name)
+    (env-ref (global-environment '(core types declarations)) name))
+
+  ;; Tells OBS the use of the name ID in a type declaration, as a keyword when KEYWORD?.
+  (define (observe-name-ref! obs id mod keyword?)
+    (let ((span (and obs (written-span (source-annotation id)))))
+      (if span
+        (call-with-values
+          (lambda () (observed-binding id empty-wrap mod))
+          (lambda (kind target sym)
+            (obs 'ref span kind target #f (id-introduced? id empty-wrap) (observed-via obs sym) keyword?
+              (and (eq? kind 'global) (current-scope obs))))))))
+
+  ;; The span of the declaration WHOLE, whose span is S: the text the user wrote when a macro made
+  ;; the form.
+  (define (declaration-span whole s)
+    (let ((span (source-annotation whole)))
+      (or (written-span span)
+        (and (vector? span) (> (vector-length span) 8) (pair? (vector-ref span 8))
+          (car (vector-ref span 8)))
+        s)))
+
+  ;; Adds the annotation of ID, of KIND, with the TYPE and DETAILS at SPAN, to the table of UNIT
+  ;; and tells the observer.
+  (define (record-type-annotation! unit id kind type details span)
+    (if unit
+      (begin
+        (unit-add-type! unit (vector id kind type details span))
+        (let ((obs (current-expansion-observer)))
+          (if obs (obs 'annotation (unit-key unit) id kind type details span))))))
+
+  ;; Whether a name that resolved to TYPE and VALUE in MOD is bound to something a type can be named
+  ;; after.
+  (define (type-name-bound? type value mod)
+    (case type
+      ((global)
+        (let ((sym (if (syntax? value) (syntax-expression value) value)))
+          (if (and (pair? mod) (eq? (car mod) 'primitive))
+            #t
+            (if (env-binding
+                  (if (own-environment? mod) (expansion-env) (resolve-env (cdr mod) #t #t))
+                  sym)
+              #t
+              #f))))
+      ((displaced-lexical) #f)
+      (else #t)))
+
+  ;; The symbols of the parameters of an alias, or #f when PARAMS is not a list of `'a` forms.
+  (define (type-alias-parameters params)
+    (let lp ((params params) (out '()))
+      (syntax-case params ()
+        (() (reverse out))
+        (((q p) . rest)
+          (and (id? #'q) (eq? (id-sym-name #'q) 'quote) (id? #'p))
+          (lp #'rest (cons (id-sym-name #'p) out)))
+        (_ #f))))
+
+  ;; The type syntax FORMS as the datum `(core types declarations)` takes, in the scope R and
+  ;; module MOD.
+  ;; A name that is a type alias is replaced by a symbol of its own that stands for an entry of the
+  ;; second value, a list of #(symbol name parameters body). The third value lists the names bound
+  ;; to something else, the fourth the pairs (datum . syntax) of the parts of the datum.
+  (define (convert-type-forms forms r mod)
+    (let ((aliases '()) (bound '()) (origins '()) (obs (current-expansion-observer)))
+      (define (note! datum syntax)
+        (set! origins (cons (cons datum syntax) origins))
+        datum)
+      (define (alias-entry transformer)
+        (cond
+          ((assq transformer aliases) => cdr)
+          (else
+            (let ((entry (vector (gensym "alias") (type-alias-transformer-name transformer)
+                          (type-alias-parameters (type-alias-transformer-params transformer)) #f)))
+              (set! aliases (cons (cons transformer entry) aliases))
+              (vector-set! entry 3 (convert (type-alias-transformer-body transformer)))
+              entry))))
+      (define (convert-id id)
+        (call-with-values
+          (lambda () (resolve-identifier id empty-wrap r mod #f))
+          (lambda (type value id-mod)
+            (cond
+              ((and (eq? type 'macro) (type-alias-transformer? (car value)))
+                (observe-name-ref! obs id mod #t)
+                (note! (vector-ref (alias-entry (car value)) 0) id))
+              (else
+                (if (type-name-bound? type value id-mod)
+                  (begin
+                    (observe-name-ref! obs id mod #f)
+                    (set! bound (cons (id-sym-name id) bound))))
+                (note! (id-sym-name id) id))))))
+      (define (convert x)
+        (syntax-case x ()
+          ((head . rest)
+            (and (id? #'head) (memq (id-sym-name #'head) '(quote singleton)))
+            (note! (strip x) x))
+          ((a . d) (note! (cons (convert #'a) (convert #'d)) x))
+          (() '())
+          (id (id? #'id) (convert-id #'id))
+          (_ (note! (strip x) x))))
+      (let ((datum (convert forms)))
+        (values datum (map cdr aliases) bound (reverse origins)))))
+
+  ;; What the checker says of the type syntax FORMS in the scope R and module MOD, from its procedure
+  ;; PROC: the list (kind type details) it returns, or a violation of the form WHOLE, at the part of
+  ;; FORMS that is wrong.
+  (define (check-type-forms who whole forms r mod proc)
+    (call-with-values
+      (lambda () (convert-type-forms forms r mod))
+      (lambda (datum aliases bound origins)
+        (let ((result ((type-library-procedure proc) datum aliases bound)))
+          (if (eq? (car result) 'ok)
+            (cdr result)
+            (let* ((at (let lp ((origins origins))
+                         (and (pair? origins)
+                           (if (eqv? (caar origins) (cadddr result)) (cdar origins) (lp (cdr origins))))))
+                   (at (and at (written-span (source-annotation at)) at)))
+              (psyntax-violation (cadr result) who (caddr result) whole (or at whole))))))))
+
+;; Checks the declarations PENDING, `declare-type` forms as #(form wrap span module env unit) in the
+;; order met, once their code is parsed. DEFINES? tells whether an identifier is defined by that
+;; code, LABEL->VAR gives the variable of a body binding, TOP? is true at the top level.
+  (define (check-type-declarations! pending defines? label->var top?)
+    (for-each
+      (lambda (d)
+        (recover-with
+          (lambda () (check-type-declaration! d defines? label->var top?))
+          (lambda (diagnostic) #f)
+          top?))
+      pending))
+
+  ;; Adds what the declaration D says to the table of its unit, or raises a violation for what is
+  ;; wrong with it.
+  (define (check-type-declaration! d defines? label->var top?)
+    (let* ((e (vector-ref d 0)) (w (vector-ref d 1)) (s (vector-ref d 2)) (mod (vector-ref d 3))
+           (r (vector-ref d 4)) (unit (vector-ref d 5))
+           (whole (source-wrap e w s mod))
+           (span (declaration-span whole s)))
+      (define (violation code who message sub . options)
+        (apply psyntax-violation code who message whole sub options))
+      (define (record! id kind type details)
+        (record-type-annotation! unit id kind type details span))
+      (syntax-case whole ()
+        ((_ kind . operands)
+          (id? #'kind)
+          (case (id-sym-name #'kind)
+            ((declaration)
+              (syntax-case #'operands ()
+                ((id)
+                  (id? #'id)
+                  (violation 'type/malformed ': "a declaration needs a type" #'id))
+                ((id form ...)
+                  (id? #'id)
+                  (let ((target (role-target #'id empty-wrap mod label->var)))
+                    (if (not (defines? #'id mod))
+                      (violation 'type/orphan ': "declaration of a name that is not defined here" #'id))
+                    (let ((previous (and unit (unit-declaration unit target))))
+                      (if previous
+                        (violation 'type/duplicate ': "name declared twice" #'id
+                          'labels (list (list (vector-ref previous 4) 'secondary "first declared here")))))
+                    (observe-name-ref! (current-expansion-observer) #'id mod #f)
+                    (let ((result (check-type-forms ': whole #'(form ...) r mod 'check-declaration)))
+                      (record! target (car result) (cadr result) (caddr result)))))
+                (_ (violation 'type/malformed ': "a declaration needs a name" whole))))
+            ((alias)
+              (syntax-case #'operands ()
+                ((spec body)
+                  (let-values (((id params)
+                                (syntax-case #'spec ()
+                                  (id (id? #'id) (values #'id '()))
+                                  ((id . params)
+                                    (and (id? #'id) (type-alias-parameters #'params))
+                                    (values #'id (type-alias-parameters #'params)))
+                                  (_ (violation 'type/malformed 'define-type
+                                       "an alias is a name, or a name and parameters written 'a" #'spec)))))
+                    (call-with-values
+                      (lambda () (resolve-identifier id empty-wrap r mod #f))
+                      (lambda (type value id-mod)
+                        (if (and (eq? type 'macro) (type-alias-transformer? (car value)))
+                          (let ((result (check-type-forms 'define-type whole id r mod 'check-alias)))
+                            (record! (role-target id empty-wrap mod label->var) 'alias (cadr result)
+                              (caddr result))))))))
+                (_ (violation 'type/malformed 'define-type "an alias is a name and a type" whole))))
+            ((typing)
+              (syntax-case #'operands ()
+                ((level)
+                  (id? #'level)
+                  (begin
+                    (if (not top?)
+                      (violation 'type/malformed 'typing "typing is declared for a library or program" whole))
+                    (if (not (memq (id-sym-name #'level) '(off check infer strict)))
+                      (violation 'type/malformed 'typing "the typing level is off, check, infer or strict"
+                        #'level))
+                    (if (and unit (unit-typing unit))
+                      (violation 'type/duplicate 'typing "typing declared twice" whole))
+                    (record! #f 'typing (id-sym-name #'level) '())))
+                (_ (violation 'type/malformed 'typing "typing takes a level" whole))))
+            (else (violation 'type/malformed 'declare-type "bad type declaration" whole))))
+        (_ (violation 'type/malformed 'declare-type "bad type declaration" whole)))))
+
+  ;; `(annotate-type KIND expr form)`: the static assertion `ann` or the checked `cast`. Both are
+  ;; the expression EXPR for the compiler.
+  (define (expand-annotate-type e r w s mod)
+    (let* ((whole (source-wrap e w s mod))
+           (span (declaration-span whole s)))
+      (syntax-case whole ()
+        ((_ kind expr form)
+          (and (id? #'kind) (memq (id-sym-name #'kind) '(ann cast)))
+          (let ((result (check-type-forms (id-sym-name #'kind) whole #'(form) r mod 'check-annotation)))
+            (record-type-annotation! (current-unit) #f (id-sym-name #'kind) (cadr result) '() span)
+            (expand #'expr r empty-wrap mod)))
+        (_ (psyntax-violation 'type/malformed 'ann "an annotation is an expression and a type" whole)))))
+
+  ;; Whether the identifier ID, in the module MOD, is defined by the top-level code whose ribcage is
+  ;; RIBCAGE.
+  (define (ribcage-defines? ribcage id mod)
+    (let ((n (id-var-name id empty-wrap mod)))
+      (let lp ((labels (ribcage-labels ribcage)))
+        (and (pair? labels)
+          (let ((entry (label/pl->label (car labels))))
+            (or (eq? entry n) (and (pair? entry) (eq? (cdr entry) n)) (lp (cdr labels))))))))
+
+  ;; Tells OBS the `cond-expand` CLAUSES not taken; REASON is `condition` (requirement false) or
+  ;; `unreached` (after the taken clause).
+  (define (observe-inactive-clauses! clauses reason)
+    (let ((obs (current-expansion-observer)))
+      (if obs
+        (for-each
+          (lambda (clause)
+            (let ((span (source-annotation clause)))
+              (if (vector? span) (obs 'inactive span reason))))
+          (syntax->list* clauses)))))
+  (define (observe-keyword-head! e w mod)
+    (let ((obs (current-expansion-observer)))
+      (if obs
+        (let ((head (if (pair? e) (car e) e)))
+          (if (id? head)
+            (observe-keyword! obs 'ref (source-annotation head) head w mod))))))
+
   (define (build-primref src name) (make-primref src name))
   (define (build-void s) (make-void s))
   (define (analyze-variable mod var modref-cont bare-cont)
@@ -550,14 +1085,14 @@
   ;; the owner of its binding in the environment, `(key . sym)`; the term names the
   ;; same owner, which is how code that runs while the unit is expanded finds the
   ;; variable.
-  (define (build-global-definition src mod var exp)
+  (define (build-global-definition src mod var id exp)
     (let* ((exp (maybe-name-value var exp))
            (unit (current-unit))
            (env (unit-env unit)))
       (if (and (namespace? env) (env-frozen? env))
         (psyntax-violation 'scope/immutable-environment #f "cannot define in an immutable environment" var))
       (let ((slot (unit-definition-slot! unit var)))
-        (make-global-set src (car slot) (cadr slot) (caddr slot) exp))))
+        (make-global-set src (car slot) (cadr slot) (caddr slot) exp id))))
   (define (build-global-reference src var mod)
     (analyze-variable
       mod
@@ -592,17 +1127,20 @@
     (define vars (append req-vars (list rest-var)))
     (define labels (gen-labels ids))
 
-    (build-simple-lambda
-      s
-      ids
-      (if (null? req-vars) rest-var (append req-vars rest-var))
-      meta
-      (expand-body
-        body
-        (source-wrap e w s mod)
-        (extend-var-env labels vars r)
-        (make-binding-wrap ids labels w)
-        mod)))
+    (in-scope (obs 'lambda s)
+      (if obs
+        (observe-binders! obs ids (if rest (append req-vars (list rest-var)) req-vars) s w))
+      (build-simple-lambda
+        s
+        ids
+        (if (null? req-vars) rest-var (append req-vars rest-var))
+        meta
+        (expand-body
+          body
+          (source-wrap e w s mod)
+          (extend-var-env labels vars r)
+          (make-binding-wrap ids labels w)
+          mod))))
   (define (build-sequence src exps)
     (match exps
       ((tail) tail)
@@ -870,12 +1408,53 @@
         (eq? (car x) (car y))
         (same-marks? (cdr x) (cdr y)))))
 
+;; Past `rib-scan-limit` entries a top-level rib is looked up through an index kept apart from it,
+;; since the rib's layout is serialized. The index maps a name to its (marks . label) entries, latest
+;; first. A rib that grew is indexed from its new entries; one that is not an extension, again.
+  (define rib-scan-limit 256)
+  (define rib-indexes (make-weak-core-hashtable))
+  (define (rib-index! ribcage rsymnames rmarks rlabels)
+    (let* ((index (or (core-hash-ref rib-indexes ribcage #f)
+                    (let ((fresh (vector '() (make-core-hash-eq))))
+                      (core-hash-set! rib-indexes ribcage fresh)
+                      fresh)))
+           (table (vector-ref index 1))
+           (indexed (vector-ref index 0)))
+      (unless (eq? indexed rsymnames)
+        (let walk ((syms rsymnames) (marks rmarks) (labels rlabels))
+          (cond
+            ((eq? syms indexed) #f)
+            ((null? syms) (core-hash-clear! table))
+            (else
+              (walk (cdr syms) (cdr marks) (cdr labels))
+              (core-hash-put! table (car syms)
+                (cons (cons (car marks) (car labels))
+                  (core-hash-ref table (car syms) '()))))))
+        (vector-set! index 0 rsymnames))
+      table))
+
   (define (id-var-name/pl id w mod)
     ;; Returns the label, possibly with attached define-property metadata,
     ;; for an identifier given its wrap and module.
 
+    ;; `equal?` on mark lists. A mark is the vector `#(unit-key counter)`, and the counters of two
+    ;; marks differ far more often than their keys, so it compares from the end.
+    (define (mark=? a b)
+      (or (eq? a b)
+        (if (vector? a)
+          (and (vector? b)
+            (let ((n (vector-length a)))
+              (and (= n (vector-length b))
+                (let loop ((i (- n 1)))
+                  (or (< i 0)
+                    (and (equal? (vector-ref a i) (vector-ref b i))
+                      (loop (- i 1))))))))
+          (and (not (vector? b)) (equal? a b)))))
     (define (same-marks? m1 m2)
-      (equal? m1 m2))
+      (or (eq? m1 m2)
+        (and (pair? m1) (pair? m2)
+          (mark=? (car m1) (car m2))
+          (same-marks? (cdr m1) (cdr m2)))))
 
     (define (search-vector-rib sym marks rsymnames rmarks rlabels subst)
       (let ((n (vector-length rsymnames)))
@@ -890,19 +1469,33 @@
                 (lambda () (loop (+ i 1)))))
             (else (loop (+ i 1)))))))
 
-    (define (search-list-rib sym marks rsymnames rmarks rlabels subst)
+    (define (search-list-rib ribcage sym marks rsymnames rmarks rlabels subst)
       (let loop ((rsyms rsymnames)
                  (rms rmarks)
-                 (rlbls rlabels))
+                 (rlbls rlabels)
+                 (scanned 0))
         (cond
           ((null? rsyms) (search sym subst marks))
+          ((= scanned rib-scan-limit)
+            (search-indexed-rib ribcage sym marks rsymnames rmarks rlabels subst))
           ((and (eq? sym (car rsyms))
               (same-marks? marks (car rms)))
             (select-label/pl
               (car rlbls)
               mod
-              (lambda () (loop (cdr rsyms) (cdr rms) (cdr rlbls)))))
-          (else (loop (cdr rsyms) (cdr rms) (cdr rlbls))))))
+              (lambda () (loop (cdr rsyms) (cdr rms) (cdr rlbls) (+ scanned 1)))))
+          (else (loop (cdr rsyms) (cdr rms) (cdr rlbls) (+ scanned 1))))))
+
+    (define (search-indexed-rib ribcage sym marks rsymnames rmarks rlabels subst)
+      (let loop ((entries (core-hash-ref (rib-index! ribcage rsymnames rmarks rlabels) sym '())))
+        (cond
+          ((null? entries) (search sym subst marks))
+          ((same-marks? marks (car (car entries)))
+            (select-label/pl
+              (cdr (car entries))
+              mod
+              (lambda () (loop (cdr entries)))))
+          (else (loop (cdr entries))))))
 
     (define (search sym subst marks)
       (cond
@@ -920,7 +1513,7 @@
                   (rlabels (vector-ref ribcage 3)))
               (if (vector? rsymnames)
                 (search-vector-rib sym marks rsymnames rmarks rlabels rest)
-                (search-list-rib sym marks rsymnames rmarks rlabels rest)))))
+                (search-list-rib ribcage sym marks rsymnames rmarks rlabels rest)))))
 
         ;; Shift entry
         ((and (pair? subst)
@@ -1423,19 +2016,20 @@
         ((syntax? ni) (free-id=? ni j))
         ((syntax? nj) (free-id=? i nj))
         (else
-          (let ((ai (auxiliary-name i ni mi))
-                (aj (auxiliary-name j nj mj)))
-            (cond
+          (let* ((bi (and (symbol? ni) (id-module-binding i mi)))
+                 (ai (if (symbol? ni) (global-auxiliary-name bi) (core-hash-ref auxiliary-labels ni))))
+            (if ai
               ;; SRFI 206: auxiliary syntax keywords are free-identifier=? iff they have the same name
-              ((or ai aj) (and ai aj (eq? ai aj)))
-              ((symbol? ni)
-                (and (eq? nj (id-sym-name j))
-                  (let ((bi (id-module-binding i mi))
-                        (bj (id-module-binding j mj)))
-                    (and (eq? bi bj)
-                      (or bi (eq? ni nj))))))
-              (else
-                (equal? ni nj))))))))
+              (let ((aj (auxiliary-name j nj mj)))
+                (and aj (eq? ai aj)))
+              ;; I is no auxiliary keyword, so J must not be one either. That is asked last: most
+              ;; identifiers are told apart before.
+              (and (if (symbol? ni)
+                    (and (eq? nj (id-sym-name j))
+                      (or bi (eq? ni nj))
+                      (eq? bi (id-module-binding j mj)))
+                    (equal? ni nj))
+                (not (auxiliary-name j nj mj)))))))))
 
   ;; The name of the auxiliary syntax keyword that the identifier ID is bound to, or #f.
   (define (identifier-auxiliary-name id)
@@ -1643,11 +2237,43 @@
         (library-decl-exports decl))
       iface))
 
+  ;; Tells the observer the library an import set names: KEY, or NAME when the view sees none, and
+  ;; the file the linker chose for it.
+  (define (observe-import-library! form name key)
+    (let ((obs (current-expansion-observer)))
+      (if obs
+        (obs 'import-library (source-annotation form) (or key name)
+          (and key (library-source-path key))))))
+  ;; Tells the observer a name an import set lists, with the ids of the identifiers that wrote it.
+  (define (observe-import-entry! how external external-id internal internal-id origin)
+    (let ((obs (current-expansion-observer)))
+      (if obs
+        (obs 'import-entry how external (and external-id (source-annotation external-id))
+          internal (and internal-id (source-annotation internal-id)) origin))))
+  (define (observe-import-site! set-stx iface)
+    (let ((obs (current-expansion-observer)))
+      (if obs
+        (obs 'import-site (source-annotation set-stx)
+          (lambda (sym) (and (env-local-variable iface sym) #t))
+          (unit-key (current-unit))
+          (lambda (proc)
+            (env-for-each
+              (lambda (sym var)
+                (let ((origin (env-origin iface sym)))
+                  (proc sym (car origin) (cdr origin)
+                    (and (variable-bound? var)
+                      (let ((value (variable-ref var)))
+                        (cond ((macro? value) 'macro) ((procedure? value) 'procedure) (else 'variable)))))))
+              iface))))))
+
   ;; The interface of the library NAME (a list), version reference VERSION (a list, maybe empty)
   ;; for an import written as the syntax object FORM.
   (define (resolve-library-import name version form)
     (if (not (collecting-sink))
-      (resolve-env-interface (library-view-key name) #f '() #f version)
+      (let* ((key (library-view-key name))
+             (iface (resolve-env-interface key #f '() #f version)))
+        (observe-import-library! form name key)
+        iface)
       (let ((key (import-attempt
                    (lambda () (library-view-key name))
                    (lambda (c)
@@ -1655,7 +2281,9 @@
                      #f)))
             (loaded? #t))
         (if (not key)
-          (placeholder-interface name name)
+          (begin
+            (observe-import-library! form name #f)
+            (placeholder-interface name name))
           (let ((iface (import-attempt
                          (lambda () (resolve-env-interface key #f '() #f))
                          (lambda (c)
@@ -1681,6 +2309,7 @@
                     'notes (list (string-append "the library has version "
                                    (format #f "~a" (library-version key))
                                    "; it is imported all the same"))))))
+            (observe-import-library! form name key)
             iface)))))
 
   ;; The problem of the import of the name SYM, written as the syntax object ID, which the library
@@ -1741,6 +2370,8 @@
                                 (var (if all? (srfi-206-all-variable sym) (env-variable mod sym))))
                            (if var
                              (begin
+                               (observe-import-entry! 'listed sym id sym id
+                                 (if all? (cons srfi-206-all-key sym) (env-origin mod sym)))
                                (env-add! iface sym var (if all? (cons srfi-206-all-key sym) (env-origin mod sym)))
                                (if (core-hash-ref (env-replacements mod) sym)
                                  (core-hash-put! (env-replacements iface) sym #t)))
@@ -1760,7 +2391,9 @@
               (for-each (lambda (id)
                          (let ((sym (syntax->datum id)))
                            (if (env-local-variable iface sym)
-                             (env-remove! iface sym)
+                             (begin
+                               (observe-import-entry! 'hidden sym id #f #f (env-origin mod sym))
+                               (env-remove! iface sym))
                              (no-binding-problem! 'import #f mod sym id))))
                 (syntax->list* #'(identifier ...)))
               iface))))
@@ -1772,6 +2405,7 @@
             mod
             (let ((iface (make-custom-interface mod))
                   (pre (syntax->datum #'identifier)))
+              (observe-import-entry! 'prefixed #f #f pre #'identifier #f)
               (module-for-each/nonlocal
                 (lambda (sym var origin)
                   (let ((sym* (symbol-append pre sym)))
@@ -1835,6 +2469,7 @@
                            (replace? (core-hash-ref replacements from)))
                       (cond
                         (var
+                          (observe-import-entry! 'renamed from from-id to to-id (env-origin mod from))
                           (env-remove! iface from)
                           (core-hash-remove! replacements from)
                           (lp (cdr in) (cons (vector to replace? var (env-origin mod from) to-id) out)))
@@ -1851,6 +2486,40 @@
         (module-name? #'(name name* ...))
         (resolve-library-import (syntax->datum #'(name name* ...)) '()
           import-spec))))
+
+;; The interfaces the import forms of each unit have applied so far. What the environment imports
+  ;; before the unit does (the default imports of a script) may be shadowed by its imports.
+  (define unit-import-interfaces (make-weak-core-hashtable))
+
+  ;; R6RS 7.1: a name can be imported twice only when both imports bind the same thing. Reports
+  ;; each name the interface IFACE of the import set SET-STX binds differently from an earlier
+  ;; import of the unit being expanded, and records IFACE.
+  (define (check-import-conflicts! set-stx iface)
+    (let ((unit (current-unit)))
+      (if unit
+        (let ((earlier (core-hash-ref unit-import-interfaces unit '())))
+          (env-for-each
+            (lambda (sym var)
+              (if (not (core-hash-ref (env-replacements iface) sym))
+                (let scan ((imports earlier))
+                  (if (pair? imports)
+                    (let ((binding (env-binding (car imports) sym)))
+                      (cond
+                        ((not binding) (scan (cdr imports)))
+                        ((or (eq? (car binding) var)
+                             (equal? (cdr binding) (env-origin iface sym))
+                             (core-hash-ref (env-replacements (car imports)) sym))
+                          #f)
+                        (else
+                          (report-violation! 'import/conflict #f
+                            (format #f "identifier `~a` is imported from both ~a and ~a, with different bindings"
+                              sym (library-key->string (env-key (car imports)))
+                              (library-key->string (env-key iface)))
+                            set-stx #f
+                            'notes '("an identifier can be imported with the same name only if the bindings are the same")
+                            'helps '("hide one of them with `only`, `except` or `rename`")))))))))
+            iface)
+          (core-hash-set! unit-import-interfaces unit (cons iface earlier))))))
 
   ;; Applies the import form STX to the environment being expanded in and records it
   ;; there. The compiled unit carries the recorded import sets in its meta (see
@@ -1872,9 +2541,12 @@
               ;; form that can are applied
               (recover-with
                 (lambda ()
+                  (let ((obs (current-expansion-observer)))
+                    (if obs (obs 'import-begin)))
                   (let ((iface (resolve-r6rs-interface set-stx)))
+                    (check-import-conflicts! set-stx iface)
                     (env-use-interfaces! (expansion-env) (list iface))
-                    )
+                    (observe-import-site! set-stx iface))
                   (env-record-import! (expansion-env) spec))
                 (lambda (d) #f)
                 #f)))
@@ -1920,29 +2592,48 @@
     ;; says that the export stands for a binding that importers may already have, and the decl
     ;; lists it. Nothing is made a replacement because of a binding of the environment the
     ;; library is compiled in.
-    (define (compute-exports ifaces specs local-definitions)
+    (define (compute-exports key ifaces specs local-definitions)
       (define (local-definition? sym)
         (memq sym local-definitions))
       (define (re-export? sym)
         (or-map (lambda (iface)
                  (env-variable iface sym))
           ifaces))
+      ;; Tells the observer the export of the name written as FROM, under the name TO.
+      (define (observe-export! from to kind)
+        (let ((obs (current-expansion-observer)))
+          (if obs
+            (let ((sym (syntax->datum from)))
+              (obs 'export-site (source-annotation from) (source-annotation to) sym
+                (syntax->datum to)
+                (if (eq? kind 're-export)
+                  (let find ((ifaces ifaces))
+                    (and (pair? ifaces)
+                      (or (and (env-variable (car ifaces) sym) (env-origin (car ifaces) sym))
+                        (find (cdr ifaces)))))
+                  (cons key sym))
+                kind)))))
 
       (let lp ((specs specs) (e '()) (r '()) (x '()))
         (syntax-case specs (rename replace)
           (() (values e r x))
           (((replace id ...) . rest)
             (and-map identifier? #'(id ...))
-            (lp #'rest e r (append (reverse (syntax->list* #'(id ...))) x)))
+            (begin
+              (for-each (lambda (id) (observe-export! id id 'replace)) (syntax->list* #'(id ...)))
+              (lp #'rest e r (append (reverse (syntax->list* #'(id ...))) x))))
           (((rename from to) . rest)
             (and (identifier? #'from)
               (identifier? #'to))
             (cond
               ((local-definition? (syntax->datum #'from))
+                (observe-export! #'from #'to 'own)
                 (lp #'rest (cons #'(from . to) e) r x))
               ((re-export? (syntax->datum #'from))
+                (observe-export! #'from #'to 're-export)
                 (lp #'rest e (cons #'(from . to) r) x))
               (else
+                (observe-export! #'from #'to 'own)
                 (lp #'rest (cons #'(from . to) e) r x))))
           (((rename (from to) ...) . rest)
             (and (and-map identifier? #'(from ...))
@@ -1953,20 +2644,26 @@
                 (((from . to) . in)
                   (cond
                     ((local-definition? (syntax->datum #'from))
+                      (observe-export! #'from #'to 'own)
                       (lp2 #'in (cons #'(from . to) e) r x))
                     ((re-export? (syntax->datum #'from))
+                      (observe-export! #'from #'to 're-export)
                       (lp2 #'in e (cons #'(from . to) r) x))
                     (else
+                      (observe-export! #'from #'to 'own)
                       (lp2 #'in (cons #'(from . to) e) r x)))))))
           ((id . rest)
             (identifier? #'id)
             (let ((sym (syntax->datum #'id)))
               (cond
                 ((local-definition? sym)
+                  (observe-export! #'id #'id 'own)
                   (lp #'rest (cons #'id e) r x))
                 ((re-export? sym)
+                  (observe-export! #'id #'id 're-export)
                   (lp #'rest e (cons #'id r) x))
                 (else
+                  (observe-export! #'id #'id 'own)
                   (lp #'rest (cons #'id e) r x)))))
           ;; a spec that is none of these (an `(export (rename a))` being typed): reported, and
           ;; the other specs and the body go on
@@ -1974,6 +2671,15 @@
             (begin
               (report-violation! 'syntax/invalid-export #f "invalid export spec" #'bad #f)
               (lp #'rest e r x))))))
+    ;; Tells the observer the library STX, the form at FORM-SRC, written with the NAME and the VERSION
+    ;; reference, declares. A form a macro or `define-library` made has no span of its name and is
+    ;; not told.
+    (define (observe-library! stx form-src name version)
+      (let ((obs (current-expansion-observer)))
+        (if obs
+          (let ((span (source-annotation (cadr (syntax->list* stx)))))
+            (if (vector? span)
+              (obs 'library-site (library-view-key name) span version form-src))))))
     (syntax-case stx (export import)
       [(_ (name name* ...)
           (export espec ...)
@@ -1982,6 +2688,7 @@
           ...)
         (module-name? #'(name name* ...))
         (begin
+          (observe-library! stx form-src (syntax->datum #'(name name* ...)) '())
           #`(library (name name* ... ())
              (export espec ...)
              (import ispec ...)
@@ -1997,6 +2704,7 @@
         (let* ((written-name (syntax->datum #'(name name* ...)))
                ;; The key of the library: what the view of the current package makes of the name.
                (library-name (library-view-key written-name))
+               (observed (observe-library! stx form-src written-name (syntax->datum #'(version ...))))
                (library-id (if (equal? library-name written-name)
                              #'(name name* ...)
                              (datum->syntax #'name library-name)))
@@ -2009,6 +2717,7 @@
           (call-with-values
             (lambda ()
               (compute-exports
+                library-name
                 (map (lambda (im)
                       (syntax-case im (for)
                         ((for import-set import-level ...)
@@ -2042,6 +2751,11 @@
            (unit (make-unit 'library name env)))
       (current-unit unit)
       (current-expansion-env env)
+      (let ((obs (current-expansion-observer)))
+        (if obs
+          (begin
+            (obs 'unit (unit-key unit) #f (if (eq? (car name) '%program) 'program 'library))
+            (if (eq? (car name) '%program) (obs 'library-site (unit-key unit) #f '() #f)))))
       (parse-forms (cons 'hygiene (env-key env)))))
   (define (syntax->list* x)
     (syntax-case x ()
@@ -2090,10 +2804,16 @@
         (() #'())
         (((else decl ...))
           #'(decl ...))
-        (((test decl ...) . clauses)
-          (if (has-req? #'test)
-            #'(decl ...)
-            (handle-cond-expand #'clauses)))))
+        ((clause . clauses)
+          (syntax-case #'clause ()
+            ((test decl ...)
+              (if (has-req? #'test)
+                (begin
+                  (observe-inactive-clauses! #'clauses 'unreached)
+                  #'(decl ...))
+                (begin
+                  (observe-inactive-clauses! #'(clause) 'condition)
+                  (handle-cond-expand #'clauses))))))))
     (define (prepend-reversed-syntax-list items out)
       (syntax-case items ()
         (() out)
@@ -2135,6 +2855,8 @@
     (syntax-case stx ()
       ((_ name decl ...)
         (call-with-values (lambda ()
+                           (let ((obs (current-expansion-observer)))
+                             (if obs (obs 'r7rs-library (source-annotation #'name) form-src)))
                            (partition-decls #'(decl ...) '() '() '() #f))
           (lambda (exports imports code doc)
             #`(library name
@@ -2143,11 +2865,111 @@
                .
                #,code))))))
 
+;; Reads the `definition` event of the form X, which counts only if it is a `define` or
+;; `define-syntax` the code wrote, not a macro's. KIND is `procedure`, `macro` or `variable`. A
+;; definition made by the expansion of a `define` (keyword arguments) is told by that `define`.
+  (define (definition-shape kind x w mod name)
+    (define (binding-of id)
+      (call-with-values
+        (lambda () (resolve-identifier id w null-env mod #f))
+        (lambda (type value mod*) (cons type value))))
+    (define (reference-binding library name)
+      (call-with-values
+        (lambda ()
+          (resolve-identifier (make-syntax name top-wrap (list 'hygiene library)) empty-wrap null-env mod #f))
+        (lambda (type value mod*) (cons type value))))
+    (define (keyword? id type name)
+      (and (id? id)
+        (let ((binding (binding-of id)))
+          (or (and type (eq? (car binding) type))
+            (equal? binding (reference-binding 'capy name))
+            (equal? binding (reference-binding 'core name))))))
+    (define (docstring body)
+      (syntax-case body ()
+        ((str _ . _) (string? (strip #'str)) (strip #'str))
+        (_ #f)))
+    (define (clause-patterns clauses)
+      (let lp ((clauses clauses) (out '()))
+        (syntax-case clauses ()
+          (() (reverse out))
+          ((clause . rest)
+            (lp #'rest
+              (syntax-case #'clause ()
+                (((_ . pattern) _) (cons (strip #'pattern) out))
+                (_ out)))))))
+    (define (value-shape val)
+      (syntax-case val ()
+        ((head formals . body)
+          (keyword? #'head #f 'lambda)
+          (list 'procedure (list (strip #'formals)) '() (docstring #'body)))
+        ((head clause ...)
+          (keyword? #'head #f 'case-lambda)
+          (list 'procedure
+            (map (lambda (clause)
+                   (syntax-case clause ()
+                     ((formals . _) (strip #'formals))
+                     (_ '())))
+              #'(clause ...))
+            '() #f))
+        (_ (list 'variable '() '() #f))))
+    (define (macro-shape val)
+      (syntax-case val ()
+        ((head dots (_ ...) . clauses)
+          (and (keyword? #'head #f 'syntax-rules) (id? #'dots))
+          (list 'macro '() (clause-patterns #'clauses) #f))
+        ((head (_ ...) . clauses)
+          (keyword? #'head #f 'syntax-rules)
+          (list 'macro '() (clause-patterns #'clauses) #f))
+        (_ (list 'macro '() '() #f))))
+    (define (named? id)
+      (or (not name) (not (id? id)) (eq? (id-sym-name id) name)))
+    (define (body-form x)
+      (syntax-case x ()
+        ((head _ body)
+          (and (id? #'head) (eq? (car (binding-of #'head)) 'library-body))
+          #'body)
+        (_ x)))
+    (syntax-case (body-form x) ()
+      ((head . rest)
+        (and (id? #'head) (not (id-introduced? #'head w)))
+        (cond
+          ((keyword? #'head 'define 'define)
+            (syntax-case #'rest ()
+              (((n . formals) . body)
+                (named? #'n)
+                (list 'procedure (list (strip #'formals)) '() (docstring #'body)))
+              ((n val) (named? #'n) (value-shape #'val))
+              (_ (list 'variable '() '() #f))))
+          ((keyword? #'head 'define-syntax 'define-syntax)
+            (syntax-case #'rest ()
+              ((_ val) (macro-shape #'val))
+              (_ (list 'macro '() '() #f))))
+          (else #f)))
+      (_ #f)))
+
+  (define (observe-definition! kind id x w mod s origin)
+    (let ((obs (current-expansion-observer)))
+      (if obs
+        (let ((shape (or (definition-shape kind x w mod #f)
+                       (and origin
+                         (let ((shape (definition-shape kind (car origin) (cdr origin) mod
+                                        (id-sym-name id))))
+                           (and shape (eq? (car shape) 'procedure) shape)))
+                       (list (if (eq? kind 'macro) 'macro 'variable) '() '() #f))))
+          (obs 'definition (unit-key (current-unit)) (id-sym-name id) (car shape) (cadr shape)
+            (caddr shape) (cadddr shape) s
+            (id-introduced? id empty-wrap))))))
+
   (define (expand-top-sequence body r w s m essew mod)
     (let* ((r (cons '("placeholder" . (placeholder)) r))
            (ribcage (make-empty-ribcage))
            (w (make-wrap (wrap-marks w) (cons ribcage (wrap-subst w)))))
       (define (record-definition! id var kind form value)
+        (let ((obs (current-expansion-observer)))
+          (if obs
+            (obs 'bind (cons (unit-key (current-unit)) var) (id-sym-name id)
+              (if (eq? kind 'global-define) 'global 'macro)
+              (source-annotation id) form (current-scope obs) (id-introduced? id empty-wrap))))
         (let ((mod (cons 'hygiene (env-key (expansion-env)))))
           (extend-ribcage! ribcage id
             (cons (or (syntax-module id) mod)
@@ -2187,6 +3009,9 @@
             (string->symbol
               (number->string
                 (hash (syntax->datum orig-form)))))))
+
+      (define origin #f)
+      (define pending-types '())
 
       (define (parse body r w s m esew mod)
         (let loop ((body body))
@@ -2232,7 +3057,7 @@
                       (env-own-variable! (expansion-env) var (unit-key (current-unit)))
                       (env-note-variable! (expansion-env) var))
                     (list (lambda ()
-                           (build-global-definition s mod var (make-syntax-error-term s d '())))))
+                           (build-global-definition s mod var id (make-syntax-error-term s d '())))))
                   (else
                     (env-note-macro! (expansion-env) var)
                     (let ((term (expand-install-global mod var 'define-syntax-form
@@ -2244,6 +3069,7 @@
                         '())))))))))
 
       (define (parse1 x r w s m esew mod)
+        (define input-wrap w)
         (define (current-env-for-expansion mod)
           (cond
             ((and (pair? mod) (eq? (car mod) 'hygiene))
@@ -2267,8 +3093,9 @@
                     (env-own-variable! (expansion-env) var (unit-key (current-unit)))
                     (env-note-variable! (expansion-env) var))
                   (record-definition! id var 'global-define s e)
+                  (observe-definition! 'global-define id x input-wrap mod s origin)
                   (list (if (eq? m 'c&e)
-                         (let ((x (build-global-definition s mod var (expand/recover e r w mod s))))
+                         (let ((x (build-global-definition s mod var id (expand/recover e r w mod s))))
                            (top-level-eval x mod)
                            (lambda () x))
                          (call-with-values
@@ -2276,14 +3103,18 @@
                            (lambda (type* value* mod*)
                              (if (eq? type* 'macro)
                                (top-level-eval
-                                 (build-global-definition s mod var (build-void s))
+                                 (build-global-definition s mod var id (build-void s))
                                  mod))
                              (lambda ()
-                               (build-global-definition s mod var (expand/recover e r w mod s)))))))))
+                               (build-global-definition s mod var id (expand/recover e r w mod s)))))))))
               ((begin-form)
                 (syntax-case e ()
                   ((_ exp ...)
-                    (parse #'(exp ...) r w s m essew mod))))
+                    (let ((outer origin))
+                      (unless outer (set! origin (cons x input-wrap)))
+                      (let ((thunks (parse #'(exp ...) r w s m essew mod)))
+                        (set! origin outer)
+                        thunks)))))
               ((eval-when-form)
                 (syntax-case e () 
                   [(_ (x ...) e1 e2 ...)
@@ -2400,6 +3231,14 @@
                   (source-wrap e w s mod)
                   (source-wrap e w s mod)))
 
+              ((declare-role-form)
+                (observe-role! e w mod (lambda (label) label))
+                '())
+
+              ((declare-type-form)
+                (set! pending-types (cons (vector e w s mod r (current-unit)) pending-types))
+                '())
+
               ((define-property-form)
                 (call-with-values
                   (lambda () (parse-define-property e w s mod))
@@ -2467,6 +3306,7 @@
                              (fresh-derived-name id x)
                              (syntax-expression id))))
                   (record-definition! id var 'macro s e)
+                  (observe-definition! 'macro id x input-wrap mod s origin)
                   (env-note-macro! (expansion-env) var)
                   (let ((key m))
                     (cond
@@ -2474,14 +3314,14 @@
                         (cond
                           ((memq 'compile esew)
                             (let ((e (expand-and-install-macro mod var type e r w id #t)))
-                              (if (memq 'load esew) (list (lambda () e)) '())))
+                              (if (and e (memq 'load esew)) (list (lambda () e)) '())))
                           ((memq 'load esew)
                             (list (lambda ()
                                    (expand-and-install-macro mod var type e r w id #f))))
                           (else '())))
                       ((memv key '(c&e))
                         (let ((e (expand-and-install-macro mod var type e r w id #t)))
-                          (list (lambda () e))))
+                          (if e (list (lambda () e)) '())))
                       (else (if (memq 'eval esew)
                              (expand-and-install-macro mod var type e r w id #t))
                         '())))))
@@ -2493,10 +3333,17 @@
                       (lambda () x))
                     (lambda ()
                       (expand-expr type value form e r w s mod)))))))))
-      (let ((res (let lp ((thunks (parse body r w s m essew mod)))
-                  (if (null? thunks)
-                    '()
-                    (cons ((car thunks)) (lp (cdr thunks)))))))
+      (let* ((thunks (parse body r w s m essew mod))
+             (res (begin
+                    (check-type-declarations! (reverse pending-types)
+                      (lambda (id mod)
+                        (or (eq? (unit-kind (current-unit)) 'namespace) (ribcage-defines? ribcage id mod)))
+                      (lambda (label) label)
+                      #t)
+                    (let lp ((thunks thunks))
+                      (if (null? thunks)
+                        '()
+                        (cons ((car thunks)) (lp (cdr thunks))))))))
         (if (null? res) (build-void s) (build-sequence s res)))))
 
   (define (parse-define-property e w s mod)
@@ -2625,13 +3472,35 @@
                       (identifier-auxiliary-name id)))))))
           (else
             (psyntax-violation 'macro-api/property-lookup #f "lookup procedure expects one or two arguments" args)))))
+    (define use-form e)
+    (define (observe-step! obs mark result)
+      (let ((head (if (pair? use-form) (car use-form) use-form))
+            (trace? (obs 'trace?)))
+        (call-with-values
+          (lambda () (id-sym-name&marks head w))
+          (lambda (name marks)
+            (call-with-values
+              (lambda ()
+                (if (id? head) (observed-binding head w mod) (values #f #f #f)))
+              (lambda (kind target sym)
+                (obs 'macro-step mark marks kind target
+                  (if (pair? use-form) (source-annotation head) s) s (source-annotation (cdr p))
+                  (and trace? (strip use-form))
+                  (and trace? (strip result))
+                  (and trace? (syntax-identifiers result)))
+                (if (and (pair? use-form) (written-span s)
+                      (equal? target '((boot base) . quasiquote)))
+                  (obs 'data s 'quasiquoted #f
+                    (reverse (quasiquote-holes (cdr use-form)))))))))))
     (define (apply-transformer transform e)
-      (let ((result (rebuild-macro-output
-                      (let ((out (transform e)))
-                        (if (procedure? out)
-                          (out (make-property-lookup))
-                          out))
-                      (new-mark))))
+      (let* ((out (let ((out (transform e)))
+                    (if (procedure? out)
+                      (out (make-property-lookup))
+                      out)))
+             (mark (new-mark))
+             (result (rebuild-macro-output out mark))
+             (obs (current-expansion-observer)))
+        (if obs (observe-step! obs mark result))
         result))
 
     (let ((old (fluid-ref transformer-environment)))
@@ -2645,11 +3514,19 @@
             ((auxiliary-transformer? transformer)
               (psyntax-violation 'syntax/auxiliary-syntax (auxiliary-transformer-name transformer)
                 "invalid use of auxiliary syntax" (source-wrap e w s mod)))
+            ((type-alias-transformer? transformer)
+              (psyntax-violation 'type/alias-use 'define-type "a type alias is not an expression"
+                (source-wrap e w s mod)))
             (else (psyntax-violation 'macro/invalid-transformer #f "invalid transformer" p #f))))
         (lambda () (fluid-set! transformer-environment old)))))
 
   (define (expand-macro-with-frame p e r w s rib mod k)
     ;; p = (transformer . transformer-stx)
+    (let ((obs (current-expansion-observer)))
+      (if obs
+        (let ((head (if (pair? e) (car e) e)))
+          (if (id? head)
+            (observe-keyword! obs 'ref (if (pair? e) (source-annotation head) s) head w mod)))))
     (with-macro-expansion-frame
       (macro-expansion-frame (cdr p) (source-wrap e (anti-mark w) s mod))
       (lambda ()
@@ -2669,7 +3546,8 @@
   (define (eval-local-transformer expanded mod)
     (define (eval-it)
       (let ((p (local-eval expanded mod)))
-        (if (not (or (procedure? p) (variable-transformer? p) (auxiliary-transformer? p)))
+        (if (not (or (procedure? p) (variable-transformer? p) (auxiliary-transformer? p)
+                   (type-alias-transformer? p)))
           (psyntax-violation 'macro/nonprocedure-transformer #f "nonprocedure transformer" p #f))
         p))
     (cond
@@ -2677,7 +3555,11 @@
       ((term-contains-errors? expanded) error-transformer)
       (else (recover-with eval-it (lambda (d) error-transformer) #f))))
   (define (eval-local-transformer/expand x r w mod)
-    (eval-local-transformer (expand/recover x r w mod #f) mod))
+    (define (expand-and-eval)
+      (eval-local-transformer (expand/recover x r w mod #f) mod))
+    (if (type-alias-form? x w mod)
+      (call-with-scratch-unit expand-and-eval)
+      (expand-and-eval)))
   (define (expand-local-syntax rec? e r w s mod k)
     (syntax-case e () 
       [(_ ((id val) ...) body ...)
@@ -2686,6 +3568,9 @@
             (report-violation! 'binding/duplicate-keyword #f "duplicate bound keyword" e (duplicate-id ids)))
           (define labels (gen-labels ids))
           (define new-w (make-binding-wrap ids labels w))
+          (let ((obs (current-expansion-observer)))
+            (if obs
+              (for-each (lambda (id label) (observe-macro-binder! obs id label s w)) ids labels)))
           (k #'(body ...)
             (extend-env 
               labels 
@@ -2745,6 +3630,7 @@
       ((pair? e)
         (define first (car e))
         (receive (ftype fval fform fe fw fs fmod) (syntax-type first r w s rib mod #t)
+          (observe-special-keyword! ftype e w mod)
           (case ftype
             ((lexical) (values 'call #f e e w s mod))
             ((global) (values 'call #f e e w s mod))
@@ -2775,6 +3661,10 @@
               (values 'include-library-declarations-form #f e e w s mod))
             ((define-property)
               (values 'define-property-form #f e e w s mod))
+            ((declare-role)
+              (values 'declare-role-form #f e e w s mod))
+            ((declare-type)
+              (values 'declare-type-form #f e e w s mod))
             ((define-syntax)
               (syntax-case e () 
                 [(_ name val)
@@ -2839,6 +3729,7 @@
       #f
       mod
       name
+      id
       (build-primcall
         #f
         'make-syntax-transformer
@@ -2852,13 +3743,37 @@
   ;; R5: the install expression of the macro NAME, whose transformer is the expression E. A
   ;; transformer that cannot be expanded or evaluated is bound to the error transformer, after
   ;; its error was reported. EVAL? is true when the macro is defined now, not only in the output.
+  ;; A type alias that the library does not export is for the expander only: it leaves nothing in the
+  ;; output, so a program is the same with its annotations and without. The value is #f then.
+  (define (type-alias-form? e w mod)
+    (syntax-case (wrap e w mod) ()
+      ((operator . _) (and (id? #'operator) (eq? (id-sym-name #'operator) 'make-type-alias-transformer)))
+      (_ #f)))
+  (define (private-type-alias? name e w mod)
+    (and (type-alias-form? e w mod)
+      (not (memq name (env-export-internals (expansion-env))))))
+  (define (install-private-type-alias! name e r w mod id eval?)
+    (define (install)
+      (call-with-scratch-unit
+        (lambda ()
+          (let ((term (expand e r w mod)))
+            (env-note-variable! (expansion-env) name)
+            (global-extend 'macro name (cons (local-eval term mod) id))))))
+    (when eval?
+      (if (collecting-sink)
+        (recover-with install (lambda (d) #f) #f)
+        (install)))
+    #f)
   (define (expand-and-install-macro mod name type e r w id eval?)
     (define (install transformer-term)
       (expand-install-global mod name type transformer-term id))
     (define (error-install) (install (make-constant #f error-transformer)))
     (cond
+      ((private-type-alias? name e w mod)
+        (install-private-type-alias! name e r w mod id eval?))
       ((not (collecting-sink))
-        (let ((x (install (expand e r w mod))))
+        (let* ((expanded (expand e r w mod))
+               (x (install expanded)))
           (if eval? (top-level-eval x mod))
           x))
       (else
@@ -2936,13 +3851,22 @@
 
   (define (expand-expr type value form e r w s mod)
     (cond
+      ((eq? type 'declare-role-form)
+        (observe-role! e w mod (label->var-in '() '() r))
+        (build-void s))
+      ((eq? type 'declare-type-form)
+        (syntax-error-term/report s no-children
+          'type/misplaced #f "a type declaration is not an expression" (source-wrap e w s mod) #f))
       ((eq? type 'define-property-form)
         (parse-define-property e w s mod)
         (syntax-error-term/report s no-children
           'context/definition #f "invalid context for definition" (source-wrap e w s mod) #f))
       ((eq? type 'lexical)
+        (let ((obs (current-expansion-observer)))
+          (if obs (observe-lexical-ref! obs s value #f (macro-marks? (wrap-marks w)))))
         (build-lexical-reference s e value))
       ((or (eq? type 'core) (eq? type 'core-form))
+        (observe-keyword-head! e w mod)
         (if (collecting-sink)
           (recover-with
             (lambda () (value e r w s mod))
@@ -2984,10 +3908,17 @@
         (build-primcall s
           value
           (map (lambda (e) (expand e r w mod)) (cdr e))))
-      ((eq? type 'global) (build-global-reference s value mod))
+      ((eq? type 'global)
+        (let ((term (build-global-reference s value mod))
+              (obs (current-expansion-observer)))
+          (if obs
+            (observe-global-ref! obs s (global-ref-key term) (global-ref-name term) #f
+              (macro-marks? (wrap-marks w)) value mod))
+          term))
       ((eq? type 'constant) (make-constant s (strip e)))
       ((eq? type 'call) (expand-implicit-app e r w s mod))
       ((eq? type 'eval-when-form)
+        (observe-keyword-head! e w mod)
         (syntax-case e () 
           [(_ (x ...) e1 e2 ...)
             (let ((when-list (parse-when-list e #'(x ...))))
@@ -3010,7 +3941,8 @@
           'context/definition #f "definition in expression context, where definitions are not allowed"
           (source-wrap (if (eq? type 'define-form) form e) w s mod) #f))
       ((eq? type 'local-syntax-form)
-        (expand-local-syntax value e r w s mod expand-sequence))
+        (in-scope (obs 'let s)
+          (expand-local-syntax value e r w s mod expand-sequence)))
       ((eq? type 'syntax)
         (syntax-error-term/report s no-children
           'scope/pattern-variable #f "reference to pattern variable outside syntax form" (source-wrap e w s mod) #f))
@@ -3034,6 +3966,8 @@
         (syntax-type rator r w (source-annotation rator) #f mod #t)
         (cond
           ((eq? type 'lexical)
+            (let ((obs (current-expansion-observer)))
+              (if obs (observe-lexical-ref! obs s* value #f (macro-marks? (wrap-marks w*)) #t)))
             (build-call
               src
               (build-lexical-reference s*
@@ -3046,10 +3980,15 @@
                 src
                 value
                 (expand-application-operands rands r w mod))
-              (build-call
-                src
-                (build-global-reference s* value mod*)
-                (expand-application-operands rands r w mod))))
+              (let ((rator (build-global-reference s* value mod*))
+                    (obs (current-expansion-observer)))
+                (if obs
+                  (observe-global-ref! obs s* (global-ref-key rator) (global-ref-name rator) #f
+                    (macro-marks? (wrap-marks w*)) value mod* #t))
+                (build-call
+                  src
+                  rator
+                  (expand-application-operands rands r w mod)))))
           ((or (eq? type 'macro)
                (eq? type 'core)
                (eq? type 'core-form)
@@ -3059,6 +3998,8 @@
                (eq? type 'define-syntax-form)
                (eq? type 'define-syntax-parameter-form)
                (eq? type 'define-property-form)
+               (eq? type 'declare-role-form)
+               (eq? type 'declare-type-form)
                (eq? type 'local-syntax-form))
             (syntax-error-term/report src
               (lambda () (expand-children rands r w mod))
@@ -3078,9 +4019,14 @@
  
 
   (define (expand-body body outer-form r w mod)
+    (in-scope (obs 'body (source-annotation outer-form))
+      (expand-body-forms obs body outer-form r w mod)))
+
+  (define (expand-body-forms obs body outer-form r w mod)
 
     (let* ((r (cons '("placeholder" . (placeholder)) r))
            (ribcage (make-empty-ribcage))
+           (pending-types (list '()))
            (w (make-wrap (wrap-marks w) (cons ribcage (wrap-subst w)))))
       (let parse ((body (map (lambda (x) (cons r (wrap x w mod))) body))
                   (ids '())
@@ -3097,6 +4043,12 @@
                 "invalid or duplicate identifier in definition" outer-form (duplicate-id (reverse ids))
                 'helps '("the first definition is the one that is kept")))
             (set-cdr! r (extend-env labels bindings (cdr r)))
+            (check-type-declarations! (reverse (car pending-types))
+              (lambda (id mod)
+                (call-with-values (lambda () (observed-binding id empty-wrap mod))
+                  (lambda (kind target sym) (eq? kind 'lexical))))
+              (label->var-in labels bindings r)
+              #f)
             (let ((src (source-annotation outer-form))
                   (expand-tail-expr
                     (or expand-tail-expr
@@ -3138,6 +4090,7 @@
                       (define label (gen-label))
                       (define var (gen-var id))
 
+                      (if obs (observe-binder! obs id var s empty-wrap))
                       (extend-ribcage! ribcage id label)
                       (parse body
                         (cons id ids)
@@ -3164,12 +4117,20 @@
                                  vals
                                  bindings 
                                  #f)]))
+                    ((eq? type 'declare-role-form)
+                      (observe-role! e w mod (label->var-in labels bindings er))
+                      (parse body ids labels var-ids vars vals bindings expand-tail-expr))
+                    ((eq? type 'declare-type-form)
+                      (set-car! pending-types
+                        (cons (vector e w s mod er (current-unit)) (car pending-types)))
+                      (parse body ids labels var-ids vars vals bindings expand-tail-expr))
                     ((eq? type 'define-syntax-form)
                       (define id (wrap value w mod))
                       (define label (gen-label))
                       (define trans-r (macros-only-env er))
                       (define transformer (eval-local-transformer/expand e trans-r w mod))
                       (note-auxiliary-label! label transformer)
+                      (if obs (observe-macro-binder! obs id label s empty-wrap))
                       (extend-ribcage! ribcage id label)
                       (set-cdr!
                         r
@@ -3184,6 +4145,7 @@
                       (define trans-r (macros-only-env er))
                       (define transformer (eval-local-transformer/expand e trans-r w mod))
                       (note-auxiliary-label! label transformer)
+                      (if obs (observe-macro-binder! obs id label s empty-wrap))
                       (extend-ribcage! ribcage id label)
                       (set-cdr!
                         r
@@ -3241,6 +4203,22 @@
   (define (gen-var id)
     (let ((id (if (syntax? id) (syntax-expression id) id)))
       (gen-lexical id)))
+  ;; The symbols of X, in the order `strip` leaves them, as (symbol . marks) with the marks the
+  ;; identifier resolves with.
+  (define (syntax-identifiers x)
+    (define (walk x marks out)
+      (cond
+        ((syntax? x)
+          (walk (syntax-expression x) (join-marks marks (wrap-marks (syntax-wrap x))) out))
+        ((pair? x) (walk (cdr x) marks (walk (car x) marks out)))
+        ((vector? x)
+          (let loop ((i 0) (out out))
+            (if (= i (vector-length x))
+              out
+              (loop (+ i 1) (walk (vector-ref x i) marks out)))))
+        ((symbol? x) (cons (cons x marks) out))
+        (else out)))
+    (reverse (walk x '() '())))
   (define (strip x)
     (cond
       ((syntax? x) (strip (syntax-expression x)))
@@ -3248,20 +4226,26 @@
       ((vector? x) (list->vector (strip (vector->list x))))
       (else x)))
 
+  ;; Set once a custom ellipsis is bound, by `with-ellipsis`. Until then no lexical environment has an
+  ;; ellipsis binding, and an identifier is the ellipsis iff it is free-identifier=? to `...`.
+  (define custom-ellipsis-bound? #f)
+  (define ellipsis-keyword (make-syntax '... top-wrap '(hygiene capy)))
   (define (ellipsis? e r mod)
     (and (nonsymbol-id? e)
-      (call-with-values
-        (lambda ()
-          (resolve-identifier
-            (make-syntax '$sc-ellipsis (syntax-wrap e) (or (syntax-module e) mod) #f)
-            empty-wrap
-            r
-            mod
-            #f))
-        (lambda (type value mod)
-          (if (eq? type 'ellipsis)
-            (bound-id=? e value)
-            (free-id=? e (make-syntax '... top-wrap '(hygiene capy))))))))
+      (if custom-ellipsis-bound?
+        (call-with-values
+          (lambda ()
+            (resolve-identifier
+              (make-syntax '$sc-ellipsis (syntax-wrap e) (or (syntax-module e) mod) #f)
+              empty-wrap
+              r
+              mod
+              #f))
+          (lambda (type value mod)
+            (if (eq? type 'ellipsis)
+              (bound-id=? e value)
+              (free-id=? e ellipsis-keyword))))
+        (free-id=? e ellipsis-keyword))))
 
   (define (lambda-formals orig-args)
     (define (req args rreq)
@@ -3325,6 +4309,10 @@
                         (let ((key type))
                           (cond
                             ((memv key '(syntax))
+                              (let ((obs (current-expansion-observer)))
+                                (if obs
+                                  (observe-lexical-ref! obs (source-annotation e) (car value) #f
+                                    (id-introduced? e empty-wrap))))
                               (call-with-values
                                 (lambda () (gen-ref src (car value) (cdr value) maps))
                                 (lambda (var maps) (values (list 'ref var) maps))))
@@ -3469,6 +4457,10 @@
         (let* ((e (source-wrap e w s mod)) (tmp e) (tmp ($sc-dispatch tmp '(_ any))))
           (if tmp
             (apply (lambda (x)
+                    (let ((obs (current-expansion-observer)) (span (written-span (source-annotation x))))
+                      (if (and obs span)
+                        (obs 'data span 'template (id-introduced? x empty-wrap)
+                          (reverse (syntax-template-holes x r mod)))))
                     (call-with-values
                       (lambda ()
                         (gen-syntax e x r '() ellipsis? mod))
@@ -3477,7 +4469,7 @@
             (psyntax-violation 'syntax/syntax 'syntax "bad `syntax' form" e))))))
   (define expand-syntax-case
     (letrec* ((convert-pattern
-                (lambda (pattern keys ellipsis?)
+                (lambda (pattern keys ellipsis? mod)
                   (letrec* ((cvt* (lambda (p* n ids)
                                    (let* ((tmp p*) (tmp ($sc-dispatch tmp '(any . any))))
                                      (if tmp
@@ -3497,7 +4489,11 @@
                             (cvt (lambda (p n ids)
                                   (if (id? p)
                                     (cond
-                                      ((bound-id-member? p keys) (values (vector 'free-id p) ids))
+                                      ((bound-id-member? p keys)
+                                        (let ((obs (current-expansion-observer)))
+                                          (if obs
+                                            (observe-keyword! obs 'ref (source-annotation p) p empty-wrap mod)))
+                                        (values (vector 'free-id p) ids))
                                       ((free-id=? p (make-syntax '_ top-wrap '(hygiene capy)))
 
                                         (values '_ ids))
@@ -3554,10 +4550,13 @@
                                                           (values (vector 'atom (strip p)) ids))))))))))))))))
                     (cvt pattern 0 '()))))
               (build-dispatch-call
-                (lambda (pvars exp y r mod)
+                (lambda (pvars exp y r mod pat)
                   (let ((ids (map car pvars)) (levels (map cdr pvars)))
                     ;; `let*`: the order the names and labels are made in is part of the output.
                     (let* ((new-vars (map gen-var ids)) (labels (gen-labels ids)))
+                      (if pat
+                        (let ((obs (current-expansion-observer)))
+                          (if obs (observe-pattern-binders! obs ids new-vars pat))))
                       (build-primcall
                         no-source
                         'apply
@@ -3580,7 +4579,7 @@
               (gen-clause
                 (lambda (x keys clauses r pat fender exp mod)
                   (call-with-values
-                    (lambda () (convert-pattern pat keys (lambda (e) (ellipsis? e r mod))))
+                    (lambda () (convert-pattern pat keys (lambda (e) (ellipsis? e r mod)) mod))
                     (lambda (p pvars)
                       (cond
                         ((not (and-map (lambda (x) (not (ellipsis? (car x) r mod))) pvars))
@@ -3604,9 +4603,9 @@
                                            (build-conditional
                                              no-source
                                              y
-                                             (build-dispatch-call pvars fender y r mod)
+                                             (build-dispatch-call pvars fender y r mod #f)
                                              (build-data no-source #f))))
-                                       (build-dispatch-call pvars exp y r mod)
+                                       (build-dispatch-call pvars exp y r mod pat)
                                        (gen-syntax-case x keys clauses r mod))))
                                  (list (if (eq? p 'any)
                                         (build-primcall no-source 'list (list x))
@@ -3635,6 +4634,8 @@
                                   (if (free-id=? pat (make-syntax '_ top-wrap '(hygiene capy)))
                                     (expand exp r empty-wrap mod)
                                     (let* ((var (gen-var pat)) (labels (list (gen-label))))
+                                      (let ((obs (current-expansion-observer)))
+                                        (if obs (observe-pattern-binders! obs (list pat) (list var) pat)))
                                       (build-call
                                         no-source
                                         (build-simple-lambda
@@ -3662,6 +4663,10 @@
             (apply (lambda (val key m)
                     (if (and-map (lambda (x) (and (id? x) (not (ellipsis? x r mod)))) key)
                       (let ((x (gen-var 'tmp)))
+                        (let ((obs (current-expansion-observer)))
+                          (if obs
+                            (for-each (lambda (k) (observe-keyword! obs 'ref (source-annotation k) k empty-wrap mod))
+                              key)))
                         (build-call
                           s
                           (build-simple-lambda
@@ -3689,6 +4694,7 @@
             (let ((ids (list id))
                   (labels (list (gen-label)))
                   (bindings (list (cons 'ellipsis (source-wrap #'dots w s mod)))))
+              (set! custom-ellipsis-bound? #t)
               (let ((nw (make-binding-wrap ids labels w)) (nr (extend-env labels bindings r)))
                 (expand-body #'(e1 e2 ...) (source-wrap e nw s mod) nr nw mod))))])))
 
@@ -3828,7 +4834,7 @@
                           r
                           (cons (map car r*) (combine (map cdr r*) r))))
 
-                      (define (match* e p w r mod)
+                      (define (match* e p w r mod src)
                         (cond
                           ((null? p) (and (null? e) r))
                           ((pair? p)
@@ -3858,7 +4864,14 @@
                                       (if (null? xr*)
                                         (match-empty (vector-ref p 1) r)
                                         (combine xr* r))))))
-                              ((free-id) (and (id? e) (free-id=? (wrap e w mod) (vector-ref p 1)) r))
+                              ((free-id)
+                                (and (id? e)
+                                  (free-id=? (wrap e w mod) (vector-ref p 1))
+                                  (let ((obs (current-expansion-observer)))
+                                    (if obs
+                                      (observe-keyword! obs 'literal (and src (source-annotation src))
+                                        (wrap e w mod) empty-wrap mod))
+                                    r)))
                               ((atom) (and (equal? (vector-ref p 1) (strip e)) r))
                               ((vector)
                                 (and (vector? e)
@@ -3875,8 +4888,9 @@
                               p
                               (join-wraps w (syntax-wrap e))
                               r
-                              (or (syntax-module e) mod)))
-                          (else (match* e p w r mod))))
+                              (or (syntax-module e) mod)
+                              e))
+                          (else (match* e p w r mod #f))))
 
                       (cond
                         ((eq? p 'any) (list e))
@@ -3886,8 +4900,9 @@
                             p
                             (syntax-wrap e)
                             '()
-                            (syntax-module e)))
-                        (else (match* e p empty-wrap '() #f)))))
+                            (syntax-module e)
+                            e))
+                        (else (match* e p empty-wrap '() #f #f)))))
 
   (set! identifier? (lambda (x) (nonsymbol-id? x)))
   ;; Re-stamp hatch for macros that build code from tracked pieces:
@@ -3955,6 +4970,7 @@
         (map (lambda (x) (wrap (gen-var 't) top-wrap mod)) ls))))
   (set! :ellipsis? ellipsis?)
   (set! resolve-r6rs-interface resolve-r6rs-interface*)
+  (set! observe-inactive! observe-inactive-clauses!)
 
   (set! macroexpand (lambda (x . rest)
                      "Expands expression `x` in the context of module `m` or (expansion-env) if `m` is not given."
@@ -3987,6 +5003,245 @@
                          "psyntax"
                          #f
                          "macroexpand"))))
+
+  ;; The forms of the top level of a file, as the elements of the list they make, or #f.
+  (define (form-elements form)
+    (let loop ((x form) (out '()))
+      (cond
+        ((syntax? x) (loop (syntax-expression x) out))
+        ((pair? x) (loop (cdr x) (cons (car x) out)))
+        ((null? x) (reverse out))
+        (else #f))))
+
+  ;; The type of the syntactic binding the identifier H has in the current expansion environment
+  ;; (`library`, `import`, `define`, `macro`, ...), or #f when H is not an identifier.
+  (define (keyword-type h)
+    (and (or (symbol? h) (nonsymbol-id? h))
+      (call-with-values
+        (lambda () (resolve-identifier h top-wrap null-env #f #f))
+        (lambda (type value mod) type))))
+
+  (define (top-form-type form)
+    (let ((elements (form-elements form)))
+      (and elements (pair? elements) (keyword-type (car elements)))))
+
+  (define (library-keys terms)
+    (let loop ((terms terms) (out '()))
+      (if (null? terms)
+        (reverse out)
+        (let ((meta (and (linklet-term? (car terms)) (linklet-term-meta (car terms)))))
+          (loop (cdr terms) (if (and meta (library-decl? meta)) (cons (library-decl-key meta) out) out))))))
+
+  (define (library-type? type) (and (memq type '(library define-library)) #t))
+
+  ;; The `define-values` of `(capy)`.
+  (define (define-values-keyword? h)
+    (and (or (symbol? h) (nonsymbol-id? h))
+      (free-id=? (if (symbol? h) (make-syntax h top-wrap #f) h)
+        (make-syntax 'define-values top-wrap '(hygiene capy)))))
+
+  ;; A namespace unit declares the variables its forms define before expanding any, so that the
+  ;; first form can refer to the last.
+  (define (predeclare-unit! unit forms)
+    (define (declare! x)
+      (let ((d (syntax->datum x)))
+        (if (symbol? d) (env-own-variable! (unit-env unit) d (unit-key unit)))))
+    (define (formals! f)
+      (let ((e (if (syntax? f) (syntax-expression f) f)))
+        (if (pair? e)
+          (begin (declare! (car e)) (formals! (cdr e)))
+          (declare! f))))
+    (define (target! t)
+      (let ((e (if (syntax? t) (syntax-expression t) t)))
+        (if (pair? e) (target! (car e)) (declare! t))))
+    (define (scan form)
+      (let ((elements (form-elements form)))
+        (if (and elements (pair? elements))
+          (let ((type (keyword-type (car elements))))
+            (cond
+              ((and (eq? type 'define) (pair? (cdr elements))) (target! (cadr elements)))
+              ((and (pair? (cdr elements)) (define-values-keyword? (car elements)))
+                (formals! (cadr elements)))
+              ((eq? type 'begin) (for-each scan (cdr elements))))))))
+    (if (unit-namespace? unit)
+      (let loop ((forms forms))
+        (if (and (pair? forms) (not (library-type? (top-form-type (car forms)))))
+          (begin (scan (car forms)) (loop (cdr forms)))))))
+
+  ;; The `import` forms of a program stand for the imports of the library the whole file is made
+  ;; into. SPECS of one import form are its elements after the keyword.
+  (define (import-specs form)
+    (let ((elements (form-elements form)))
+      (if elements (cdr elements) (cdr (syntax->datum form)))))
+
+  (define (without-version name)
+    (if (and (pair? name) (let last? ((l name)) (if (null? (cdr l)) (or (null? (car l)) (pair? (car l))) (last? (cdr l)))))
+      (let drop-last ((l name)) (if (null? (cdr l)) '() (cons (car l) (drop-last (cdr l)))))
+      name))
+
+  ;; The library the import set SET names, or #f when it names none.
+  (define (import-set-ref set)
+    (syntax-case set (library only except prefix rename for)
+      ((library name) (import-set-ref #'name))
+      ((only s . _) (import-set-ref #'s))
+      ((except s . _) (import-set-ref #'s))
+      ((prefix s . _) (import-set-ref #'s))
+      ((rename s . _) (import-set-ref #'s))
+      ((for s . _) (import-set-ref #'s))
+      ((name . _)
+        (let ((datum (syntax->datum set)))
+          (and (list? datum)
+            (make-import-ref (without-version datum) (source-annotation set)))))
+      (_ #f)))
+
+  (define (cond-expand-keyword? h)
+    (and (or (symbol? h) (nonsymbol-id? h))
+      (free-id=? (if (symbol? h) (make-syntax h top-wrap #f) h)
+        (make-syntax 'cond-expand top-wrap #f))))
+
+  ;; The libraries imported by CLAUSE, a declaration of a library or a form of a body: an
+  ;; `import`, or the `import`s in all branches of a `cond-expand`, whatever its tests say.
+  (define (clause-import-refs clause)
+    (let ((elements (form-elements clause)))
+      (cond
+        ((not (and elements (pair? elements))) '())
+        ((eq? (keyword-type (car elements)) 'import)
+          (let lp ((sets (cdr elements)) (out '()))
+            (if (null? sets)
+              (reverse out)
+              (lp (cdr sets) (let ((ref (import-set-ref (car sets)))) (if ref (cons ref out) out))))))
+        ((cond-expand-keyword? (car elements))
+          (apply append
+            (map (lambda (branch)
+                   (let ((e (form-elements branch)))
+                     (if (and e (pair? e)) (apply append (map clause-import-refs (cdr e))) '())))
+              (cdr elements))))
+        (else '()))))
+
+  ;; The names the `export` clauses among CLAUSES export, as importers see them.
+  (define (clause-export-names clauses)
+    (define (spec-names spec)
+      (syntax-case spec (rename)
+        ((rename (internal external) ...) (syntax->datum #'(external ...)))
+        ((rename internal external) (list (syntax->datum #'external)))
+        (name (if (symbol? (syntax->datum #'name)) (list (syntax->datum #'name)) '()))))
+    (apply append
+      (map (lambda (clause)
+             (syntax-case clause (export)
+               ((export spec ...) (apply append (map spec-names #'(spec ...))))
+               (_ '())))
+        clauses)))
+
+  ;; The `library-header` of a library or define-library form, or #f when it has no name.
+  (define (form-library-header form)
+    (let ((elements (form-elements form)))
+      (and elements (pair? elements) (pair? (cdr elements))
+        (let ((name (syntax->datum (cadr elements))))
+          (and (pair? name) (list? name)
+            (make-library-header (without-version name) (source-annotation (cadr elements))
+              (apply append (map clause-import-refs (cddr elements)))
+              (clause-export-names (cddr elements))))))))
+
+  (set! read-unit-header
+    (lambda (next-form)
+      (call-with-expansion-env the-core-env
+        (lambda ()
+          (let ((first (next-form)))
+            (cond
+              ((and (not (eof-object? first)) (eq? (top-form-type first) 'require))
+                (let ((requires (apply append (map (lambda (spec) (let ((ref (import-set-ref spec))) (if ref (list ref) '())))
+                                                    (cdr (form-elements first))))))
+                  (let lp ((libraries '()) (imports '()))
+                    (let ((form (next-form)))
+                      (cond
+                        ((eof-object? form)
+                          (make-unit-header 'boot requires (reverse libraries) imports))
+                        ((and (library-type? (top-form-type form)) (form-library-header form))
+                          => (lambda (header) (lp (cons header libraries) imports)))
+                        (else
+                          (lp libraries (append imports (clause-import-refs form)))))))))
+              ((and (not (eof-object? first)) (eq? (top-form-type first) 'import))
+                (let lp ((form first) (imports '()))
+                  (if (and (not (eof-object? form)) (eq? (top-form-type form) 'import))
+                    (lp (next-form) (append imports (clause-import-refs form)))
+                    (make-unit-header 'program '() '() imports))))
+              (else
+                (let lp ((form first) (libraries '()))
+                  (cond
+                    ((and (not (eof-object? form)) (library-type? (top-form-type form))
+                       (form-library-header form))
+                      => (lambda (header) (lp (next-form) (cons header libraries))))
+                    ((null? libraries) (make-unit-header 'other '() '() '()))
+                    (else (make-unit-header 'libraries '() (reverse libraries) '())))))))))))
+
+  ;; Whether FORM only defines or imports, in ENV: its expansion to the core form says so, and a
+  ;; form of a `begin` is looked at by itself.
+  (set! top-level-definition?
+    (lambda (form env)
+      (call-with-expansion-env env
+        (lambda ()
+          (let definition? ((form form))
+            (call-with-values
+              (lambda () (syntax-type form null-env top-wrap (source-annotation form) #f #f #f))
+              (lambda (type value form e w s mod)
+                (case type
+                  ((define-form define-syntax-form define-syntax-parameter-form define-property-form
+                     declare-role-form declare-type-form import-form)
+                    #t)
+                  ((begin-form)
+                    (syntax-case e ()
+                      ((_ e1 ...)
+                        (and-map (lambda (x) (definition? (wrap x w mod))) #'(e1 ...)))
+                      (_ #f)))
+                  (else #f)))))))))
+
+  ;; Whether FORM, a top-level form, is a call of the procedure NAME of the library KEY.
+  (set! form-calls?
+    (lambda (form env key name)
+      (call-with-expansion-env env
+        (lambda ()
+          (let ((elements (form-elements form)))
+            (and elements (pair? elements)
+              (let ((h (car elements)))
+                (and (or (symbol? h) (nonsymbol-id? h))
+                  (free-id=? (if (symbol? h) (make-syntax h top-wrap #f) h)
+                    (make-syntax name top-wrap (cons 'hygiene key)))))))))))
+
+  (set! top-level-library-form?
+    (lambda (form env)
+      (call-with-expansion-env env (lambda () (library-type? (top-form-type form))))))
+
+;; Expands FORMS, the top-level forms of FILENAME (or #f) with unit key KEY, in ENV. With PROGRAM?, a
+;; file with imports (or SPS?) and no library is the program of a library `(%program FILENAME)`.
+;; TIMED is called with a thunk that does the expander's work on a form, for statistics.
+  (set! expand-unit
+    (lambda (forms env key filename program? sps? timed)
+      (call-with-expansion-env env
+        (lambda ()
+          (let* ((libraries? (or-map (lambda (f) (library-type? (top-form-type f))) forms))
+                 (imports? (lambda (f) (eq? (top-form-type f) 'import)))
+                 (imports (if (and program? filename (not libraries?)) (filter imports? forms) '()))
+                 (program? (and program? filename (not libraries?) (or (pair? imports) sps?)))
+                 (x (if program?
+                      (list
+                        (cons 'library
+                          (cons (list '%program (string->symbol filename))
+                            (cons '(export)
+                              (cons (cons 'import (apply append (map import-specs imports)))
+                                (filter (lambda (f) (not (imports? f))) forms))))))
+                      forms))
+                 (declared? #f)
+                 (terms (expand-file-units x env key
+                          (lambda (exp)
+                            (if (not declared?)
+                              (begin
+                                (set! declared? #t)
+                                (predeclare-unit! (current-unit) x)))
+                            (timed (lambda () (macroexpand exp 'c '(compile load eval))))))))
+            (make-expanded-unit
+              (cond (program? 'program) (libraries? 'libraries) (else 'forms))
+              (if libraries? (library-keys terms) '())
+              terms))))))
 
   (global-extend 'define 'define '())
   (global-extend 'begin 'begin '())
@@ -4036,7 +5291,10 @@
   (global-extend 'core 'quote
     (lambda (e r w s mod)
       (syntax-case e ()
-        [(_ datum) (build-data s (strip #'datum))]
+        [(_ datum)
+          (let ((obs (current-expansion-observer)))
+            (if obs (observe-datum! obs #'datum 'quoted w))
+            (build-data s (strip #'datum)))]
         [_ (psyntax-violation 'syntax/quote 'quote "bad quote form" (source-wrap e w s mod))])))
 
   ;; (|#%primitive| name): the primitive NAME of the `(#%capy)` instance, whatever a boot
@@ -4061,7 +5319,10 @@
   (global-extend 'core 'quote-syntax
     (lambda (e r w s mod)
       (syntax-case (source-wrap e w s mod) ()
-        [(_ datum) (build-data s #'datum)]
+        [(_ datum)
+          (let ((obs (current-expansion-observer)))
+            (if obs (observe-datum! obs #'datum 'template empty-wrap))
+            (build-data s #'datum))]
         [_ (psyntax-violation 'syntax/quote-syntax 'quote-syntax "bad quote form" (source-wrap e w s mod))])))
 
   (global-extend 'core '|#%app|
@@ -4142,17 +5403,20 @@
                  (labels (gen-labels ids)))
             ;; a named let binds its name to a procedure of the formals that follow it
             (let ((nw (make-binding-wrap ids labels w))
-                  (nr (extend-var-env labels new-vars r)))
-              ;; the identifiers, not their symbols: a tool finds the binder of each variable of
-              ;; the term by the source of its identifier, as for the formals of a `lambda`
-              (constructor s
-                ids
-                new-vars
-                (map (lambda (x) (expand x r w mod)) vals)
-                (expand-body exps (source-wrap e nw s mod)
-                  nr
-                  nw
-                  mod))))))
+                  (nr (extend-var-env labels new-vars r))
+                  (outer (let ((obs (current-expansion-observer))) (and obs (current-scope obs)))))
+              (in-scope (obs 'let s)
+                (if obs (observe-binders! obs ids new-vars s w))
+                ;; the identifiers, not their symbols: a tool finds the binder of each variable of
+                ;; the term by the source of its identifier, as for the formals of a `lambda`
+                (constructor s
+                  ids
+                  new-vars
+                  (map-in-scope outer (lambda (x) (expand x r w mod)) vals)
+                  (expand-body exps (source-wrap e nw s mod)
+                    nr
+                    nw
+                    mod)))))))
       (lambda (e r w s mod)
         (syntax-case e () 
           [(_ ((id val) ...) e1 e2 ...)
@@ -4182,16 +5446,19 @@
               (report-violation! 'binding/duplicate-variable 'letrec "duplicate bound variable" e (duplicate-id #'(id ...))))
             (let* ([labels (gen-labels #'(id ...))]
                    [new-vars (map gen-var #'(id ...))]
+                   [outer-w w]
                    [w (make-binding-wrap #'(id ...) labels w)]
                    [r (extend-var-env labels new-vars r)])
-              (build-letrec 
-                s 
-                #'(id ...)
-                new-vars 
-                (map (lambda (x) (expand x r w mod)) #'(val ...))
-                (expand-body #'(e1 e2 ...)
-                             (source-wrap e w s mod)
-                             r w mod))))])))
+              (in-scope (obs 'let s)
+                (if obs (observe-binders! obs #'(id ...) new-vars s outer-w))
+                (build-letrec 
+                  s 
+                  #'(id ...)
+                  new-vars 
+                  (map (lambda (x) (expand x r w mod)) #'(val ...))
+                  (expand-body #'(e1 e2 ...)
+                               (source-wrap e w s mod)
+                               r w mod)))))])))
       
    (global-extend 'core 'letrec*
     (lambda (e r w s mod)
@@ -4203,16 +5470,19 @@
               (report-violation! 'binding/duplicate-variable 'letrec* "duplicate bound variable" e (duplicate-id #'(id ...))))
             (let* ([labels (gen-labels #'(id ...))]
                    [new-vars (map gen-var #'(id ...))]
+                   [outer-w w]
                    [w (make-binding-wrap #'(id ...) labels w)]
                    [r (extend-var-env labels new-vars r)])
-              (build-letrec*
-                s 
-                #'(id ...)
-                new-vars 
-                (map (lambda (x) (expand x r w mod)) #'(val ...))
-                (expand-body #'(e1 e2 ...)
-                             (source-wrap e w s mod)
-                             r w mod))))])))
+              (in-scope (obs 'let s)
+                (if obs (observe-binders! obs #'(id ...) new-vars s outer-w))
+                (build-letrec*
+                  s 
+                  #'(id ...)
+                  new-vars 
+                  (map (lambda (x) (expand x r w mod)) #'(val ...))
+                  (expand-body #'(e1 e2 ...)
+                               (source-wrap e w s mod)
+                               r w mod)))))])))
       
   (global-extend 'core 'set!
     (lambda (e r w s mod)
@@ -4222,9 +5492,17 @@
           (receive (type value id-mod) (resolve-identifier #'id w r mod #t)
             (case type 
               [(lexical)
+                (let ((obs (current-expansion-observer)))
+                  (if obs
+                    (observe-lexical-ref! obs (source-annotation #'id) value #t (id-introduced? #'id w))))
                 (build-lexical-assignment s (syntax->datum #'id) value (expand #'val r w mod))]
               [(global)
-                (build-global-assignment s value (expand #'val r w mod) id-mod)]
+                (let ((term (build-global-assignment s value (expand #'val r w mod) id-mod))
+                      (obs (current-expansion-observer)))
+                  (if obs
+                    (observe-global-ref! obs (source-annotation #'id) (global-set-key term)
+                      (global-set-name term) #t (id-introduced? #'id w) value id-mod))
+                  term)]
               [(macro)
                 (if (variable-transformer? (car value))
                   (expand-macro-with-frame
@@ -4253,6 +5531,9 @@
   (global-extend 'define-syntax 'define-syntax '())
   (global-extend 'define-syntax-parameter 'define-syntax-parameter '())
   (global-extend 'define-property 'define-property '())
+  (global-extend 'declare-role 'declare-role '())
+  (global-extend 'declare-type 'declare-type '())
+  (global-extend 'core 'annotate-type expand-annotate-type)
   (global-extend 'library-body '%library-body expand-library-body)
   (global-extend 'core 'syntax-parameterize expand-syntax-parameterize)
 

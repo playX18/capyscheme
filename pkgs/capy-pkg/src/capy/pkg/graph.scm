@@ -36,6 +36,7 @@
     (only (capy) canonicalize-path-string file-directory? file-exists?)
     (capy libmap)
     (capy path)
+    (capy headers)
     (capy pkg manifest)
     (capy pkg resolve)
     (capy pkg toolchain)
@@ -179,85 +180,22 @@
       (filter (lambda (file) (source-file-name? (path-file-name file)))
         (walk-files dir (lambda (name) #f) file-directory?))))
 
-  (define (name-without-version name)
-    (if (and (pair? name) (pair? (cdr name))
-         (let last? ([l name]) (if (null? (cdr l)) (list? (car l)) (last? (cdr l)))))
-      (let drop-last ([l name])
-        (if (null? (cdr l)) '() (cons (car l) (drop-last (cdr l)))))
-      name))
-
-  (define (spec-library spec)
-    (cond
-      [(and (pair? spec) (memq (car spec) '(only except prefix rename for library)) (pair? (cdr spec)))
-        (spec-library (cadr spec))]
-      [(and (pair? spec) (list? spec)) (name-without-version spec)]
-      [else #f]))
-
-    ;; Includes the `import` clauses under `cond-expand`, whatever the feature requirement.
-  (define (clause-imports clauses)
-    (apply append
-      (map (lambda (clause)
-            (cond
-              [(and (pair? clause) (eq? (car clause) 'import) (list? clause))
-                (filter (lambda (name) name) (map spec-library (cdr clause)))]
-              [(and (pair? clause) (eq? (car clause) 'cond-expand) (list? clause))
-                (apply append
-                  (map (lambda (branch) (if (pair? branch) (clause-imports (cdr branch)) '()))
-                    (cdr clause)))]
-              [else '()]))
-        clauses)))
-
   (define (unit-built? unit) (not (eq? (unit-kind unit) 'source)))
 
-  (define (library-form? form)
-    (and (pair? form) (memq (car form) '(library define-library))
-      (pair? (cdr form)) (pair? (cadr form)) (list? form)))
+  ;; The headers of the files at PATHS, in order: what psyntax reads at the top of each without
+  ;; loading anything it imports.
+  (define (file-headers paths)
+    (map (lambda (path header)
+           (let ([failure (file-header-failure header)])
+             (if failure (fail (string-append path ": " failure)) header)))
+      paths (read-file-headers paths)))
 
-  (define (library-header form)
-    (cons (name-without-version (cadr form)) (clause-imports (cddr form))))
+  (define (header-names header)
+    (cons (library-header-name header) (library-header-imports header)))
 
-  (define (boot-requires specs)
+  (define (boot-requires names)
     (filter values
-      (map (lambda (spec)
-            (let ([name (spec-library spec)])
-              (and name (= (length name) 2) (eq? (car name) 'boot) (cadr name))))
-        specs)))
-
-  (define (read-error-guard path thunk)
-    (guard (e [(message-condition? e)
-                (fail (string-append path ": " (condition-message e)))])
-      (thunk)))
-
-    ;; `(boot REQUIRES)` for a file starting with `(|#%require| (boot X) ...)`, `(library HEADERS)`
-    ;; for leading library forms (anything else after them makes it a program), or `(other)`.
-  (define (file-top path)
-    (read-error-guard path
-      (lambda ()
-        (call-with-input-file path
-          (lambda (port)
-            (let ([first (read port)])
-              (if (and (pair? first) (eq? (car first) '|#%require|) (list? first))
-                (list 'boot (boot-requires (cdr first)))
-                (let loop ([form first] [out '()])
-                  (if (library-form? form)
-                    (loop (read port) (cons (library-header form) out))
-                    (if (null? out) (list 'other) (list 'library (reverse out))))))))))))
-
-    ;; Headers of the libraries after the `#%require` form, and what other forms import.
-  (define (boot-rest path)
-    (read-error-guard path
-      (lambda ()
-        (call-with-input-file path
-          (lambda (port)
-            (read port)
-            (let loop ([headers '()] [imports '()])
-              (let ([form (read port)])
-                (cond
-                  [(eof-object? form) (values (reverse headers) imports)]
-                  [(library-form? form) (loop (cons (library-header form) headers) imports)]
-                  [(and (pair? form) (eq? (car form) 'import) (list? form))
-                    (loop headers (append imports (clause-imports (list form))))]
-                  [else (loop headers imports)]))))))))
+      (map (lambda (name) (and (= (length name) 2) (eq? (car name) 'boot) (cadr name))) names)))
 
   (define (without-extension path)
     (let ([n (string-length path)])
@@ -269,14 +207,14 @@
   (define (directory-units pkg root seen)
     (let* ([expanders (map (lambda (file) (path-join root file))
                        (manifest-boot-expander (package-manifest pkg)))]
-           [tops (map (lambda (file) (cons file (file-top file)))
-                  (filter (lambda (file) (not (member file seen)))
+           [files (filter (lambda (file) (not (member file seen)))
                     (prefer-edition-sources (files-under root)
-                      (manifest-edition (package-manifest pkg)))))]
+                      (manifest-edition (package-manifest pkg))))]
+           [tops (map cons files (file-headers files))]
            [boot-file (lambda (name) (path-join root (string-append "boot/" (symbol->string name) ".scm")))]
            [name-of (lambda (file)
                       (string->symbol (without-extension (path-file-name file))))]
-           [boots (filter (lambda (entry) (eq? (cadr entry) 'boot)) tops)]
+           [boots (filter (lambda (entry) (eq? (file-header-kind (cdr entry)) 'boot)) tops)]
            [expander-set
              (let loop ([todo expanders] [done '()])
                (cond
@@ -286,7 +224,7 @@
                    (let ([entry (assoc (car todo) boots)])
                      (loop (append (cdr todo)
                              (if entry
-                               (map boot-file (caddr entry))
+                               (map boot-file (boot-requires (file-header-requires (cdr entry))))
                                '()))
                        (cons (car todo) done)))]))])
       (let loop ([entries tops] [out '()])
@@ -312,23 +250,28 @@
                   (append (apply append (map cdr headers)) imports)
                   '() kind boot-name requires))
               (loop (cdr entries)
-                (cond
-                  [(eq? (car top) 'boot)
-                    (if expander?
-                      (cons (unit '() '() 'expander (name-of file) (cadr top)) out)
-                      (let-values ([(headers imports) (boot-rest file)])
-                        (cons (unit headers imports 'boot (name-of file) (cadr top)) out)))]
-                  [(eq? (car top) 'library)
-                    (cons (unit (cadr top) '() 
-                            (if (for-all (lambda (header)
-                                           (member (car header) (manifest-source-only (package-manifest pkg))))
-                                  (cadr top))
-                              'source
-                              'library)
-                            #f '())
-                      out)]
-                  [expander? (cons (unit '() '() 'expander #f '()) out)]
-                  [else out])))]))))
+                (case (file-header-kind top)
+                  [(boot)
+                    (let ([requires (boot-requires (file-header-requires top))])
+                      (if expander?
+                        (cons (unit '() '() 'expander (name-of file) requires) out)
+                        (cons (unit (map header-names (file-header-libraries top))
+                                (file-header-imports top)
+                                'boot (name-of file) requires)
+                          out)))]
+                  [(libraries)
+                    (let ([headers (map header-names (file-header-libraries top))])
+                      (cons (unit headers '()
+                              (if (for-all (lambda (header)
+                                             (member (car header) (manifest-source-only (package-manifest pkg))))
+                                    headers)
+                                'source
+                                'library)
+                              #f '())
+                        out))]
+                  [else
+                    (if expander? (cons (unit '() '() 'expander #f '()) out) out)])))]))))
+
 
   (define (generated-units pkg seen)
     (let ([out (package-out-directory pkg)])
@@ -436,14 +379,7 @@
 
     ;; Only the `import` forms before the first other form count.
   (define (program-imports path)
-    (guard (e [(message-condition? e) (fail (string-append path ": " (condition-message e)))])
-      (call-with-input-file path
-        (lambda (port)
-          (let loop ([out '()])
-            (let ([form (read port)])
-              (if (and (pair? form) (eq? (car form) 'import) (list? form))
-                (loop (append out (clause-imports (list form))))
-                out)))))))
+    (file-header-imports (car (file-headers (list path)))))
 
   (define (program-dependencies pkg path units toolchain)
     (let ([table (make-hashtable equal-hash equal?)]

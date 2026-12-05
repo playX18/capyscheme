@@ -199,7 +199,7 @@
 (define make-global-ref (record-constructor (record-type-rcd &global-ref)))
 
 (define &global-set
-  (let* ([rtd (make-record-type-descriptor '&global-set (record-type-rtd &term) #f #f #f '#((immutable key) (immutable name) (immutable slot) (immutable value)))]
+  (let* ([rtd (make-record-type-descriptor '&global-set (record-type-rtd &term) #f #f #f '#((immutable key) (immutable name) (immutable slot) (immutable value) (immutable id)))]
          [rcd (make-record-constructor-descriptor rtd (record-type-rcd &term) #f)])
     (make-record-type '&global-set rtd rcd)))
 (define global-set? (record-predicate (record-type-rtd &global-set)))
@@ -207,7 +207,12 @@
 (define global-set-name (record-accessor (record-type-rtd &global-set) 1))
 (define global-set-slot (record-accessor (record-type-rtd &global-set) 2))
 (define global-set-value (record-accessor (record-type-rtd &global-set) 3))
-(define make-global-set (record-constructor (record-type-rcd &global-set)))
+(define global-set-id (record-accessor (record-type-rtd &global-set) 4))
+;; ID is the identifier a definition binds; assignments and generated definitions have none.
+(define make-global-set
+  (let ([make (record-constructor (record-type-rcd &global-set))])
+    (lambda (src key name slot value . id)
+      (make src key name slot value (and (pair? id) (car id))))))
 
 (define &linklet
   (let* ([rtd (make-record-type-descriptor '&linklet (record-type-rtd &term) #f #f #f '#((immutable name) (immutable imports) (immutable exports) (immutable slots) (immutable body) (immutable meta)))]

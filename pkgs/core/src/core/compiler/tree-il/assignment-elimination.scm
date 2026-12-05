@@ -5,7 +5,10 @@
   (export eliminate-assignments)
   (import
     (core)
-    (capy)
+    (only (capy)
+      global-set-id make-application make-fix make-global-set make-if make-let
+      make-linklet-term make-lref make-primcall make-proc make-receive make-sequence
+      make-values make-variable make-wcm term-src variable-ref variable-set!)
     (core pattern-match)
     (core compiler tree-il fold)
     (core compiler tree-il terms))
@@ -120,7 +123,7 @@
         (make-primcall src prim
           (map (lambda (x) (rec x subst mutated)) args))]
       [(~global-set src key name slot val)
-        (make-global-set src key name slot (rec val subst mutated))]
+        (make-global-set src key name slot (rec val subst mutated) (global-set-id term))]
       [(~linklet src name imports exports slots body meta)
         (make-linklet-term src name imports exports slots
           (rec body subst mutated)

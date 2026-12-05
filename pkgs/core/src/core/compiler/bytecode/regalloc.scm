@@ -9,7 +9,7 @@
     ra-tmp-base ra-cnt-register ra-kept
     insn-use-vars term-use-vars lower-successors live-after-index
     uset-from-list uset-union uset-remove uset-member?)
-  (import (core) (capy) (core compiler cfg ir))
+  (import (core) (core compiler cfg ir))
 
   (define-record-type regalloc
     (fields blocks order order-index live-in loop-headers used registers tmp-base

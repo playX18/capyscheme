@@ -2,7 +2,8 @@
 
 (library (core compiler cfg switch)
   (export infer-switches)
-  (import (core) (capy) (core compiler cfg ir) (core compiler city-hash))
+  (import (core) (only (capy)
+      exact-integer?) (core compiler cfg ir) (core compiler city-hash))
 
   (define symbol-hash-dispatch-min-length 4)
 

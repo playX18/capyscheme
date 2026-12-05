@@ -1,6 +1,6 @@
 (import (rnrs)
   (srfi 64)
-  (capy)
+  (except (capy) filter for-all fxmod partition |#%app|)
   (core conditions)
   (core diagnostics)
   (capy diagnostics render))

@@ -7,7 +7,7 @@
 (library (core reload watch)
   (export reload-point start-watching stop-watching run-program-reloading)
 
-  (import (capy) (core control) (core exceptions) (core lists) (core parameters) (core reload)
+  (import (except (capy) drop filter for-all form-calls? import-ref-name import-ref-span library-header-exports library-header-imports library-header-name library-header-span mutex-acquire mutex? partition read-unit-header take top-level-definition? unit-header-imports unit-header-kind unit-header-libraries unit-header-requires) (core control) (core exceptions) (core expander) (core lists) (core parameters) (core reload)
     (core thread))
 
   ;; Seconds between two looks at the files.
@@ -54,22 +54,6 @@
               (reverse out)
               (loop (cons form out))))))))
 
-  ;; Whether DATUM, a top-level form, only defines or imports.
-  (define (definition? datum)
-    (and (pair? datum)
-      (let ([head (car datum)])
-        (cond
-          [(eq? head 'import) #t]
-          [(eq? head 'begin)
-            (and (list? (cdr datum)) (for-all definition? (cdr datum)))]
-          [(symbol? head)
-            (let ([name (symbol->string head)])
-              (and (>= (string-length name) 6)
-                (string=? (substring name 0 6) "define")
-                ; a library is declared once
-                (not (eq? head 'define-library))))]
-          [else #f]))))
-
   ;; DATA without its first element equal to DATUM.
   (define (remove-one datum data)
     (cond
@@ -82,17 +66,18 @@
     (let loop ([forms forms] [data data] [old old] [out '()])
       (cond
         [(null? forms) (reverse out)]
-        [(setup? (car data))
+        [(setup? (car forms))
           (loop (cdr forms) (cdr data) old (cons (car forms) out))]
         [(member (car data) old)
           (loop (cdr forms) (cdr data) (remove-one (car data) old) out)]
         [else
           (loop (cdr forms) (cdr data) old (cons (car forms) out))])))
 
-  ;; Whether DATUM makes definitions or registers what a changed one needs.
-  (define (setup? datum)
-    (or (definition? datum)
-      (and (pair? datum) (eq? (car datum) 'set-record-migration!))))
+  ;; Whether FORM, a top-level form of the script, makes definitions or registers what a changed
+  ;; one needs. The expander says, in the namespace of the script.
+  (define (setup? form)
+    (or (top-level-definition? form (program-namespace))
+      (form-calls? form (program-namespace) '(core reload) 'set-record-migration!)))
 
   ;; FORMS with a call after the last one that sets up, where the records of the types that
   ;; changed are migrated before the script goes on to use them.
@@ -100,7 +85,7 @@
     (let loop ([rest (reverse forms)] [after '()])
       (cond
         [(null? rest) forms]
-        [(setup? (syntax->datum (car rest)))
+        [(setup? (car rest))
           (append (reverse rest)
             (cons (read-syntax (open-input-string "(%reload-finish-records!)")) after))]
         [else (loop (cdr rest) (cons (car rest) after))])))

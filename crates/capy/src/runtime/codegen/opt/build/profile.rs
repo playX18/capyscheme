@@ -3,11 +3,11 @@ use crate::heap::Gc;
 use crate::runtime::codegen::jit::context::DecodedInstruction;
 use crate::runtime::codegen::template::ArithShape;
 use crate::runtime::codegen::template::metadata_kind;
-use crate::runtime::interp::profile::ValueShape;
 use crate::runtime::interp::profile::{
     ARITH_RHS_SHIFT, ARITH_WIDE_RATIONAL, NUMBER_BIGNUM, NUMBER_COMPLEX, NUMBER_FIXNUM,
     NUMBER_FLONUM, NUMBER_KIND_MASK, NUMBER_NON_NUMBER, NUMBER_RATNUM,
 };
+use crate::runtime::interp::profile::{BranchProfile, ValueShape};
 use crate::runtime::interp::profile::{CALL_IC_CASES, CallLinkInfo, GenericCacheEntry, LINK_MEGA};
 use crate::runtime::objectmodel::{CodeBlock, CodeBuffer, Value as SchemeValue};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -55,6 +55,29 @@ macro_rules! profile_fields_table {
 
 def::for_each_metadata!(profile_fields_table);
 
+macro_rules! branch_field_table {
+    ($(($Op:ident, $Meta:ident, $kind:expr, { $($field:ident : $ty:ty),* }),)*) => {
+        #[allow(unused_assignments)]
+        fn branch_field(op: OpcodeId) -> Option<usize> {
+            match op {
+                $(OpcodeId::$Op => {
+                    let mut index = 0;
+                    $(
+                        if stringify!($ty) == "BranchProfile" {
+                            return Some(index);
+                        }
+                        index += 1;
+                    )*
+                    None
+                })*
+                _ => None,
+            }
+        }
+    };
+}
+
+def::for_each_metadata!(branch_field_table);
+
 pub fn decode(buffer: &CodeBuffer<'_>, pc: usize) -> DecodedInstruction {
     let entry = buffer.code().as_ptr();
     let md = buffer.metadata();
@@ -87,6 +110,20 @@ pub fn profile_words(buffer: &CodeBuffer<'_>, pc: usize) -> Vec<(ProfileKind, u3
             (kind, word)
         })
         .collect()
+}
+
+/// How often the conditional jump at `pc` was taken and fell through, or `None` for any
+/// other instruction.
+pub fn branch_counts(buffer: &CodeBuffer<'_>, pc: usize) -> Option<(u32, u32)> {
+    if buffer.metadata().is_null() {
+        return None;
+    }
+    let insn = decode(buffer, pc);
+    let field = branch_field(insn.op)?;
+    let addr = insn.metadata_addr(metadata_kind(insn.op), field);
+    // SAFETY: `addr` is this site's `BranchProfile` in the live metadata area, which never
+    // moves.
+    Some(unsafe { &*(addr as *const BranchProfile) }.counts())
 }
 
 pub fn return_shape(buffer: &CodeBuffer<'_>, pc: usize) -> ValueShape {

@@ -136,6 +136,7 @@ impl Display for Op {
             Op::CheckBytevector => f.write_str("check.bytevector"),
             Op::CheckCode(code) => write!(f, "check.code {code}"),
             Op::CheckNotInvalid => write!(f, "check.not-invalid"),
+            Op::CheckUnwatched => write!(f, "check.unwatched"),
             Op::Box(repr) => write!(f, "box.{repr}"),
             Op::Unbox(repr) => write!(f, "unbox.{repr}"),
             Op::Int64ToInt32 => write!(f, "int64.to.int32"),
@@ -296,6 +297,12 @@ impl Display for Func<'_> {
                 Some(term) => write_terminator(self, f, term)?,
                 None => f.write_str("<no terminator>")?,
             }
+            if let Some(hint) = self.branch_hints.get(&block) {
+                write!(f, " ; p({})={:.3}", hint.then, hint.then_prob)?;
+            }
+            if self.cold_blocks.contains(&block) {
+                f.write_str(" ; cold")?;
+            }
             writeln!(f)?;
         }
         writeln!(f, "}}")?;
@@ -322,6 +329,16 @@ impl Display for Func<'_> {
                     " returned(base={} count={:?})",
                     returned.base, returned.count
                 )?;
+            }
+            if !data.stores.is_empty() {
+                f.write_str(" stores=[")?;
+                for (i, store) in data.stores.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{}[{}]={}", store.obj, store.word, store.value)?;
+                }
+                f.write_char(']')?;
             }
             if !data.virtuals.is_empty() {
                 f.write_str(" virtuals=[")?;

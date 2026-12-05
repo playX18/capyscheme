@@ -79,7 +79,7 @@
     display-term display-expr display-function pretty-term pretty-expr
     pretty-function entity-display-name
     arena? arena-length arena-ref arena->list)
-  (import (core) (capy) (core pattern-match))
+  (import (core) (core pattern-match))
 
   ;; The literal callee of `(apply f a ... lst)', with operands `f a ... lst'; the bytecode
   ;; lowering makes it `apply' / `tail-apply'. Compared with `eq?': no program has it.

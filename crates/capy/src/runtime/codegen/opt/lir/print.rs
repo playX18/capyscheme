@@ -16,6 +16,7 @@ impl Display for Test {
             Test::Code(code) => write!(f, "code {code}"),
             Test::CodeOfClosure(code) => write!(f, "code-of-closure {code}"),
             Test::NotInvalid => f.write_str("not-invalid"),
+            Test::Unwatched => f.write_str("unwatched"),
         }
     }
 }

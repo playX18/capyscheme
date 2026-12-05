@@ -574,6 +574,12 @@ define_flags! {
     jit_gdb: Bool, "CAPY_JIT_GDB", Some("--jit-gdb"), "0", "jit",
         "Register every loaded image with GDB's JIT interface (copies all image code).";
 
+    record: Path, "CAPY_RECORD", Some("--record"), "", "jit",
+        "Write a recording of what the JIT did (tiers, machine code, remarks) to this file while the program runs.";
+
+    record_limit: Size, "CAPY_RECORD_LIMIT", Some("--record-limit"), "256M", "jit",
+        "Size of a recording past which it keeps only remarks and counts.";
+
     jit_stable_entry: Bool, "CAPY_JIT_STABLE_ENTRY", Some("--jit-stable-entry"), "1", "jit",
         "Heal closures to the baseline redirect instead of a Tier 2 entry.";
 
@@ -602,14 +608,29 @@ define_flags! {
     opt_predicate: Bool, "CAPY_OPT_PREDICATE", Some("--opt-predicate"), "1", "jit",
         "Optimizing tier: loop predication. A counted loop that indexes an invariant vector or bytevector with its counter gets one preheader test (start >= 0, bound <= length) that deopts to the loop entry, and its per-iteration bounds checks are dropped. On by default.";
 
+    opt_ce: Bool, "CAPY_OPT_CE", Some("--opt-ce"), "1", "jit",
+        "Optimizing tier: conditional elimination on stamps. Type tests and eq? tests against '(), #t and #f fold on both arms of a branch, with kind sets joined at block parameters (a pair or '() is a list), and the class, number and character checks they prove are dropped. On by default.";
+
+    opt_fsa: Bool, "CAPY_OPT_FSA", Some("--opt-fsa"), "1", "jit",
+        "Optimizing tier: deopt to the last state. A guard with no heap write or call since an earlier deopt point of the same frame resumes at that point, and the interpreter re-runs the bytecodes in between. Guards then share deopt points. On by default.";
+
+    opt_sink: Bool, "CAPY_OPT_SINK", Some("--opt-sink"), "1", "jit",
+        "Optimizing tier: store sinking. In an innermost loop with no calls, a field carried in a loop parameter is stored only at the loop exits; deopts inside the loop make the pending store first. On by default.";
+
+    opt_carry: Bool, "CAPY_OPT_CARRY", Some("--opt-carry"), "1", "jit",
+        "Optimizing tier: loop-carried read elimination. In an innermost loop that stores to one field, free variable or variable cell once per iteration, the loads of it take the stored value through a loop header parameter instead of reading memory. The store stays. On by default.";
+
+    opt_join_dup: Bool, "CAPY_OPT_JOIN_DUP", Some("--opt-join-dup"), "1", "jit",
+        "Optimizing tier: join duplication. A small block entered several ways that ends in a branch is copied onto each incoming edge whose arguments decide the branch, so the copy's test folds. Only joins whose values are not read past them are copied. On by default.";
+
+    opt_late_inline: Bool, "CAPY_OPT_LATE_INLINE", Some("--opt-late-inline"), "1", "jit",
+        "Optimizing tier: late inlining. When optimizing shows that a call that was not inlined calls a known closure (one the function allocates, or whose code a guard checked), the function is built once more with that site inlined. On by default.";
+
     opt_strip_mine: Bool, "CAPY_OPT_STRIP_MINE", Some("--opt-strip-mine"), "1", "jit",
         "Optimizing tier: strip mining. A counted loop without calls runs in chunks inside an outer loop that holds the safepoint poll, and a loop proved to fit in one chunk drops its poll. On by default.";
 
     opt_strip_chunk: Usize(1, None), "CAPY_OPT_STRIP_CHUNK", Some("--opt-strip-chunk"), "1024", "jit",
         "Optimizing tier: the number of counter steps between two safepoint polls of a strip-mined loop.";
-
-    opt_pea: Bool, "CAPY_OPT_PEA", Some("--opt-pea"), "1", "jit",
-        "Optimizing tier: partial escape analysis. An allocation that escapes on some paths only is moved to those paths, objects that never escape are replaced by their fields, and virtual objects that meet at a join merge into one. Replaces the sroa and cells passes; 0 runs those instead. On by default.";
 
     opt_unroll_all: Bool, "CAPY_OPT_UNROLL_ALL", Some("--opt-unroll-all"), "0", "jit",
         "Optimizing tier: replicate small innermost loops that the counted 2x unroller does not handle, keeping every exit test, so the copies chain into one longer iteration. Off by default.";

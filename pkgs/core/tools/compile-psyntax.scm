@@ -10,7 +10,8 @@
   (core compiler tree-il fold)
   (core compiler tree-il primitives)
   (core pretty-print)
-  (core)
+  (except (core) |#%app| apply define drop exact->inexact filter for-all fxmod inexact->exact keyword<?
+    lambda partition take)
   (capy))
 
 (define (squeeze-syntax-object syn)
@@ -152,7 +153,8 @@
               (list 'make-syntax)
               (list (env-gensym))
               (list (make-global-ref #f (global-set-key x) 'make-syntax #f))
-              (global-set-value x))))]
+              (global-set-value x)
+              (global-set-id x))))]
       [else res])))
 
 (define source (list-ref (program-arguments) 1))
@@ -168,7 +170,7 @@
         (mark-definitions (sequence-tail t)))]
     [(and (global-set? t) (equal? (global-set-key t) (unit-key unit)))
       (make-global-set (term-src t) (global-set-key t) (global-set-name t) 'define
-        (global-set-value t))]
+        (global-set-value t) (global-set-id t))]
     [else t]))
 
 (define in (open-input-file source))

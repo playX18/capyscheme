@@ -2,7 +2,8 @@
 
 (library (core compiler cfg lower)
   (export lower-graph)
-  (import (core) (capy)
+  (import (core) (only (capy)
+      compile-debug-level)
     (core compiler cps graph)
     (core compiler cps reify)
     (core compiler cfg ir)

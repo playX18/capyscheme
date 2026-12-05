@@ -1,4 +1,4 @@
-(import (rnrs) (srfi 64) (srfi 153) (srfi 128))
+(import (rnrs) (srfi 64) (srfi 153) (except (srfi 128) string-ci-hash string-hash symbol-hash))
 
 (test-begin "srfi 153")
 

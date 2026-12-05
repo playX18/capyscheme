@@ -1,4 +1,4 @@
-(import (rnrs)
+(import (except (rnrs) native-eol-style)
   (only (scheme base) string-set! file-error?)
   (srfi 64)
   (srfi 181))

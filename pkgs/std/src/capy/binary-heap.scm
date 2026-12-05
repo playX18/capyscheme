@@ -8,7 +8,7 @@
     heap-size
     heap-empty?
     heap-for-each)
-  (import (rnrs) (capy))
+  (import (rnrs) (except (capy) filter for-all fxmod partition |#%app|))
 
   (define-record-type heap
     (fields (mutable data)

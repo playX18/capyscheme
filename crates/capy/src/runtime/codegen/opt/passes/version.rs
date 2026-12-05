@@ -3,19 +3,19 @@
 //! a clone without the guards or the original loop, whose error timing is
 //! unchanged.
 
-use std::collections::{HashMap, HashSet};
+use crate::runtime::codegen::opt::{HashMap, HashSet};
 
-use cranelift_entity::{EntityList, SecondaryMap};
+use cranelift_entity::EntityList;
 
 use super::PassOutcome;
 use super::clone::FrameCloner;
 use super::lcssa::form_lcssa;
 use super::loops::{
-    Loop, ensure_preheader, find_loops, header_param_invariant, inst_blocks, outside_used_values,
+    Loop, ensure_preheader, find_loops, inst_blocks, invariant, outside_used_values,
 };
 use super::typeprop::passed_on_edges;
 use crate::runtime::codegen::jit::config::opt;
-use crate::runtime::codegen::opt::ir::func::{Block, Func, Value, ValueDef};
+use crate::runtime::codegen::opt::ir::func::{Block, Func, Value};
 use crate::runtime::codegen::opt::ir::inst::{Inst, Op, Repr, Terminator};
 use crate::runtime::codegen::opt::ir::types::Type;
 
@@ -138,25 +138,6 @@ fn plan(func: &Func, lp: &Loop, live_outs: &HashSet<Value>) -> Option<Vec<Guard>
     }
 }
 
-/// Whether `value` is the same on every iteration of `lp`.
-pub(super) fn invariant(
-    func: &Func,
-    lp: &Loop,
-    inst_block: &SecondaryMap<Inst, Option<Block>>,
-    value: Value,
-) -> bool {
-    match func.value_def(value) {
-        ValueDef::Param { block, .. } => {
-            !lp.member[block] || header_param_invariant(func, lp, value)
-        }
-        ValueDef::Inst(def) => match inst_block[def] {
-            _ if matches!(func.insts[def].op, Op::Const(_)) => true,
-            Some(block) => !lp.member[block],
-            None => true,
-        },
-    }
-}
-
 /// Clones `lp` and puts its guard tests on the preheader.
 fn apply(func: &mut Func, lp: &Loop, guards: &[Guard]) {
     let header = lp.header;
@@ -164,29 +145,18 @@ fn apply(func: &mut Func, lp: &Loop, guards: &[Guard]) {
     let Some((pre, entry_args)) = ensure_preheader(func, lp) else {
         return;
     };
-    let inst_block = inst_blocks(func);
 
-    let mut consts: HashMap<Value, Value> = HashMap::new();
     let mut chain: Vec<(Op, Value)> = Vec::new();
-    let mut seen: HashSet<(Op, Value)> = HashSet::new();
+    let mut seen: HashSet<(Op, Value)> = HashSet::default();
     for guard in guards {
-        let operand = preheader_value(
-            func,
-            pre,
-            lp,
-            &header_params,
-            &entry_args,
-            &inst_block,
-            &mut consts,
-            guard.operand,
-        );
+        let operand = preheader_value(&header_params, &entry_args, guard.operand);
         if seen.insert((guard.test, operand)) {
             chain.push((guard.test, operand));
         }
     }
 
-    let mut removed: HashSet<Inst> = HashSet::new();
-    let mut untagged: HashSet<Inst> = HashSet::new();
+    let mut removed: HashSet<Inst> = HashSet::default();
+    let mut untagged: HashSet<Inst> = HashSet::default();
     for guard in guards {
         match func.insts[guard.inst].op {
             Op::CheckClass(_) | Op::CheckCode(_) => {
@@ -198,7 +168,7 @@ fn apply(func: &mut Func, lp: &Loop, guards: &[Guard]) {
             _ => {}
         }
     }
-    let clone = clone_loop(func, lp, &removed, &untagged, &HashMap::new());
+    let clone = clone_loop(func, lp, &removed, &untagged, &HashMap::default());
 
     // The test chain: each false arm runs the original loop, the last true
     // arm enters the clone.
@@ -235,36 +205,17 @@ fn apply(func: &mut Func, lp: &Loop, guards: &[Guard]) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The value `operand` has on entry to the loop: a header parameter becomes its
+/// entry argument, and anything else is already available there.
 pub(super) fn preheader_value(
-    func: &mut Func,
-    pre: Block,
-    lp: &Loop,
     header_params: &[Value],
     entry_args: &[Value],
-    inst_block: &SecondaryMap<Inst, Option<Block>>,
-    consts: &mut HashMap<Value, Value>,
     operand: Value,
 ) -> Value {
-    if let Some(index) = header_params.iter().position(|&param| param == operand) {
-        return entry_args[index];
+    match header_params.iter().position(|&param| param == operand) {
+        Some(index) => entry_args[index],
+        None => operand,
     }
-    let ValueDef::Inst(def) = func.value_def(operand) else {
-        return operand;
-    };
-    let op = func.insts[def].op;
-    if !matches!(op, Op::Const(_)) || !inst_block[def].is_some_and(|block| lp.member[block]) {
-        return operand;
-    }
-    if let Some(&copy) = consts.get(&operand) {
-        return copy;
-    }
-    let ty = func.value_type(operand);
-    let copy = func
-        .push_inst(pre, op, &[], Some(ty), None)
-        .expect("a constant has a result");
-    consts.insert(operand, copy);
-    copy
 }
 
 pub(super) struct LoopClone {
@@ -282,8 +233,8 @@ pub(super) fn clone_loop(
     folds: &HashMap<Block, bool>,
 ) -> LoopClone {
     let mut clone = LoopClone {
-        blocks: HashMap::new(),
-        values: HashMap::new(),
+        blocks: HashMap::default(),
+        values: HashMap::default(),
     };
     for &block in &lp.blocks {
         let new = func.new_block();
