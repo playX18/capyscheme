@@ -521,7 +521,6 @@ impl Builder {
                 None => Box::into_raw(Box::new(VirtualThread {
                     ap: Address::ZERO,
                     eap: Address::ZERO,
-                    gc_scratch: 0,
                     free_lists: [FreeListWindow::EMPTY; FREE_LIST_WINDOWS],
                     mutation_ptr: std::ptr::null(),
                     take_yieldpoint: AtomicI32::new(0),

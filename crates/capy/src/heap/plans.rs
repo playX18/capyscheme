@@ -64,16 +64,14 @@ pub fn paces_itself(plan: PlanSelector) -> bool {
 }
 
 /// Stdlib / cache directory bucket for FASL keyed by the live plan's write barrier.
-/// For Regional this is its default barrier. With `MMTK_REGIONAL_SATB_BARRIER` it uses
-/// `satbbarrier`, which [`compile_barrier_artifact_kind`] reports from the live barrier.
 pub fn barrier_artifact_kind(plan: PlanSelector) -> &'static str {
     match plan {
         PlanSelector::MarkSweep | PlanSelector::SemiSpace | PlanSelector::Immix => "nobarrier",
         PlanSelector::StickyImmix | PlanSelector::GenImmix | PlanSelector::GenCopy => "objbarrier",
         PlanSelector::ConcurrentImmix
         | PlanSelector::IncrementalMarkSweep
+        | PlanSelector::Regional
         | PlanSelector::ConcurrentGenImmix => "satbbarrier",
-        PlanSelector::Regional => "cardbarrier",
         _ => unreachable!("GC plan validated at startup"),
     }
 }

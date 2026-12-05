@@ -970,9 +970,6 @@ pub struct VirtualThread {
     /// against `eap`.
     pub(crate) ap: Address,
     pub(crate) eap: Address,
-    /// A register that compiled allocation code spills, for the length of a few
-    /// instructions.
-    pub(crate) gc_scratch: usize,
     /// Free cells borrowed from a free-list allocator: compiled code takes them.
     pub(crate) free_lists: [FreeListWindow; FREE_LIST_WINDOWS],
     /// The [`NativeCtx`] of the worker running this thread. Refreshed at
@@ -1134,7 +1131,6 @@ pub(crate) fn init_current_thread(thread: Arc<Thread>) {
         virtual_thread_ptr.write(VirtualThread {
             ap: Address::ZERO,
             eap: Address::ZERO,
-            gc_scratch: 0,
             free_lists: [FreeListWindow::EMPTY; FREE_LIST_WINDOWS],
             mutation_ptr: ctx_ptr as *const NativeCtx,
             take_yieldpoint: AtomicI32::new(0),

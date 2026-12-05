@@ -18,7 +18,6 @@ pub use crate::heap::object::builtin_class_ids;
 pub const TC_OFFSET: usize = offset_of!(VirtualThread, tc);
 /// Local allocation buffer cursor and limit.
 pub const TC_AP: usize = offset_of!(VirtualThread, ap);
-pub const TC_GC_SCRATCH: usize = offset_of!(VirtualThread, gc_scratch);
 pub const TC_EAP: usize = offset_of!(VirtualThread, eap);
 /// The thread's free-list windows, one [`FreeListWindow`](crate::heap::lab::FreeListWindow)
 /// per size class.

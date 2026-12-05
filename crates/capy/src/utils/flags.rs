@@ -524,7 +524,7 @@ define_flags! {
         "Largest live Scheme stack of one thread, in bytes, before a deeper call raises a `stack overflow` assertion violation (0 = a quarter of CAPY_GC_MAX_HEAP). The check runs when a call needs a new stack segment, so the limit is rounded up to a segment (512 KiB).";
 
     gc_plan: Text, "MMTK_PLAN", Some("--gc-plan"), "", "gc",
-        "MMTk GC plan: StickyImmix, ConcurrentImmix, MarkSweep, IncrementalMarkSweep, Immix, SemiSpace, GenImmix, GenCopy, Regional or ConcurrentGenImmix (default ConcurrentImmix). Regional uses card marking, or the SATB barrier with MMTK_REGIONAL_SATB_BARRIER=true. Regional, ConcurrentGenImmix and IncrementalMarkSweep start their own cycles and ignore --gc-trigger-policy (see MMTK_INCREMENTAL_MARKSWEEP_* and MMTK_CONGENIMMIX_*).";
+        "MMTk GC plan: StickyImmix, ConcurrentImmix, MarkSweep, IncrementalMarkSweep, Immix, SemiSpace, GenImmix, GenCopy, Regional or ConcurrentGenImmix (default ConcurrentImmix). Regional, ConcurrentGenImmix and IncrementalMarkSweep start their own cycles and ignore --gc-trigger-policy (see MMTK_INCREMENTAL_MARKSWEEP_* and MMTK_CONGENIMMIX_*).";
 
     mmtk_gc_trigger: Text, "MMTK_GC_TRIGGER", Some("--gc-trigger"), "", "gc",
         "MMTk GC trigger override; also read by MMTk itself, capy uses it for the default max heap.";

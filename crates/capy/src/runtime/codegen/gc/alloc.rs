@@ -169,7 +169,6 @@ impl GcCodegen {
             storeq {header}, {end};
             addp {obj}, {obj}, {sabi::OBJECT_HEADER_BYTES as i64};
         );
-        self.emit_vo_bit(masm, obj, end, limit);
         self.emit_count_fast_alloc(masm, end, limit);
     }
 
@@ -273,35 +272,7 @@ impl GcCodegen {
             subp {obj}, {obj}, {(cell - sabi::OBJECT_HEADER_BYTES) as i64};
         );
         masm.bind(unmarked);
-        self.emit_vo_bit(masm, obj, end, limit);
         self.emit_count_fast_alloc(masm, end, limit);
-    }
-
-    /// Set the valid-object bit of the new object `obj`, which the runtime does in
-    /// `post_alloc` for the objects it allocates. Clobbers `t` and `t2`, `obj` survives.
-    ///
-    /// One bit covers 8 bytes. Only this thread allocates among the 64 bytes that share
-    /// the byte, and the collector only runs while it is stopped, so no atomic is needed.
-    fn emit_vo_bit(&self, masm: &mut Masm, obj: VReg, t: VReg, t2: VReg) {
-        let scratch = masm.assembler().mem(regs::TC, sabi::TC_GC_SCRATCH as i32);
-        let byte = masm.assembler().mem(t, 0);
-        onlineasm!(*masm.assembler();
-            storep {scratch}, {obj};
-            move {t}, {obj};
-            urshiftp {t}, 6;
-        );
-        masm.load_import(t2, ImportKey::Runtime(RuntimeSym::VoBitBase));
-        onlineasm!(*masm.assembler();
-            addp {t}, {t}, {t2};
-            urshiftp {obj}, 3;
-            andp {obj}, 7;
-            move {t2}, 1;
-            lshiftp {t2}, {obj};
-            loadb {obj}, {byte};
-            orp {obj}, {t2};
-            storeb {byte}, {obj};
-            loadp {obj}, {scratch};
-        );
     }
 
     fn emit_count_fast_alloc(&self, masm: &mut Masm, t: VReg, t2: VReg) {
