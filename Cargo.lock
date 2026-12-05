@@ -1535,7 +1535,7 @@ dependencies = [
 [[package]]
 name = "mmtk"
 version = "0.33.0"
-source = "git+https://github.com/playX18/mmtk-core?branch=capy#fb116ad75b8730de64cdf08877027f17a588af8b"
+source = "git+https://github.com/playX18/mmtk-core?branch=capy#1be0b2443bdd94fe5a86260d6930c61a1b8c46bc"
 dependencies = [
  "atomic",
  "atomic-traits",
@@ -1567,7 +1567,7 @@ dependencies = [
 [[package]]
 name = "mmtk-macros"
 version = "0.33.0"
-source = "git+https://github.com/playX18/mmtk-core?branch=capy#fb116ad75b8730de64cdf08877027f17a588af8b"
+source = "git+https://github.com/playX18/mmtk-core?branch=capy#1be0b2443bdd94fe5a86260d6930c61a1b8c46bc"
 dependencies = [
  "proc-macro-error",
  "proc-macro2",
