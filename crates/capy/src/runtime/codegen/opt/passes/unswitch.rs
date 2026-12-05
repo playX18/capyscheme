@@ -99,7 +99,13 @@ fn apply(func: &mut Func, lp: &Loop, block: Block, cond: Value) -> bool {
 
     let none = HashSet::default();
     let taken = clone_loop(func, lp, &none, &none, &HashMap::from_iter([(block, true)]));
-    let skipped = clone_loop(func, lp, &none, &none, &HashMap::from_iter([(block, false)]));
+    let skipped = clone_loop(
+        func,
+        lp,
+        &none,
+        &none,
+        &HashMap::from_iter([(block, false)]),
+    );
     let then = func.edge(taken.blocks[&header], &entry_args);
     let otherwise = func.edge(skipped.blocks[&header], &entry_args);
     func.set_terminator(

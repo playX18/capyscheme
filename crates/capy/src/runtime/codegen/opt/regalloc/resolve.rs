@@ -114,7 +114,8 @@ pub(crate) fn resolve(
         if ids.len() < 2 {
             continue;
         }
-        let mut starts: crate::runtime::codegen::opt::HashMap<u32, usize> = crate::runtime::codegen::opt::HashMap::default();
+        let mut starts: crate::runtime::codegen::opt::HashMap<u32, usize> =
+            crate::runtime::codegen::opt::HashMap::default();
         for &id in ids {
             for &(lo, _) in &asg.children[id].ranges {
                 starts.insert(lo, id);

@@ -1,8 +1,8 @@
 //! Functions: blocks with parameters, the instruction and value arenas, and
 //! dominators.
 
-use std::cell::{Cell, RefCell};
 use crate::runtime::codegen::opt::{HashMap, HashSet};
+use std::cell::{Cell, RefCell};
 use std::ops::{Index, IndexMut};
 use std::rc::Rc;
 

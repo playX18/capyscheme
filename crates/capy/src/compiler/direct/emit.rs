@@ -686,7 +686,11 @@ impl<'a, 'gc> FnCx<'a, 'gc> {
         let mark = self.mark();
         let cond = self.operand(test);
         let else_label = Label::new();
-        self.ins(OpJumpIfFalse::linkable_with_metadata(Register(cond), else_label, Default::default()));
+        self.ins(OpJumpIfFalse::linkable_with_metadata(
+            Register(cond),
+            else_label,
+            Default::default(),
+        ));
         self.release(mark);
         let tail = matches!(dest, Dest::Tail);
         self.comp(then, dest.clone());
@@ -997,7 +1001,11 @@ impl<'a, 'gc> FnCx<'a, 'gc> {
                     let bound = self.alloc();
                     self.prim1(bound, Primitive::VariableBound, var);
                     let ok = Label::new();
-                    self.ins(OpJumpIfTrue::linkable_with_metadata(Register(bound), ok, Default::default()));
+                    self.ins(OpJumpIfTrue::linkable_with_metadata(
+                        Register(bound),
+                        ok,
+                        Default::default(),
+                    ));
                     let message: Value<'gc> =
                         Str::new(self.c.ctx, format!("undefined variable: {name}"), true).into();
                     self.c.keep_value(message);
@@ -1240,7 +1248,11 @@ impl<'a, 'gc> FnCx<'a, 'gc> {
         let ready = Label::new();
         let is_heap = self.alloc();
         self.prim1(is_heap, Primitive::IsHeapObject, var);
-        self.ins(OpJumpIfTrue::linkable_with_metadata(Register(is_heap), ready, Default::default()));
+        self.ins(OpJumpIfTrue::linkable_with_metadata(
+            Register(is_heap),
+            ready,
+            Default::default(),
+        ));
         let name_reg = self.alloc();
         self.load_const(name_reg, name);
         self.prim1(var, Primitive::CapyVariable, name_reg);

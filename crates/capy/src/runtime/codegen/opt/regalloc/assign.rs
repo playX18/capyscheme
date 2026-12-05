@@ -266,7 +266,8 @@ pub(crate) struct Coherence {
     /// need no store.
     pub skip: crate::runtime::codegen::opt::HashSet<(VReg, u32)>,
     /// Register-to-slot edge moves `(vreg, predecessor)` that need no store.
-    pub skip_edge: crate::runtime::codegen::opt::HashSet<(VReg, crate::runtime::codegen::opt::lir::LBlock)>,
+    pub skip_edge:
+        crate::runtime::codegen::opt::HashSet<(VReg, crate::runtime::codegen::opt::lir::LBlock)>,
     /// Positions where the slot holds the value and a later piece reads it,
     /// beyond the stack pieces themselves: the slot is reserved there.
     pub extents: SecondaryMap<VReg, Vec<(u32, u32)>>,
@@ -278,8 +279,8 @@ pub(crate) fn coherence(
     children: &[Child],
     homes: &SecondaryMap<VReg, bool>,
 ) -> Coherence {
-    use crate::runtime::codegen::opt::lir::LBlock;
     use crate::runtime::codegen::opt::HashMap;
+    use crate::runtime::codegen::opt::lir::LBlock;
 
     let mut out = Coherence::default();
     let mut segs: SecondaryMap<VReg, Vec<(u32, u32, bool)>> = SecondaryMap::new();

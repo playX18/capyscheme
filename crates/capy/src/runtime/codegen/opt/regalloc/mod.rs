@@ -488,7 +488,9 @@ fn group_exits(
     let mut by_frame: crate::runtime::codegen::opt::HashMap<_, Vec<u32>> =
         crate::runtime::codegen::opt::HashMap::default();
     for (exit, data) in func.exits.iter() {
-        let same = by_frame.entry((data.frame, data.kind, data.guard_pc)).or_default();
+        let same = by_frame
+            .entry((data.frame, data.kind, data.guard_pc))
+            .or_default();
         let found = same.iter().copied().find(|&point| {
             let other = points[point as usize];
             deopt[other] == deopt[exit] && remat[other] == remat[exit]

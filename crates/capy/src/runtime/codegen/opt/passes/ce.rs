@@ -28,7 +28,10 @@ use crate::runtime::codegen::opt::ir::types::{ClassRef, CodeRef};
 enum Pred {
     /// The operand is of a kind in `accept`. Every value of a kind in `sure`
     /// passes.
-    Kinds { accept: Kinds, sure: Kinds },
+    Kinds {
+        accept: Kinds,
+        sure: Kinds,
+    },
     Class(ClassRef),
     Code(CodeRef),
     /// The operand is the constant with these (singleton) kinds.

@@ -165,8 +165,11 @@ pub(super) fn duplicate(
 }
 
 fn copy_onto_edge(func: &mut Func, join: Block, source: Block, position: usize) {
-    let edge = func.blocks[source].term.as_ref().expect("a source has a terminator").edges()
-        [position];
+    let edge = func.blocks[source]
+        .term
+        .as_ref()
+        .expect("a source has a terminator")
+        .edges()[position];
     let mut map: HashMap<Value, Value> = func
         .params(join)
         .iter()
@@ -192,7 +195,10 @@ fn copy_onto_edge(func: &mut Func, join: Block, source: Block, position: usize) 
             map.insert(old, new);
         }
     }
-    let mut term = func.blocks[join].term.clone().expect("a join has a terminator");
+    let mut term = func.blocks[join]
+        .term
+        .clone()
+        .expect("a join has a terminator");
     let lookup = |value: Value| map.get(&value).copied().unwrap_or(value);
     frames.remap_term(func, &mut term, &lookup, &|block| block);
     func.set_terminator(copy, term);
@@ -237,4 +243,3 @@ pub(super) fn constant_condition(func: &Func, join: Block, source: Block, positi
         .get(index)
         .is_some_and(|&arg| func.const_bits_of(arg).is_some())
 }
-

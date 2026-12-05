@@ -192,14 +192,8 @@ fn predicate_loop(func: &mut Func, lp: &super::loops::Loop) -> bool {
         None => in_pre(counter.bound),
         Some((op, source)) => {
             let source = in_pre(source);
-            func.push_inst(
-                pre,
-                op,
-                &[source],
-                Some(Type::Int64),
-                Some(frame),
-            )
-            .expect("a check has a result")
+            func.push_inst(pre, op, &[source], Some(Type::Int64), Some(frame))
+                .expect("a check has a result")
         }
     };
     let zero = func.push_i64(pre, 0);

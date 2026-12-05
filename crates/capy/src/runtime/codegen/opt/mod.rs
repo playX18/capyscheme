@@ -17,8 +17,8 @@ use super::recorder::{
 use super::template::tmp;
 use super::unit::{Annotation, CodeUnit, DeoptPoint, InlinedSite, OptInfo, ReturnedExit, Tier};
 use crate::bytecode::def::{self, Instruction};
-use crate::runtime::gdb_jit::{self, SourceLine};
 use crate::heap::Gc;
+use crate::runtime::gdb_jit::{self, SourceLine};
 use crate::runtime::objectmodel::CodeBlock;
 use crate::runtime::sabi::{self, regs};
 use crate::utils::flags;
@@ -525,7 +525,9 @@ fn code_block_of<'gc>(
     match func.codes[code] {
         ir::types::CodeSource::Root => Some(root),
         ir::types::CodeSource::Heap(value) => value.try_as::<CodeBlock>(),
-        ir::types::CodeSource::Pool(index) => root.buffer.constant(index as usize).try_as::<CodeBlock>(),
+        ir::types::CodeSource::Pool(index) => {
+            root.buffer.constant(index as usize).try_as::<CodeBlock>()
+        }
     }
 }
 

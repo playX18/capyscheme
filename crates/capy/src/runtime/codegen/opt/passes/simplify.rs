@@ -805,7 +805,8 @@ fn widen_u64_bits(func: &mut Func, rpo: &[Block]) -> bool {
 }
 
 fn widen_u64_bits_once(func: &mut Func, rpo: &[Block]) -> bool {
-    let mut uses: crate::runtime::codegen::opt::HashMap<Value, u32> = crate::runtime::codegen::opt::HashMap::default();
+    let mut uses: crate::runtime::codegen::opt::HashMap<Value, u32> =
+        crate::runtime::codegen::opt::HashMap::default();
     for &block in rpo {
         for &inst in &func.blocks[block].insts {
             for &arg in func.args(inst) {

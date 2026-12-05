@@ -11,7 +11,9 @@ use cranelift_entity::SecondaryMap;
 
 use super::{PassOutcome, Subst, is_load, replace_uses, writes_existing};
 use crate::runtime::codegen::opt::ir::func::{Block, Func, Value, ValueDef};
-use crate::runtime::codegen::opt::ir::inst::{Cmp, Constant, Inst, MemoryRanges, Op, Repr, Terminator};
+use crate::runtime::codegen::opt::ir::inst::{
+    Cmp, Constant, Inst, MemoryRanges, Op, Repr, Terminator,
+};
 use crate::runtime::codegen::opt::ir::types::{ClassRef, Type};
 
 type PureKey = (Op, Vec<Value>);

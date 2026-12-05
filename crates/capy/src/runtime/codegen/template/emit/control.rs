@@ -2,6 +2,7 @@
 
 use onlineasm::onlineasm;
 
+use crate::bytecode::def::OpcodeId;
 use crate::bytecode::def::{
     OpJump, OpJumpIfEq, OpJumpIfFalse, OpJumpIfFixnum, OpJumpIfGreater, OpJumpIfGreaterEqual,
     OpJumpIfLess, OpJumpIfLessEqual, OpJumpIfNotEq, OpJumpIfNotFixnum, OpJumpIfNotGreater,
@@ -10,7 +11,6 @@ use crate::bytecode::def::{
     OpJumpIfNumberEqual, OpJumpIfPair, OpJumpIfTrue, OpJumpIfUndefined, OpSwitchChar,
     OpSwitchFixnum, OpSwitchSymbol,
 };
-use crate::bytecode::def::OpcodeId;
 use crate::runtime::codegen::masm::{Cmp, Masm};
 use crate::runtime::codegen::stubs;
 use crate::runtime::codegen::template::{
@@ -18,12 +18,12 @@ use crate::runtime::codegen::template::{
     emit_branch_register_register, ftmp, metadata_field_offset, tmp,
 };
 use crate::runtime::interp::profile::BranchProfile;
-use std::mem::offset_of;
 use crate::runtime::interp::profile::{
     ARITH_FIX_FLON, ARITH_FIXNUMS, ARITH_FLON_FIX, ARITH_FLON_FLON,
 };
 use crate::runtime::objectmodel::Value;
 use crate::runtime::sabi::{builtin_class_ids, regs};
+use std::mem::offset_of;
 
 /// Bumps the [`BranchProfile`] counter for the outcome `test` selects. `base` addresses the
 /// profile shifted by `delta` bytes; `test` jumps to its label when the branch is
@@ -150,7 +150,10 @@ pub fn op_jump_if_not_null<C: TemplateContext>(masm: &mut Masm, context: &mut C)
     counted_branch_if(
         masm,
         context,
-        (OpJumpIfNotNull::METADATA_KIND, OpJumpIfNotNull::METADATA_BRANCH),
+        (
+            OpJumpIfNotNull::METADATA_KIND,
+            OpJumpIfNotNull::METADATA_BRANCH,
+        ),
         Condition::Ne,
         Operand::Register(tmp::T1),
         Operand::Immediate(Value::VALUE_NULL),
@@ -161,9 +164,14 @@ pub fn op_jump_if_not_null<C: TemplateContext>(masm: &mut Masm, context: &mut C)
 pub fn op_jump_if_pair<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.load_register(masm, OpJumpIfPair::OPERAND_SRC, tmp::T1);
     if context.counts_branches() {
-        count_test(masm, context, OpJumpIfPair::METADATA_KIND, OpJumpIfPair::METADATA_BRANCH, false, |masm, label| {
-            pair_test(masm, tmp::T1, tmp::T3, label)
-        });
+        count_test(
+            masm,
+            context,
+            OpJumpIfPair::METADATA_KIND,
+            OpJumpIfPair::METADATA_BRANCH,
+            false,
+            |masm, label| pair_test(masm, tmp::T1, tmp::T3, label),
+        );
     }
     let fall = masm.label();
     pair_test(masm, tmp::T1, tmp::T0, fall);
@@ -175,9 +183,14 @@ pub fn op_jump_if_pair<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
 pub fn op_jump_if_not_pair<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.load_register(masm, OpJumpIfNotPair::OPERAND_SRC, tmp::T1);
     if context.counts_branches() {
-        count_test(masm, context, OpJumpIfNotPair::METADATA_KIND, OpJumpIfNotPair::METADATA_BRANCH, true, |masm, label| {
-            pair_test(masm, tmp::T1, tmp::T3, label)
-        });
+        count_test(
+            masm,
+            context,
+            OpJumpIfNotPair::METADATA_KIND,
+            OpJumpIfNotPair::METADATA_BRANCH,
+            true,
+            |masm, label| pair_test(masm, tmp::T1, tmp::T3, label),
+        );
     }
     let taken = masm.label();
     pair_test(masm, tmp::T1, tmp::T0, taken);
@@ -199,9 +212,16 @@ pub fn op_jump_if_fixnum<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     let taken = masm.label();
     let number_tag = regs::NUMBER_TAG;
     if context.counts_branches() {
-        count_test(masm, context, OpJumpIfFixnum::METADATA_KIND, OpJumpIfFixnum::METADATA_BRANCH, true, |masm, label| {
-            onlineasm!(*masm.assembler(); bqaeq {tmp::T1}, {number_tag}, {label};);
-        });
+        count_test(
+            masm,
+            context,
+            OpJumpIfFixnum::METADATA_KIND,
+            OpJumpIfFixnum::METADATA_BRANCH,
+            true,
+            |masm, label| {
+                onlineasm!(*masm.assembler(); bqaeq {tmp::T1}, {number_tag}, {label};);
+            },
+        );
     }
     onlineasm!(*masm.assembler();
         bqaeq {tmp::T1}, {number_tag}, {taken};
@@ -215,9 +235,16 @@ pub fn op_jump_if_not_fixnum<C: TemplateContext>(masm: &mut Masm, context: &mut 
     let taken = masm.label();
     let number_tag = regs::NUMBER_TAG;
     if context.counts_branches() {
-        count_test(masm, context, OpJumpIfNotFixnum::METADATA_KIND, OpJumpIfNotFixnum::METADATA_BRANCH, true, |masm, label| {
-            onlineasm!(*masm.assembler(); bqb {tmp::T1}, {number_tag}, {label};);
-        });
+        count_test(
+            masm,
+            context,
+            OpJumpIfNotFixnum::METADATA_KIND,
+            OpJumpIfNotFixnum::METADATA_BRANCH,
+            true,
+            |masm, label| {
+                onlineasm!(*masm.assembler(); bqb {tmp::T1}, {number_tag}, {label};);
+            },
+        );
     }
     onlineasm!(*masm.assembler();
         bqb {tmp::T1}, {number_tag}, {taken};
@@ -231,7 +258,10 @@ pub fn op_jump_if_undefined<C: TemplateContext>(masm: &mut Masm, context: &mut C
     counted_branch_if(
         masm,
         context,
-        (OpJumpIfUndefined::METADATA_KIND, OpJumpIfUndefined::METADATA_BRANCH),
+        (
+            OpJumpIfUndefined::METADATA_KIND,
+            OpJumpIfUndefined::METADATA_BRANCH,
+        ),
         Condition::Eq,
         Operand::Register(tmp::T1),
         Operand::Immediate(Value::VALUE_UNDEFINED),
@@ -244,7 +274,10 @@ pub fn op_jump_if_not_undefined<C: TemplateContext>(masm: &mut Masm, context: &m
     counted_branch_if(
         masm,
         context,
-        (OpJumpIfNotUndefined::METADATA_KIND, OpJumpIfNotUndefined::METADATA_BRANCH),
+        (
+            OpJumpIfNotUndefined::METADATA_KIND,
+            OpJumpIfNotUndefined::METADATA_BRANCH,
+        ),
         Condition::Ne,
         Operand::Register(tmp::T1),
         Operand::Immediate(Value::VALUE_UNDEFINED),

@@ -40,9 +40,12 @@ impl Func<'_> {
     }
 
     fn edge_probability(&self, block: Block, term: &Terminator, to: Block) -> f32 {
-        let (Terminator::Branch {
-            then, otherwise, ..
-        }, Some(hint)) = (term, self.branch_hints.get(&block))
+        let (
+            Terminator::Branch {
+                then, otherwise, ..
+            },
+            Some(hint),
+        ) = (term, self.branch_hints.get(&block))
         else {
             return 1.0;
         };

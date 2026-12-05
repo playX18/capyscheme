@@ -149,8 +149,23 @@ impl Kinds {
 impl fmt::Debug for Kinds {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         const NAMES: [&str; 17] = [
-            "fixnum", "flonum", "null", "true", "false", "char", "imm", "pair", "vector", "closure",
-            "bytevector", "string", "symbol", "variable", "bigint", "rational", "heap",
+            "fixnum",
+            "flonum",
+            "null",
+            "true",
+            "false",
+            "char",
+            "imm",
+            "pair",
+            "vector",
+            "closure",
+            "bytevector",
+            "string",
+            "symbol",
+            "variable",
+            "bigint",
+            "rational",
+            "heap",
         ];
         if *self == Self::ALL {
             return write!(f, "any");

@@ -40,8 +40,8 @@ use crate::heap::global::Global;
 use crate::heap::weak::Weak;
 use crate::heap::{Gc, Trace};
 use crate::runtime::MutationContext;
-use crate::runtime::objectmodel::{CodeBlock, Value};
 use crate::runtime::objectmodel::proc::{procedure_label, procedure_name};
+use crate::runtime::objectmodel::{CodeBlock, Value};
 use crate::utils::flags;
 
 static ON: AtomicBool = AtomicBool::new(false);

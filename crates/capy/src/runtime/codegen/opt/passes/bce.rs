@@ -1,7 +1,7 @@
 //! Bounds-check elimination.
 
-use std::cell::RefCell;
 use crate::runtime::codegen::opt::{HashMap, HashSet};
+use std::cell::RefCell;
 use std::mem::offset_of;
 
 use cranelift_entity::{EntityList, EntityRef, SecondaryMap};

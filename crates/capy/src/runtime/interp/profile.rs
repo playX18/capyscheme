@@ -236,7 +236,9 @@ impl Clone for BranchProfile {
 }
 impl std::fmt::Debug for BranchProfile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("BranchProfile").field(&self.counts()).finish()
+        f.debug_tuple("BranchProfile")
+            .field(&self.counts())
+            .finish()
     }
 }
 impl PartialEq for BranchProfile {
