@@ -271,6 +271,13 @@ impl Verifier<'_> {
             for object in &data.virtuals {
                 self.check_virtual(block, index, frame, object);
             }
+            for store in &data.stores {
+                if Some(fs) != frame {
+                    self.error(format!("{fs} is an outer state with pending stores"));
+                }
+                self.check_frame_value(block, index, frame, store.obj, "pending store object");
+                self.check_frame_value(block, index, frame, store.value, "pending store value");
+            }
             cur = data.parent;
         }
     }
@@ -562,6 +569,7 @@ mod tests {
         let q = push(&mut func, entry, Op::Remat(RematKind::Pair), &[], Type::Any);
         let (registers, virtuals) = build(x, p, q);
         let fs = func.push_frame(FrameStateData {
+            stores: Vec::new(),
             code: CodeRef::from_u32(0),
             pc: 0,
             closure: x,

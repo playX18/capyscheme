@@ -1701,6 +1701,7 @@ impl<'a, 'gc> Splice<'a, 'gc> {
             });
         }
         let new = FrameStateData {
+            stores: Vec::new(),
             code: self.code(data.code)?,
             pc: data.pc,
             closure: self.value(data.closure)?,

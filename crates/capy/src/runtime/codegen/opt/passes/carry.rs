@@ -175,7 +175,9 @@ fn plan(func: &Func, dom: &DomTree, lp: &Loop) -> Option<Plan> {
         let Some(&head) = loads.iter().find(|&&load| entering(load)) else {
             continue;
         };
-        let Some((root, entry)) = entry(func, slot, &defined_inside) else {
+        let Some((root, entry)) = entry(func, slot, &defined_inside)
+            .or_else(|| checked_base(func, slot, &accesses, &defined_inside))
+        else {
             continue;
         };
         let ty = func.value_type(result(head));
@@ -206,6 +208,34 @@ fn plan(func: &Func, dom: &DomTree, lp: &Loop) -> Option<Plan> {
         });
     }
     None
+}
+
+/// An object an access of the slot reads through that is checked before the
+/// loop: a class check of the root, and for an element its index check, so a
+/// preheader load through it is safe.
+fn checked_base(
+    func: &Func,
+    slot: Slot,
+    accesses: &[Access],
+    inside: &dyn Fn(Value) -> bool,
+) -> Option<(Value, Entry)> {
+    if !matches!(slot, Slot::Field { .. }) {
+        return None;
+    }
+    accesses.iter().filter(|a| a.slot == slot).find_map(|a| {
+        let args = func.args(a.inst);
+        let base = args[0];
+        let typed = matches!(
+            func.value_type(base),
+            Type::Heap(_) | Type::Vector | Type::Pair
+        );
+        let checked = match func.insts[a.inst].op {
+            Op::Load { .. } | Op::Store { .. } => true,
+            Op::LoadElement | Op::StoreElement => !inside(args[1]),
+            _ => false,
+        };
+        (typed && checked && !inside(base)).then_some((base, Entry::Load))
+    })
 }
 
 /// The object the slot is in, defined before the loop, and how to read it there.

@@ -233,6 +233,7 @@ impl OptimizingCompiler {
                 let frame = &func.frames[lir.exits[exit].frame];
                 DeoptPoint {
                     pc: frame.pc,
+                    guard_pc: lir.exits[exit].guard_pc,
                     locs: alloc.deopt[exit].clone(),
                     targets: deopt::metadata::deopt_dests(&func, lir.exits[exit].frame),
                     remat: alloc.remat[exit].clone(),

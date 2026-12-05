@@ -196,6 +196,7 @@ mod tests {
         let p = push(&mut func, entry, Op::Remat(RematKind::Pair), &[], Type::Any);
         let q = push(&mut func, entry, Op::Remat(RematKind::Pair), &[], Type::Any);
         let frame = func.push_frame(FrameStateData {
+            stores: Vec::new(),
             code: CodeRef::from_u32(0),
             pc: 0,
             closure: x,
@@ -292,6 +293,7 @@ mod tests {
             Type::Any,
         );
         let frame = func.push_frame(FrameStateData {
+            stores: Vec::new(),
             code: CodeRef::from_u32(0),
             pc: 0,
             closure: x,

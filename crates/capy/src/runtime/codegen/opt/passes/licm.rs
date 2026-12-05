@@ -609,6 +609,7 @@ impl Hoist {
         }
         let parent = data.parent.map(|parent| self.frame(func, parent));
         func.push_frame(FrameStateData {
+            stores: Vec::new(),
             code: data.code,
             pc: data.pc,
             closure,
@@ -716,6 +717,7 @@ mod tests {
         // The guard's frame is the spliced callee's, with the caller's frame
         // as its parent.
         let site = func.push_frame(FrameStateData {
+            stores: Vec::new(),
             code: CodeRef::new(0),
             pc: 0,
             closure: x_param,
@@ -728,6 +730,7 @@ mod tests {
             virtuals: Vec::new(),
         });
         let inlined = func.push_frame(FrameStateData {
+            stores: Vec::new(),
             code: CodeRef::new(0),
             pc: 0,
             closure: x_param,
@@ -831,6 +834,7 @@ mod tests {
                 }
             };
             let guard_frame = func.push_frame(FrameStateData {
+                stores: Vec::new(),
                 code: CodeRef::new(0),
                 pc: 0,
                 closure: x,

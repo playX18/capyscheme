@@ -141,6 +141,9 @@ pub struct Func<'gc> {
     pub peeled: HashSet<Block>,
     pub unrolled: HashSet<Block>,
     pub spec_blocked: HashSet<u32>,
+    /// The pc of the bytecode a guard checks, when its frame resumes earlier
+    /// (`passes::fsa`). Exit profiles key on it.
+    pub guard_pc: HashMap<Inst, u32>,
     /// Allocations with no other reference before an OSR entry, computed on the
     /// builder's output (`passes::osralias`). Passes never add to it.
     pub osr_unaliased: HashSet<Inst>,
@@ -276,6 +279,7 @@ impl<'gc> Func<'gc> {
             peeled: HashSet::default(),
             unrolled: HashSet::default(),
             spec_blocked: HashSet::default(),
+            guard_pc: HashMap::default(),
             osr_unaliased: HashSet::default(),
             cold_blocks: HashSet::default(),
             branch_hints: HashMap::default(),

@@ -674,10 +674,12 @@ impl LirFunc {
         frame: FrameState,
         values: Vec<FrameValue>,
         kind: GuardKind,
+        guard_pc: u32,
     ) -> DeoptExit {
         self.exits.push(DeoptExitData {
             frame,
             values,
+            guard_pc,
             kind,
         })
     }

@@ -2614,6 +2614,7 @@ impl FrameMaker {
             .collect();
         virtuals.extend(entries.iter().cloned());
         func.push_frame(FrameStateData {
+            stores: Vec::new(),
             code: data.code,
             pc: data.pc,
             closure: g(data.closure),
@@ -2651,6 +2652,7 @@ impl FrameMaker {
                         .map_or(v, |&(_, to)| to)
                 };
                 let fs = func.push_frame(FrameStateData {
+                    stores: Vec::new(),
                     code: data.code,
                     pc: data.pc,
                     closure: g(data.closure),

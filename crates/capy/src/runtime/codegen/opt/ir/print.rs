@@ -330,6 +330,16 @@ impl Display for Func<'_> {
                     returned.base, returned.count
                 )?;
             }
+            if !data.stores.is_empty() {
+                f.write_str(" stores=[")?;
+                for (i, store) in data.stores.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{}[{}]={}", store.obj, store.word, store.value)?;
+                }
+                f.write_char(']')?;
+            }
             if !data.virtuals.is_empty() {
                 f.write_str(" virtuals=[")?;
                 for (i, object) in data.virtuals.iter().enumerate() {

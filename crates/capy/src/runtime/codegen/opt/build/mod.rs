@@ -1089,6 +1089,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                     .zip(osr_params.iter().copied())
                     .collect();
                 let frame = self.func.push_frame(FrameStateData {
+                    stores: Vec::new(),
                     code: root(),
                     pc,
                     closure: osr_params[closure],
@@ -4374,6 +4375,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
         }
         Ok(self.func.push_frame(FrameStateData {
+            stores: Vec::new(),
             code: root(),
             pc: state_pc as u32,
             closure,

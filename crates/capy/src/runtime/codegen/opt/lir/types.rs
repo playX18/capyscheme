@@ -332,6 +332,9 @@ pub struct DeoptExitData {
     pub values: Vec<FrameValue>,
     /// The check that failed. Used for diagnostics only.
     pub kind: GuardKind,
+    /// The pc the exit profile charges: the frame's pc unless the frame resumes
+    /// before the guard.
+    pub guard_pc: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

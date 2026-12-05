@@ -55,6 +55,7 @@ struct Lowerer<'a> {
     frame_consts: crate::runtime::codegen::opt::HashMap<Value, VReg>,
     closures: crate::runtime::codegen::opt::HashSet<VReg>,
     cur_block: Block,
+    cur_inst: Option<Inst>,
     cur: LBlock,
 }
 
@@ -74,6 +75,7 @@ impl<'a> Lowerer<'a> {
             const_cache: SecondaryMap::new(),
             frame_consts: Default::default(),
             cur_block: func.entry,
+            cur_inst: None,
             cur,
         }
     }
@@ -358,7 +360,10 @@ impl<'a> Lowerer<'a> {
         if let Some(frame) = func.insts[inst].frame {
             self.ensure_frame(frame)?;
         }
-        self.emit(inst)
+        let outer = self.cur_inst.replace(inst);
+        let lowered = self.emit(inst);
+        self.cur_inst = outer;
+        lowered
     }
 
     fn ensure_frame(&mut self, frame: FrameState) -> Result<(), String> {
@@ -448,7 +453,11 @@ impl<'a> Lowerer<'a> {
     fn exit(&mut self, frame: Option<FrameState>, kind: GuardKind) -> Result<DeoptExit, String> {
         let frame = frame.ok_or("a deopt has no frame state")?;
         let values = self.frame_values(frame)?;
-        Ok(self.out.new_exit(frame, values, kind))
+        let guard_pc = self
+            .cur_inst
+            .and_then(|inst| self.func.guard_pc.get(&inst).copied())
+            .unwrap_or(self.func.frames[frame].pc);
+        Ok(self.out.new_exit(frame, values, kind, guard_pc))
     }
 
     fn safepoint(&mut self, frame: Option<FrameState>) -> Result<SafePoint, String> {

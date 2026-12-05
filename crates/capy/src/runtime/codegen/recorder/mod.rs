@@ -720,7 +720,7 @@ pub(crate) fn deopt<'gc>(
             ctx,
             Kind::Deopt,
             innermost,
-            Some(point.pc),
+            Some(point.guard_pc),
             Some(&key),
             fields,
         );

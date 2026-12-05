@@ -611,6 +611,12 @@ define_flags! {
     opt_ce: Bool, "CAPY_OPT_CE", Some("--opt-ce"), "1", "jit",
         "Optimizing tier: conditional elimination on stamps. Type tests and eq? tests against '(), #t and #f fold on both arms of a branch, with kind sets joined at block parameters (a pair or '() is a list), and the class, number and character checks they prove are dropped. On by default.";
 
+    opt_fsa: Bool, "CAPY_OPT_FSA", Some("--opt-fsa"), "1", "jit",
+        "Optimizing tier: deopt to the last state. A guard with no heap write or call since an earlier deopt point of the same frame resumes at that point, and the interpreter re-runs the bytecodes in between. Guards then share deopt points. On by default.";
+
+    opt_sink: Bool, "CAPY_OPT_SINK", Some("--opt-sink"), "1", "jit",
+        "Optimizing tier: store sinking. In an innermost loop with no calls, a field carried in a loop parameter is stored only at the loop exits; deopts inside the loop make the pending store first. On by default.";
+
     opt_carry: Bool, "CAPY_OPT_CARRY", Some("--opt-carry"), "1", "jit",
         "Optimizing tier: loop-carried read elimination. In an innermost loop that stores to one field, free variable or variable cell once per iteration, the loads of it take the stored value through a loop header parameter instead of reading memory. The store stays. On by default.";
 

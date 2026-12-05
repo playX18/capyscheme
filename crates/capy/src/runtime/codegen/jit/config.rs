@@ -123,6 +123,10 @@ pub(crate) struct OptConfig {
     pub(crate) join_dup: bool,
     /// From `CAPY_OPT_CARRY`: loop-carried read elimination.
     pub(crate) carry: bool,
+    /// From `CAPY_OPT_FSA`: guards resume at the last state before them.
+    pub(crate) fsa: bool,
+    /// From `CAPY_OPT_SINK`: stores of carried fields move to the loop exits.
+    pub(crate) sink: bool,
     /// From `CAPY_OPT_STRIP_MINE`: strip mining of counted loops.
     pub(crate) strip_mine: bool,
     /// From `CAPY_OPT_STRIP_CHUNK`: iterations between two polls.
@@ -206,6 +210,8 @@ impl OptConfig {
             late_inline: flags::opt_late_inline(),
             join_dup: flags::opt_join_dup(),
             carry: flags::opt_carry(),
+            fsa: flags::opt_fsa(),
+            sink: flags::opt_sink(),
             strip_mine: flags::opt_strip_mine(),
             strip_chunk: flags::opt_strip_chunk(),
             layout: flags::opt_layout(),

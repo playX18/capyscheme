@@ -79,8 +79,11 @@ way as in baseline.
 7. **Emit** (`emit/`, `emit/x64.rs`, `emit/aarch64.rs`). The `onlineasm!` macro generates the function
    prologue, the blocks in allocation order, then the slow paths and deopt code.
 8. **Deopt** (`deopt/`). A failed guard jumps to its exit. Exits with the
-   same frame, guard kind, locations and remat table share one deopt point
-   and its stub. Deopt code saves
+   same frame, guard kind, guard pc, locations and remat table share one
+   deopt point and its stub. A point's `pc` is where the interpreter resumes;
+   its `guard_pc` is the bytecode whose check failed, which the exit profile
+   and speculation blocking count. Before rebuilding frames, deopt makes the
+   point's pending stores (see `sink`). Deopt code saves
    the registers and calls `capy_opt_deopt` (`deopt/runtime.rs`). That function
    rebuilds the baseline frames, including inlined callees and objects that
    scalar replacement removed, and returns the baseline resume address.
@@ -116,12 +119,14 @@ until the flag is set.
 | `unroll` | always | Unrolls counted loops with a canonical `±1` counter: 4x for at most 24 hot instructions and an ordering test (`<`, `<=`, `>`, `>=`), else 2x. The header tests the first and last iteration of a group, and a group cut short runs one iteration through the last header copy. Calls may sit only in the builder's cold blocks. |
 | `unroll_all` | `CAPY_OPT_UNROLL_ALL` (off) | Replicates small innermost loops that are not counted. |
 | `forward` | always | Store-to-load forwarding within an extended basic block. Removes write barriers on objects allocated in the same block. |
-| `carry` | `CAPY_OPT_CARRY` (default on) | In an innermost loop whose only write to a field, free variable or variable cell is a store every iteration, the value comes around in a header parameter: the preheader loads it (behind a class test when the cell is untyped), each latch passes the last store, and the loads no store reaches read the parameter. The stores stay, so memory is current at deopts and exits. |
+| `carry` | `CAPY_OPT_CARRY` (default on) | In an innermost loop whose only write to a field, free variable or variable cell is a store every iteration, the value comes around in a header parameter: the preheader loads it (through a class-checked object defined before the loop, or behind a class test when the cell is untyped), each latch passes the last store, and the loads no store reaches read the parameter. The stores stay, so memory is current at deopts and exits. |
 | `bce` | always | Drops bounds checks that a dominating `index < length` test and a non-negative counter prove. |
 | `pea` | always | Partial escape analysis (Stadler et al., CGO 2014). Allocations that escape on some paths move to those paths, objects that never escape become their fields, and a `make-variable` box that does not escape becomes SSA values. Frame states name the removed objects, and deopt rebuilds them. |
 | `dce` | always | Dead pure instructions and unreachable blocks. Values named by a live frame state stay live. |
 | `strip` | `CAPY_OPT_STRIP_MINE` (default on) | Once, after the rounds. A counted loop without calls runs in chunks of `CAPY_OPT_STRIP_CHUNK` steps (1024) inside an outer loop that holds the safepoint poll. A loop that range facts bound to one chunk loses its poll. |
 | `polls` | always | Once, after `strip`. Drops a poll whose block is not a loop header when the header of its innermost loop polls and no cycle through the block avoids that header, so the copies `peel`, `unroll` and `version` make poll once per trip. |
+| `sink` | `CAPY_OPT_SINK` (default on) | Once, after `polls`. In an innermost loop without calls, a tagged field that `carry` passes in a header parameter is stored only on the exit edges. Every frame state in the loop lists the store as pending, with the value it has there, so a deopt makes it first. A loop that reads the field's region any other way, or whose exits join other edges, keeps its stores. |
+| `fsa` | `CAPY_OPT_FSA` (default on) | Once, last. A guard reached from an earlier deopt point of the same bytecode frame, with no call, fence or write to an existing object between them on any path, resumes at that point's state: the interpreter runs the bytecodes in between again. States never cross a loop header, and an earlier state may keep at most two values alive that the guard's own does not. |
 
 Loads and stores name a memory region (`MemoryRegion` in `ir/inst.rs`), and a write kills only loads of the regions it writes. A constant-index vector or record element and a field at the same word are one slot to `forward` and `carry`. Pair `car` and `cdr`, vector elements, bytevector contents and closure free variables are regions of their own. Free variables are written only while their closure is built, so calls do not clobber them, and immutable record fields load from the fixed region.
 
@@ -387,6 +392,8 @@ Defaults are in `utils/flags.rs`.
 - `CAPY_OPT_CE`, `CAPY_OPT_JOIN_DUP`, `CAPY_OPT_LATE_INLINE`: conditional
   elimination, join duplication and late inlining. On by default.
 - `CAPY_OPT_CARRY`: loop-carried reads of stored slots. On by default.
+- `CAPY_OPT_SINK`: store sinking out of loops without calls. On by default.
+- `CAPY_OPT_FSA`: guards resume at the last state before them. On by default.
 - `CAPY_OPT_VERIFY=1`: verify the IR after every pass. Always on in debug builds. The IR after
   building and after the pipeline, and the LIR after lowering, are verified in every build.
 - `CAPY_OPT_REGALLOC=kind[,kind...]`: the register allocator, `LSRA` or `Greedy`.

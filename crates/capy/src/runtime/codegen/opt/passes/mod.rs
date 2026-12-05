@@ -7,6 +7,8 @@
 pub(crate) mod bce;
 mod carry;
 pub(crate) mod ce;
+mod fsa;
+mod sink;
 mod clone;
 pub(crate) mod consts;
 pub(crate) mod dce;
@@ -269,6 +271,30 @@ pub(crate) fn run(func: &mut Func, name: &str) -> Result<PipelineStats, String> 
         }
         if config.dump.iter().any(|stage| stage == "polls") {
             dump(func, name, "polls", stats.rounds);
+        }
+    }
+    // Frames gain pending stores here, which no pass before lowering but
+    // `fsa` keeps.
+    let sunk = sink::run(func);
+    if sunk > 0 && config.verify {
+        verify(func)
+            .map_err(|errors| format!("pass sink produced invalid IR: {}", errors.join("; ")))?;
+    }
+    if sunk > 0 && config.dump.iter().any(|stage| stage == "sink") {
+        dump(func, name, "sink", stats.rounds);
+    }
+    let moved = fsa::run(func);
+    if moved > 0 {
+        log::debug!(
+            target: crate::heap::logging::JIT_LOG_TARGET,
+            " fsa: {moved} guards resume at an earlier state"
+        );
+        if config.verify {
+            verify(func)
+                .map_err(|errors| format!("pass fsa produced invalid IR: {}", errors.join("; ")))?;
+        }
+        if config.dump.iter().any(|stage| stage == "fsa") {
+            dump(func, name, "fsa", stats.rounds);
         }
     }
     if !config.verify {

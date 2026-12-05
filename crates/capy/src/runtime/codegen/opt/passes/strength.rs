@@ -1078,6 +1078,7 @@ fn clone_entry_frame(
             .parent
             .map(|parent| clone(func, parent, header_params, seed_params, memo));
         let cloned = func.push_frame(FrameStateData {
+            stores: Vec::new(),
             code: data.code,
             pc: data.pc,
             closure,

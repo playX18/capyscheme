@@ -74,6 +74,9 @@ pub(crate) enum PublishedCode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DeoptPoint {
     pub(crate) pc: u32,
+    /// The bytecode whose check failed, in the innermost frame's code. Equal to
+    /// `pc` unless the frame resumes before the guard and re-runs up to it.
+    pub(crate) guard_pc: u32,
     /// Where each frame value lives at the exit, in the order of
     /// `Func::frame_values`.
     pub(crate) locs: Vec<DeoptLoc>,
