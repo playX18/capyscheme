@@ -758,7 +758,7 @@ fn make_pending_stores<'gc>(
                 let Some(obj) = obj.filter(|obj| obj.is_cell()) else {
                     fatal(exit, "a pending store has no heap object")
                 };
-                let mc: crate::heap::mutator::Mutation<'gc> = ctx.into();
+                let mc: crate::heap::mutator::Mutation<'gc> = ctx;
                 // SAFETY: `obj` is a live object the optimized code stores into at
                 // word `word`, as `StoreField` and `StoreElement` address it. The
                 // barrier goes first, as SATB requires.
