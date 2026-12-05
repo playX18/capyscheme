@@ -356,6 +356,11 @@ pub trait Speculation {
     fn profiling(&self) -> bool {
         true
     }
+    /// Whether conditional jumps count their outcomes. The interpreter's samples are enough
+    /// for Tier 2, and counting costs compiled code more than the profiles win.
+    fn counts_branches(&self) -> bool {
+        self.profiling()
+    }
     /// Whether call templates check the call-site link. False only in the interpreter with the
     /// JIT off; otherwise it profiles links for the JIT tiers. Fixed at codegen time.
     fn link_checks(&self) -> bool {

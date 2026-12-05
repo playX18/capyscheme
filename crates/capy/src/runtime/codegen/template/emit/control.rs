@@ -94,7 +94,7 @@ fn counted_branch_if<C: TemplateContext>(
     b: Operand,
     target: usize,
 ) {
-    if context.profiling() {
+    if context.counts_branches() {
         count_test(masm, context, kind, field, true, |masm, label| {
             emit_compare_branch(masm, cond, a, b, label)
         });
@@ -160,7 +160,7 @@ pub fn op_jump_if_not_null<C: TemplateContext>(masm: &mut Masm, context: &mut C)
 
 pub fn op_jump_if_pair<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.load_register(masm, OpJumpIfPair::OPERAND_SRC, tmp::T1);
-    if context.profiling() {
+    if context.counts_branches() {
         count_test(masm, context, OpJumpIfPair::METADATA_KIND, OpJumpIfPair::METADATA_BRANCH, false, |masm, label| {
             pair_test(masm, tmp::T1, tmp::T3, label)
         });
@@ -174,7 +174,7 @@ pub fn op_jump_if_pair<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
 
 pub fn op_jump_if_not_pair<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.load_register(masm, OpJumpIfNotPair::OPERAND_SRC, tmp::T1);
-    if context.profiling() {
+    if context.counts_branches() {
         count_test(masm, context, OpJumpIfNotPair::METADATA_KIND, OpJumpIfNotPair::METADATA_BRANCH, true, |masm, label| {
             pair_test(masm, tmp::T1, tmp::T3, label)
         });
@@ -198,7 +198,7 @@ pub fn op_jump_if_fixnum<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
     context.load_register(masm, OpJumpIfFixnum::OPERAND_SRC, tmp::T1);
     let taken = masm.label();
     let number_tag = regs::NUMBER_TAG;
-    if context.profiling() {
+    if context.counts_branches() {
         count_test(masm, context, OpJumpIfFixnum::METADATA_KIND, OpJumpIfFixnum::METADATA_BRANCH, true, |masm, label| {
             onlineasm!(*masm.assembler(); bqaeq {tmp::T1}, {number_tag}, {label};);
         });
@@ -214,7 +214,7 @@ pub fn op_jump_if_not_fixnum<C: TemplateContext>(masm: &mut Masm, context: &mut 
     context.load_register(masm, OpJumpIfNotFixnum::OPERAND_SRC, tmp::T1);
     let taken = masm.label();
     let number_tag = regs::NUMBER_TAG;
-    if context.profiling() {
+    if context.counts_branches() {
         count_test(masm, context, OpJumpIfNotFixnum::METADATA_KIND, OpJumpIfNotFixnum::METADATA_BRANCH, true, |masm, label| {
             onlineasm!(*masm.assembler(); bqb {tmp::T1}, {number_tag}, {label};);
         });
@@ -315,7 +315,7 @@ macro_rules! numeric_jump {
                 - metadata_field_offset(OpcodeId::$Op, $Op::METADATA_PROFILE)) as i32;
             if shape.emit_fixnum() {
                 masm.maybe_or_profile_immediate(context.profiling(), tmp::T0, ARITH_FIXNUMS, tmp::T3);
-                if context.profiling() {
+                if context.counts_branches() {
                     count_branch(masm, tmp::T0, tmp::T3, to_branch, true, |masm, label| {
                         emit_branch_register_register(masm, $cond, tmp::T1, tmp::T2, label)
                     });
@@ -364,7 +364,7 @@ macro_rules! numeric_jump {
                     masm.unbox_double_fpr(ftmp::F1, tmp::T2, tmp::T3);
                 }
                 masm.flonum_cmp_bool(tmp::T3, ftmp::F0, ftmp::F1, $taken);
-                if context.profiling() {
+                if context.counts_branches() {
                     count_branch(masm, tmp::T0, tmp::T1, to_branch, true, |masm, label| {
                         emit_branch_register_immediate(masm, $jump, tmp::T3, Value::VALUE_FALSE, label)
                     });
