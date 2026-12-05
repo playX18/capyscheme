@@ -356,6 +356,11 @@ impl<'gc> Deref for Mutation<'gc> {
 
 use mmtk::util::alloc::AllocationOptions;
 
+fn concurrent_gen_immix_plan() -> bool {
+    *super::GarbageCollector::get().mmtk.get_options().plan
+        == mmtk::util::options::PlanSelector::ConcurrentGenImmix
+}
+
 /// Whether the active plan is Regional.
 pub(crate) fn regional_plan() -> bool {
     *super::GarbageCollector::get().mmtk.get_options().plan
@@ -949,8 +954,9 @@ impl<'gc> Mutation<'gc> {
             }
             return;
         }
-        // The other barriers need nothing for a new object, or have no remembered set.
-        if self.nd().barrier() == BarrierSelector::ObjectBarrier {
+        // ConcurrentGenImmix remembers through its SATB barrier. The other barriers need
+        // nothing for a new object, or have no remembered set.
+        if self.nd().barrier() == BarrierSelector::ObjectBarrier || concurrent_gen_immix_plan() {
             unsafe {
                 let addr = src.to_address();
                 let meta_addr = global_side_metadata_vm_base_address() + (addr >> 6);

@@ -12,6 +12,7 @@ pub const ALLOWED_GC_PLAN_NAMES: &[&str] = &[
     "GenImmix",
     "GenCopy",
     "Regional",
+    "ConcurrentGenImmix",
 ];
 
 pub fn is_allowed_plan(plan: PlanSelector) -> bool {
@@ -26,6 +27,7 @@ pub fn is_allowed_plan(plan: PlanSelector) -> bool {
             | PlanSelector::GenImmix
             | PlanSelector::GenCopy
             | PlanSelector::Regional
+            | PlanSelector::ConcurrentGenImmix
     )
 }
 
@@ -50,12 +52,14 @@ pub fn validate_plan(plan: PlanSelector) {
     );
 }
 
-/// Whether the plan alone decides when to collect. IncrementalMarkSweep and Regional
+/// Whether the plan alone decides when to collect. IncrementalMarkSweep, Regional and ConcurrentGenImmix
 /// pace their cycles themselves: an extra trigger during a cycle would only force more pauses.
 pub fn paces_itself(plan: PlanSelector) -> bool {
     matches!(
         plan,
-        PlanSelector::IncrementalMarkSweep | PlanSelector::Regional
+        PlanSelector::IncrementalMarkSweep
+            | PlanSelector::Regional
+            | PlanSelector::ConcurrentGenImmix
     )
 }
 
@@ -66,7 +70,9 @@ pub fn barrier_artifact_kind(plan: PlanSelector) -> &'static str {
     match plan {
         PlanSelector::MarkSweep | PlanSelector::SemiSpace | PlanSelector::Immix => "nobarrier",
         PlanSelector::StickyImmix | PlanSelector::GenImmix | PlanSelector::GenCopy => "objbarrier",
-        PlanSelector::ConcurrentImmix | PlanSelector::IncrementalMarkSweep => "satbbarrier",
+        PlanSelector::ConcurrentImmix
+        | PlanSelector::IncrementalMarkSweep
+        | PlanSelector::ConcurrentGenImmix => "satbbarrier",
         PlanSelector::Regional => "cardbarrier",
         _ => unreachable!("GC plan validated at startup"),
     }
