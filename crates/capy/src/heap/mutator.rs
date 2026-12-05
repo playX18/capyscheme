@@ -1,3 +1,4 @@
+use crate::heap::lab::FREE_LIST_WINDOWS;
 use crate::{
     heap::{
         ObjectSlot,
@@ -18,7 +19,10 @@ use mmtk::{
     AllocationSemantics, BarrierSelector, MutatorContext,
     util::{
         Address,
-        alloc::{AllocatorSelector, BumpAllocator, ImmixAllocator},
+        alloc::{
+            AllocatorSelector, BumpAllocator, ImmixAllocator,
+            free_list_allocator::free_list_size_class,
+        },
         conversions::raw_align_up,
         metadata::side_metadata::global_side_metadata_vm_base_address,
     },
@@ -352,6 +356,12 @@ impl<'gc> Deref for Mutation<'gc> {
 
 use mmtk::util::alloc::AllocationOptions;
 
+/// Whether the active plan is Regional.
+pub(crate) fn regional_plan() -> bool {
+    *super::GarbageCollector::get().mmtk.get_options().plan
+        == mmtk::util::options::PlanSelector::Regional
+}
+
 impl<'gc> Mutation<'gc> {
     pub const OFFSET_OF_STATE: usize = std::mem::offset_of!(VirtualThread, state);
 
@@ -620,9 +630,14 @@ impl<'gc> Mutation<'gc> {
         let mut semantics = self.nd().map_semantics(space.to_semantics());
         unsafe {
             // The 8 KiB cutoff is for the default space, which the JIT mirrors.
-            // The non-moving space only spills to Los at the plan's own limit.
+            // The non-moving space only spills to Los at the plan's own limit, and
+            // at the largest object of an Immix space, which it is: Regional allows
+            // larger objects in its default space.
             let cutoff = match semantics {
-                AllocationSemantics::NonMoving => self.nd().max_non_los_alloc_bytes(),
+                AllocationSemantics::NonMoving => self
+                    .nd()
+                    .max_non_los_alloc_bytes()
+                    .min(mmtk::plan::IMMIX_CONSTRAINTS.max_non_los_default_alloc_bytes),
                 _ => LOS_THRESHOLD_BYTES,
             };
             if size + size_of::<HeapObjectHeader>() >= cutoff {
@@ -692,6 +707,20 @@ impl<'gc> Mutation<'gc> {
 
         unsafe {
             self.flush_tlab();
+            let window = (self.nd().alloc_fastpath() == AllocFastPath::FreeList
+                && semantics == AllocationSemantics::Default)
+                .then(|| {
+                    free_list_size_class::<MemoryManager>(
+                        size + size_of::<HeapObjectHeader>(),
+                        alignment,
+                    )
+                    .0
+                })
+                .filter(|&bin| bin < FREE_LIST_WINDOWS);
+            if let Some(bin) = window {
+                self.nd()
+                    .return_free_list(&mut *self.virtual_thread_ptr(), bin);
+            }
             // SAFETY: a worker runs one thread at a time, so this mutator borrow is exclusive.
             let mutator = self.nd().mutator_unchecked();
             let bytes = size + size_of::<HeapObjectHeader>();
@@ -723,6 +752,10 @@ impl<'gc> Mutation<'gc> {
                 let _ = user_collect_garbage();
                 Thread::leave_native();
                 self.flush_tlab();
+                if let Some(bin) = window {
+                    self.nd()
+                        .return_free_list(&mut *self.virtual_thread_ptr(), bin);
+                }
                 let mutator = self.nd().mutator_unchecked();
                 let retried = mmtk::memory_manager::alloc_slow_with_options(
                     mutator,
@@ -737,6 +770,13 @@ impl<'gc> Mutation<'gc> {
             } else {
                 object_start
             };
+
+            if let Some(bin) = window
+                && gc_stress_interval() == 0
+            {
+                self.nd()
+                    .borrow_free_list(&mut *self.virtual_thread_ptr(), bin);
+            }
 
             if object_start.is_zero() {
                 // Allocation cannot fail by signature; exit instead of hiding the cause in a panic.
@@ -878,6 +918,13 @@ impl<'gc> Mutation<'gc> {
                 }
             },
 
+            // Safepoint free, so the card may be dirtied before the store.
+            BarrierSelector::CardMarkingBarrier => {
+                if let Some(src) = src.to_object_reference() {
+                    mmtk::plan::regional_cards::dirty_object(src);
+                }
+            }
+
             BarrierSelector::FieldBarrier => {}
 
             BarrierSelector::NoBarrier => {}
@@ -888,8 +935,21 @@ impl<'gc> Mutation<'gc> {
     /// # Safety
     /// `src` must be live, outside the nursery, with all reference fields initialized.
     pub unsafe fn remember_new_object(&self, src: GcObject) {
-        // The other barriers either need nothing for a new object or have no
-        // generational remembered set.
+        // Regional collects parts of the heap too, and may have collected since the
+        // object was allocated, with either of its barriers.
+        if regional_plan() {
+            if let Some(src) = src.to_object_reference() {
+                // SAFETY: as in `raw_object_reference_write`.
+                unsafe {
+                    self.nd()
+                        .mutator_unchecked()
+                        .barrier()
+                        .object_probable_write(src);
+                }
+            }
+            return;
+        }
+        // The other barriers need nothing for a new object, or have no remembered set.
         if self.nd().barrier() == BarrierSelector::ObjectBarrier {
             unsafe {
                 let addr = src.to_address();

@@ -6,10 +6,12 @@ pub const ALLOWED_GC_PLAN_NAMES: &[&str] = &[
     "StickyImmix",
     "ConcurrentImmix",
     "MarkSweep",
+    "IncrementalMarkSweep",
     "Immix",
     "SemiSpace",
     "GenImmix",
     "GenCopy",
+    "Regional",
 ];
 
 pub fn is_allowed_plan(plan: PlanSelector) -> bool {
@@ -18,10 +20,12 @@ pub fn is_allowed_plan(plan: PlanSelector) -> bool {
         PlanSelector::StickyImmix
             | PlanSelector::ConcurrentImmix
             | PlanSelector::MarkSweep
+            | PlanSelector::IncrementalMarkSweep
             | PlanSelector::Immix
             | PlanSelector::SemiSpace
             | PlanSelector::GenImmix
             | PlanSelector::GenCopy
+            | PlanSelector::Regional
     )
 }
 
@@ -46,12 +50,24 @@ pub fn validate_plan(plan: PlanSelector) {
     );
 }
 
+/// Whether the plan alone decides when to collect. IncrementalMarkSweep and Regional
+/// pace their cycles themselves: an extra trigger during a cycle would only force more pauses.
+pub fn paces_itself(plan: PlanSelector) -> bool {
+    matches!(
+        plan,
+        PlanSelector::IncrementalMarkSweep | PlanSelector::Regional
+    )
+}
+
 /// Stdlib / cache directory bucket for FASL keyed by the live plan's write barrier.
+/// For Regional this is its default barrier. With `MMTK_REGIONAL_SATB_BARRIER` it uses
+/// `satbbarrier`, which [`compile_barrier_artifact_kind`] reports from the live barrier.
 pub fn barrier_artifact_kind(plan: PlanSelector) -> &'static str {
     match plan {
         PlanSelector::MarkSweep | PlanSelector::SemiSpace | PlanSelector::Immix => "nobarrier",
         PlanSelector::StickyImmix | PlanSelector::GenImmix | PlanSelector::GenCopy => "objbarrier",
-        PlanSelector::ConcurrentImmix => "satbbarrier",
+        PlanSelector::ConcurrentImmix | PlanSelector::IncrementalMarkSweep => "satbbarrier",
+        PlanSelector::Regional => "cardbarrier",
         _ => unreachable!("GC plan validated at startup"),
     }
 }
@@ -61,6 +77,7 @@ pub fn parse_barrier_artifact_kind(s: &str) -> Option<BarrierSelector> {
         "nobarrier" => Some(BarrierSelector::NoBarrier),
         "objbarrier" => Some(BarrierSelector::ObjectBarrier),
         "satbbarrier" => Some(BarrierSelector::SATBBarrier),
+        "cardbarrier" => Some(BarrierSelector::CardMarkingBarrier),
         _ => None,
     }
 }
@@ -71,10 +88,11 @@ pub fn barrier_selector_artifact_kind(barrier: BarrierSelector) -> &'static str 
         BarrierSelector::ObjectBarrier => "objbarrier",
         BarrierSelector::SATBBarrier => "satbbarrier",
         BarrierSelector::FieldBarrier => "fieldbarrier",
+        BarrierSelector::CardMarkingBarrier => "cardbarrier",
     }
 }
 
-/// 0 = unset (fall through to env / live plan), 1..=3 = BarrierSelector as u8 + 1
+/// 0 = unset (fall through to env / live plan), else BarrierSelector as u8 + 1
 static COMPILE_BARRIER_OVERRIDE: AtomicU8 = AtomicU8::new(0);
 
 fn encode_barrier(barrier: BarrierSelector) -> u8 {
@@ -87,7 +105,9 @@ fn decode_barrier(encoded: u8) -> Option<BarrierSelector> {
         n => match n.wrapping_sub(1) {
             0 => Some(BarrierSelector::NoBarrier),
             1 => Some(BarrierSelector::ObjectBarrier),
-            2 => Some(BarrierSelector::SATBBarrier),
+            2 => Some(BarrierSelector::FieldBarrier),
+            3 => Some(BarrierSelector::SATBBarrier),
+            4 => Some(BarrierSelector::CardMarkingBarrier),
             _ => None,
         },
     }
@@ -119,6 +139,22 @@ pub fn compile_barrier_artifact_kind(live: BarrierSelector) -> &'static str {
 #[cfg(test)]
 mod fallback_tests {
     use super::*;
+
+    #[test]
+    fn compile_barrier_override_round_trips() {
+        for barrier in [
+            BarrierSelector::NoBarrier,
+            BarrierSelector::ObjectBarrier,
+            BarrierSelector::SATBBarrier,
+            BarrierSelector::CardMarkingBarrier,
+        ] {
+            assert_eq!(decode_barrier(encode_barrier(barrier)), Some(barrier));
+            assert_eq!(
+                parse_barrier_artifact_kind(barrier_selector_artifact_kind(barrier)),
+                Some(barrier)
+            );
+        }
+    }
 
     #[test]
     fn disallowed_plan_falls_back_before_build() {

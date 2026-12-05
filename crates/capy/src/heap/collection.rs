@@ -23,6 +23,12 @@ impl mmtk::vm::Collection<MemoryManager> for Collection {
         F: FnMut(&'static mut mmtk::Mutator<MemoryManager>),
     {
         let gc = super::GarbageCollector::get();
+        if crate::heap::mutator::regional_plan() {
+            // Roots registered by a pause that processed no weak references. Every Regional
+            // pause that processes them scans the roots again, and a thread registered
+            // earlier may have exited since.
+            gc.weak.clear_roots();
+        }
         gc.constraints.write().did_start_marking();
         let threads = &gc.threads;
         threads.block_all_mutators_for_gc();
@@ -40,6 +46,7 @@ impl mmtk::vm::Collection<MemoryManager> for Collection {
 
     fn resume_mutators(_tls: mmtk::util::VMWorkerThread) {
         let gc = super::GarbageCollector::get();
+        gc.weak.restore_retained();
         gc.constraints.write().did_finish_marking();
         super::migrate::world_resuming();
         gc.threads.resume_all_mutators_from_gc();
@@ -193,18 +200,14 @@ impl<'a> Visitor<'a> {
     pub fn register_for_weak_processing(&mut self) {
         self.has_weak_refs |= true;
         if let Some(object_reference) = self.current_object {
-            crate::heap::GarbageCollector::get()
-                .weak
-                .add_object_with_weak_ref(object_reference);
+            add_weak_holder(object_reference);
         }
     }
 
     pub fn register_object_for_weak_processing<T>(&mut self, object: Gc<'_, T>) {
         self.has_weak_refs |= true;
 
-        crate::heap::GarbageCollector::get()
-            .weak
-            .add_object_with_weak_ref(object.to_object_reference());
+        add_weak_holder(object.to_object_reference());
     }
 
     pub fn trace<T: Trace + ?Sized>(&mut self, value: &mut T) {
@@ -212,4 +215,16 @@ impl<'a> Visitor<'a> {
             value.trace(self);
         }
     }
+}
+
+fn add_weak_holder(object: mmtk::util::ObjectReference) {
+    // A Regional partial collection finds the references into the regions it evacuates
+    // through remembered cards. Weak references are invisible to it, so have it scan this
+    // object every time, which registers the object again.
+    if crate::heap::mutator::regional_plan() {
+        mmtk::plan::regional_cards::remember_object(object);
+    }
+    crate::heap::GarbageCollector::get()
+        .weak
+        .add_object_with_weak_ref(object);
 }

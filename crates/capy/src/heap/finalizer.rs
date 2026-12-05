@@ -202,7 +202,7 @@ impl Finalizers {
                 while let Some((object, queue_index)) = state.candidates.pop_front() {
                     let object = crate::heap::migrate::replacement(object).unwrap_or(object);
                     // A reachable object stays a candidate.
-                    if object.is_reachable() {
+                    if crate::heap::weak::is_reachable_in_this_gc(object) {
                         new_candidates.push_back((
                             object.get_forwarded_object().unwrap_or(object),
                             queue_index,

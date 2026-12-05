@@ -18,6 +18,11 @@ pub enum RuntimeSym {
     FastAllocs,
     /// The collector's global side-metadata base (unlog bits).
     UnlogBase,
+    /// The base of the Regional card table.
+    CardTableBase,
+    /// The base of the collector's valid-object bits.
+    VoBitBase,
+    /// The executed-opcode counter for `[width][byte]`.
     OpCount {
         width: u8,
         byte: u8,
@@ -35,6 +40,8 @@ impl RuntimeSym {
             Self::OptEntries => "opt_entries".into(),
             Self::FastAllocs => "fast_allocs".into(),
             Self::UnlogBase => "unlog_base".into(),
+            Self::CardTableBase => "card_table_base".into(),
+            Self::VoBitBase => "vo_bit_base".into(),
             Self::OpCount { width, byte } => format!("op_count.{width}.{byte}"),
         }
     }
@@ -51,6 +58,10 @@ impl RuntimeSym {
             Self::OptEntries => std::ptr::addr_of!(OPT_ENTRIES) as u64,
             Self::FastAllocs => std::ptr::addr_of!(super::gc::FAST_ALLOCS) as u64,
             Self::UnlogBase => global_side_metadata_vm_base_address().as_usize() as u64,
+            Self::CardTableBase => mmtk::plan::regional_cards::card_table_base().as_usize() as u64,
+            Self::VoBitBase => {
+                mmtk::util::metadata::vo_bit::vo_bit_side_metadata_addr().as_usize() as u64
+            }
             Self::OpCount { width, byte } => {
                 super::stubs::op_count_addr(width as usize, byte) as u64
             }

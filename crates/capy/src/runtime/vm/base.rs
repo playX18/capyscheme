@@ -403,7 +403,7 @@ pub mod base_ops {
         if !kind.is::<Str>() && !kind.is::<Symbol>() {
             call.wrong_argument_violation(
                 "compile-barrier-kind!",
-                "expected a string or symbol (nobarrier, objbarrier, or satbbarrier)",
+                "expected a string or symbol (nobarrier, objbarrier, satbbarrier, or cardbarrier)",
                 Some(kind),
                 Some(1),
                 1,
@@ -419,7 +419,7 @@ pub mod base_ops {
             None => {
                 call.wrong_argument_violation(
                     "compile-barrier-kind!",
-                    "expected nobarrier, objbarrier, or satbbarrier",
+                    "expected nobarrier, objbarrier, satbbarrier, or cardbarrier",
                     Some(kind),
                     Some(1),
                     1,

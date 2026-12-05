@@ -171,7 +171,7 @@
         (flag "r6rs" "Compile in R6RS mode")
         (flag "verbose" "Enable verbose output" 'abbr "v")
         (option "barrier"
-          "Force FASL write-barrier kind: nobarrier, objbarrier, or satbbarrier (default: from live --gc-plan)"
+          "Force FASL write-barrier kind: nobarrier, objbarrier, satbbarrier, or cardbarrier (default: from live --gc-plan)"
           "KIND")
         (flag "version" "Show version and exit")
         (flag "runtime-stats" "Enable runtime timing/counter statistics")
@@ -503,9 +503,9 @@
 
     (when version (format #t "~a Compiler ~a~%" (implementation-name) (implementation-version)) (exit 0))
     (when barrier-kind
-      (unless (member barrier-kind '("nobarrier" "objbarrier" "satbbarrier"))
+      (unless (member barrier-kind '("nobarrier" "objbarrier" "satbbarrier" "cardbarrier"))
         (format (current-error-port)
-          "error: invalid --barrier ~a; expected nobarrier, objbarrier, or satbbarrier~%"
+          "error: invalid --barrier ~a; expected nobarrier, objbarrier, satbbarrier, or cardbarrier~%"
           barrier-kind)
         (exit 1))
       (compile-barrier-kind! barrier-kind))

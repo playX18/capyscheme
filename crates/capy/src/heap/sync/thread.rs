@@ -1,3 +1,4 @@
+use crate::heap::lab::{FREE_LIST_WINDOWS, FreeListWindow};
 use crate::heap::{
     GarbageCollector, mm::MemoryManager, mutator::MutatorState, sync::monitor::Monitor,
     traits::Trace,
@@ -800,15 +801,26 @@ impl Thread {
         native_data.nonmoving_semantics = match *gc.mmtk.get_options().plan {
             mmtk::util::options::PlanSelector::SemiSpace => AllocationSemantics::Los,
             // Mark-sweep never moves its default space.
-            mmtk::util::options::PlanSelector::MarkSweep => AllocationSemantics::Default,
+            mmtk::util::options::PlanSelector::MarkSweep
+            | mmtk::util::options::PlanSelector::IncrementalMarkSweep => {
+                AllocationSemantics::Default
+            }
             _ => AllocationSemantics::NonMoving,
         };
         native_data.alloc_fastpath = match selector {
             AllocatorSelector::BumpPointer(_) | AllocatorSelector::Immix(_) => AllocFastPath::Tlab,
+            AllocatorSelector::FreeList(_) => AllocFastPath::FreeList,
             _ => AllocFastPath::None,
         };
 
         let mutator = mmtk::memory_manager::bind_mutator(&gc.mmtk, this.to_mutator_thread());
+
+        if native_data.alloc_fastpath == AllocFastPath::FreeList {
+            native_data.allocate_as_live = mmtk::memory_manager::get_allocate_as_live_flag_address(
+                &mutator,
+                AllocationSemantics::Default,
+            );
+        }
 
         this.set_active_mutator_context(true);
         native_data.mutator = Some(mutator);
@@ -877,6 +889,11 @@ impl Thread {
     pub(crate) fn flush_tlab(&self) {
         // SAFETY: called by the collector with this thread blocked.
         unsafe { self.native_data().return_spare_lab() };
+        // SAFETY: as above.
+        unsafe {
+            self.native_data()
+                .return_free_lists(&mut *self.virtual_thread_mut_ptr())
+        };
         let (cursor, limit) = unsafe { (*self.virtual_thread_mut_ptr()).lab_take() };
 
         if cursor.is_zero() {
@@ -901,6 +918,7 @@ unsafe impl Sync for Thread {}
 #[repr(C)]
 pub enum AllocFastPath {
     Tlab,
+    FreeList,
     None,
 }
 
@@ -912,6 +930,9 @@ pub struct NativeCtx {
     pub(crate) barrier_selector: BarrierSelector,
     pub(crate) max_non_los_default_alloc_bytes: usize,
     pub(crate) alloc_fastpath: AllocFastPath,
+    /// Address of the byte that is nonzero while new default-space objects must be marked.
+    /// Zero unless the default space uses free lists.
+    pub(crate) allocate_as_live: Address,
     pub(crate) nonmoving_semantics: AllocationSemantics,
     pub(crate) stack_low: Address,
     pub(crate) stack_high: Address,
@@ -949,6 +970,11 @@ pub struct VirtualThread {
     /// against `eap`.
     pub(crate) ap: Address,
     pub(crate) eap: Address,
+    /// A register that compiled allocation code spills, for the length of a few
+    /// instructions.
+    pub(crate) gc_scratch: usize,
+    /// Free cells borrowed from a free-list allocator: compiled code takes them.
+    pub(crate) free_lists: [FreeListWindow; FREE_LIST_WINDOWS],
     /// The [`NativeCtx`] of the worker running this thread. Refreshed at
     /// switch-in, so slow paths reach the current worker's allocator.
     pub(crate) mutation_ptr: *const NativeCtx,
@@ -1089,6 +1115,7 @@ pub(crate) fn init_current_thread(thread: Arc<Thread>) {
         barrier_selector,
         max_non_los_default_alloc_bytes: 0,
         alloc_fastpath: AllocFastPath::None,
+        allocate_as_live: Address::ZERO,
         nonmoving_semantics: AllocationSemantics::NonMoving,
         stack_low: Address::ZERO,
         stack_high: Address::ZERO,
@@ -1107,6 +1134,8 @@ pub(crate) fn init_current_thread(thread: Arc<Thread>) {
         virtual_thread_ptr.write(VirtualThread {
             ap: Address::ZERO,
             eap: Address::ZERO,
+            gc_scratch: 0,
+            free_lists: [FreeListWindow::EMPTY; FREE_LIST_WINDOWS],
             mutation_ptr: ctx_ptr as *const NativeCtx,
             take_yieldpoint: AtomicI32::new(0),
             tc: UnsafeCell::new(ThreadContext::new()),

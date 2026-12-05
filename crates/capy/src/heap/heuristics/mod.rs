@@ -914,6 +914,10 @@ pub(crate) struct CapyTriggerPolicy {
     shrink_streak: AtomicUsize,
     pending_pages: AtomicUsize,
     used_at_last_gc_end: AtomicUsize,
+    /// Pages used when the current cycle's InitialMark began, or [`NO_INITIAL_MARK`].
+    used_at_initial_mark: AtomicUsize,
+    /// Pages used just before the latest release.
+    used_before_release: AtomicUsize,
     sizing: Mutex<SizingState>,
 }
 
@@ -944,6 +948,15 @@ fn balanced_floor_pages(live_pages: usize, min_free_percent: usize) -> usize {
     live_pages.saturating_mul(100) / (100 - free_percent)
 }
 
+const NO_INITIAL_MARK: usize = usize::MAX;
+
+/// The pages to size the heap from after a cycle that allocates new objects as live.
+fn sizing_pages_without_black(used: usize, initial_mark: usize, before_release: usize) -> usize {
+    let allocated_black = before_release.saturating_sub(initial_mark);
+    used.saturating_sub(allocated_black).max(used.div_ceil(2))
+}
+
+/// The concurrent pause MMTk is running, if the plan is concurrent.
 fn current_pause(mmtk: &'static MMTK<MemoryManager>) -> Option<Pause> {
     mmtk.get_plan()
         .concurrent()
@@ -990,6 +1003,8 @@ impl CapyTriggerPolicy {
             shrink_streak: AtomicUsize::new(0),
             pending_pages: AtomicUsize::new(0),
             used_at_last_gc_end: AtomicUsize::new(0),
+            used_at_initial_mark: AtomicUsize::new(NO_INITIAL_MARK),
+            used_before_release: AtomicUsize::new(0),
         }
     }
 
@@ -1180,6 +1195,8 @@ impl GCTriggerPolicy<MemoryManager> for CapyTriggerPolicy {
         let used_bytes = pages_to_bytes(mmtk.get_plan().get_used_pages());
         match current_pause(mmtk) {
             Some(Pause::InitialMark) => {
+                self.used_at_initial_mark
+                    .store(mmtk.get_plan().get_used_pages(), Ordering::Relaxed);
                 let live = self.used_at_last_gc_end.load(Ordering::Relaxed);
                 self.lock_state().on_initial_mark(used_bytes, live);
             }
@@ -1192,6 +1209,8 @@ impl GCTriggerPolicy<MemoryManager> for CapyTriggerPolicy {
                     );
                 }
             }
+            // A slice of an incremental cycle: the cycle and its pacer stay as they are.
+            Some(Pause::Increment) => {}
             _ => {
                 self.disarm_pacer();
                 self.lock_state().on_stw_pause();
@@ -1201,7 +1220,34 @@ impl GCTriggerPolicy<MemoryManager> for CapyTriggerPolicy {
 
     fn on_pause_end(&self, mmtk: &'static MMTK<MemoryManager>) {
         self.resize_plan_driven(mmtk);
-        if self.pacing == PacingPolicy::Tax && current_pause(mmtk) == Some(Pause::InitialMark) {
+        // An incremental plan may turn the pause it is running into the FinalMark.
+        if current_pause(mmtk) == Some(Pause::FinalMark) {
+            self.disarm_pacer();
+        }
+        // A partial Regional collection during a global mark ends no cycle, but it is the
+        // chance to resize the heap before the next one.
+        if current_pause(mmtk) == Some(Pause::Nursery)
+            && mmtk
+                .get_plan()
+                .concurrent()
+                .is_some_and(|plan| plan.concurrent_work_in_progress())
+        {
+            let (growth_free, min_free) = {
+                let state = self.lock_state();
+                (
+                    state.config.heap_growth_free_percent,
+                    state.config.min_free_threshold_percent,
+                )
+            };
+            if matches!(*self.lock_sizing(), SizingState::FreeTarget) {
+                self.resize_after_gc(mmtk.get_plan().get_used_pages(), growth_free, min_free);
+            }
+        }
+        if self.pacing == PacingPolicy::Tax
+            && current_pause(mmtk) == Some(Pause::InitialMark)
+            && !crate::heap::plans::paces_itself(*mmtk.get_options().plan)
+        {
+            // Concurrent marking starts now; tax allocation until FinalMark.
             let plan = mmtk.get_plan();
             let free = self
                 .snapshot_with(pages_to_bytes(plan.get_reserved_pages()), 0)
@@ -1233,6 +1279,8 @@ impl GCTriggerPolicy<MemoryManager> for CapyTriggerPolicy {
                 None => balanced.gc_release(plan.get_reserved_pages(), false, false),
             }
         }
+        self.used_before_release
+            .store(mmtk.get_plan().get_used_pages(), Ordering::Relaxed);
         crate::runtime::gc_stats::mark_gc_release(mmtk::memory_manager::used_bytes(mmtk));
     }
 
@@ -1255,8 +1303,20 @@ impl GCTriggerPolicy<MemoryManager> for CapyTriggerPolicy {
             )
         };
         let free_target = matches!(*self.lock_sizing(), SizingState::FreeTarget);
+        let initial_mark = self
+            .used_at_initial_mark
+            .swap(NO_INITIAL_MARK, Ordering::Relaxed);
+        let mut sizing_pages = plan.get_used_pages();
+        // IncrementalMarkSweep allocates black during its cycle, in the pages it sweeps.
+        if *mmtk.get_options().plan == mmtk::util::options::PlanSelector::IncrementalMarkSweep {
+            sizing_pages = sizing_pages_without_black(
+                sizing_pages,
+                initial_mark,
+                self.used_before_release.load(Ordering::Relaxed),
+            );
+        }
         if let Some((old, new)) = free_target
-            .then(|| self.resize_after_gc(plan.get_used_pages(), growth_free, min_free))
+            .then(|| self.resize_after_gc(sizing_pages, growth_free, min_free))
             .flatten()
         {
             log::info!(
@@ -1317,6 +1377,15 @@ impl GCTriggerPolicy<MemoryManager> for CapyTriggerPolicy {
         let allocated_since_gc =
             used_bytes.saturating_sub(self.used_at_last_gc_end.load(Ordering::Relaxed));
         let snapshot = self.snapshot_with(reserved_bytes, allocated_since_gc);
+
+        // Such a plan starts its own cycles. The sample still feeds the GC log.
+        if crate::heap::plans::paces_itself(
+            *crate::heap::GarbageCollector::get().mmtk.get_options().plan,
+        ) {
+            self.lock_state()
+                .record_allocation_sample(Instant::now(), allocated_since_gc);
+            return plan.collection_required(space_full, space);
+        }
 
         if self
             .lock_state()

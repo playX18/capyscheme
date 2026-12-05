@@ -1,4 +1,5 @@
 use mmtk::BarrierSelector;
+use mmtk::plan::regional_cards;
 use onlineasm::{Label, VReg, onlineasm};
 use smallvec::ToSmallVec;
 
@@ -20,7 +21,7 @@ pub struct PendingBarrier {
 
 impl GcCodegen {
     /// Barrier before a store into `obj`; only `obj` and `preserve` survive the slow path
-    /// among caller-saved registers. Clobbers `t`, `t2`. `None` for `NoBarrier`.
+    /// among caller-saved registers. Clobbers `t`, `t2`. `None` for `NoBarrier` and card marking.
     pub fn emit_store_barrier(
         &self,
         masm: &mut Masm,
@@ -29,8 +30,13 @@ impl GcCodegen {
         t2: VReg,
         preserve: &[VReg],
     ) -> Option<PendingBarrier> {
-        if self.info.barrier == BarrierSelector::NoBarrier {
-            return None;
+        match self.info.barrier {
+            BarrierSelector::NoBarrier => return None,
+            BarrierSelector::CardMarkingBarrier => {
+                self.emit_card_mark(masm, obj, t, t2);
+                return None;
+            }
+            _ => {}
         }
         let (slow, join) = (masm.label(), masm.label());
         self.emit_unlogged_check(masm, obj, t, t2, slow);
@@ -68,9 +74,26 @@ impl GcCodegen {
         );
     }
 
+    /// Dirty the card of `obj`. Clobbers `t` and `t2`. No safepoint may lie
+    /// between this and the store it covers.
+    fn emit_card_mark(&self, masm: &mut Masm, obj: VReg, t: VReg, t2: VReg) {
+        let card = masm.assembler().mem(t, 0);
+        masm.load_import(t2, ImportKey::Runtime(RuntimeSym::CardTableBase));
+        onlineasm!(*masm.assembler();
+            move {t}, {obj};
+            urshiftp {t}, {regional_cards::LOG_BYTES_IN_CARD as i64};
+            addp {t}, {t}, {t2};
+            move {t2}, {regional_cards::CARD_DIRTY as i64};
+            storeb {card}, {t2};
+        );
+    }
+
+    /// Jump to `slow` when `obj`'s unlog bit is set. The card-marking barrier
+    /// dirties the card of `obj` instead and never jumps.
     pub fn emit_unlogged_check(&self, masm: &mut Masm, obj: VReg, t: VReg, t2: VReg, slow: Label) {
         match self.info.barrier {
             BarrierSelector::NoBarrier => {}
+            BarrierSelector::CardMarkingBarrier => self.emit_card_mark(masm, obj, t, t2),
             BarrierSelector::ObjectBarrier | BarrierSelector::SATBBarrier => {
                 let byte = masm.assembler().mem(t, 0);
                 masm.load_import(t2, ImportKey::Runtime(RuntimeSym::UnlogBase));

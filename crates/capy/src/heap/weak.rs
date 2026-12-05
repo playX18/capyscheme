@@ -1,6 +1,7 @@
 use crate::heap::collection::{Visitor, VisitorKind};
 use crate::heap::{Gc, mm::MemoryManager, object::GcObject, traits::Trace};
 use crate::heap::{Mutation, ObjectSlot};
+use mmtk::plan::Pause;
 use mmtk::{
     scheduler::GCWorker,
     util::{Address, ObjectReference},
@@ -141,10 +142,19 @@ pub struct WeakProcessor<'a> {
     pub(crate) has_any: bool,
 }
 
-/// A nursery collection leaves mature and non-moving objects unmarked, so `is_reachable`
-/// calls them dead although they are live and unmoved.
+/// Whether `object` is live for weak processing and finalization.
+///
+/// A nursery collection of a generational plan only traces the nursery (and
+/// large objects allocated since the last collection): every other object is
+/// left unvisited and unmarked, so `is_reachable` calls a live mature or
+/// non-moving object dead. Such an object is live by definition of a nursery
+/// collection, and it is not moved by it. The same holds for every object
+/// outside the collection set of a Regional partial collection.
 pub(crate) fn is_reachable_in_this_gc(object: ObjectReference) -> bool {
     if object.is_reachable() {
+        return true;
+    }
+    if regional_partial_collection() && !mmtk::plan::regional_cards::in_collection_set(object) {
         return true;
     }
     crate::heap::GarbageCollector::get()
@@ -152,6 +162,25 @@ pub(crate) fn is_reachable_in_this_gc(object: ObjectReference) -> bool {
         .get_plan()
         .generational()
         .is_some_and(|plan| plan.is_current_gc_nursery() && !plan.is_object_in_nursery(object))
+}
+
+fn regional_partial_collection() -> bool {
+    crate::heap::mutator::regional_plan()
+        && crate::heap::GarbageCollector::get()
+            .mmtk
+            .get_plan()
+            .concurrent()
+            .is_some_and(|plan| plan.current_pause() == Some(Pause::Nursery))
+}
+
+fn partial_collection_during_mark() -> bool {
+    crate::heap::GarbageCollector::get()
+        .mmtk
+        .get_plan()
+        .concurrent()
+        .is_some_and(|plan| {
+            plan.concurrent_work_in_progress() && plan.current_pause() == Some(Pause::Nursery)
+        })
 }
 
 impl<'a> WeakProcessor<'a> {
@@ -226,8 +255,9 @@ impl<'a> SlotVisitor<ObjectSlot> for WeakProcessor<'a> {
             return;
         };
 
-        // Only newly marked objects count as work, or weak processing may not converge.
-        if !obj.is_reachable() {
+        // Only newly marked objects count as work: re-visiting an already
+        // reachable one must not keep weak processing from converging.
+        if !is_reachable_in_this_gc(obj) {
             self.has_any = true;
         }
 
@@ -252,6 +282,9 @@ pub(crate) struct WeakProcessingState {
     weak_callbacks: Mutex<WeakCallbackMap>,
     objects_with_weak_refs: Mutex<HashSet<ObjectReference>>,
     roots_with_weak_refs: Mutex<Vec<*mut dyn Trace>>,
+    /// Objects with weak references that a Regional partial collection processed while a
+    /// global mark was running. The end of the mark has to process them too.
+    retained_for_mark: Mutex<HashSet<ObjectReference>>,
 }
 
 impl WeakProcessingState {
@@ -260,11 +293,22 @@ impl WeakProcessingState {
             weak_callbacks: Mutex::new(HashMap::new()),
             objects_with_weak_refs: Mutex::new(HashSet::new()),
             roots_with_weak_refs: Mutex::new(Vec::new()),
+            retained_for_mark: Mutex::new(HashSet::new()),
         }
     }
 
     pub fn add_object_with_weak_ref(&self, obj: ObjectReference) {
         self.objects_with_weak_refs.lock().insert(obj);
+    }
+
+    pub(crate) fn clear_roots(&self) {
+        self.roots_with_weak_refs.lock().clear();
+    }
+
+    /// At the end of a Regional pause, bring the retained objects back for the next one.
+    pub(crate) fn restore_retained(&self) {
+        let retained = std::mem::take(&mut *self.retained_for_mark.lock());
+        self.objects_with_weak_refs.lock().extend(retained);
     }
 
     pub fn add_root_with_weak_ref(&self, obj: *mut dyn Trace) {
@@ -284,8 +328,24 @@ impl WeakProcessingState {
 
             let mut objects_with_weak_refs = self.objects_with_weak_refs.lock();
 
-            for obj in objects_with_weak_refs.drain() {
-                GcObject::from(obj).process_weak_refs(&mut weak_processor);
+            if crate::heap::mutator::regional_plan() {
+                // The set may hold objects registered in earlier pauses of a global mark.
+                // Since then they may have died, or this collection may have moved them.
+                let retain = partial_collection_during_mark();
+                for obj in objects_with_weak_refs.drain() {
+                    if !is_reachable_in_this_gc(obj) {
+                        continue;
+                    }
+                    let obj = obj.get_forwarded_object().unwrap_or(obj);
+                    GcObject::from(obj).process_weak_refs(&mut weak_processor);
+                    if retain {
+                        self.retained_for_mark.lock().insert(obj);
+                    }
+                }
+            } else {
+                for obj in objects_with_weak_refs.drain() {
+                    GcObject::from(obj).process_weak_refs(&mut weak_processor);
+                }
             }
 
             let mut roots = self.roots_with_weak_refs.lock();

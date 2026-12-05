@@ -13,6 +13,18 @@ use mmtk::{AllocationSemantics, BarrierSelector};
 use crate::heap::GarbageCollector;
 use crate::heap::object::{ClassId, class_header_word};
 
+/// How generated code allocates without calling the runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InlineAlloc {
+    /// Every allocation calls `capy_op_alloc`.
+    None,
+    /// Bump the thread's LAB.
+    Bump,
+    /// Take a cell from the thread's free-list windows.
+    FreeList,
+}
+
+/// What the active MMTk plan needs.
 #[derive(Debug)]
 pub struct GcPlanInfo {
     pub barrier: BarrierSelector,
@@ -20,8 +32,7 @@ pub struct GcPlanInfo {
     /// per 8 bytes, so an object's byte is `base + (obj >> 6)` and its bit
     /// `(obj >> 3) & 7`.
     pub unlog_side_metadata_base: usize,
-    /// Generated code bumps the LAB itself
-    pub inline_alloc: bool,
+    pub inline_alloc: InlineAlloc,
     /// Objects of this many bytes or more, header included, go to the large
     /// object space (`allocate_raw`).
     pub los_threshold: usize,
@@ -41,12 +52,15 @@ impl GcPlanInfo {
         Self {
             barrier: constraints.barrier,
             unlog_side_metadata_base: global_side_metadata_vm_base_address().as_usize(),
-            // Stress mode counts allocations in the runtime, so no inline bump.
-            inline_alloc: crate::heap::mutator::gc_stress_interval() == 0
-                && matches!(
-                    selector,
-                    AllocatorSelector::BumpPointer(_) | AllocatorSelector::Immix(_)
-                ),
+            inline_alloc: match selector {
+                // Stress mode counts allocations in the runtime, so no inline path.
+                _ if crate::heap::mutator::gc_stress_interval() != 0 => InlineAlloc::None,
+                AllocatorSelector::BumpPointer(_) | AllocatorSelector::Immix(_) => {
+                    InlineAlloc::Bump
+                }
+                AllocatorSelector::FreeList(_) => InlineAlloc::FreeList,
+                _ => InlineAlloc::None,
+            },
             los_threshold: crate::heap::mutator::LOS_THRESHOLD_BYTES
                 .min(constraints.max_non_los_default_alloc_bytes),
         }
