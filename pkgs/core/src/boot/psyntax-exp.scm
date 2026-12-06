@@ -3397,7 +3397,11 @@
                                 (values type label mod.1))
                             (values type value mod.1)))
                       (values 'displaced-lexical '#f '#f))))))
-           (let ((n (id-var-name id w mod)))
+           (let ((n (id-var-name
+                      id
+                      w
+                      (let ((tmp (if (syntax? id) (syntax-module id) '#f)))
+                        (or tmp mod)))))
              (cond ((global-property-label? n)
                     (resolve-global
                       (global-property-label-symbol n)
@@ -7515,7 +7519,7 @@
                    (apply (lambda (id val body)
                             (let ((ids id))
                               (letrec*
-                                ((_.41 (begin
+                                ((_.45 (begin
                                          (if (valid-bound-ids? ids)
                                              '#f
                                              (report-violation!
@@ -11477,587 +11481,626 @@
                      '"source expression failed to match any pattern"
                      tmp)))
              ($sc-dispatch tmp '(_ any any . each-any))))
-          e))))
+          e)))
+     (_.41 (begin
+             (global-extend
+               'core
+               '|#%case-lambda|
+               (lambda (e r w s mod)
+                 ((lambda (tmp)
+                    ((lambda (tmp.1)
+                       (if tmp.1
+                           (apply (lambda (clause)
+                                    (letrec ((lp (lambda (cs acc)
+                                                   ((lambda (tmp.2)
+                                                      ((lambda (tmp.3)
+                                                         (if tmp.3
+                                                             (apply (lambda ()
+                                                                      (make-primcall
+                                                                        s
+                                                                        '%case-lambda
+                                                                        (reverse
+                                                                          acc)))
+                                                                    tmp.3)
+                                                             ((lambda (tmp.4)
+                                                                (if tmp.4
+                                                                    (apply (lambda (clause.1
+                                                                                    rest)
+                                                                             (lp rest
+                                                                                 (cons (expand-case-lambda-clause
+                                                                                         clause.1
+                                                                                         r
+                                                                                         w
+                                                                                         s
+                                                                                         mod)
+                                                                                       acc)))
+                                                                           tmp.4)
+                                                                    (psyntax-violation
+                                                                      'syntax/no-match
+                                                                      '#f
+                                                                      '"source expression failed to match any pattern"
+                                                                      tmp.2)))
+                                                              ($sc-dispatch
+                                                                tmp.2
+                                                                '(any .
+                                                                      any)))))
+                                                       ($sc-dispatch
+                                                         tmp.2
+                                                         '())))
+                                                    cs))))
+                                      (lp clause '())))
+                                  tmp.1)
+                           (psyntax-violation
+                             'syntax/case-lambda
+                             'case-lambda
+                             '"bad case-lambda form"
+                             (source-wrap e w s mod))))
+                     ($sc-dispatch tmp '(_ . each-any))))
+                  e)))
+             (if #f #f)))
+     (_.42 (begin
+             (global-extend
+               'core
+               'let
+               (letrec*
+                 ((expand-let
+                    (lambda (e r w s mod constructor ids vals exps)
+                      (begin
+                        (cond ((not (valid-bound-ids? ids))
+                               (report-violation!
+                                 'binding/duplicate-variable
+                                 'let
+                                 '"duplicate bound variable"
+                                 e
+                                 (duplicate-id ids)))
+                              (#f #f))
+                        (let ((new-vars (map gen-var ids)))
+                          (let ((labels (gen-labels ids)))
+                            (let ((nw (make-binding-wrap ids labels w))
+                                  (nr (extend-var-env labels new-vars r))
+                                  (outer (let ((obs (current-expansion-observer)))
+                                           (if obs (current-scope obs) '#f))))
+                              (let ((obs (current-expansion-observer)))
+                                (if obs
+                                    (call-with-scope
+                                      obs
+                                      'let
+                                      s
+                                      (lambda ()
+                                        (begin
+                                          (cond (obs
+                                                 (observe-binders!
+                                                   obs
+                                                   ids
+                                                   new-vars
+                                                   s
+                                                   w))
+                                                (#f #f))
+                                          (constructor
+                                            s
+                                            ids
+                                            new-vars
+                                            (map-in-scope
+                                              outer
+                                              (lambda (x) (expand x r w mod))
+                                              vals)
+                                            (expand-body
+                                              exps
+                                              (source-wrap e nw s mod)
+                                              nr
+                                              nw
+                                              mod)))))
+                                    (begin
+                                      (cond (obs
+                                             (observe-binders!
+                                               obs
+                                               ids
+                                               new-vars
+                                               s
+                                               w))
+                                            (#f #f))
+                                      (constructor
+                                        s
+                                        ids
+                                        new-vars
+                                        (map-in-scope
+                                          outer
+                                          (lambda (x) (expand x r w mod))
+                                          vals)
+                                        (expand-body
+                                          exps
+                                          (source-wrap e nw s mod)
+                                          nr
+                                          nw
+                                          mod))))))))))))
+                 (lambda (e r w s mod)
+                   ((lambda (tmp)
+                      ((lambda (tmp.1)
+                         (if (if tmp.1
+                                 (apply (lambda (id val e1 e2)
+                                          (and-map id? id))
+                                        tmp.1)
+                                 '#f)
+                             (apply (lambda (id val e1 e2)
+                                      (expand-let
+                                        e
+                                        r
+                                        w
+                                        s
+                                        mod
+                                        build-let
+                                        id
+                                        val
+                                        (cons e1 e2)))
+                                    tmp.1)
+                             ((lambda (tmp.2)
+                                (if (if tmp.2
+                                        (apply (lambda (f id val e1 e2)
+                                                 (if (id? f)
+                                                     (and-map id? id)
+                                                     '#f))
+                                               tmp.2)
+                                        '#f)
+                                    (apply (lambda (f id val e1 e2)
+                                             (expand-let
+                                               e
+                                               r
+                                               w
+                                               s
+                                               mod
+                                               build-named-let
+                                               (cons f id)
+                                               val
+                                               (cons e1 e2)))
+                                           tmp.2)
+                                    (psyntax-violation
+                                      'syntax/let
+                                      'let
+                                      '"bad let"
+                                      (source-wrap e w s mod))))
+                              ($sc-dispatch
+                                tmp
+                                '(_ any #(each (any any)) any . each-any)))))
+                       ($sc-dispatch
+                         tmp
+                         '(_ #(each (any any)) any . each-any))))
+                    e))))
+             (if #f #f)))
+     (_.43 (begin
+             (global-extend
+               'core
+               'letrec
+               (lambda (e r w s mod)
+                 ((lambda (tmp)
+                    ((lambda (tmp.1)
+                       (if (if tmp.1
+                               (apply (lambda (id val e1 e2) (and-map id? id))
+                                      tmp.1)
+                               '#f)
+                           (apply (lambda (id val e1 e2)
+                                    (begin
+                                      (cond ((not (valid-bound-ids? id))
+                                             (report-violation!
+                                               'binding/duplicate-variable
+                                               'letrec
+                                               '"duplicate bound variable"
+                                               e
+                                               (duplicate-id id)))
+                                            (#f #f))
+                                      (let ((labels (gen-labels id)))
+                                        (let ((new-vars (map gen-var id)))
+                                          (let ((outer-w w))
+                                            (let ((w.1 (make-binding-wrap
+                                                         id
+                                                         labels
+                                                         w)))
+                                              (let ((r.1 (extend-var-env
+                                                           labels
+                                                           new-vars
+                                                           r)))
+                                                (let ((obs (current-expansion-observer)))
+                                                  (if obs
+                                                      (call-with-scope
+                                                        obs
+                                                        'let
+                                                        s
+                                                        (lambda ()
+                                                          (begin
+                                                            (cond (obs
+                                                                   (observe-binders!
+                                                                     obs
+                                                                     id
+                                                                     new-vars
+                                                                     s
+                                                                     outer-w))
+                                                                  (#f #f))
+                                                            (build-letrec
+                                                              s
+                                                              id
+                                                              new-vars
+                                                              (map (lambda (x)
+                                                                     (expand
+                                                                       x
+                                                                       r.1
+                                                                       w.1
+                                                                       mod))
+                                                                   val)
+                                                              (expand-body
+                                                                (cons e1 e2)
+                                                                (source-wrap
+                                                                  e
+                                                                  w.1
+                                                                  s
+                                                                  mod)
+                                                                r.1
+                                                                w.1
+                                                                mod)))))
+                                                      (begin
+                                                        (cond (obs
+                                                               (observe-binders!
+                                                                 obs
+                                                                 id
+                                                                 new-vars
+                                                                 s
+                                                                 outer-w))
+                                                              (#f #f))
+                                                        (build-letrec
+                                                          s
+                                                          id
+                                                          new-vars
+                                                          (map (lambda (x)
+                                                                 (expand
+                                                                   x
+                                                                   r.1
+                                                                   w.1
+                                                                   mod))
+                                                               val)
+                                                          (expand-body
+                                                            (cons e1 e2)
+                                                            (source-wrap
+                                                              e
+                                                              w.1
+                                                              s
+                                                              mod)
+                                                            r.1
+                                                            w.1
+                                                            mod))))))))))))
+                                  tmp.1)
+                           (psyntax-violation
+                             'syntax/no-match
+                             '#f
+                             '"source expression failed to match any pattern"
+                             tmp)))
+                     ($sc-dispatch
+                       tmp
+                       '(_ #(each (any any)) any . each-any))))
+                  e)))
+             (if #f #f)))
+     (_.44 (begin
+             (global-extend
+               'core
+               'letrec*
+               (lambda (e r w s mod)
+                 ((lambda (tmp)
+                    ((lambda (tmp.1)
+                       (if (if tmp.1
+                               (apply (lambda (id val e1 e2) (and-map id? id))
+                                      tmp.1)
+                               '#f)
+                           (apply (lambda (id val e1 e2)
+                                    (begin
+                                      (cond ((not (valid-bound-ids? id))
+                                             (report-violation!
+                                               'binding/duplicate-variable
+                                               'letrec*
+                                               '"duplicate bound variable"
+                                               e
+                                               (duplicate-id id)))
+                                            (#f #f))
+                                      (let ((labels (gen-labels id)))
+                                        (let ((new-vars (map gen-var id)))
+                                          (let ((outer-w w))
+                                            (let ((w.1 (make-binding-wrap
+                                                         id
+                                                         labels
+                                                         w)))
+                                              (let ((r.1 (extend-var-env
+                                                           labels
+                                                           new-vars
+                                                           r)))
+                                                (let ((obs (current-expansion-observer)))
+                                                  (if obs
+                                                      (call-with-scope
+                                                        obs
+                                                        'let
+                                                        s
+                                                        (lambda ()
+                                                          (begin
+                                                            (cond (obs
+                                                                   (observe-binders!
+                                                                     obs
+                                                                     id
+                                                                     new-vars
+                                                                     s
+                                                                     outer-w))
+                                                                  (#f #f))
+                                                            (build-letrec*
+                                                              s
+                                                              id
+                                                              new-vars
+                                                              (map (lambda (x)
+                                                                     (expand
+                                                                       x
+                                                                       r.1
+                                                                       w.1
+                                                                       mod))
+                                                                   val)
+                                                              (expand-body
+                                                                (cons e1 e2)
+                                                                (source-wrap
+                                                                  e
+                                                                  w.1
+                                                                  s
+                                                                  mod)
+                                                                r.1
+                                                                w.1
+                                                                mod)))))
+                                                      (begin
+                                                        (cond (obs
+                                                               (observe-binders!
+                                                                 obs
+                                                                 id
+                                                                 new-vars
+                                                                 s
+                                                                 outer-w))
+                                                              (#f #f))
+                                                        (build-letrec*
+                                                          s
+                                                          id
+                                                          new-vars
+                                                          (map (lambda (x)
+                                                                 (expand
+                                                                   x
+                                                                   r.1
+                                                                   w.1
+                                                                   mod))
+                                                               val)
+                                                          (expand-body
+                                                            (cons e1 e2)
+                                                            (source-wrap
+                                                              e
+                                                              w.1
+                                                              s
+                                                              mod)
+                                                            r.1
+                                                            w.1
+                                                            mod))))))))))))
+                                  tmp.1)
+                           (psyntax-violation
+                             'syntax/no-match
+                             '#f
+                             '"source expression failed to match any pattern"
+                             tmp)))
+                     ($sc-dispatch
+                       tmp
+                       '(_ #(each (any any)) any . each-any))))
+                  e)))
+             (if #f #f)))
+     (imported-assignment?
+       (lambda (term id-mod)
+         (let ((u (current-unit)))
+           (if u
+               (if (memq (unit-kind u) '(library program))
+                   (if (not (unit-namespace? u))
+                       (if (not (equal? (global-set-key term) '(|#%capy|)))
+                           (if (not (let ((key (unit-key u)))
+                                      (if (pair? key)
+                                          (eq? (car key) 'boot)
+                                          '#f)))
+                               (let ((home (if (if (pair? id-mod)
+                                                   (memq (car id-mod)
+                                                         '(hygiene
+                                                            private
+                                                            public))
+                                                   '#f)
+                                               (cdr id-mod)
+                                               (env-key (expansion-env)))))
+                                 (not (equal? (global-set-key term) home)))
+                               '#f)
+                           '#f)
+                       '#f)
+                   '#f)
+               '#f)))))
     (begin
       (global-extend
         'core
-        '|#%case-lambda|
+        'set!
         (lambda (e r w s mod)
           ((lambda (tmp)
              ((lambda (tmp.1)
-                (if tmp.1
-                    (apply (lambda (clause)
-                             (letrec ((lp (lambda (cs acc)
-                                            ((lambda (tmp.2)
-                                               ((lambda (tmp.3)
-                                                  (if tmp.3
-                                                      (apply (lambda ()
-                                                               (make-primcall
-                                                                 s
-                                                                 '%case-lambda
-                                                                 (reverse
-                                                                   acc)))
-                                                             tmp.3)
-                                                      ((lambda (tmp.4)
-                                                         (if tmp.4
-                                                             (apply (lambda (clause.1
-                                                                             rest)
-                                                                      (lp rest
-                                                                          (cons (expand-case-lambda-clause
-                                                                                  clause.1
-                                                                                  r
-                                                                                  w
-                                                                                  s
-                                                                                  mod)
-                                                                                acc)))
-                                                                    tmp.4)
-                                                             (psyntax-violation
-                                                               'syntax/no-match
-                                                               '#f
-                                                               '"source expression failed to match any pattern"
-                                                               tmp.2)))
-                                                       ($sc-dispatch
-                                                         tmp.2
-                                                         '(any . any)))))
-                                                ($sc-dispatch tmp.2 '())))
-                                             cs))))
-                               (lp clause '())))
-                           tmp.1)
-                    (psyntax-violation
-                      'syntax/case-lambda
-                      'case-lambda
-                      '"bad case-lambda form"
-                      (source-wrap e w s mod))))
-              ($sc-dispatch tmp '(_ . each-any))))
-           e)))
-      (begin
-        (global-extend
-          'core
-          'let
-          (letrec*
-            ((expand-let
-               (lambda (e r w s mod constructor ids vals exps)
-                 (begin
-                   (cond ((not (valid-bound-ids? ids))
-                          (report-violation!
-                            'binding/duplicate-variable
-                            'let
-                            '"duplicate bound variable"
-                            e
-                            (duplicate-id ids)))
-                         (#f #f))
-                   (let ((new-vars (map gen-var ids)))
-                     (let ((labels (gen-labels ids)))
-                       (let ((nw (make-binding-wrap ids labels w))
-                             (nr (extend-var-env labels new-vars r))
-                             (outer (let ((obs (current-expansion-observer)))
-                                      (if obs (current-scope obs) '#f))))
-                         (let ((obs (current-expansion-observer)))
-                           (if obs
-                               (call-with-scope
-                                 obs
-                                 'let
-                                 s
-                                 (lambda ()
-                                   (begin
-                                     (cond (obs
-                                            (observe-binders!
-                                              obs
-                                              ids
-                                              new-vars
-                                              s
-                                              w))
-                                           (#f #f))
-                                     (constructor
-                                       s
-                                       ids
-                                       new-vars
-                                       (map-in-scope
-                                         outer
-                                         (lambda (x) (expand x r w mod))
-                                         vals)
-                                       (expand-body
-                                         exps
-                                         (source-wrap e nw s mod)
-                                         nr
-                                         nw
-                                         mod)))))
-                               (begin
-                                 (cond (obs
-                                        (observe-binders!
-                                          obs
-                                          ids
-                                          new-vars
-                                          s
-                                          w))
-                                       (#f #f))
-                                 (constructor
-                                   s
-                                   ids
-                                   new-vars
-                                   (map-in-scope
-                                     outer
-                                     (lambda (x) (expand x r w mod))
-                                     vals)
-                                   (expand-body
-                                     exps
-                                     (source-wrap e nw s mod)
-                                     nr
-                                     nw
-                                     mod))))))))))))
-            (lambda (e r w s mod)
-              ((lambda (tmp)
-                 ((lambda (tmp.1)
-                    (if (if tmp.1
-                            (apply (lambda (id val e1 e2) (and-map id? id))
-                                   tmp.1)
-                            '#f)
-                        (apply (lambda (id val e1 e2)
-                                 (expand-let
-                                   e
-                                   r
-                                   w
-                                   s
-                                   mod
-                                   build-let
-                                   id
-                                   val
-                                   (cons e1 e2)))
-                               tmp.1)
-                        ((lambda (tmp.2)
-                           (if (if tmp.2
-                                   (apply (lambda (f id val e1 e2)
-                                            (if (id? f) (and-map id? id) '#f))
-                                          tmp.2)
-                                   '#f)
-                               (apply (lambda (f id val e1 e2)
-                                        (expand-let
+                (if (if tmp.1
+                        (apply (lambda (id val) (id? id)) tmp.1)
+                        '#f)
+                    (apply (lambda (id val)
+                             (call-with-values
+                               (lambda () (resolve-identifier id w r mod '#t))
+                               (lambda (type value id-mod)
+                                 (case type
+                                   ((lexical)
+                                    (let ((obs (current-expansion-observer)))
+                                      (cond (obs
+                                             (observe-lexical-ref!
+                                               obs
+                                               (source-annotation id)
+                                               value
+                                               '#t
+                                               (id-introduced? id w)))
+                                            (#f #f)))
+                                    (build-lexical-assignment
+                                      s
+                                      (syntax->datum id)
+                                      value
+                                      (expand val r w mod)))
+                                   ((global)
+                                    (let ((term (build-global-assignment
+                                                  s
+                                                  value
+                                                  (expand val r w mod)
+                                                  id-mod))
+                                          (obs (current-expansion-observer)))
+                                      (begin
+                                        (cond ((imported-assignment?
+                                                 term
+                                                 id-mod)
+                                               (psyntax-violation
+                                                 'scope/assign-imported
+                                                 'set!
+                                                 '"cannot assign an imported variable"
+                                                 (source-wrap e w s mod)
+                                                 (wrap id w mod)))
+                                              (#f #f))
+                                        (begin
+                                          (cond (obs
+                                                 (observe-global-ref!
+                                                   obs
+                                                   (source-annotation id)
+                                                   (global-set-key term)
+                                                   (global-set-name term)
+                                                   '#t
+                                                   (id-introduced? id w)
+                                                   value
+                                                   id-mod))
+                                                (#f #f))
+                                          term))))
+                                   ((macro)
+                                    (if (variable-transformer? (car value))
+                                        (expand-macro-with-frame
+                                          value
                                           e
                                           r
                                           w
                                           s
+                                          '#f
                                           mod
-                                          build-named-let
-                                          (cons f id)
-                                          val
-                                          (cons e1 e2)))
-                                      tmp.2)
-                               (psyntax-violation
-                                 'syntax/let
-                                 'let
-                                 '"bad let"
-                                 (source-wrap e w s mod))))
-                         ($sc-dispatch
-                           tmp
-                           '(_ any #(each (any any)) any . each-any)))))
-                  ($sc-dispatch
-                    tmp
-                    '(_ #(each (any any)) any . each-any))))
-               e))))
+                                          (lambda (expanded)
+                                            (expand
+                                              expanded
+                                              r
+                                              empty-wrap
+                                              mod)))
+                                        (psyntax-violation
+                                          'syntax/set!
+                                          'set!
+                                          '"not a variable transformer"
+                                          (wrap e w mod)
+                                          (wrap id w id-mod))))
+                                   ((displaced-lexical)
+                                    (psyntax-violation
+                                      'scope/out-of-context
+                                      'set!
+                                      '"identifier out of context"
+                                      (wrap id w mod)))
+                                   (else
+                                    (psyntax-violation
+                                      'syntax/set!
+                                      'set!
+                                      '"bad set!"
+                                      (source-wrap e w s mod)))))))
+                           tmp.1)
+                    ((lambda (tmp.2)
+                       (if tmp.2
+                           (apply (lambda (head tail val)
+                                    (build-call
+                                      s
+                                      (expand
+                                        (list (make-syntax
+                                                'setter
+                                                '((top))
+                                                '(hygiene capy))
+                                              head)
+                                        r
+                                        w
+                                        mod)
+                                      (map (lambda (e.1) (expand e.1 r w mod))
+                                           (append tail (list val)))))
+                                  tmp.2)
+                           (psyntax-violation
+                             'syntax/no-match
+                             '#f
+                             '"source expression failed to match any pattern"
+                             tmp)))
+                     ($sc-dispatch tmp '(_ (any . each-any) any)))))
+              ($sc-dispatch tmp '(_ any any))))
+           e)))
+      (begin
+        (global-extend 'local-syntax 'letrec-syntax '#t)
         (begin
-          (global-extend
-            'core
-            'letrec
-            (lambda (e r w s mod)
-              ((lambda (tmp)
-                 ((lambda (tmp.1)
-                    (if (if tmp.1
-                            (apply (lambda (id val e1 e2) (and-map id? id))
-                                   tmp.1)
-                            '#f)
-                        (apply (lambda (id val e1 e2)
-                                 (begin
-                                   (cond ((not (valid-bound-ids? id))
-                                          (report-violation!
-                                            'binding/duplicate-variable
-                                            'letrec
-                                            '"duplicate bound variable"
-                                            e
-                                            (duplicate-id id)))
-                                         (#f #f))
-                                   (let ((labels (gen-labels id)))
-                                     (let ((new-vars (map gen-var id)))
-                                       (let ((outer-w w))
-                                         (let ((w.1 (make-binding-wrap
-                                                      id
-                                                      labels
-                                                      w)))
-                                           (let ((r.1 (extend-var-env
-                                                        labels
-                                                        new-vars
-                                                        r)))
-                                             (let ((obs (current-expansion-observer)))
-                                               (if obs
-                                                   (call-with-scope
-                                                     obs
-                                                     'let
-                                                     s
-                                                     (lambda ()
-                                                       (begin
-                                                         (cond (obs
-                                                                (observe-binders!
-                                                                  obs
-                                                                  id
-                                                                  new-vars
-                                                                  s
-                                                                  outer-w))
-                                                               (#f #f))
-                                                         (build-letrec
-                                                           s
-                                                           id
-                                                           new-vars
-                                                           (map (lambda (x)
-                                                                  (expand
-                                                                    x
-                                                                    r.1
-                                                                    w.1
-                                                                    mod))
-                                                                val)
-                                                           (expand-body
-                                                             (cons e1 e2)
-                                                             (source-wrap
-                                                               e
-                                                               w.1
-                                                               s
-                                                               mod)
-                                                             r.1
-                                                             w.1
-                                                             mod)))))
-                                                   (begin
-                                                     (cond (obs
-                                                            (observe-binders!
-                                                              obs
-                                                              id
-                                                              new-vars
-                                                              s
-                                                              outer-w))
-                                                           (#f #f))
-                                                     (build-letrec
-                                                       s
-                                                       id
-                                                       new-vars
-                                                       (map (lambda (x)
-                                                              (expand
-                                                                x
-                                                                r.1
-                                                                w.1
-                                                                mod))
-                                                            val)
-                                                       (expand-body
-                                                         (cons e1 e2)
-                                                         (source-wrap
-                                                           e
-                                                           w.1
-                                                           s
-                                                           mod)
-                                                         r.1
-                                                         w.1
-                                                         mod))))))))))))
-                               tmp.1)
-                        (psyntax-violation
-                          'syntax/no-match
-                          '#f
-                          '"source expression failed to match any pattern"
-                          tmp)))
-                  ($sc-dispatch
-                    tmp
-                    '(_ #(each (any any)) any . each-any))))
-               e)))
+          (global-extend 'local-syntax 'let-syntax '#f)
           (begin
             (global-extend
               'core
-              'letrec*
-              (lambda (e r w s mod)
-                ((lambda (tmp)
-                   ((lambda (tmp.1)
-                      (if (if tmp.1
-                              (apply (lambda (id val e1 e2) (and-map id? id))
-                                     tmp.1)
-                              '#f)
-                          (apply (lambda (id val e1 e2)
-                                   (begin
-                                     (cond ((not (valid-bound-ids? id))
-                                            (report-violation!
-                                              'binding/duplicate-variable
-                                              'letrec*
-                                              '"duplicate bound variable"
-                                              e
-                                              (duplicate-id id)))
-                                           (#f #f))
-                                     (let ((labels (gen-labels id)))
-                                       (let ((new-vars (map gen-var id)))
-                                         (let ((outer-w w))
-                                           (let ((w.1 (make-binding-wrap
-                                                        id
-                                                        labels
-                                                        w)))
-                                             (let ((r.1 (extend-var-env
-                                                          labels
-                                                          new-vars
-                                                          r)))
-                                               (let ((obs (current-expansion-observer)))
-                                                 (if obs
-                                                     (call-with-scope
-                                                       obs
-                                                       'let
-                                                       s
-                                                       (lambda ()
-                                                         (begin
-                                                           (cond (obs
-                                                                  (observe-binders!
-                                                                    obs
-                                                                    id
-                                                                    new-vars
-                                                                    s
-                                                                    outer-w))
-                                                                 (#f #f))
-                                                           (build-letrec*
-                                                             s
-                                                             id
-                                                             new-vars
-                                                             (map (lambda (x)
-                                                                    (expand
-                                                                      x
-                                                                      r.1
-                                                                      w.1
-                                                                      mod))
-                                                                  val)
-                                                             (expand-body
-                                                               (cons e1 e2)
-                                                               (source-wrap
-                                                                 e
-                                                                 w.1
-                                                                 s
-                                                                 mod)
-                                                               r.1
-                                                               w.1
-                                                               mod)))))
-                                                     (begin
-                                                       (cond (obs
-                                                              (observe-binders!
-                                                                obs
-                                                                id
-                                                                new-vars
-                                                                s
-                                                                outer-w))
-                                                             (#f #f))
-                                                       (build-letrec*
-                                                         s
-                                                         id
-                                                         new-vars
-                                                         (map (lambda (x)
-                                                                (expand
-                                                                  x
-                                                                  r.1
-                                                                  w.1
-                                                                  mod))
-                                                              val)
-                                                         (expand-body
-                                                           (cons e1 e2)
-                                                           (source-wrap
-                                                             e
-                                                             w.1
-                                                             s
-                                                             mod)
-                                                           r.1
-                                                           w.1
-                                                           mod))))))))))))
-                                 tmp.1)
-                          (psyntax-violation
-                            'syntax/no-match
-                            '#f
-                            '"source expression failed to match any pattern"
-                            tmp)))
-                    ($sc-dispatch
-                      tmp
-                      '(_ #(each (any any)) any . each-any))))
-                 e)))
+              'syntax-case
+              expand-syntax-case)
             (begin
-              (global-extend
-                'core
-                'set!
-                (lambda (e r w s mod)
-                  ((lambda (tmp)
-                     ((lambda (tmp.1)
-                        (if (if tmp.1
-                                (apply (lambda (id val) (id? id)) tmp.1)
-                                '#f)
-                            (apply (lambda (id val)
-                                     (call-with-values
-                                       (lambda ()
-                                         (resolve-identifier id w r mod '#t))
-                                       (lambda (type value id-mod)
-                                         (case type
-                                           ((lexical)
-                                            (let ((obs (current-expansion-observer)))
-                                              (cond (obs
-                                                     (observe-lexical-ref!
-                                                       obs
-                                                       (source-annotation id)
-                                                       value
-                                                       '#t
-                                                       (id-introduced? id w)))
-                                                    (#f #f)))
-                                            (build-lexical-assignment
-                                              s
-                                              (syntax->datum id)
-                                              value
-                                              (expand val r w mod)))
-                                           ((global)
-                                            (let ((term (build-global-assignment
-                                                          s
-                                                          value
-                                                          (expand val r w mod)
-                                                          id-mod))
-                                                  (obs (current-expansion-observer)))
-                                              (begin
-                                                (cond (obs
-                                                       (observe-global-ref!
-                                                         obs
-                                                         (source-annotation id)
-                                                         (global-set-key term)
-                                                         (global-set-name term)
-                                                         '#t
-                                                         (id-introduced? id w)
-                                                         value
-                                                         id-mod))
-                                                      (#f #f))
-                                                term)))
-                                           ((macro)
-                                            (if (variable-transformer?
-                                                  (car value))
-                                                (expand-macro-with-frame
-                                                  value
-                                                  e
-                                                  r
-                                                  w
-                                                  s
-                                                  '#f
-                                                  mod
-                                                  (lambda (expanded)
-                                                    (expand
-                                                      expanded
-                                                      r
-                                                      empty-wrap
-                                                      mod)))
-                                                (psyntax-violation
-                                                  'syntax/set!
-                                                  'set!
-                                                  '"not a variable transformer"
-                                                  (wrap e w mod)
-                                                  (wrap id w id-mod))))
-                                           ((displaced-lexical)
-                                            (psyntax-violation
-                                              'scope/out-of-context
-                                              'set!
-                                              '"identifier out of context"
-                                              (wrap id w mod)))
-                                           (else
-                                            (psyntax-violation
-                                              'syntax/set!
-                                              'set!
-                                              '"bad set!"
-                                              (source-wrap e w s mod)))))))
-                                   tmp.1)
-                            ((lambda (tmp.2)
-                               (if tmp.2
-                                   (apply (lambda (head tail val)
-                                            (build-call
-                                              s
-                                              (expand
-                                                (list (make-syntax
-                                                        'setter
-                                                        '((top))
-                                                        '(hygiene capy))
-                                                      head)
-                                                r
-                                                w
-                                                mod)
-                                              (map (lambda (e.1)
-                                                     (expand e.1 r w mod))
-                                                   (append tail (list val)))))
-                                          tmp.2)
-                                   (psyntax-violation
-                                     'syntax/no-match
-                                     '#f
-                                     '"source expression failed to match any pattern"
-                                     tmp)))
-                             ($sc-dispatch tmp '(_ (any . each-any) any)))))
-                      ($sc-dispatch tmp '(_ any any))))
-                   e)))
+              (global-extend 'core 'syntax expand-syntax)
               (begin
-                (global-extend 'local-syntax 'letrec-syntax '#t)
+                (global-extend 'define-syntax 'define-syntax '())
                 (begin
-                  (global-extend 'local-syntax 'let-syntax '#f)
+                  (global-extend
+                    'define-syntax-parameter
+                    'define-syntax-parameter
+                    '())
                   (begin
                     (global-extend
-                      'core
-                      'syntax-case
-                      expand-syntax-case)
+                      'define-property
+                      'define-property
+                      '())
                     (begin
-                      (global-extend 'core 'syntax expand-syntax)
+                      (global-extend 'declare-role 'declare-role '())
                       (begin
-                        (global-extend 'define-syntax 'define-syntax '())
+                        (global-extend 'declare-type 'declare-type '())
                         (begin
                           (global-extend
-                            'define-syntax-parameter
-                            'define-syntax-parameter
-                            '())
+                            'core
+                            'annotate-type
+                            expand-annotate-type)
                           (begin
                             (global-extend
-                              'define-property
-                              'define-property
-                              '())
+                              'library-body
+                              '%library-body
+                              expand-library-body)
                             (begin
-                              (global-extend 'declare-role 'declare-role '())
-                              (begin
-                                (global-extend 'declare-type 'declare-type '())
-                                (begin
-                                  (global-extend
-                                    'core
-                                    'annotate-type
-                                    expand-annotate-type)
+                              (global-extend
+                                'core
+                                'syntax-parameterize
+                                expand-syntax-parameterize)
+                              (set! identifier-binding
+                                (lambda (id)
                                   (begin
-                                    (global-extend
-                                      'library-body
-                                      '%library-body
-                                      expand-library-body)
-                                    (begin
-                                      (global-extend
-                                        'core
-                                        'syntax-parameterize
-                                        expand-syntax-parameterize)
-                                      (set! identifier-binding
-                                        (lambda (id)
-                                          (begin
-                                            (if (id? id)
-                                                '#f
-                                                (psyntax-violation
-                                                  'macro-api/identifier-binding
-                                                  'identifier-binding
-                                                  '"not an identifier"
-                                                  id))
-                                            (let ((name (syntax-expression
-                                                          id)))
-                                              (let ((wrap.1 (syntax-wrap id)))
-                                                (let ((mod (syntax-module id)))
-                                                  (let ((result
-                                                          (id-var-name
-                                                            name
-                                                            wrap.1
-                                                            mod)))
-                                                    (cond ((eq? result name)
-                                                           '#f)
-                                                          ((global-property-label?
-                                                             result)
-                                                           '#f)
-                                                          ((let ((tmp (pair? result)))
-                                                             (or tmp
-                                                                 (vector?
-                                                                   result)))
-                                                           'lexical)
-                                                          (else
-                                                           '#f))))))))))))))))))))))))))))
+                                    (if (id? id)
+                                        '#f
+                                        (psyntax-violation
+                                          'macro-api/identifier-binding
+                                          'identifier-binding
+                                          '"not an identifier"
+                                          id))
+                                    (let ((name (syntax-expression id)))
+                                      (let ((wrap.1 (syntax-wrap id)))
+                                        (let ((mod (syntax-module id)))
+                                          (let ((result
+                                                  (id-var-name
+                                                    name
+                                                    wrap.1
+                                                    mod)))
+                                            (cond ((eq? result name) '#f)
+                                                  ((global-property-label?
+                                                     result)
+                                                   '#f)
+                                                  ((let ((tmp (pair? result)))
+                                                     (or tmp (vector? result)))
+                                                   'lexical)
+                                                  (else
+                                                   '#f))))))))))))))))))))))))
 
 (define with-syntax
   (let ((make-syntax make-syntax))

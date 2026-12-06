@@ -1956,7 +1956,11 @@
                 (values type label mod))
               (values type value mod)))
           (values 'displaced-lexical #f #f))))
-    (let ((n (id-var-name id w mod)))
+    ;; A syntax object resolves in its own module, as in `syntax-type`: a top-level definition
+    ;; records its label under the module of the defined identifier (`expand-top-sequence`), so
+    ;; looking the identifier up under the module of the surrounding form (`set!` of a name
+    ;; `generate-temporaries` made, say) misses the definition.
+    (let ((n (id-var-name id w (or (and (syntax? id) (syntax-module id)) mod))))
       (cond
         ((global-property-label? n)
           (resolve-global
@@ -5484,6 +5488,23 @@
                                (source-wrap e w s mod)
                                r w mod)))))])))
       
+  ;; Whether TERM, the `global-set` of an identifier resolved in ID-MOD, assigns a variable
+  ;; that the library or program being expanded imported (R6RS 7.1: imported variables are
+  ;; immutable). The library that defines a variable may assign it, also in the expansion of its
+  ;; macros in another unit, where ID-MOD is that library. Scripts and the REPL, which expand in
+  ;; namespaces, and boot files may assign any variable.
+  (define (imported-assignment? term id-mod)
+    (let ((u (current-unit)))
+      (and u
+        (memq (unit-kind u) '(library program))
+        (not (unit-namespace? u))
+        (not (equal? (global-set-key term) '(|#%capy|)))
+        (not (let ((key (unit-key u))) (and (pair? key) (eq? (car key) 'boot))))
+        (let ((home (if (and (pair? id-mod) (memq (car id-mod) '(hygiene private public)))
+                      (cdr id-mod)
+                      (env-key (expansion-env)))))
+          (not (equal? (global-set-key term) home))))))
+
   (global-extend 'core 'set!
     (lambda (e r w s mod)
       (syntax-case e () 
@@ -5499,6 +5520,9 @@
               [(global)
                 (let ((term (build-global-assignment s value (expand #'val r w mod) id-mod))
                       (obs (current-expansion-observer)))
+                  (if (imported-assignment? term id-mod)
+                    (psyntax-violation 'scope/assign-imported 'set!
+                      "cannot assign an imported variable" (source-wrap e w s mod) (wrap #'id w mod)))
                   (if obs
                     (observe-global-ref! obs (source-annotation #'id) (global-set-key term)
                       (global-set-name term) #t (id-introduced? #'id w) value id-mod))
