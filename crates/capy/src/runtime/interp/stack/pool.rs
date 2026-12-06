@@ -193,7 +193,7 @@ pub fn ensure_stack<'gc>(ctx: MutationContext<'gc>) {
 fn stack_limit_bytes() -> usize {
     static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *LIMIT.get_or_init(|| match crate::utils::flags::stack_limit() {
-        0 => (crate::utils::flags::gc_max_heap() / 4).max(8 << 20),
+        0 => (crate::heap::tuning::effective_max_heap_bytes(crate::heap::tuning::current()) / 4).max(8 << 20),
         bytes => bytes,
     })
 }

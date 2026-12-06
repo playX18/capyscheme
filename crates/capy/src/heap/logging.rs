@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mmtk::{MMTKBuilder, util::options::GCTriggerSelector};
+use mmtk::MMTKBuilder;
 
 use crate::{
     heap::{MMTK, mm::MemoryManager},
@@ -202,27 +202,18 @@ pub(crate) fn init_rust_logger() {
 }
 
 pub(crate) fn mmtk_builder() -> MMTKBuilder {
-    let mut builder = MMTKBuilder::new();
-
-    if !flags::is_set(FlagId::mmtk_gc_trigger) {
-        super::heuristics::set_default_max_heap_bytes(super::heuristics::auto_max_heap_bytes(
-            builder.options.gc_trigger.max_heap_size(),
-        ));
-        builder.options.gc_trigger.set(GCTriggerSelector::Delegated);
+    let tuning = super::tuning::current();
+    for warning in &tuning.warnings {
+        eprintln!(";; capy: gc: warning: {warning}");
     }
+    if flags::gc_tune_log() {
+        eprint!("{}", super::tuning::render(tuning));
+    }
+    let mut builder = super::tuning::build_builder(tuning);
 
     if process_args_request_gc_logging() || flags::gc_log() {
         set_gc_logging_enabled(true);
         builder.options.count_live_bytes_in_gc.set(true);
-    }
-
-    if !flags::is_set(FlagId::gc_plan)
-        || !crate::heap::plans::is_allowed_plan(*builder.options.plan)
-    {
-        builder
-            .options
-            .plan
-            .set(mmtk::util::options::PlanSelector::ConcurrentImmix);
     }
 
     builder

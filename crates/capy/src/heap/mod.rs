@@ -36,6 +36,7 @@ pub mod pin;
 pub mod plans;
 pub mod ptr;
 pub(crate) mod scanning;
+pub(crate) mod tuning;
 pub mod space;
 pub(crate) mod sync;
 pub mod traits;
@@ -73,7 +74,12 @@ impl GarbageCollector {
             finalizers: Finalizers::new(),
             weak: WeakProcessingState::new(),
             threads: ThreadManager::new(),
-            mmtk: mmtk.build(),
+            mmtk: {
+                let mmtk = mmtk.build();
+                // SAFETY: nothing has run on the new instance yet.
+                unsafe { heuristics::observer::observe_trigger(&mmtk) };
+                mmtk
+            },
             global_registry: global::GlobalRegistry::new(),
             constraints: RwLock::new(constraint_set),
         };

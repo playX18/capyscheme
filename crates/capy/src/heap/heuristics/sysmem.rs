@@ -9,6 +9,25 @@ pub(crate) fn system_memory() -> Option<SystemMemory> {
     imp::system_memory()
 }
 
+pub(crate) fn cgroup_memory_limit() -> Option<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"]
+            .iter()
+            .find_map(|path| parse_cgroup_limit(&std::fs::read_to_string(path).ok()?))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// `max` means unlimited.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+pub(crate) fn parse_cgroup_limit(text: &str) -> Option<usize> {
+    text.trim().parse::<usize>().ok()
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use super::SystemMemory;

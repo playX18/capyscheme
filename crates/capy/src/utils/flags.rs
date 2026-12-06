@@ -42,6 +42,7 @@ pub enum Value {
 #[derive(Debug)]
 pub struct FlagValue {
     pub set: bool,
+    pub valid: bool,
     pub value: Value,
 }
 
@@ -70,12 +71,14 @@ impl Flags {
                 FlagKind::Path => match get_os(def.env) {
                     None => FlagValue {
                         set: false,
+                        valid: true,
                         value: Value::Path(None),
                     },
                     Some(raw) => {
                         let path = (!raw.is_empty()).then(|| PathBuf::from(raw));
                         FlagValue {
                             set: true,
+                            valid: true,
                             value: Value::Path(path),
                         }
                     }
@@ -83,20 +86,46 @@ impl Flags {
                 _ => match get(def.env) {
                     None => FlagValue {
                         set: false,
+                        valid: true,
                         value: default_value(def),
                     },
                     Some(raw) => {
                         let (value, warning) = parse_value(def, &raw);
+                        let valid = warning.is_none();
                         if let Some(warning) = warning {
                             errors.push(warning);
                         }
-                        FlagValue { set: true, value }
+                        FlagValue {
+                            set: true,
+                            valid,
+                            value,
+                        }
                     }
                 },
             };
             values.push(flag_value);
         }
         Self { values, errors }
+    }
+
+    pub(crate) fn parse_with(get: &dyn Fn(&str) -> Option<String>) -> Self {
+        Self::parse_from(get, &|name| get(name).map(OsString::from))
+    }
+
+    pub(crate) fn get(&self, id: FlagId) -> &FlagValue {
+        &self.values[id as usize]
+    }
+
+    pub(crate) fn explicit(&self, id: FlagId) -> bool {
+        let flag = self.get(id);
+        flag.set
+            && flag.valid
+            && match &flag.value {
+                Value::Text(text) => text.is_some(),
+                Value::Word(word) => !word.is_empty(),
+                Value::Path(path) => path.is_some(),
+                _ => true,
+            }
     }
 }
 
@@ -424,8 +453,14 @@ define_flags! {
     gc_heuristic: Enum("predictive", "generational", "runway", "goal", "proportional", "floor", "eager", "deferred", "banded", "overhead", "balanced", "concurrent"), "CAPY_GC_HEURISTIC", Some("--gc-heuristic"), "predictive", "gc",
         "GC policy preset (sets --gc-trigger-policy, --gc-sizing and --gc-pacing). Trigger-only presets: predictive (Shenandoah-style predictor), generational, runway (ZGC-style), goal (Go-style), proportional (BDWGC-style), floor, eager, deferred. Sizing presets (plan-driven): banded (Ruby's ratio band), overhead (GC CPU controller), balanced (MemBalancer). concurrent = goal + balanced + tax pacing.";
 
+    capy_gc_trigger: Enum("predictive", "generational", "runway", "goal", "proportional", "floor", "eager", "deferred"), "CAPY_GC_TRIGGER", Some("--capy-gc-trigger"), "", "gc",
+        "Capy's additional GC trigger (adds collections to the plan's own rule). Used only when the MMTk trigger is Delegated (MMTK_GC_TRIGGER unset or Delegated); ignored, with a warning, under FixedHeapSize/DynamicHeapSize and for plans that pace themselves. Default: chosen by the plan (see CAPY_GC_TUNE_LOG). runway, goal and proportional also decide when concurrent marking starts (replacing the plan's allocated > heap/2 rule).";
+
     gc_trigger_policy: Enum("predictive", "generational", "runway", "goal", "proportional", "floor", "eager", "deferred"), "CAPY_GC_TRIGGER_POLICY", Some("--gc-trigger-policy"), "", "gc",
-        "When to start a GC; overrides the trigger of the --gc-heuristic preset. runway, goal and proportional also decide when concurrent marking starts (replacing the plan's allocated > heap/2 rule).";
+        "Deprecated alias of CAPY_GC_TRIGGER (which wins when both are set).";
+
+    gc_tune_log: Bool, "CAPY_GC_TUNE_LOG", Some("--gc-tune-log"), "0", "gc",
+        "Print the effective GC configuration (plan, trigger, heap sizes) and where each value came from to stderr at startup.";
 
     gc_sizing: Enum("free-target", "banded", "overhead", "balanced"), "CAPY_GC_SIZING", Some("--gc-sizing"), "", "gc",
         "How big the heap is after a GC; overrides the sizing of the --gc-heuristic preset.";
@@ -524,10 +559,10 @@ define_flags! {
         "Largest live Scheme stack of one thread, in bytes, before a deeper call raises a `stack overflow` assertion violation (0 = a quarter of CAPY_GC_MAX_HEAP). The check runs when a call needs a new stack segment, so the limit is rounded up to a segment (512 KiB).";
 
     gc_plan: Text, "MMTK_PLAN", Some("--gc-plan"), "", "gc",
-        "MMTk GC plan: StickyImmix, ConcurrentImmix, MarkSweep, IncrementalMarkSweep, Immix, SemiSpace, GenImmix, GenCopy, Regional or ConcurrentGenImmix (default ConcurrentImmix). Regional, ConcurrentGenImmix and IncrementalMarkSweep start their own cycles and ignore --gc-trigger-policy (see MMTK_INCREMENTAL_MARKSWEEP_* and MMTK_CONGENIMMIX_*).";
+        "MMTk GC plan (case-sensitive): StickyImmix, ConcurrentImmix, MarkSweep, IncrementalMarkSweep, Immix, SemiSpace, GenImmix, GenCopy, Regional or ConcurrentGenImmix (default ConcurrentImmix; an invalid value warns and uses the default). Regional, ConcurrentGenImmix and IncrementalMarkSweep start their own cycles and ignore --gc-trigger-policy (see MMTK_INCREMENTAL_MARKSWEEP_* and MMTK_CONGENIMMIX_*).";
 
     mmtk_gc_trigger: Text, "MMTK_GC_TRIGGER", Some("--gc-trigger"), "", "gc",
-        "MMTk GC trigger override; also read by MMTk itself, capy uses it for the default max heap.";
+        "MMTk's own trigger: Delegated, FixedHeapSize:<size> or DynamicHeapSize:<min>,<max> (size = digits plus an optional k/m/g/t). Honored for every plan. Unset: Delegated, with capy's triggers and auto sizing. An invalid value warns and is ignored.";
 
     engine: Enum("rust", "template"), "CAPY_ENGINE", Some("--engine"), "", "engine",
         "Execution engine: rust, template, or unset for the build default.";

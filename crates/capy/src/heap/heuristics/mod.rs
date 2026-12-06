@@ -13,7 +13,6 @@ use mmtk::{
     util::{
         conversions::bytes_to_pages_up,
         heap::{GCTriggerPolicy, SpaceStats},
-        options::GCTriggerSelector,
     },
 };
 
@@ -26,19 +25,14 @@ use crate::{
 mod eager;
 mod generational;
 mod goal;
+pub(crate) mod observer;
 pub(crate) mod pacer;
 mod predictive;
 mod proportional;
 mod runway;
 mod sizing;
-mod sysmem;
+pub(crate) mod sysmem;
 
-const DEFAULT_MAX_HEAP_BYTES: usize = 2 * 1024 * 1024 * 1024;
-/// The default maximum heap is `physical RAM / divisor`.
-const AUTO_MAX_HEAP_RAM_DIVISOR: usize = 4;
-/// The default starting heap is `physical RAM / divisor`, never below the floor.
-const AUTO_INIT_HEAP_RAM_DIVISOR: usize = 64;
-const AUTO_INIT_HEAP_MIN_BYTES: usize = 32 * 1024 * 1024;
 const DEFAULT_MIN_FREE_THRESHOLD_PERCENT: usize = 10;
 const DEFAULT_INIT_FREE_THRESHOLD_PERCENT: usize = 50;
 const DEFAULT_HEAP_GROWTH_FREE_PERCENT: usize = 75;
@@ -50,8 +44,6 @@ const DEFAULT_ALLOC_SPIKE_FACTOR_PERCENT: usize = 5;
 const DEFAULT_LEARNING_STEPS: usize = 5;
 const DEFAULT_PREDICTIVE_DECAY_FACTOR: f64 = 0.5;
 const DEFAULT_GUARANTEED_GC_INTERVAL: Duration = Duration::from_secs(5 * 60);
-
-static DEFAULT_MAX_HEAP_OVERRIDE: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TriggerPolicy {
@@ -104,7 +96,7 @@ macro_rules! policy_words {
         impl $policy {
             const WORDS: &'static [(&'static str, Self)] = &[$(($word, Self::$variant)),*];
 
-            fn from_word(value: &str) -> Option<Self> {
+            pub(crate) fn from_word(value: &str) -> Option<Self> {
                 Self::WORDS
                     .iter()
                     .find(|(word, _)| word.eq_ignore_ascii_case(value))
@@ -171,7 +163,7 @@ impl PolicySet {
         }
     }
 
-    fn preset(word: &str) -> Option<Self> {
+    pub(crate) fn preset(word: &str) -> Option<Self> {
         use PacingPolicy::{Off, Tax};
         use SizingPolicy::{Balanced, Banded, FreeTarget, Overhead};
         use TriggerPolicy::*;
@@ -254,12 +246,12 @@ pub(crate) struct HeuristicConfig {
 }
 
 impl HeuristicConfig {
-    fn defaults_for(policies: PolicySet) -> Self {
+    fn defaults_for(policies: PolicySet, max_heap_bytes: usize) -> Self {
         let mut config = Self {
             trigger: policies.trigger,
             sizing: policies.sizing,
             pacing: policies.pacing,
-            max_heap_bytes: configured_max_heap_bytes(),
+            max_heap_bytes,
             initial_heap_bytes: usize::MAX,
             heap_growth_free_percent: DEFAULT_HEAP_GROWTH_FREE_PERCENT,
             min_free_threshold_percent: DEFAULT_MIN_FREE_THRESHOLD_PERCENT,
@@ -309,53 +301,23 @@ impl HeuristicConfig {
         PolicySet::new(self.trigger, self.sizing, self.pacing)
     }
 
-    /// Resolves the preset (`--gc-heuristic`) and then any explicit per-axis flags.
-    fn resolve_policies() -> PolicySet {
-        let mut policies =
-            PolicySet::preset(flags::gc_heuristic()).unwrap_or(PolicySet::PREDICTIVE);
-        if flags::is_set(FlagId::gc_trigger_policy)
-            && let Some(trigger) = TriggerPolicy::from_word(flags::gc_trigger_policy())
-        {
-            policies.trigger = trigger;
-        }
-        if flags::is_set(FlagId::gc_sizing)
-            && let Some(sizing) = SizingPolicy::from_word(flags::gc_sizing())
-        {
-            policies.sizing = sizing;
-        }
-        if flags::is_set(FlagId::gc_pacing)
-            && let Some(pacing) = PacingPolicy::from_word(flags::gc_pacing())
-        {
-            policies.pacing = pacing;
-        }
-        if policies.trigger == TriggerPolicy::Generational && !plan_is_generational() {
-            log::warn!(
-                target: GC_LOG_TARGET,
-                "generational trigger policy needs the GenImmix, GenCopy or StickyImmix plan; using predictive"
-            );
-            policies.trigger = TriggerPolicy::Predictive;
-        }
-        policies
-    }
-
     pub(crate) fn from_env() -> Self {
-        let mut config = Self::defaults_for(Self::resolve_policies());
+        let tuning = super::tuning::current();
+        let delegated = tuning
+            .delegated
+            .as_ref()
+            .expect("the capy trigger policy exists only under the Delegated MMTk trigger");
+        let mut config = Self::defaults_for(
+            PolicySet::new(
+                delegated.capy_trigger.value,
+                delegated.sizing.value,
+                delegated.pacing.value,
+            ),
+            delegated.max_heap.value,
+        );
+        config.initial_heap_bytes = delegated.initial_heap.value;
+        config.heap_growth_free_percent = delegated.growth_free_percent.value;
 
-        if flags::is_set(FlagId::gc_max_heap) {
-            config.max_heap_bytes = flags::gc_max_heap();
-        }
-        config.initial_heap_bytes = if flags::is_set(FlagId::gc_init_heap) {
-            // An explicit zero still means "fixed at max"; the policy clamps to max.
-            match flags::gc_init_heap() {
-                0 => usize::MAX,
-                initial => initial,
-            }
-        } else {
-            auto_initial_heap_bytes(config.max_heap_bytes)
-        };
-        if flags::is_set(FlagId::gc_heap_growth_free_percent) {
-            config.heap_growth_free_percent = flags::gc_heap_growth_free_percent();
-        }
         if flags::is_set(FlagId::gc_min_free_percent) {
             config.min_free_threshold_percent = flags::gc_min_free_percent();
         }
@@ -1178,10 +1140,6 @@ impl GCTriggerPolicy<MemoryManager> for CapyTriggerPolicy {
             }
             SizingState::Banded(_) | SizingState::Overhead(_) => {}
         }
-        {
-            let mut global_stats = crate::runtime::GLOBAL_STATS.lock();
-            global_stats.start_gc_at(now);
-        }
         let free_at_start = self
             .snapshot_with(pages_to_bytes(plan.get_reserved_pages()), 0)
             .effective_free_bytes();
@@ -1261,10 +1219,6 @@ impl GCTriggerPolicy<MemoryManager> for CapyTriggerPolicy {
                 expected,
             );
         }
-        crate::runtime::gc_stats::mark_pause_end(
-            crate::runtime::vm::base::real_time_ms(),
-            crate::runtime::vm::base::cpu_time_ms(),
-        );
     }
 
     fn on_gc_release(&self, mmtk: &'static MMTK<MemoryManager>) {
@@ -1281,18 +1235,12 @@ impl GCTriggerPolicy<MemoryManager> for CapyTriggerPolicy {
         }
         self.used_before_release
             .store(mmtk.get_plan().get_used_pages(), Ordering::Relaxed);
-        crate::runtime::gc_stats::mark_gc_release(mmtk::memory_manager::used_bytes(mmtk));
     }
 
     fn on_gc_end(&self, mmtk: &'static MMTK<MemoryManager>) {
         let now = Instant::now();
-        {
-            let mut global_stats = crate::runtime::GLOBAL_STATS.lock();
-            global_stats.end_gc_at(now);
-        }
         let plan = mmtk.get_plan();
         let used_bytes = pages_to_bytes(plan.get_used_pages());
-        crate::runtime::gc_stats::mark_gc_end(used_bytes);
         self.used_at_last_gc_end
             .store(used_bytes, Ordering::Relaxed);
         let (growth_free, min_free) = {
@@ -1438,47 +1386,6 @@ pub(crate) fn create_gc_trigger() -> Box<dyn GCTriggerPolicy<MemoryManager>> {
     Box::new(CapyTriggerPolicy::new())
 }
 
-pub(crate) fn set_default_max_heap_bytes(bytes: usize) {
-    DEFAULT_MAX_HEAP_OVERRIDE.store(bytes, Ordering::Relaxed);
-}
-
-pub(crate) fn configured_max_heap_bytes() -> usize {
-    if flags::is_set(FlagId::gc_max_heap) {
-        return flags::gc_max_heap();
-    }
-
-    let overridden = DEFAULT_MAX_HEAP_OVERRIDE.load(Ordering::Relaxed);
-    if overridden != 0 {
-        return overridden;
-    }
-
-    match flags::mmtk_gc_trigger().and_then(|value| value.parse::<GCTriggerSelector>().ok()) {
-        Some(GCTriggerSelector::FixedHeapSize(bytes)) => bytes,
-        Some(GCTriggerSelector::DynamicHeapSize(_, bytes)) => bytes,
-        _ => DEFAULT_MAX_HEAP_BYTES,
-    }
-}
-
-/// Default maximum heap: a quarter of physical memory, or `fallback` when that cannot be read.
-pub(crate) fn auto_max_heap_bytes(fallback: usize) -> usize {
-    match sysmem::system_memory() {
-        Some(memory) => (memory.total / AUTO_MAX_HEAP_RAM_DIVISOR).max(AUTO_INIT_HEAP_MIN_BYTES),
-        None => fallback,
-    }
-}
-
-/// 1/64 of physical memory, at least 32M and at most `max`; a quarter of `max` when
-/// memory size cannot be read.
-fn auto_initial_heap_bytes(max: usize) -> usize {
-    match sysmem::system_memory() {
-        Some(memory) => {
-            let floor = AUTO_INIT_HEAP_MIN_BYTES.min(max);
-            (memory.total / AUTO_INIT_HEAP_RAM_DIVISOR).clamp(floor, max.max(floor))
-        }
-        None => max / 4,
-    }
-}
-
 /// Next heap size from post-GC live pages: grows at once toward `used / (1 - free%)`, by at
 /// least 25% when under minimum free, and shrinks only after `HEAP_SHRINK_AFTER_CYCLES`
 /// cycles with the target under half the size. Returns the size and shrink streak.
@@ -1510,14 +1417,6 @@ fn next_heap_pages(
         }
     }
     (next.clamp(initial.min(max), max), streak)
-}
-
-fn plan_is_generational() -> bool {
-    flags::gc_plan().is_some_and(|plan| {
-        ["GenImmix", "GenCopy", "StickyImmix"]
-            .iter()
-            .any(|name| plan.eq_ignore_ascii_case(name))
-    })
 }
 
 fn percent_of(total: usize, percent: usize) -> usize {

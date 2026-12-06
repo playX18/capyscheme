@@ -96,7 +96,7 @@ pub fn vm_layout(builder: &mut MMTKBuilder) {
 
     #[cfg(feature = "aslr")]
     let size = match *builder.options.gc_trigger {
-        GCTriggerSelector::Delegated => super::heuristics::configured_max_heap_bytes(),
+        GCTriggerSelector::Delegated => super::tuning::effective_max_heap_bytes(super::tuning::current()),
         _ => builder.options.gc_trigger.max_heap_size(),
     };
 
