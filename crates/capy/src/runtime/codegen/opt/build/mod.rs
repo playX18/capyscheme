@@ -2997,8 +2997,14 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.effect_op(Op::StoreCell, &[cell, value], None);
     }
 
+    /// The barrier before a store of `value` into `obj`. A store of an immediate creates no
+    /// pointer, so the generational and card barriers can skip it. The SATB barrier cannot:
+    /// it must record the value the store overwrites, or the concurrent marker may never see
+    /// an object the mutator moved elsewhere (`(let ([old (vector-ref v i)]) (vector-set! v i
+    /// #f) old)` frees `old`).
     fn write_barrier(&mut self, obj: Value, value: Value) {
-        if let ValueDef::Inst(inst) = self.func.value_def(value)
+        if !crate::runtime::codegen::gc::GcPlanInfo::get().barrier_covers_overwritten()
+            && let ValueDef::Inst(inst) = self.func.value_def(value)
             && matches!(
                 self.func.insts[inst].op,
                 Op::BoolToValue

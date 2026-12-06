@@ -39,6 +39,14 @@ pub struct GcPlanInfo {
 }
 
 impl GcPlanInfo {
+    /// Whether a store needs its barrier whatever value it stores. The SATB barrier records
+    /// the value a store overwrites, so storing a fixnum or a boolean needs it as much as
+    /// storing a pointer. The generational and card barriers only record pointers a store
+    /// creates.
+    pub fn barrier_covers_overwritten(&self) -> bool {
+        self.barrier == BarrierSelector::SATBBarrier
+    }
+
     pub fn get() -> &'static Self {
         static INFO: OnceLock<GcPlanInfo> = OnceLock::new();
         INFO.get_or_init(Self::read)

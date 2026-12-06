@@ -332,7 +332,15 @@ impl ObjectSlot {
 
 impl Slot for ObjectSlot {
     fn load(&self) -> Option<ObjectReference> {
-        let object: Option<ObjectReference> = unsafe { self.addr.load() };
+        let bits: usize = unsafe { self.addr.load() };
+        // A slot is read twice: by the tracer that saw a cell in it and then here. A concurrent
+        // marker runs beside the mutator, which may store a fixnum, a boolean or another
+        // immediate in between. The SATB barrier has recorded the pointer it overwrote, so
+        // the slot is simply skipped.
+        if bits as u64 & crate::runtime::objectmodel::Value::NOT_CELL_MASK as u64 != 0 {
+            return None;
+        }
+        let object = ObjectReference::from_raw_address(unsafe { Address::from_usize(bits) });
         if crate::heap::migrate::rewriting()
             && let Some(new) = object.and_then(crate::heap::migrate::replacement)
         {
@@ -358,5 +366,44 @@ impl Slot for ObjectSlot {
 
     fn store(&self, object: ObjectReference) {
         unsafe { self.addr.store(object.to_raw_address().as_usize()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ObjectSlot;
+    use crate::runtime::objectmodel::Value;
+    use mmtk::util::Address;
+    use mmtk::vm::slot::Slot;
+
+    fn load(word: u64) -> Option<usize> {
+        let mut cell = word;
+        let slot = ObjectSlot::from_address(Address::from_mut_ptr(&mut cell));
+        slot.load().map(|object| object.to_raw_address().as_usize())
+    }
+
+    /// A concurrent marker can find an immediate in a slot that held a pointer when the
+    /// object's tracer looked at it. The slot then holds no reference.
+    #[test]
+    fn a_slot_holding_an_immediate_holds_no_reference() {
+        for value in [
+            Value::VALUE_FALSE,
+            Value::VALUE_TRUE,
+            Value::VALUE_NULL,
+            Value::VALUE_UNDEFINED,
+            Value::VALUE_UNSPECIFIED,
+            Value::VALUE_EMPTY,
+            Value::from_i32(68815).raw_i64(),
+            Value::from_i32(-1).raw_i64(),
+            Value::from_f64(1.5).raw_i64(),
+            Value::from_char('x').raw_i64(),
+        ] {
+            assert_eq!(load(value as u64), None, "{value:#x}");
+        }
+    }
+
+    #[test]
+    fn a_slot_holding_a_pointer_holds_it() {
+        assert_eq!(load(0x2001_8e7c_728), Some(0x2001_8e7c_728));
     }
 }
