@@ -124,14 +124,15 @@ pub(crate) fn plan_profile(plan: PlanSelector) -> PlanProfile {
     let (init_floor, growth, low_core, trigger, self_paced, cap_threads) = match plan {
         ConcurrentImmix => (64 * MIB, 75, Some(80), Some(TriggerPolicy::Predictive), false, true),
         ConcurrentGenImmix => (128 * MIB, 75, None, None, true, true),
-        IncrementalMarkSweep => (64 * MIB, 80, None, None, true, false),
+        IncrementalMarkSweep => (64 * MIB, 75, None, None, true, false),
         Regional => (64 * MIB, 75, None, None, true, true),
         Immix => (32 * MIB, 75, None, Some(TriggerPolicy::Predictive), false, false),
-        StickyImmix | GenImmix | GenCopy => {
-            (64 * MIB, 75, None, Some(TriggerPolicy::Generational), false, false)
+        GenImmix => (64 * MIB, 75, None, Some(TriggerPolicy::Generational), false, false),
+        StickyImmix | GenCopy => {
+            (64 * MIB, 75, None, Some(TriggerPolicy::Predictive), false, false)
         }
         SemiSpace => (64 * MIB, 75, None, Some(TriggerPolicy::Predictive), false, false),
-        MarkSweep => (32 * MIB, 80, None, Some(TriggerPolicy::Predictive), false, false),
+        MarkSweep => (32 * MIB, 75, None, Some(TriggerPolicy::Predictive), false, false),
         _ => (32 * MIB, 75, None, Some(TriggerPolicy::Predictive), false, false),
     };
     PlanProfile {
