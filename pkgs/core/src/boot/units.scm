@@ -176,7 +176,10 @@
          [base (if (or (not key) (equal? key (env-key env))) env (global-environment key))]
          [scope (if public? (env-public-interface base) base)]
          [origin (or (env-origin scope sym)
-                   (and key (not (equal? key (env-key env))) (cons key sym)))]
+                   (and key (not (equal? key (env-key env)))
+                     (begin
+                       (check-foreign-variable! u base key sym (and (pair? src) (car src)))
+                       (cons key sym))))]
          [own? (and origin (not (unit-namespace? u)) (equal? (car origin) (unit-key u)))])
     (cond
       ;; a name of `(#%capy)` that a boot file defines is the primitive's variable (see
@@ -191,6 +194,32 @@
           (%unit-set-forward-refs! u
             (cons (cons sym (and (pair? src) (car src))) (%unit-forward-refs u))))
         (list (unit-key u) sym (unit-own-slot! u sym))])))
+
+;; A reference from U to the variable SYM of the library KEY (environment BASE) that BASE does not
+;; bind: a macro of KEY introduced it. When KEY is instantiated without such a variable, linking U
+;; fails with "unbound import", reported on the first file that loads U. The error belongs to the
+;; reference at SRC, so it is reported here: a diagnostic of U in the collect mode, else raised.
+(define (check-foreign-variable! u base key sym src)
+  (if (and (memq (unit-kind u) '(library program))
+        (not (namespace? base))
+        (not (equal? key '(|#%capy|))))
+    (let ([inst (library-instance (current-library-registry) key)])
+      (if (and inst (not (instance-variable inst sym)))
+        (let ([sink (collecting-sink)]
+              [lib (format #f "~a" (library-key-name key))]
+              [c (error-condition 'compile "unbound variable" sym key)])
+          (if sink
+            (let ([span (and src (sourcev->diagnostic-span src))])
+              (sink-add! sink
+                (diagnostic-vector 'error 'unbound-variable
+                  (string-append "unbound variable `" (symbol->string sym) "` of " lib)
+                  span
+                  (if span (list (list span 'primary (string-append "not bound in " lib))) '())
+                  (list (string-append "a macro of " lib " refers to a variable that " lib
+                          " does not define"))
+                  '())
+                c))
+            (raise c)))))))
 
 (define (unit-assignment-slot u key sym public? . src)
   (let ([found (apply unit-binding-slot u key sym public? src)])
