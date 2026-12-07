@@ -547,7 +547,7 @@
 
 (define current-jiffy microsecond)
 (define jiffies-per-second (lambda () 1000000))
-(define current-second (lambda () (/ (microsecond) 1000000.0)))
+(define current-second (lambda () ((|#%primitive| %current-second))))
 
 (define gcd2
   (lambda (a b)
@@ -619,14 +619,26 @@
 
 (define vector-map
   (lambda (proc vec1 . vec2)
-    (list->vector
-      (apply map proc (vector->list vec1)
-        (map vector->list vec2)))))
+    (if (and (null? vec2) (vector? vec1) (procedure? proc))
+      (let ((n (vector-length vec1)))
+        (let ((out (make-vector n #f)))
+          (let loop ((i 0))
+            (if (< i n)
+              (begin (vector-set! out i (proc (vector-ref vec1 i))) (loop (+ i 1)))
+              out))))
+      (list->vector
+        (apply map proc (vector->list vec1)
+          (map vector->list vec2))))))
 
 (define vector-for-each
   (lambda (proc vec1 . vec2)
-    (apply for-each proc (vector->list vec1)
-      (map vector->list vec2))))
+    (if (and (null? vec2) (vector? vec1) (procedure? proc))
+      (let ((n (vector-length vec1)))
+        (let loop ((i 0))
+          (if (< i n)
+            (begin (proc (vector-ref vec1 i)) (loop (+ i 1))))))
+      (apply for-each proc (vector->list vec1)
+        (map vector->list vec2)))))
 
 (define (bytevector->u8-list bv) (bytevector->list bv))
 

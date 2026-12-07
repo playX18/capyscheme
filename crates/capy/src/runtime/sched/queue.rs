@@ -16,8 +16,7 @@ use crate::heap::sync::thread::{Thread, VirtualThread};
 use crate::runtime::fluids::DynamicState;
 use crate::runtime::interp::stack::StackPool;
 
-/// Bounds the latency of a lost notify.
-const IDLE_RECHECK: Duration = Duration::from_millis(10);
+const IDLE_RECHECK: Duration = Duration::from_millis(250);
 
 /// Dispatches between global-queue checks (from Go).
 const GLOBAL_CHECK_INTERVAL: u64 = 61;

@@ -11,6 +11,9 @@ use super::queue::Shared;
 /// Sampling period. A slice can overrun its quantum by at most this much.
 pub(crate) const TICK: Duration = Duration::from_millis(2);
 
+const IDLE_TICKS: u64 = 50;
+const IDLE_PERIOD: Duration = Duration::from_millis(20);
+
 /// Ticks between priority boosts (100 ms).
 const BOOST_TICKS: u64 = 50;
 
@@ -25,8 +28,10 @@ fn sysmon_main(shared: Arc<Shared>) {
     let mut seen = vec![(0u64, 0u64); shared.slots.len()];
     let quantum_ticks = shared.quantum.as_nanos().div_ceil(TICK.as_nanos()) as u64;
     let mut ticks = 0u64;
+    let mut quiet = 0u64;
     loop {
-        std::thread::sleep(TICK);
+        std::thread::sleep(if quiet >= IDLE_TICKS { IDLE_PERIOD } else { TICK });
+        quiet = if shared.queued() == 0 { quiet + 1 } else { 0 };
         if shared.stop.load(Ordering::Relaxed) {
             return;
         }

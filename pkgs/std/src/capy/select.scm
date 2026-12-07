@@ -60,13 +60,4 @@
                           [(he ...) handler-exprs]
                           [df has-default])
               #'(run-select (vector ce ...) (vector he ...) df)))])))
-  (define (channel-recv/timeout ch secs)
-    "Receive from `ch` within `secs` seconds. Returns three values:
-    the value, #t and #f on success; #f, #f and #f when `ch` is closed
-    and drained; #f, #f and #t on timeout. The third value tells a
-    timeout apart from a closed channel, which `channel-recv` cannot."
-    (select
-      ((recv ch) => (lambda (v ok) (values v ok #f)))
-      ((timeout secs) (values #f #f #t))))
-
   )

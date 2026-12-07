@@ -84,6 +84,10 @@ impl<'gc> Number<'gc> {
                 if n == 0.0 {
                     return Self::Fixnum(0);
                 }
+                // Integral and within 2^53: exact as an i64, no BigInt or ratio needed.
+                if n.fract() == 0.0 && n.abs() < 9007199254740992.0 {
+                    return Self::from_i64(ctx, n as i64);
+                }
                 let (mant, exp, sign) = decode_double(n);
 
                 if mant > 0 {

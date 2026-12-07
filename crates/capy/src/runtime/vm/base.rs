@@ -547,6 +547,16 @@ pub mod base_ops {
         }
     }
 
+    #[scheme(name = "%current-second")]
+    pub fn current_second() -> f64 {
+        unsafe {
+            let mut tv: std::mem::MaybeUninit<libc::timeval> = std::mem::MaybeUninit::uninit();
+            libc::gettimeofday(tv.as_mut_ptr(), std::ptr::null_mut());
+            let tv = tv.assume_init();
+            tv.tv_sec as f64 + tv.tv_usec as f64 / 1_000_000.0
+        }
+    }
+
     #[scheme(name = "real-time")]
     pub fn real_time() -> u128 {
         super::real_time_ms() as u128

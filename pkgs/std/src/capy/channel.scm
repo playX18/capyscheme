@@ -5,6 +5,7 @@
     channel-send
     channel-recv
     channel-recv/ok
+    channel-recv/timeout
     channel-try-send
     channel-try-recv
     channel-closed?
@@ -14,7 +15,8 @@
     make-channel)
   (import (rnrs)
     (capy deque)
-    (core thread))
+    (core thread)
+    (only (core primitives) current-second))
 
   (define-condition-type &closed-channel &violation
     make-closed-channel-violation
@@ -369,6 +371,58 @@
           (unless done?
             (with-mutex (channel-lock chan)
               (queue-unlink! w)))))))
+
+  (define (channel-recv/timeout chan secs)
+    "Receive from `chan` within `secs` seconds. Returns three values:
+    the value, #t and #f on success; #f, #f and #f when `chan` is closed
+    and drained; #f, #f and #t on timeout. The third value tells a
+    timeout apart from a closed channel, which `channel-recv` cannot."
+    (unless (and (real? secs) (>= secs 0))
+      (assertion-violation 'channel-recv/timeout "expected a non-negative number of seconds" secs))
+    (let-values ([(status v w)
+                   (with-mutex (channel-lock chan)
+                     (let-values ([(st v) (try-recv-locked chan)])
+                       (case st
+                         [(value) (values 'got v #f)]
+                         [(closed) (values 'closed #f #f)]
+                         [else
+                           (if (= secs 0)
+                             (values 'timeout #f #f)
+                             (let* ([s (make-sel*)]
+                                    [w (make-waiter s 0 #f (channel-receivers chan) #f #f #f)])
+                               (queue-push! (channel-receivers chan) w)
+                               (values 'parked s w)))])))])
+      (case status
+        [(got) (values v #t #f)]
+        [(closed) (values #f #f #f)]
+        [(timeout) (values #f #f #t)]
+        [else (park/timeout chan v w secs)])))
+
+  (define (park/timeout chan s w secs)
+    (let ([deadline (+ (current-second) secs)]
+          [done? #f])
+      (dynamic-wind
+        (lambda () #f)
+        (lambda ()
+          (with-mutex (sel-lock s)
+            (let loop ()
+              (unless (sel-fired? s)
+                (let ([left (- deadline (current-second))])
+                  (when (> left 0)
+                    (condition-variable-wait (sel-cv s) (sel-lock s) left)
+                    (loop))))))
+          (set! done? #t))
+        (lambda ()
+          (unless done?
+            (with-mutex (channel-lock chan)
+              (queue-unlink! w)))))
+      (unless (sel-fired? s)
+        (with-mutex (channel-lock chan)
+          (queue-unlink! w)))
+      (cond
+        [(not (sel-fired? s)) (values #f #f #t)]
+        [(sel-ok? s) (values (sel-value s) #t #f)]
+        [else (values #f #f #f)])))
 
   (define (channel-recv chan)
     "Receive a value from `chan`, blocking while it is open and empty.
