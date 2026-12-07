@@ -1991,9 +1991,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                     // SAFETY: as for `OpGetSlot`.
                     unsafe { OpPutSlot::metadata_ptr(md, op.metadata_id) as u64 }
                 });
-                self.effect_op(
+                self.value_op(
                     Op::CallHelper(Helper::PutSlot.helper_ref()),
                     &[obj, src, meta],
+                    Type::Any,
                     Some(frame),
                 );
                 Ok(Flow::Next)

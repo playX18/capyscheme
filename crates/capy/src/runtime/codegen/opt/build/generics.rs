@@ -14,7 +14,8 @@ use crate::runtime::codegen::opt::ir::types::{ClassRef, CodeRef, Type};
 use crate::runtime::hooks::Hook;
 use crate::runtime::objectmodel::class::generic::MethodRole;
 use crate::runtime::objectmodel::class::{
-    ClassCategory, ClassDescriptor, GenericDescriptor, OP_REF, class_table, ic,
+    ClassCategory, ClassDescriptor, GenericDescriptor, MethodDescriptor, OP_REF, OP_SET,
+    class_table, ic,
 };
 use crate::runtime::objectmodel::proc::Closure;
 use crate::runtime::objectmodel::{CodeBlock, CodeBlockKind, Symbol, Value as SchemeValue};
@@ -134,6 +135,23 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         )? {
             return Ok(Some(flow));
         }
+        // A setter's value is rarely a heap object, so its calls fill no method cache: take
+        // the class from the only method. The setter returns the value, not the protocol
+        // method's result, hence only ignoring sites.
+        let epoch = generic.epoch();
+        if argc == 2
+            && matches!(values, ReturnValues::Ignore)
+            && epoch & 1 == 0
+            && let &[method] = generic.methods().as_slice()
+            && method.flags().slot_writer()
+            && let Some(&class_id) = method.specializers().first()
+            && let Some(flow) = self.protocol_accessor_call(
+                pc, next, callee, block, generic, first_arg, epoch, class_id, method, OP_SET,
+                values, site,
+            )?
+        {
+            return Ok(Some(flow));
+        }
         let argc_usize = argc as usize;
         let method_entries = generic.method_cache_entries(argc_usize);
         let Some((epoch, entries)) = method_entries.filter(|(_, entries)| !entries.is_empty())
@@ -150,8 +168,15 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         };
         if argc == 1
             && let &[(class_id, _, body)] = entries.as_slice()
-            && let Some(flow) = self.protocol_reader_call(
-                pc, next, callee, block, generic, first_arg, epoch, class_id, body, values, site,
+            && let Some(class_id) = ClassId::new(class_id)
+            && let Some(method) = generic
+                .methods()
+                .iter()
+                .copied()
+                .find(|method| method.body().bits() == body.bits() && method.flags().slot_reader())
+            && let Some(flow) = self.protocol_accessor_call(
+                pc, next, callee, block, generic, first_arg, epoch, class_id, method, OP_REF,
+                values, site,
             )?
         {
             return Ok(Some(flow));
@@ -777,9 +802,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     }
 
     /// An accessor of a class with a custom slot protocol: call the protocol method, which
-    /// the inliner can then see, instead of the accessor's `slot-ref`.
+    /// the inliner can then see, instead of the accessor's `slot-ref` or `slot-set!`.
     #[allow(clippy::too_many_arguments)]
-    fn protocol_reader_call(
+    fn protocol_accessor_call(
         &mut self,
         pc: usize,
         next: usize,
@@ -788,33 +813,28 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         generic: Gc<'gc, GenericDescriptor<'gc>>,
         first_arg: u32,
         epoch: u32,
-        class_id: u32,
-        body: SchemeValue<'gc>,
+        class_id: ClassId,
+        method: Gc<'gc, MethodDescriptor<'gc>>,
+        op: usize,
         values: ReturnValues,
         site: super::ResultSite,
     ) -> Result<Option<Flow>, String> {
-        let Some(name) = generic
-            .methods()
-            .iter()
-            .find(|method| method.body().bits() == body.bits() && method.flags().slot_reader())
-            .and_then(|method| method.slot_name().try_as::<Symbol>())
-        else {
+        let Some(name) = method.slot_name().try_as::<Symbol>() else {
             return Ok(None);
         };
-        let Some(class) = ClassId::new(class_id).and_then(|id| class_table(self.ctx).lookup(id))
-        else {
+        let Some(class) = class_table(self.ctx).lookup(class_id) else {
             return Ok(None);
         };
         // Read before the target, so a later change fails the install.
         let generation = class.protocol_generation();
         if class.category() != ClassCategory::Scheme
-            || ic::protocol_is_plain(self.ctx, class, OP_REF)
+            || ic::protocol_is_plain(self.ctx, class, op)
         {
             return Ok(None);
         }
         let wp = class.slot_protocol_wp();
         let Some(target) = class
-            .protocol_target_memo(OP_REF)
+            .protocol_target_memo(op)
             .filter(|target| Gc::ptr_eq(target.wp, wp) && target.body.is::<Closure>())
         else {
             return Ok(None);
@@ -827,7 +847,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
         self.func.class_deps.push(ClassDep {
             class: class.into(),
-            id: class_id,
+            id: class_id.bits(),
             stamp: generation,
             kind: ClassDepKind::Target,
         });
@@ -843,16 +863,22 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let Some(obj) = self.check_current_instance(obj, class, frame) else {
             return Err("a slot protocol class has too many slots".into());
         };
-        let class_value = self.value_const(class.into());
-        let definition = self.value_const(definition);
+        let mut args = vec![
+            self.value_const(class.into()),
+            obj,
+            self.value_const(definition),
+        ];
+        if op == OP_SET {
+            args.push(self.reg(first_arg + 1)?);
+        }
         let target_block = closure_block(target.body);
         let target_body = self.value_const(target.body);
         let frame = self.site_call_frame(site, next)?;
         let result = self.call_body_led(
             target_body,
             target_block,
-            &[class_value, obj, definition],
-            3,
+            &args,
+            args.len() as u32,
             values,
             frame,
             Some(target.lead),

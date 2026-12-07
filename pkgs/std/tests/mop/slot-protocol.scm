@@ -138,4 +138,32 @@
 (test-equal "an obsolete instance is migrated" 1 (sp-unwrap (sp-live-loop sp-old)))
 (test-equal "a new instance reads its own slot" 2 (sp-unwrap (sp-live-loop (make sp-live))))
 
+(define-class sp-sink () ((v #:init-value 0 #:accessor sp-sink-v)))
+(define-class sp-sink2 (sp-sink) ())
+(define sp-seen 0)
+
+(define-method (slot-set-using-class! (class <class>) (o sp-sink) slot value)
+  (set! sp-seen (+ sp-seen 1))
+  (next-method))
+
+(define (sp-fill! o n)
+  (do ([i 0 (+ i 1)]) ((= i n))
+    (set! (sp-sink-v o) i))
+  (sp-sink-v o))
+
+(define sp-target (make sp-sink))
+
+(test-equal "hot setter override" '(199999 200000)
+  (let ([v (sp-fill! sp-target 200000)]) (list v sp-seen)))
+
+(set! sp-seen 0)
+(test-equal "a subclass receiver at a compiled setter site" '(199999 200000)
+  (let ([v (sp-fill! (make sp-sink2) 200000)]) (list v sp-seen)))
+
+(define-method (slot-set-using-class! (class <class>) (o sp-sink) slot value)
+  (next-method class o slot (- value)))
+
+(test-equal "a replaced setter override reaches compiled code" -199999
+  (sp-fill! sp-target 200000))
+
 (test-end "mop feature slot protocol")
