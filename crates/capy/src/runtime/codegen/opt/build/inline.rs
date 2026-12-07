@@ -833,6 +833,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             )
             .and_then(|mut builder| {
                 builder.known_free = known_free;
+                builder.known_argc = Some(argc);
                 // A case-lambda's body reaches the cursors it was built with through its
                 // free variables, which the caller's dependencies cover.
                 if case.is_some() {

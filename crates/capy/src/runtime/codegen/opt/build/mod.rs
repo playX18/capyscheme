@@ -571,6 +571,8 @@ struct Builder<'s, 'gc> {
     protocol_stubs: Vec<(usize, u32)>,
     /// The method body `try_inline` splices in place of the profiled callee, and its arguments.
     inline_body: Option<(SchemeValue<'gc>, Vec<Value>)>,
+    /// The argument count of the call an inlined body is built for.
+    known_argc: Option<u32>,
     /// The cursor an inlined body is entered with, and the dependency that keeps it current.
     known_lead: Option<(
         SchemeValue<'gc>,
@@ -954,6 +956,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             protocol_stubs: Vec::new(),
             inline_body: None,
             known_lead: None,
+            known_argc: None,
             known_args: Vec::new(),
             known_classes: Vec::new(),
             inlined_parts: Vec::new(),
@@ -2191,6 +2194,27 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 let rest = self.rest_of(ins, op.cnt.0, Some(op.base.0))?;
                 let frame = self.frame(pc, pc)?;
                 let vector = self.reg(rest.reg)?;
+                // An inlined body's extras are the site's arguments, a known chain of pairs.
+                if let Some(argc) = self.known_argc {
+                    let (extras, skip) = (argc - rest.required, op.skip.0 as u32);
+                    let mut list = self.bits(SchemeValue::VALUE_NULL as u64);
+                    if skip < extras {
+                        let vector = self.check_class(vector, ClassRef::VECTOR, frame);
+                        for index in (skip..extras).rev() {
+                            let index = self.value_op(
+                                Op::Const(Constant::Int32(index as i32)),
+                                &[],
+                                Type::Int32,
+                                None,
+                            );
+                            let element =
+                                self.value_op(Op::LoadElement, &[vector, index], Type::Any, None);
+                            list = self.value_op(Op::AllocPair, &[element, list], Type::Pair, None);
+                        }
+                    }
+                    self.set(op.dst.0, list)?;
+                    return Ok(Flow::Next);
+                }
                 let skip = self.bits(SchemeValue::from_i32(op.skip.0 as i32).bits());
                 let list = self.value_op(
                     Op::CallHelper(Helper::RestList.helper_ref()),

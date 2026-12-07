@@ -62,4 +62,30 @@
 (define-method (an-improper (o an-b) . more) (apply next-method o 5))
 (test-error "non-list last argument" #t (an-improper (make an-b)))
 
+(define-generic an-hot)
+(define-method (an-hot (o an-a) . more) (+ 1 (length more)))
+(define-method (an-hot (o an-b) . more) (+ 10 (apply next-method o more)))
+
+(define (hot-an-0 o) (let loop ([i 0] [r #f]) (if (< i 20000) (loop (+ i 1) (an-hot o)) r)))
+(define (hot-an-1 o) (let loop ([i 0] [r #f]) (if (< i 20000) (loop (+ i 1) (an-hot o 1)) r)))
+(define (hot-an-3 o) (let loop ([i 0] [r #f]) (if (< i 20000) (loop (+ i 1) (an-hot o 1 2 3)) r)))
+
+(test-equal "hot, no extra arguments" 11 (hot-an-0 (make an-b)))
+(test-equal "hot, one extra argument" 12 (hot-an-1 (make an-b)))
+(test-equal "hot, three extra arguments" 14 (hot-an-3 (make an-b)))
+(define-method (an-hot (o an-a) . more) (+ 100 (length more)))
+(test-equal "hot, next method redefined, no extras" 110 (hot-an-0 (make an-b)))
+(test-equal "hot, next method redefined, one extra" 111 (hot-an-1 (make an-b)))
+(test-equal "hot, next method redefined, three extras" 113 (hot-an-3 (make an-b)))
+(define-method (an-hot (o an-b) . more) (+ 1000 (apply next-method o more)))
+(test-equal "hot, rest method redefined" 1100 (hot-an-0 (make an-b)))
+(test-equal "hot, rest method redefined, three extras" 1103 (hot-an-3 (make an-b)))
+
+(define-generic an-hot-keep)
+(define-method (an-hot-keep (o an-a) . more) more)
+(define-method (an-hot-keep (o an-b) . more) (cons more (apply next-method o more)))
+(define (hot-keep o . args)
+  (let loop ([i 0] [r #f]) (if (< i 20000) (loop (+ i 1) (apply an-hot-keep o args)) r)))
+(test-equal "the rest list is still a list" '((1 2) 1 2) (hot-keep (make an-b) 1 2))
+
 (test-end "mop apply next-method")
