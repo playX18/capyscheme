@@ -3302,6 +3302,30 @@
       (apply (car bs) #f args)
       (loop (cdr bs)))))
 
+(define (%combined-main-procedure gf befores prims afters)
+  (if (%method-no-next? (car prims))
+    (let ([bs (map method-body befores)]
+          [prim (method-body (car prims))]
+          [as (map method-body afters)])
+      (|#%case-lambda|
+        (lambda (a) (%emf-fast bs prim as a))
+        (lambda (a b) (%emf-fast bs prim as a b))
+        (lambda (a b c) (%emf-fast bs prim as a b c))
+        (lambda args
+          (%run-bodies-list bs args)
+          (if (null? as)
+            (apply prim #f args)
+            (call-with-values
+              (lambda () (apply prim #f args))
+              (lambda results
+                (%run-bodies-list as args)
+                (apply values results)))))))
+    (|#%case-lambda|
+      (lambda (a) (%emf-main-1 gf befores prims afters a))
+      (lambda (a b) (%emf-main-2 gf befores prims afters a b))
+      (lambda (a b c) (%emf-main-3 gf befores prims afters a b c))
+      (lambda args (%combined-main gf befores prims afters args)))))
+
 (define (%standard-emf gf methods)
   (let loop ([ms methods] [arounds '()] [befores '()] [prims '()] [afters '()])
     (if (pair? ms)
@@ -3345,9 +3369,21 @@
                   (car args) (cadr args) (caddr args))]
                [else (%combined-main gf befores prims afters args)]))]
           [else
-           (lambda (_next . args)
-             (%call-chain gf arounds args
-               (lambda args (%combined-main gf befores prims afters args))))])))))
+           (let* ([main (%combined-main-procedure gf befores prims afters)]
+                  [first (car arounds)])
+             (if (or (%method-no-next? first) (%method-next-cursor? first))
+               (let ([body (method-body first)]
+                     [lead (if (%method-no-next? first)
+                             #f
+                             (if (and (null? befores) (null? afters))
+                               (%make-next-cursor gf (append arounds prims) #f)
+                               (%make-next-cursor gf arounds main)))])
+                 (|#%case-lambda|
+                   (lambda (_next a) (body lead a))
+                   (lambda (_next a b) (body lead a b))
+                   (lambda (_next a b c) (body lead a b c))
+                   (lambda (_next . args) (apply body lead args))))
+               (lambda (_next . args) (%call-chain gf arounds args main))))])))))
 
 (define (%effective-method-of combination gf methods)
   (let ([builder (%method-combination-builder combination)])

@@ -1170,6 +1170,12 @@ pub mod class_ops {
         method.flags().no_next()
     }
 
+    /// Whether a cursor can stand in for the full chain.
+    #[scheme(name = "%method-next-cursor?")]
+    pub fn method_next_cursor(method: Gc<'gc, MethodDescriptor<'gc>>) -> bool {
+        method.flags().next_cursor()
+    }
+
     #[scheme(name = "slot-definition?")]
     pub fn slot_definition_p(value: Value<'gc>) -> bool {
         value.is::<SlotDefinitionDescriptor>()
@@ -2273,6 +2279,47 @@ pub mod class_ops {
             tail,
         );
         next_method.into()
+    }
+
+    /// `(%make-next-cursor generic methods tail)`: `tail`, or `no-next-method`, follows `methods`.
+    #[scheme(name = "%make-next-cursor")]
+    pub fn make_next_cursor(
+        generic: Value<'gc>,
+        methods: Value<'gc>,
+        tail: Value<'gc>,
+    ) -> Value<'gc> {
+        let Some(generic) = generic_descriptor_from_value(ctx, generic) else {
+            return not_a_generic(ctx, call, "%make-next-cursor", generic);
+        };
+        let mut method_values = Vec::new();
+        let mut rest = methods;
+        while rest.is_pair() {
+            let Some(method) = rest.car().try_as::<MethodDescriptor>() else {
+                let who = ctx.intern("%make-next-cursor");
+                let message = ctx.str("method list contains a non-method");
+                return call.raise_assertion_violation(who, message, rest.car());
+            };
+            method_values.push(method);
+            rest = rest.cdr();
+        }
+        if method_values.is_empty() || !rest.is_null() {
+            let who = ctx.intern("%make-next-cursor");
+            let message = ctx.str("methods must be a non-empty proper list");
+            return call.raise_assertion_violation(who, message, methods);
+        }
+        let tail = if tail == Value::new(false) {
+            Value::empty()
+        } else {
+            tail
+        };
+        NextMethodDescriptor::cursor(
+            ctx,
+            generic,
+            Array::from_slice(ctx, &method_values),
+            0,
+            tail,
+        )
+        .into()
     }
 
     #[scheme(name = "next-method-methods")]
