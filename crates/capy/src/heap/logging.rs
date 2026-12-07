@@ -283,7 +283,7 @@ pub(crate) fn log_gc_completed(mmtk: &MMTK<MemoryManager>) {
         phases,
         detail: super::gcprof::take_detail(),
     };
-    if gc_logging_enabled() {
+    if gc_logging_enabled() || log::log_enabled!(target: GC_LOG_TARGET, log::Level::Info) {
         log::info!(target: GC_LOG_TARGET, "{}", record.format());
     }
     super::gcprof::push_record(record);

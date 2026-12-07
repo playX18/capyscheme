@@ -127,6 +127,7 @@ pub struct Thread {
     /// The SIGPROF sample ring.
     pub(crate) prof_ring: AtomicPtr<crate::runtime::profile::capture::ProfileRing>,
     is_mutator_thread: bool,
+    os_name: String,
 }
 
 impl Drop for Thread {
@@ -746,6 +747,7 @@ impl Thread {
             index_in_thread_list: AtomicUsize::new(usize::MAX),
             prof_ring: AtomicPtr::new(std::ptr::null_mut()),
             is_mutator_thread: for_mutator,
+            os_name: std::thread::current().name().unwrap_or("?").to_string(),
         })
     }
 
@@ -1349,7 +1351,19 @@ impl ThreadManager {
             }
 
             for thread in handshake_threads.drain(..) {
+                let started = std::time::Instant::now();
                 thread.block(&GC_BLOCK_ADAPTER, false);
+                let waited = started.elapsed();
+                if waited >= Duration::from_millis(3) {
+                    log::info!(
+                        target: "capy::gc",
+                        "slow safepoint: {:.1}ms waiting for thread '{}' ({:p}, id {})",
+                        waited.as_secs_f64() * 1000.0,
+                        thread.os_name,
+                        &*thread as *const Thread,
+                        thread.id.load(Ordering::Relaxed),
+                    );
+                }
             }
         }
     }
