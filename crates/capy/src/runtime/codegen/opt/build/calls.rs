@@ -240,6 +240,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             if self.try_record_tail_call(pc, argc)? {
                 return Ok(());
             }
+            if let Some(value) = self.stock_slot_tail(pc, argc)? {
+                self.terminate(Terminator::Return(value));
+                return Ok(());
+            }
             tail(false);
             // A monomorphic profile target: enter its compiled entry directly
             // after a runtime code check (the emitter falls back to the

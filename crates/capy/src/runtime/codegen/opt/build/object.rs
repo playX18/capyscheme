@@ -50,6 +50,59 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Some(checked)
     }
 
+    /// The storage of `obj`, which must be a current instance of `class`.
+    pub(super) fn instance_storage(
+        &mut self,
+        class: Gc<'gc, ClassDescriptor<'gc>>,
+        obj: IrValue,
+        frame: FrameState,
+    ) -> Result<IrValue, String> {
+        let obj = self
+            .check_current_instance(obj, class, frame)
+            .ok_or("a slot protocol class has too many slots")?;
+        self.depend_on_class(class);
+        Ok(self.value_op(
+            Op::Load {
+                field: 1,
+                region: MemoryRegion::Heap,
+            },
+            &[obj],
+            Type::Any,
+            None,
+        ))
+    }
+
+    /// Slot `index` of `obj`, a current instance of `class`. An unbound slot deopts.
+    pub(super) fn instance_slot_value(
+        &mut self,
+        class: Gc<'gc, ClassDescriptor<'gc>>,
+        index: u32,
+        obj: IrValue,
+        frame: FrameState,
+    ) -> Result<IrValue, String> {
+        let storage = self.instance_storage(class, obj, frame)?;
+        let value = self.value_op(
+            Op::Load {
+                field: 1 + index,
+                region: MemoryRegion::Heap,
+            },
+            &[storage],
+            Type::Any,
+            None,
+        );
+        let empty = self.bits(SchemeValue::empty().bits());
+        let unbound = self.value_op(Op::EqBits, &[value, empty], Type::Bool, None);
+        let (cont, fail) = (self.func.new_block(), self.func.new_block());
+        self.branch_to(unbound, fail, cont);
+        self.cur = fail;
+        self.terminate(Terminator::Deopt {
+            frame,
+            unreached: false,
+        });
+        self.cur = cont;
+        Ok(value)
+    }
+
     /// A warm site's inline entry as constants, with dependencies on the class
     /// descriptor and its stock slot protocol, so code checks only class and layout
     /// word (plain IR for GVN/LICM). `None` if the entry no longer matches.

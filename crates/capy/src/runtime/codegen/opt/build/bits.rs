@@ -918,6 +918,18 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             ("record?", &[_]) => Native::RecordP,
             ("record-rtd", &[_]) => Native::RecordRtd,
             ("rtd-ancestor?", &[_, _]) => Native::RtdAncestor,
+            ("standard-instance-access", &[obj, index]) => {
+                let index = u32::try_from(self.func.fixnum_constant(index)?).ok()?;
+                let class = crate::runtime::objectmodel::class::class_table(self.ctx).lookup(
+                    crate::heap::object::ClassId::new(self.instance_class(obj)?)?,
+                )?;
+                if class.category() != crate::runtime::objectmodel::class::ClassCategory::Scheme
+                    || index as usize >= class.slot_count()
+                {
+                    return None;
+                }
+                Native::InstanceSlot(class.id().bits(), index)
+            }
             ("fxand", &[_, _]) => Native::FxBit(BitOp::And),
             ("fxior", &[_, _]) => Native::FxBit(BitOp::Or),
             ("fxxor", &[_, _]) => Native::FxBit(BitOp::Xor),
@@ -1021,6 +1033,12 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             Native::RecordP => self.record_p(args[0], frame),
             Native::RecordRtd => self.record_rtd_value(args[0], frame),
             Native::RtdAncestor => self.rtd_ancestor_value(args[0], args[1], frame),
+            Native::InstanceSlot(class, index) => {
+                let class = crate::runtime::objectmodel::class::class_table(self.ctx)
+                    .lookup(crate::heap::object::ClassId::new(class).ok_or("bad class id")?)
+                    .ok_or("class gone")?;
+                self.instance_slot_value(class, index, args[0], frame)?
+            }
             Native::Not => {
                 let a = self.value_op(Op::CheckBigIntFits64, &[args[0]], Type::Int64, Some(frame));
                 let ones = self.const_i64(-1);
@@ -1207,6 +1225,7 @@ pub(super) enum Native {
     RecordP,
     RecordRtd,
     RtdAncestor,
+    InstanceSlot(u32, u32),
     Bit(BitOp),
     FxBit(BitOp),
     Not,

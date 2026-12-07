@@ -166,4 +166,72 @@
 (test-equal "a replaced setter override reaches compiled code" -199999
   (sp-fill! sp-target 200000))
 
+(define-class sp-hop () ((a #:init-value 1 #:accessor sp-hop-a) (b #:init-value 2 #:accessor sp-hop-b)))
+(define-class sp-hop-sub (sp-hop) ())
+
+(define sp-hop-reads 0)
+(define-method (slot-ref-using-class (class <class>) (o sp-hop) slot . fallback)
+  (set! sp-hop-reads (+ sp-hop-reads 1))
+  (next-method))
+(define-method (slot-set-using-class! (class <class>) (o sp-hop) slot value)
+  (next-method))
+
+(define (sp-hop-sum o n)
+  (let loop ([i 0] [sum 0])
+    (if (= i n) sum (loop (+ i 1) (+ sum (sp-hop-a o) (sp-hop-b o))))))
+
+(define (sp-hop-fill! o n)
+  (do ([i 0 (+ i 1)]) ((= i n))
+    (set! (sp-hop-b o) i))
+  (sp-hop-b o))
+
+(define sp-hop-object (make sp-hop))
+
+(test-group "stock slot method behind an override"
+  (test-equal "reads" 300000 (sp-hop-sum sp-hop-object 100000))
+  (test-equal "the override ran for every read" 200000 sp-hop-reads)
+  (test-equal "writes" 99999 (sp-hop-fill! sp-hop-object 100000))
+  (test-equal "the writes stored" 99999 (sp-hop-b sp-hop-object))
+  (test-equal "a subclass instance" 300000 (sp-hop-sum (make sp-hop-sub) 100000))
+  (test-error "an unbound slot raises" #t
+    (let ([o (make sp-hop)])
+      (slot-unbind! o 'a)
+      (sp-hop-a o)))
+  (test-equal "a bound slot again" 5
+    (let ([o (make sp-hop)])
+      (set! (sp-hop-a o) 5)
+      (sp-hop-a o))))
+
+(define-method (slot-ref-using-class (class <class>) (o sp-hop) slot . fallback)
+  (let ([v (next-method)]) (if (number? v) (+ v 1000) v)))
+
+(test-equal "a replaced override reaches compiled readers" 2003000 (sp-hop-sum (make sp-hop) 1000))
+(test-equal "an override added for a subclass reaches compiled readers" 2003
+  (begin
+    (define-method (slot-ref-using-class (class <class>) (o sp-hop-sub) slot . fallback)
+      (apply next-method class o slot fallback))
+    (sp-hop-sum (make sp-hop-sub) 1)))
+
+(define-class sp-hop () ((c #:init-value 7) (b #:init-value 20) (a #:init-value 10 #:accessor sp-hop-a) (d #:accessor sp-hop-b #:init-value 3)))
+
+(test-equal "a redefined class moves the slots" 2013 (sp-hop-sum (make sp-hop) 1))
+(test-equal "an obsolete instance is migrated" 2004 (sp-hop-sum sp-hop-object 1))
+
+(define-class sp-ret () ((v #:init-value 1 #:accessor sp-ret-v)))
+(define sp-ret-seen '())
+(define-method (slot-ref-using-class (class <class>) (o sp-ret) slot . fallback)
+  (let ([r (next-method)]) (set! sp-ret-seen (cons r sp-ret-seen)) r))
+(define-method (slot-set-using-class! (class <class>) (o sp-ret) slot value)
+  (let ([r (next-method)]) (set! sp-ret-seen (cons (list 'set r) sp-ret-seen)) r))
+
+(define (sp-ret-loop o n)
+  (set! sp-ret-seen '())
+  (do ([i 0 (+ i 1)]) ((= i n))
+    (set! (sp-ret-v o) i)
+    (sp-ret-v o))
+  (list (car sp-ret-seen) (cadr sp-ret-seen) (length sp-ret-seen)))
+
+(test-equal "the values of a hot override chain" '(49999 (set #f) 100000)
+  (sp-ret-loop (make sp-ret) 50000))
+
 (test-end "mop feature slot protocol")

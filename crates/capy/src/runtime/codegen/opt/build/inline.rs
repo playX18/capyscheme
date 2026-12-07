@@ -743,6 +743,20 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 .inline_body
                 .as_ref()
                 .and_then(|(_, args)| self.known_cursor(args[0]));
+            let known_args: Vec<Option<super::KnownArg<'gc>>> = self
+                .inline_body
+                .as_ref()
+                .map(|(_, args)| {
+                    args.iter()
+                        .skip(1)
+                        .map(|&arg| {
+                            self.constant_value(arg)
+                                .map(super::KnownArg::Const)
+                                .or_else(|| self.instance_class(arg).map(super::KnownArg::Class))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             let built = Builder::new(
                 self.ctx,
                 target.callee.frame_size,
@@ -761,6 +775,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             )
             .and_then(|mut builder| {
                 builder.known_free = known_free;
+                builder.known_args = known_args;
                 if let Some((cursor, dep)) = known_lead {
                     builder.func.generic_deps.push(dep);
                     builder.known_lead = Some((cursor.into(), dep));

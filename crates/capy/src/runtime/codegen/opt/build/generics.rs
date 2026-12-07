@@ -15,7 +15,8 @@ use crate::runtime::hooks::Hook;
 use crate::runtime::objectmodel::class::generic::{MethodRole, method_layout, next_method_layout};
 use crate::runtime::objectmodel::class::{
     ClassCategory, ClassDescriptor, GenericDescriptor, MethodDescriptor, NextMethodDescriptor,
-    OP_REF, OP_SET, class_table, ic,
+    OP_REF, OP_SET, SLOT_PROTOCOL_GENERICS, SlotDefinitionDescriptor, class_table,
+    generic_descriptor_from_value, ic,
 };
 use crate::runtime::objectmodel::proc::Closure;
 use crate::runtime::objectmodel::{CodeBlock, CodeBlockKind, Symbol, Value as SchemeValue};
@@ -135,9 +136,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             ),
         });
         let callee = self.reg(callee_reg)?;
-        if let Some(block) = self.next_method_native(callee, pc) {
+        if let Some((block, listed)) = self.next_method_native(callee, pc) {
             return self.next_method_call(
-                pc, next, callee, block, first_arg, argc, values, site,
+                pc, next, callee, block, listed, first_arg, argc, values, site,
             );
         }
         if !(1..=2).contains(&argc) {
@@ -817,11 +818,12 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(Some(Flow::Next))
     }
 
+    /// The next-method native called at `callee`, and whether its last argument is a list.
     fn next_method_native(
         &self,
         callee: IrValue,
         pc: usize,
-    ) -> Option<Gc<'gc, CodeBlock<'gc>>> {
+    ) -> Option<(Gc<'gc, CodeBlock<'gc>>, bool)> {
         let block = if let Some(closure) = self.constant_closure(callee) {
             Closure::code_block(closure.downcast::<Closure>())
         } else if let Some(CallShape::Mono(Some(target))) = profile::call_shape(self.buffer, pc) {
@@ -829,10 +831,14 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         } else {
             return None;
         };
-        (block.is_native()
-            && crate::runtime::objectmodel::proc::procedure_name(block).as_deref()
-                == Some("next-method-invoke-with"))
-        .then_some(block)
+        if !block.is_native() {
+            return None;
+        }
+        match crate::runtime::objectmodel::proc::procedure_name(block)?.as_str() {
+            "next-method-invoke-with" => Some((block, false)),
+            "next-method-invoke-apply" => Some((block, true)),
+            _ => None,
+        }
     }
 
     /// Enters the following method; its body and flags are reread, as redefinition changes them.
@@ -843,6 +849,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         next: usize,
         callee: IrValue,
         block: Gc<'gc, CodeBlock<'gc>>,
+        listed: bool,
         first_arg: u32,
         argc: u32,
         values: ReturnValues,
@@ -869,6 +876,13 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let chain_takes =
             !rest_list && matches!(values, ReturnValues::Take(1) | ReturnValues::TakeRest(1));
         if argc == 0 || (taking && !chain_takes) {
+            return Ok(None);
+        }
+        if let Some(value) = self.stock_slot_value(pc, callee, block, listed, first_arg, argc)? {
+            self.finish_taken_value(site, next, value, None)?;
+            return Ok(Some(Flow::Next));
+        }
+        if listed {
             return Ok(None);
         }
         if let Some(flow) =
@@ -986,6 +1000,156 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.cur = join;
         self.finish_parts(site, next, &params)?;
         Ok(Some(Flow::Next))
+    }
+
+    /// A tail hop of an inlined or root body: the stock slot method's value, returned.
+    pub(super) fn stock_slot_tail(
+        &mut self,
+        pc: usize,
+        argc: u32,
+    ) -> Result<Option<IrValue>, String> {
+        if !flags::opt_generics() || (self.blocked)(pc) {
+            return Ok(None);
+        }
+        let callee = self.reg(1)?;
+        let Some((block, listed)) = self.next_method_native(callee, pc) else {
+            return Ok(None);
+        };
+        self.stock_slot_value(pc, callee, block, listed, 2, argc)
+    }
+
+    /// A hop from a custom slot protocol method to the stock one: the slot accessed in place.
+    fn stock_slot_value(
+        &mut self,
+        pc: usize,
+        callee: IrValue,
+        block: Gc<'gc, CodeBlock<'gc>>,
+        listed: bool,
+        first_arg: u32,
+        argc: u32,
+    ) -> Result<Option<IrValue>, String> {
+        let args = self.regs(first_arg..first_arg + argc)?;
+        let Some((cursor, dep)) = self.known_cursor(args[0]) else {
+            return Ok(None);
+        };
+        let Some(following) = cursor.methods().get(cursor.index() + 1).copied() else {
+            return Ok(None);
+        };
+        if !following.flags().boot_slot_protocol() {
+            return Ok(None);
+        }
+        let Some(op) = [OP_REF, OP_SET].into_iter().find(|&op| {
+            self.ctx
+                .try_hook(SLOT_PROTOCOL_GENERICS[op].0)
+                .and_then(|hook| generic_descriptor_from_value(self.ctx, hook))
+                .is_some_and(|generic| Gc::ptr_eq(generic, cursor.generic()))
+        }) else {
+            return Ok(None);
+        };
+        let (fixed, list) = if listed {
+            let (list, fixed) = args[1..].split_last().ok_or("a listed hop has no list")?;
+            (fixed, Some(*list))
+        } else {
+            (&args[1..], None)
+        };
+        let needed = SLOT_PROTOCOL_GENERICS[op].1;
+        if fixed.len() < needed
+            || (op == OP_SET && fixed.len() != needed)
+            || list.is_some_and(|list| op == OP_SET || !self.is_proper_list(list))
+        {
+            return Ok(None);
+        }
+        let Some(class_value) = self.constant_value(fixed[0]) else {
+            return Ok(None);
+        };
+        let Some(slot_value) = self.constant_value(fixed[2]) else {
+            return Ok(None);
+        };
+        if !class_value.is::<ClassDescriptor>() {
+            return Ok(None);
+        }
+        let class = class_value.downcast::<ClassDescriptor>();
+        if class.category() != ClassCategory::Scheme
+            || class_table(self.ctx)
+                .lookup(class.id())
+                .map(SchemeValue::from)
+                != Some(class_value)
+            || self.instance_class(fixed[1]) != Some(class.id().bits())
+        {
+            return Ok(None);
+        }
+        let name = if let Some(definition) = slot_value.try_as::<SlotDefinitionDescriptor>() {
+            let Some(name) = definition.symbol().try_as::<Symbol>() else {
+                return Ok(None);
+            };
+            if ClassDescriptor::slot_definition_for(self.ctx, class, name).map(SchemeValue::bits)
+                != Some(slot_value.bits())
+            {
+                return Ok(None);
+            }
+            name
+        } else if let Some(name) = slot_value.try_as::<Symbol>() {
+            name
+        } else {
+            return Ok(None);
+        };
+        let Some(index) = ic::plain_slot_index(class, class.slot_count(), name, op == OP_SET)
+        else {
+            return Ok(None);
+        };
+        if !self.depend_on_generic(cursor.generic(), dep.epoch) {
+            return Ok(None);
+        }
+
+        let frame = self.frame(pc, pc)?;
+        let code: CodeRef = self.code_ref_value(SchemeValue::from(block));
+        self.value_op(
+            Op::CheckCode(code),
+            &[callee],
+            Type::Closure(Some(code)),
+            Some(frame),
+        );
+        let result = if op == OP_REF {
+            self.instance_slot_value(class, index as u32, fixed[1], frame)?
+        } else {
+            let storage = self.instance_storage(class, fixed[1], frame)?;
+            self.write_barrier(storage, fixed[3]);
+            self.effect_op(
+                Op::Store {
+                    field: 1 + index as u32,
+                    region: MemoryRegion::Heap,
+                },
+                &[storage, fixed[3]],
+                None,
+            );
+            self.bits(SchemeValue::new(false).bits())
+        };
+        Ok(Some(result))
+    }
+
+    pub(super) fn instance_class(&self, value: IrValue) -> Option<u32> {
+        if let Type::Heap(class) = self.func.value_type(value) {
+            return Some(class.class_id());
+        }
+        self.known_classes
+            .iter()
+            .find_map(|&(known, class)| (known == value).then_some(class))
+    }
+
+    /// Whether `list` is known to be a proper list: a rest list, or pairs ending in `()`.
+    fn is_proper_list(&self, list: IrValue) -> bool {
+        let mut current = list;
+        loop {
+            let ValueDef::Inst(inst) = self.func.value_def(current) else {
+                return false;
+            };
+            match self.func.insts[inst].op {
+                Op::Const(Constant::Bits(bits)) => return bits == SchemeValue::VALUE_NULL as u64,
+                Op::CallHelper(helper) => return helper == Helper::RestList.helper_ref(),
+                Op::AllocPair => current = self.func.args(inst)[1],
+                _ => return false,
+            }
+        }
     }
 
     /// The cursor `value` is a constant of, with the dependency that keeps its chain current.
@@ -1442,7 +1606,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(Some(Flow::Next))
     }
 
-    fn depend_on_class(&mut self, class: Gc<'gc, ClassDescriptor<'gc>>) {
+    pub(super) fn depend_on_class(&mut self, class: Gc<'gc, ClassDescriptor<'gc>>) {
         let value = SchemeValue::from(class);
         if self
             .func

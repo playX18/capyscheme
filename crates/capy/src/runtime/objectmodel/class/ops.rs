@@ -62,7 +62,7 @@ fn direct_slot<'gc>(
         }
         None => slot.try_as::<Symbol>()?,
     };
-    let index = plain_slot_index(own, instance, name, for_write)?;
+    let index = plain_slot_index(own, instance.slot_count(), name, for_write)?;
     Some((instance, index))
 }
 

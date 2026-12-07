@@ -52,6 +52,13 @@ struct ApplySite {
     opaque: bool,
 }
 
+/// An argument of an inlined method body the call site knows.
+#[derive(Clone, Copy)]
+enum KnownArg<'gc> {
+    Const(SchemeValue<'gc>),
+    Class(u32),
+}
+
 type Regs = Vec<Option<Value>>;
 
 /// Lowers `code_block`'s bytecode to SSA. `late` names call sites whose callee an
@@ -560,7 +567,14 @@ struct Builder<'s, 'gc> {
     /// The method body `try_inline` splices in place of the profiled callee, and its arguments.
     inline_body: Option<(SchemeValue<'gc>, Vec<Value>)>,
     /// The cursor an inlined body is entered with, and the dependency that keeps it current.
-    known_lead: Option<(SchemeValue<'gc>, crate::runtime::codegen::opt::ir::func::GenericDep<'gc>)>,
+    known_lead: Option<(
+        SchemeValue<'gc>,
+        crate::runtime::codegen::opt::ir::func::GenericDep<'gc>,
+    )>,
+    /// What the site knows of an inlined body's arguments after the lead.
+    known_args: Vec<Option<KnownArg<'gc>>>,
+    /// Parameter values of an inlined body that are known instances of a class id.
+    known_classes: Vec<(Value, u32)>,
     /// The values an inlined body returned to a site that takes values.
     inlined_parts: Vec<Value>,
     /// Frame to deopt with in place of a branch or `eq?` that may belong to an
@@ -904,6 +918,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             generic_site: None,
             inline_body: None,
             known_lead: None,
+            known_args: Vec::new(),
+            known_classes: Vec::new(),
             inlined_parts: Vec::new(),
             cond_frames: HashMap::default(),
             cold_blocks: HashSet::default(),
@@ -1182,6 +1198,25 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             let lead = self.value_const(lead);
             if let Some(slot) = self.state.get_mut(2) {
                 *slot = Some(lead);
+            }
+        }
+        if block == 0 {
+            for (index, arg) in std::mem::take(&mut self.known_args).into_iter().enumerate() {
+                let reg = 3 + index;
+                match arg {
+                    None => {}
+                    Some(KnownArg::Const(value)) => {
+                        let value = self.value_const(value);
+                        if let Some(slot) = self.state.get_mut(reg) {
+                            *slot = Some(value);
+                        }
+                    }
+                    Some(KnownArg::Class(class)) => {
+                        if let Some(&Some(value)) = self.state.get(reg) {
+                            self.known_classes.push((value, class));
+                        }
+                    }
+                }
             }
         }
 
