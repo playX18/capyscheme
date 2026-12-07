@@ -175,7 +175,6 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
         // Only simple generics have method caches.
         if !generic.flags().simple() {
-            self.generic_site = None;
             return self.combined_call(
                 pc, next, callee, block, generic, first_arg, argc, values, site,
             );

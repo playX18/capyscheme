@@ -111,6 +111,7 @@ pub fn build<'gc>(
         true,
         &free_cells,
         &label,
+        None,
     )?
     .run()?;
     prune_checks(&mut func);
@@ -488,6 +489,8 @@ struct Builder<'s, 'gc> {
     live: Liveness,
     func: Func<'gc>,
     is_case: bool,
+    /// The block the build enters: 0, or the start of the selected `case-lambda` clause.
+    entry_block: usize,
     case_rows: Vec<CaseRow>,
     /// Per clause: code range `[start, end)` and rest info (shared pseudo register).
     case_ranges: Vec<(usize, usize, Option<RestInfo>)>,
@@ -642,6 +645,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         osr: bool,
         free_cells: &'s [SchemeValue<'gc>],
         label: &'s str,
+        clause: Option<usize>,
     ) -> Result<Self, String> {
         let frame_size = frame_size as usize;
         if frame_size < 2 {
@@ -728,7 +732,18 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 }
             }
         }
-        let order = lowering_order(&live, &mv_only);
+        let entry_block = match clause {
+            Some(index) => {
+                let target = case_rows
+                    .get(index)
+                    .ok_or("the case-lambda has no such clause")?
+                    .target;
+                live.block_at(target)
+                    .ok_or("a case-lambda clause starts no block")?
+            }
+            None => 0,
+        };
+        let order = lowering_order(&live, &mv_only, entry_block);
         let mut reachable = vec![false; nblocks];
         for &block in &order {
             reachable[block] = true;
@@ -792,7 +807,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
 
         let entry = func.entry;
-        if is_case {
+        if is_case && clause.is_none() {
             let mut union: Vec<u32> = Vec::new();
             for (index, (start, _, rest)) in case_ranges.iter().enumerate() {
                 let block = live
@@ -873,8 +888,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 },
             );
         } else {
-            let body = ir_block[0].ok_or("the first block is unreachable")?;
-            let regs = param_regs[0].clone().unwrap_or_default();
+            let body = ir_block[entry_block].ok_or("the first block is unreachable")?;
+            let regs = param_regs[entry_block].clone().unwrap_or_default();
             for _ in &regs {
                 func.append_param(entry, Type::Any);
             }
@@ -883,7 +898,11 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             func.set_terminator(entry, Terminator::Jump(edge));
             func.entry_regs = regs.to_vec();
         }
-        func.rest = rest;
+        // A selected clause is built as a plain procedure of its own.
+        func.rest = match clause {
+            Some(index) => case_ranges[index].2,
+            None => rest,
+        };
         func.checks_invalid = check_invalid;
 
         Ok(Builder {
@@ -893,6 +912,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             live,
             func,
             is_case,
+            entry_block,
             case_rows,
             case_ranges,
             ir_block,
@@ -955,7 +975,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     }
 
     fn run(mut self) -> Result<Func<'gc>, String> {
-        for block in lowering_order(&self.live, &self.mv_only) {
+        for block in lowering_order(&self.live, &self.mv_only, self.entry_block) {
             if self.is_case && block == 0 {
                 continue;
             }
@@ -1200,7 +1220,8 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
         };
         let start = self.live.blocks()[block].start;
-        let entry_like = block == 0 || self.case_ranges.iter().any(|(s, _, _)| *s == start);
+        let entry_like =
+            block == self.entry_block || self.case_ranges.iter().any(|(s, _, _)| *s == start);
         if !entry_like {
             self.forward_join_params(block, ir);
         }
@@ -1208,7 +1229,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             // Only a `load.free` through this value can fold a global.
             self.entry_closure = self.state.get(1).copied().flatten();
         }
-        if block == 0
+        if block == self.entry_block
             && let Some((lead, _)) = self.known_lead
         {
             let lead = self.value_const(lead);
@@ -1216,7 +1237,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 *slot = Some(lead);
             }
         }
-        if block == 0 {
+        if block == self.entry_block {
             for (index, arg) in std::mem::take(&mut self.known_args).into_iter().enumerate() {
                 let reg = 3 + index;
                 match arg {
@@ -4670,11 +4691,11 @@ fn direct_prim_error(prim: u32, argc: usize) -> Option<String> {
 
 /// The blocks reachable from the entry without entering `skip`, in reverse
 /// postorder.
-fn lowering_order(live: &Liveness, skip: &HashSet<usize>) -> Vec<usize> {
+fn lowering_order(live: &Liveness, skip: &HashSet<usize>, entry: usize) -> Vec<usize> {
     let blocks = live.blocks();
     let mut visited = vec![false; blocks.len()];
     reverse_postorder(
-        0,
+        entry,
         |block: usize| {
             let succs = blocks[block].successors.iter().copied();
             succs.filter(move |succ| !skip.contains(succ))

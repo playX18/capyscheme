@@ -243,6 +243,24 @@ fn hot_facts(body: &Func<'_>, bytecode: &CodeFacts) -> CodeFacts {
     }
 }
 
+/// The clause of a `case-lambda` callee that an `argc`-argument call enters.
+fn case_entry<'a>(buffer: &'a CodeBuffer<'_>, argc: u32) -> Option<(usize, &'a [u8])> {
+    let rows = case_rows(buffer)?;
+    let index = rows
+        .iter()
+        .position(|row| argc >= row.min && argc <= row.max)?;
+    let row = rows[index];
+    let fixed = row.rest.is_none() && row.min == row.max;
+    let few = row.rest.is_some() && argc - row.min <= MAX_INLINED_EXTRAS;
+    if !(fixed || few) {
+        return None;
+    }
+    let end = rows
+        .get(index + 1)
+        .map_or(buffer.code().len(), |next| next.target);
+    Some((index, buffer.code().get(row.target..end)?))
+}
+
 /// The hard reasons a callee cannot be spliced at all. `Err` names one.
 /// `limit` is the largest size it may have.
 fn structural_refusal(
@@ -309,6 +327,15 @@ fn structural_refusal(
             "it takes {} arguments and the call passes {argc}",
             op.argc.0
         )),
+        Some((Instruction::OpEnterCase(_), _, _)) => {
+            let buffer = callee
+                .downcast::<crate::runtime::objectmodel::CodeBlock<'_>>()
+                .buffer;
+            match case_entry(&buffer, argc) {
+                Some(_) => Ok(()),
+                None => Err(format!("no clause of it takes the call's {argc} arguments")),
+            }
+        }
         // A native procedure's code is the shared one-`nop` buffer.
         Some((Instruction::OpNop(_), _, _)) => Err(format!(
             "it is a native procedure ({})",
@@ -664,7 +691,32 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             {
                 continue;
             }
-            let facts = code_facts(buffer.code());
+            // A case-lambda's clause is sized by its own code.
+            let case = case_entry(&buffer, argc);
+            let clause_closure = match case {
+                Some((index, _)) => {
+                    let group = match &self.inline_body {
+                        Some((body, _)) => Some(*body),
+                        None => self.constant_closure(self.reg(callee_reg)?),
+                    }
+                    .filter(|group| {
+                        SchemeValue::from(Closure::code_block(group.downcast::<Closure>()))
+                            == callee_value
+                    });
+                    let Some(group) = group else {
+                        let why = "a case-lambda is only inlined as a known closure";
+                        if poly {
+                            self.skip_target(pc, &target_label, why);
+                            continue;
+                        }
+                        self.refuse(pc, Some(&target_label), why);
+                        return Ok(None);
+                    };
+                    Some(Closure::free_get(group.downcast::<Closure>(), index))
+                }
+                None => None,
+            };
+            let facts = code_facts(case.map_or(buffer.code(), |(_, code)| code));
             let min_hits = if poly { MIN_TARGET_HITS } else { MIN_SITE_HITS };
             let limit = size_limit(&facts);
             let decision = structural_refusal(
@@ -724,25 +776,30 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             let callee_label = crate::runtime::objectmodel::proc::procedure_label(target.callee);
             // The callee is the one constant closure the site calls: its free
             // variables are constants in the body.
-            let known_free: Vec<SchemeValue<'gc>> = match match &self.inline_body {
-                Some((body, _)) => Some(*body),
-                None => self.constant_closure(self.reg(callee_reg)?),
-            } {
-                Some(closure)
-                    if SchemeValue::from(Closure::code_block(closure.downcast::<Closure>()))
-                        == callee_value =>
-                {
+            let known_free: Vec<SchemeValue<'gc>> = match clause_closure.or_else(|| {
+                match &self.inline_body {
+                    Some((body, _)) => Some(*body),
+                    None => self.constant_closure(self.reg(callee_reg).ok()?),
+                }
+                .filter(|closure| {
+                    SchemeValue::from(Closure::code_block(closure.downcast::<Closure>()))
+                        == callee_value
+                })
+            }) {
+                Some(closure) => {
                     let closure = closure.downcast::<Closure>();
                     (0..closure.nfree)
                         .map(|index| Closure::free_get(closure, index))
                         .collect()
                 }
-                _ => Vec::new(),
+                None => Vec::new(),
             };
-            let known_lead = self
-                .inline_body
-                .as_ref()
-                .and_then(|(_, args)| self.known_cursor(args[0]));
+            let lead_arg = match &self.inline_body {
+                Some((_, args)) => args.first().copied(),
+                None if argc > 0 => Some(self.reg(first_arg)?),
+                None => None,
+            };
+            let known_lead = lead_arg.and_then(|lead| self.known_cursor(lead));
             let known_args: Vec<Option<super::KnownArg<'gc>>> = self
                 .inline_body
                 .as_ref()
@@ -772,12 +829,25 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 false,
                 &[],
                 &callee_label,
+                case.map(|(index, _)| index),
             )
             .and_then(|mut builder| {
                 builder.known_free = known_free;
+                // A case-lambda's body reaches the cursors it was built with through its
+                // free variables, which the caller's dependencies cover.
+                if case.is_some() {
+                    builder.func.generic_deps = self.func.generic_deps.clone();
+                }
                 builder.known_args = known_args;
                 if let Some((cursor, dep)) = known_lead {
-                    builder.func.generic_deps.push(dep);
+                    if !builder
+                        .func
+                        .generic_deps
+                        .iter()
+                        .any(|d| d.generic == dep.generic)
+                    {
+                        builder.func.generic_deps.push(dep);
+                    }
                     builder.known_lead = Some((cursor.into(), dep));
                 }
                 builder.run()
@@ -912,6 +982,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 size,
                 hits: target.hits,
                 label: callee_label,
+                clause_closure,
             });
             total += size;
         }
@@ -1132,6 +1203,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         candidate: &Candidate<'gc>,
         code: CodeRef,
     ) -> Result<(), String> {
+        let closure = match candidate.clause_closure {
+            Some(clause) => self.value_const(clause),
+            None => closure,
+        };
         let entry_values: Vec<Value> = candidate
             .entry
             .iter()
@@ -1235,6 +1310,8 @@ struct Candidate<'gc> {
     hits: u32,
     /// The callee's procedure label, for the diagnostic log.
     label: String,
+    /// The clause closure a call of a `case-lambda` enters, in place of the callee.
+    clause_closure: Option<SchemeValue<'gc>>,
 }
 
 /// One native target of a polymorphic site, lowered inline.
