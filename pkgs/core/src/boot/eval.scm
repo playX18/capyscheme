@@ -419,8 +419,13 @@
     (if (procedure? found)
       found
       (let ([fresh (fresh-compiled-candidate (list-ref found 1) (list-ref found 3))])
-        (if fresh
-          (load-thunk-in-vicinity fresh #t)
+        ; the directory of a damaged file can look fresh: its load fails and it is compiled again
+        (or (and fresh
+              (call/cc
+                (lambda (escape)
+                  (with-exception-handler
+                    (lambda (cause) (escape #f))
+                    (lambda () (load-thunk-in-vicinity fresh #t))))))
           (list (list-ref found 0) (list-ref found 1) (list-ref found 2)))))))
 
 (define (load-in-vicinity filename directory)

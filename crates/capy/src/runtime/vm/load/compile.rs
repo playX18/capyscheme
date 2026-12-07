@@ -211,7 +211,29 @@ fn load_precompiled_thunk<'gc>(
         return Ok(None);
     };
 
-    let loaded = libraries::load_artifact(ctx, &candidate).unwrap_or(Value::new(false));
+    let loaded = match libraries::load_artifact(ctx, &candidate) {
+        Ok(loaded) => loaded,
+        Err(err) if compiled_artifact.is_none() => {
+            // Its directory looked fresh, so the file was not compiled up front, and it may be
+            // needed while the libraries it is compiled against are still loading.
+            let _ = std::fs::remove_file(&candidate.path);
+            return Err(make_io_error(
+                ctx,
+                "load",
+                Str::new(
+                    ctx,
+                    format!(
+                        "the compiled file {} was damaged ({err}) and has been removed; run again to compile it",
+                        candidate.path.display()
+                    ),
+                    true,
+                )
+                .into(),
+                &[],
+            ));
+        }
+        Err(_) => Value::new(false),
+    };
     if loaded.is::<Closure>() {
         Ok(Some(loaded))
     } else {
