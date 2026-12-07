@@ -175,8 +175,12 @@ impl mmtk::vm::Scanning<MemoryManager> for RustScanning {
         // May extend the transitive closure.
         use crate::heap::gcprof::{Phase, time};
         let t = time(Phase::WeakRefs);
-        let weak_a = gc.weak.run(worker, &mut tracer_context);
+        let weak_run = gc.weak.run(worker, &mut tracer_context);
         drop(t);
+        let weak_a = match weak_run {
+            crate::heap::weak::WeakRun::Scheduled => return true,
+            crate::heap::weak::WeakRun::Done { dirty } => dirty,
+        };
         let t = time(Phase::Finalizers);
         let weak_dirty = weak_a || gc.finalizers.process(worker, &mut tracer_context);
         drop(t);

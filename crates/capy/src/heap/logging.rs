@@ -268,19 +268,14 @@ pub(crate) fn log_gc_completed(mmtk: &MMTK<MemoryManager>) {
     };
 
     let used_after = mmtk::memory_manager::used_bytes(mmtk);
-    let phases = mmtk::memory_manager::take_pause_phases(mmtk);
-    let time_to_yield_ms = phases
-        .iter()
-        .find(|(n, _)| n == "time_to_yield")
-        .map_or(0.0, |p| p.1);
     let record = super::gcprof::PauseRecord {
         number: collection,
         kind,
-        total_ms: time_to_yield_ms + pause.as_secs_f64() * 1000.0,
-        time_to_yield_ms,
+        total_ms: pause.as_secs_f64() * 1000.0,
+        time_to_yield_ms: 0.0,
         used_before,
         used_after,
-        phases,
+        phases: Vec::new(),
         detail: super::gcprof::take_detail(),
         note: super::gcprof::take_weak_note(),
     };

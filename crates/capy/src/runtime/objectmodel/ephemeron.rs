@@ -31,7 +31,7 @@ unsafe impl<'gc> Trace for Ephemeron<'gc> {
                     weak_processor.visitor().trace(&mut self.value);
                 }
             } else {
-                unreachable!("Ephemeron key is not a cell");
+                weak_processor.visitor().trace(&mut self.value);
             }
         }
     }
