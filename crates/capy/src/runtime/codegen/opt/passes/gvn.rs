@@ -16,7 +16,7 @@ use crate::runtime::codegen::opt::ir::inst::{
 };
 use crate::runtime::codegen::opt::ir::types::{ClassRef, Type};
 
-type PureKey = (Op, Vec<Value>);
+type PureKey = (Op, Vec<Value>, Type);
 
 type LoadKey = (Op, Vec<Value>);
 
@@ -312,7 +312,7 @@ fn number_pure(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> usiz
     let mut added: SecondaryMap<Block, Vec<PureKey>> = SecondaryMap::new();
     // The first value seen for each constant. It only names the constant in
     // keys, so it need not dominate the instructions that use it.
-    let mut constants: HashMap<Constant, Value> = HashMap::default();
+    let mut constants: HashMap<(Constant, Type), Value> = HashMap::default();
     let mut work = 0;
     let mut stack = vec![Visit::Enter(func.entry)];
     while let Some(visit) = stack.pop() {
@@ -336,7 +336,9 @@ fn number_pure(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> usiz
                                 match func.value_def(v) {
                                     ValueDef::Inst(def) => match func.insts[def].op {
                                         Op::Const(constant) => {
-                                            *constants.entry(constant).or_insert(v)
+                                            *constants
+                                                .entry((constant, func.value_type(v)))
+                                                .or_insert(v)
                                         }
                                         _ => v,
                                     },
@@ -349,7 +351,7 @@ fn number_pure(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> usiz
                     if commutative(data.op) && args.len() == 2 && args[1] < args[0] {
                         args.swap(0, 1);
                     }
-                    let key = (data.op, args);
+                    let key = (data.op, args, func.value_type(result));
                     match avail.get(&key) {
                         Some(&prev) => {
                             subst.add(result, prev);
