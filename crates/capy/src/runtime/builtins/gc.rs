@@ -128,6 +128,70 @@ pub mod gc {
         Number::from_u64(ctx, bytes).into_value(ctx)
     }
 
+    #[scheme(name = "collect-garbage-full")]
+    pub fn collect_garbage_full() -> Value<'gc> {
+        ctx.call_in_native(|| {
+            crate::heap::mutator::user_collect_full_heap();
+        });
+        Value::new(true)
+    }
+
+    #[scheme(name = "gc-census")]
+    pub fn gc_census(n: Option<usize>) -> Value<'gc> {
+        use crate::heap::gcprof;
+        let n = n.unwrap_or(30);
+        // A concurrent plan may spend the first request finishing a cycle in progress.
+        let rounds = if crate::heap::GC.get().is_some_and(|gc| gc.mmtk.get_plan().concurrent().is_some()) { 2 } else { 1 };
+        for _ in 0..rounds {
+            gcprof::census_begin();
+            ctx.call_in_native(|| {
+                crate::heap::mutator::user_collect_full_heap();
+            });
+        }
+        let rows = gcprof::census_end();
+        let used = crate::heap::GC
+            .get()
+            .map(|gc| crate::heap::mmtk::memory_manager::used_bytes(&gc.mmtk))
+            .unwrap_or(0);
+        let total_objects: u64 = rows.iter().map(|r| r.1).sum();
+        let total_bytes: u64 = rows.iter().map(|r| r.2).sum();
+        let table = crate::runtime::objectmodel::class::class_table(ctx);
+        let mut out = Value::null();
+        for (class, count, bytes) in rows.iter().take(n).rev() {
+            let name = crate::heap::object::ClassId::new(*class)
+                .and_then(|id| table.lookup(id))
+                .map(|d| d.name().to_string())
+                .unwrap_or_else(|| format!("class#{class}"));
+            let name: Value<'gc> = Str::new(ctx, &name, true).into();
+            let row = crate::vector!(ctx, name, *count, *bytes);
+            out = Value::cons(ctx, Value::from(row), out);
+        }
+        let head = crate::vector!(ctx, total_objects, total_bytes, used as u64);
+        Value::cons(ctx, Value::from(head), out)
+    }
+
+    #[scheme(name = "gc-pause-history")]
+    pub fn gc_pause_history(reset: Option<bool>) -> Value<'gc> {
+        let records = crate::heap::gcprof::history_snapshot(reset.unwrap_or(false));
+        let mut out = Value::null();
+        for r in records.iter().rev() {
+            let kind: Value<'gc> = Str::new(ctx, &r.kind, true).into();
+            let line: Value<'gc> = Str::new(ctx, &r.format(), true).into();
+            let row = crate::vector!(
+                ctx,
+                r.number,
+                kind,
+                r.total_ms,
+                r.time_to_yield_ms,
+                r.used_before as u64,
+                r.used_after as u64,
+                line
+            );
+            out = Value::cons(ctx, Value::from(row), out);
+        }
+        out
+    }
+
     #[scheme(name = "gc-statistics")]
     pub fn gc_statistics() -> Value<'gc> {
         let used = crate::heap::GC

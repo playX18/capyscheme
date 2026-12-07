@@ -24,6 +24,7 @@ pub(crate) mod collection;
 pub mod constraints;
 pub(crate) mod finalizer;
 pub mod global;
+pub(crate) mod gcprof;
 pub(crate) mod heuristics;
 pub(crate) mod lab;
 pub(crate) mod logging;

@@ -31,8 +31,14 @@ impl mmtk::vm::Collection<MemoryManager> for Collection {
         }
         gc.constraints.write().did_start_marking();
         let threads = &gc.threads;
-        threads.block_all_mutators_for_gc();
-        unsafe { threads.flush_tlabs() };
+        {
+            let _t = super::gcprof::time(super::gcprof::Phase::BlockMutators);
+            threads.block_all_mutators_for_gc();
+        }
+        {
+            let _t = super::gcprof::time(super::gcprof::Phase::FlushTlabs);
+            unsafe { threads.flush_tlabs() };
+        }
         super::migrate::world_stopped();
         for thread in super::active_plan::ActivePlan::mutators() {
             mutator_visitor(thread);
@@ -46,10 +52,12 @@ impl mmtk::vm::Collection<MemoryManager> for Collection {
 
     fn resume_mutators(_tls: mmtk::util::VMWorkerThread) {
         let gc = super::GarbageCollector::get();
+        let resume_timer = super::gcprof::time(super::gcprof::Phase::Resume);
         gc.weak.restore_retained();
         gc.constraints.write().did_finish_marking();
         super::migrate::world_resuming();
         gc.threads.resume_all_mutators_from_gc();
+        drop(resume_timer);
         super::logging::log_gc_completed(&gc.mmtk);
     }
 

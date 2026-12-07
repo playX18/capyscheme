@@ -23,6 +23,9 @@ impl mmtk::vm::Scanning<MemoryManager> for RustScanning {
         let mut visitor = unsafe { Visitor::new(VisitorKind::Slot(slot_visitor), Some(object)) };
 
         crate::heap::migrate::scanned(GcObject::from(object));
+        if crate::heap::gcprof::census_active() {
+            crate::heap::gcprof::census_count(GcObject::from(object));
+        }
         GcObject::from(object).trace(&mut visitor);
     }
 
@@ -40,6 +43,9 @@ impl mmtk::vm::Scanning<MemoryManager> for RustScanning {
     ) {
         let mut visitor = unsafe { Visitor::new(VisitorKind::Trace(object_tracer), Some(object)) };
         crate::heap::migrate::scanned(GcObject::from(object));
+        if crate::heap::gcprof::census_active() {
+            crate::heap::gcprof::census_count(GcObject::from(object));
+        }
         GcObject::from(object).trace(&mut visitor);
     }
 
@@ -50,6 +56,7 @@ impl mmtk::vm::Scanning<MemoryManager> for RustScanning {
         mutator: &'static mut mmtk::Mutator<MemoryManager>,
         mut factory: impl mmtk::vm::RootsWorkFactory<<MemoryManager as mmtk::vm::VMBinding>::VMSlot>,
     ) {
+        let _t = crate::heap::gcprof::time(crate::heap::gcprof::Phase::RootsMutator);
         let mtls = mutator.mutator_tls;
         let thread = Thread::from_mutator_thread(mtls);
         let mut sv = RootSlotVisitor::new();
@@ -85,12 +92,20 @@ impl mmtk::vm::Scanning<MemoryManager> for RustScanning {
         _tls: mmtk::util::VMWorkerThread,
         mut factory: impl mmtk::vm::RootsWorkFactory<<MemoryManager as mmtk::vm::VMBinding>::VMSlot>,
     ) {
+        use crate::heap::gcprof::{Phase, time};
+        let t = time(Phase::RootsOopStorage);
         crate::heap::oop_storage::OopStorageSet::get().scan_strong(&mut factory);
+        drop(t);
+        let t = time(Phase::RootsMigrate);
         crate::heap::migrate::scan_roots(&mut factory);
+        drop(t);
+        let t = time(Phase::RootsFinalizers);
         crate::heap::GarbageCollector::get()
             .finalizers
             .scan_ready(&mut factory);
+        drop(t);
 
+        let t = time(Phase::RootsThreads);
         let threads = crate::heap::GarbageCollector::get().threads.threads();
         for thread in threads.iter() {
             if thread.native_data_mut_ptr().is_null() {
@@ -120,6 +135,8 @@ impl mmtk::vm::Scanning<MemoryManager> for RustScanning {
             factory.create_process_roots_work(sv.set.into_iter().collect());
         }
 
+        drop(t);
+        let t = time(Phase::RootsVirtualThreads);
         unsafe {
             crate::runtime::sched::scheduler::trace_registered_virtual_threads(|g| {
                 let mut sv = RootSlotVisitor::new();
@@ -136,7 +153,9 @@ impl mmtk::vm::Scanning<MemoryManager> for RustScanning {
             });
         }
         drop(threads);
+        drop(t);
 
+        let _t = time(Phase::RootsGlobalRegistry);
         crate::heap::GarbageCollector::get()
             .global_registry
             .scan(factory);
@@ -154,12 +173,19 @@ impl mmtk::vm::Scanning<MemoryManager> for RustScanning {
     ) -> bool {
         let gc = crate::heap::GarbageCollector::get();
         // May extend the transitive closure.
-        let weak_dirty = gc.weak.run(worker, &mut tracer_context)
-            || gc.finalizers.process(worker, &mut tracer_context);
+        use crate::heap::gcprof::{Phase, time};
+        let t = time(Phase::WeakRefs);
+        let weak_a = gc.weak.run(worker, &mut tracer_context);
+        drop(t);
+        let t = time(Phase::Finalizers);
+        let weak_dirty = weak_a || gc.finalizers.process(worker, &mut tracer_context);
+        drop(t);
+        let _t = time(Phase::Constraints);
         let constraint_dirty = {
             let set = gc.constraints.read();
             set.execute_vmref_convergence(worker, &mut tracer_context)
         };
+        drop(_t);
 
         let dirty = weak_dirty || constraint_dirty;
         if !dirty {

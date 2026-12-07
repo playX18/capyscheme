@@ -79,6 +79,7 @@ struct GcLogState {
     collection: u64,
     pause_started_at: Option<Instant>,
     used_before: usize,
+    kind: String,
 }
 
 pub(crate) fn args_request_gc_logging<I, S>(args: I) -> bool
@@ -238,24 +239,59 @@ pub(crate) fn gc_pause_started(mmtk: &MMTK<MemoryManager>) {
     state.collection = state.collection.saturating_add(1);
     state.pause_started_at = Some(Instant::now());
     state.used_before = mmtk::memory_manager::used_bytes(mmtk);
+    state.kind = pause_kind(mmtk);
+}
+
+fn pause_kind(mmtk: &MMTK<MemoryManager>) -> String {
+    let plan = mmtk.get_plan();
+    if let Some(concurrent) = plan.concurrent() {
+        return concurrent
+            .current_pause()
+            .map_or_else(|| "?".to_string(), |p| format!("{p:?}"));
+    }
+    match plan.generational() {
+        Some(g) if g.is_current_gc_nursery() => "Nursery".to_string(),
+        Some(_) => "Full".to_string(),
+        None => "Full".to_string(),
+    }
 }
 
 pub(crate) fn log_gc_completed(mmtk: &MMTK<MemoryManager>) {
-    let (collection, pause, used_before) = {
+    let (collection, pause, used_before, kind) = {
         let mut state = gc_log_state().lock().expect("lock should not be poisoned");
         let pause = state
             .pause_started_at
             .take()
             .map(|started_at| started_at.elapsed())
             .unwrap_or_default();
-        (state.collection, pause, state.used_before)
+        (state.collection, pause, state.used_before, state.kind.clone())
     };
+
+    let used_after = mmtk::memory_manager::used_bytes(mmtk);
+    let phases = mmtk::memory_manager::take_pause_phases(mmtk);
+    let time_to_yield_ms = phases
+        .iter()
+        .find(|(n, _)| n == "time_to_yield")
+        .map_or(0.0, |p| p.1);
+    let record = super::gcprof::PauseRecord {
+        number: collection,
+        kind,
+        total_ms: time_to_yield_ms + pause.as_secs_f64() * 1000.0,
+        time_to_yield_ms,
+        used_before,
+        used_after,
+        phases,
+        detail: super::gcprof::take_detail(),
+    };
+    if gc_logging_enabled() {
+        log::info!(target: GC_LOG_TARGET, "{}", record.format());
+    }
+    super::gcprof::push_record(record);
 
     if !gc_logging_enabled() {
         return;
     }
 
-    let used_after = mmtk::memory_manager::used_bytes(mmtk);
     let free = mmtk::memory_manager::free_bytes(mmtk);
 
     log::info!(
