@@ -52,6 +52,8 @@ pub fn run_cli(default_entry: &'static str) -> i32 {
     let raw_args: Vec<OsString> = std::env::args_os().collect();
 
     if let Some(bundle) = embedded_bundle() {
+        #[cfg(unix)]
+        exec_runtime_for_script(&raw_args);
         return Scm::run_static(&bundle, &raw_args);
     }
 
@@ -124,6 +126,83 @@ pub fn run_cli(default_entry: &'static str) -> i32 {
 
     std::mem::forget(scm);
     code.get()
+}
+
+/// Must match `commands` in `capy/pkg/cli.scm`.
+#[cfg(unix)]
+const DRIVER_COMMANDS: &[&str] = &[
+    "new",
+    "init",
+    "build",
+    "run",
+    "test",
+    "check",
+    "clean",
+    "repl",
+    "install",
+    "uninstall",
+    "dist",
+    "add",
+    "remove",
+    "update",
+    "fetch",
+    "tree",
+    "help",
+    "--help",
+    "-h",
+    "--version",
+    "--offline",
+    "--locked",
+];
+
+/// Execs `capy-rt` for a plain script; returns only when the driver has to run it.
+#[cfg(unix)]
+fn exec_runtime_for_script(args: &[OsString]) {
+    use std::os::unix::process::CommandExt;
+
+    let Some(first) = args.get(1) else { return };
+    if first
+        .to_str()
+        .is_none_or(|first| DRIVER_COMMANDS.contains(&first))
+    {
+        return;
+    }
+    let Ok(current) = std::env::current_exe() else {
+        return;
+    };
+    if current.file_name() != Some(OsStr::new("capy")) {
+        return;
+    }
+    let runtime = match std::env::var_os("CAPY_RT").filter(|rt| !rt.is_empty()) {
+        Some(runtime) => Path::new(&runtime).to_path_buf(),
+        None => current.with_file_name("capy-rt"),
+    };
+    if !runtime.is_file() || has_dependency_block(Path::new(first)) {
+        return;
+    }
+    let _ = std::process::Command::new(runtime)
+        .arg0("capy")
+        .args(&args[1..])
+        .exec();
+}
+
+#[cfg(unix)]
+fn has_dependency_block(path: &Path) -> bool {
+    let mut head = Vec::new();
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    if file.take(BUNDLE_HEAD_BYTES).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    let text = match head.starts_with(b"#!") {
+        true => head
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .map_or(&[][..], |at| &head[at + 1..]),
+        false => &head[..],
+    };
+    text.starts_with(b"#|capy")
 }
 
 /// The script of `-s` or `--script` when it is a static bundle: the index of its
