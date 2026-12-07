@@ -705,8 +705,21 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 Instruction::decode_slice(code, block.start)
             {
                 let entry = block.start + len;
+                let call = live
+                    .blocks()
+                    .iter()
+                    .find(|prev| prev.end == block.start)
+                    .and_then(|prev| {
+                        let mut pc = prev.start;
+                        let mut last = None;
+                        while pc < prev.end {
+                            last = Some(pc);
+                            pc += Instruction::decode_slice(code, pc)?.2;
+                        }
+                        last
+                    });
                 // A blocked entry's call deopts first, so neither forward nor entry is reached.
-                if blocked(entry)
+                if (blocked(entry) || call.is_some_and(&blocked))
                     && let Some(index) = live.block_at(block.start)
                 {
                     mv_only.insert(index);
@@ -2544,6 +2557,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             operands[0] = checked;
             Op::CallKnown(code, values)
         } else {
+            let Some(callee) = self.guard_callee(pc, Some(next), operands[0])? else {
+                return Ok(Flow::Next);
+            };
+            operands[0] = callee;
             Op::CallGeneric(values)
         };
         let result = self.value_op(op, &operands, Type::Any, Some(frame));
@@ -2627,7 +2644,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let next = pc + len;
         let mv_pc = next + forward_len;
         // A blocked entry leaves the call on baseline; code after the deopt is dead.
-        if (self.blocked)(mv_pc) {
+        if (self.blocked)(mv_pc) || (self.blocked)(pc) {
             let frame = self.frame(pc, pc)?;
             self.terminate(Terminator::Deopt {
                 frame,
@@ -2853,6 +2870,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             operands[0] = checked;
             Op::CallKnown(code, mode)
         } else {
+            let Some(callee) = self.guard_callee(pc, None, operands[0])? else {
+                return Ok(Flow::Terminated);
+            };
+            operands[0] = callee;
             Op::CallGeneric(mode)
         };
         let result = self.value_op(op, &operands, Type::Any, Some(frame));

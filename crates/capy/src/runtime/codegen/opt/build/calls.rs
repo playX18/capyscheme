@@ -211,6 +211,29 @@ pub(crate) fn report() -> String {
 }
 
 impl<'s, 'gc> Builder<'s, 'gc> {
+    /// Guards a generic call's callee as a closure; anything else takes the baseline call.
+    pub(super) fn guard_callee(
+        &mut self,
+        pc: usize,
+        next: Option<usize>,
+        callee: Value,
+    ) -> Result<Option<Value>, String> {
+        let frame = self.frame(pc, pc)?;
+        if self.inline.depth == 0 && (self.blocked)(pc) {
+            self.terminate(Terminator::Deopt {
+                frame,
+                unreached: false,
+            });
+            if let Some(next) = next {
+                self.cur = self.func.new_block();
+                self.func.set_terminator(self.cur, Terminator::Unreachable);
+                self.pending_return = Some(next);
+            }
+            return Ok(None);
+        }
+        Ok(Some(self.check_class(callee, ClassRef::CLOSURE, frame)))
+    }
+
     /// Lowers the tail call at `pc`, which passes `argc` arguments in
     /// registers `2..`. The callee is in register 1.
     pub(super) fn lower_tail_call(&mut self, pc: usize, argc: u32) -> Result<(), String> {
@@ -245,6 +268,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 return Ok(());
             }
             tail(false);
+            let Some(callee) = self.guard_callee(pc, None, callee)? else {
+                return Ok(());
+            };
             // A monomorphic profile target: enter its compiled entry directly
             // after a runtime code check (the emitter falls back to the
             // generic tail call on a mismatch; this frame cannot deopt).
@@ -279,6 +305,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         self.terminate(Terminator::Jump(edge));
 
         self.cur = generic;
+        let Some(callee) = self.guard_callee(pc, None, callee)? else {
+            return Ok(());
+        };
         let check = self
             .mono_tail_target(pc, argc)
             .map(|target| self.code_for_heap(SchemeValue::from(target.callee)));
