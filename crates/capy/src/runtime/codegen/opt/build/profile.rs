@@ -154,7 +154,6 @@ pub enum CallShape<'gc> {
     Mega,
 }
 
-/// The call shape of the instruction at `pc`, or `None` when `pc` is not a call.
 pub fn call_shape<'gc>(buffer: &CodeBuffer<'gc>, pc: usize) -> Option<CallShape<'gc>> {
     if buffer.metadata().is_null() {
         return None;

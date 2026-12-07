@@ -134,6 +134,7 @@ pub struct Visitor<'a> {
     kind: VisitorKind<'a>,
     pub(crate) has_weak_refs: bool,
     pub(crate) current_object: Option<ObjectReference>,
+    registered: Option<ObjectReference>,
 }
 
 impl<'a> SlotVisitor<ObjectSlot> for Visitor<'a> {
@@ -196,6 +197,7 @@ impl<'a> Visitor<'a> {
             kind: tracer.into(),
             current_object,
             has_weak_refs: false,
+            registered: None,
         }
     }
 
@@ -207,7 +209,11 @@ impl<'a> Visitor<'a> {
     /// [`process_weak_refs`](Trace::process_weak_refs) is invoked on it after the marking closure.
     pub fn register_for_weak_processing(&mut self) {
         self.has_weak_refs |= true;
-        if let Some(object_reference) = self.current_object {
+        // Each weak field of an object calls this; the holder list must get the object once.
+        if let Some(object_reference) = self.current_object
+            && self.registered != Some(object_reference)
+        {
+            self.registered = Some(object_reference);
             add_weak_holder(object_reference);
         }
     }
