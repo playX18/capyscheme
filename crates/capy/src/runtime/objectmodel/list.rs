@@ -814,7 +814,7 @@ impl<'gc> Value<'gc> {
     }
 
     pub fn assq(self, id: Value<'gc>) -> Option<Value<'gc>> {
-        self.assp(|x| x.car() == id)
+        self.assp(|x| x.is_pair() && x.car() == id)
     }
 
     pub fn list_from_slice(
