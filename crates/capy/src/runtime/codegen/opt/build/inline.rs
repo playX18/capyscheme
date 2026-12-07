@@ -739,6 +739,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 }
                 _ => Vec::new(),
             };
+            let known_lead = self
+                .inline_body
+                .as_ref()
+                .and_then(|(_, args)| self.known_cursor(args[0]));
             let built = Builder::new(
                 self.ctx,
                 target.callee.frame_size,
@@ -757,6 +761,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             )
             .and_then(|mut builder| {
                 builder.known_free = known_free;
+                if let Some((cursor, dep)) = known_lead {
+                    builder.func.generic_deps.push(dep);
+                    builder.known_lead = Some((cursor.into(), dep));
+                }
                 builder.run()
             });
             let body = match built {

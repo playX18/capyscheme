@@ -14,8 +14,8 @@ use crate::runtime::codegen::opt::ir::types::{ClassRef, CodeRef, Type};
 use crate::runtime::hooks::Hook;
 use crate::runtime::objectmodel::class::generic::{MethodRole, method_layout, next_method_layout};
 use crate::runtime::objectmodel::class::{
-    ClassCategory, ClassDescriptor, GenericDescriptor, MethodDescriptor, OP_REF, OP_SET,
-    class_table, ic,
+    ClassCategory, ClassDescriptor, GenericDescriptor, MethodDescriptor, NextMethodDescriptor,
+    OP_REF, OP_SET, class_table, ic,
 };
 use crate::runtime::objectmodel::proc::Closure;
 use crate::runtime::objectmodel::{CodeBlock, CodeBlockKind, Symbol, Value as SchemeValue};
@@ -871,6 +871,11 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         if argc == 0 || (taking && !chain_takes) {
             return Ok(None);
         }
+        if let Some(flow) =
+            self.fold_next_method(pc, next, callee, block, first_arg, argc, values, site)?
+        {
+            return Ok(Some(flow));
+        }
         let frame = self.frame(pc, pc)?;
         let code: CodeRef = self.code_ref_value(SchemeValue::from(block));
         self.value_op(
@@ -983,6 +988,77 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(Some(Flow::Next))
     }
 
+    /// The cursor `value` is a constant of, with the dependency that keeps its chain current.
+    pub(super) fn known_cursor(
+        &self,
+        value: IrValue,
+    ) -> Option<(Gc<'gc, NextMethodDescriptor<'gc>>, GenericDep<'gc>)> {
+        let cursor = self
+            .constant_value(value)?
+            .try_as::<NextMethodDescriptor>()
+            .filter(|cursor| cursor.is_cursor())?;
+        let generic: SchemeValue = cursor.generic().into();
+        let dep = *self
+            .func
+            .generic_deps
+            .iter()
+            .find(|dep| dep.generic.bits() == generic.bits())?;
+        (cursor.generic().epoch() == dep.epoch).then_some((cursor, dep))
+    }
+
+    /// A hop on a constant cursor: a direct call of the following method's body.
+    #[allow(clippy::too_many_arguments)]
+    fn fold_next_method(
+        &mut self,
+        pc: usize,
+        next: usize,
+        callee: IrValue,
+        block: Gc<'gc, CodeBlock<'gc>>,
+        first_arg: u32,
+        argc: u32,
+        values: ReturnValues,
+        site: super::ResultSite,
+    ) -> Result<Option<Flow>, String> {
+        let args = self.regs(first_arg..first_arg + argc)?;
+        let Some((cursor, dep)) = self.known_cursor(args[0]) else {
+            return Ok(None);
+        };
+        let Some(method) = cursor.methods().get(cursor.index() + 1).copied() else {
+            return Ok(None);
+        };
+        let Some(body_block) = closure_block(method.body()) else {
+            return Ok(None);
+        };
+        let Some(lead) = NextMethodDescriptor::next_lead(self.ctx, cursor) else {
+            return Ok(None);
+        };
+        if !self.depend_on_generic(cursor.generic(), dep.epoch) {
+            return Ok(None);
+        }
+        let frame = self.frame(pc, pc)?;
+        let code: CodeRef = self.code_ref_value(SchemeValue::from(block));
+        self.value_op(
+            Op::CheckCode(code),
+            &[callee],
+            Type::Closure(Some(code)),
+            Some(frame),
+        );
+        let body = self.value_const(method.body());
+        let call_frame = self.site_call_frame(site, next)?;
+        let result = self.call_body_led(
+            body,
+            Some(body_block),
+            &args[1..],
+            argc - 1,
+            values,
+            call_frame,
+            Some(lead),
+        )?;
+        let parts = self.call_parts(result, values)?;
+        self.finish_parts(site, next, &parts)?;
+        Ok(Some(Flow::Next))
+    }
+
     fn note_cold_generic(&mut self, generic: Gc<'gc, GenericDescriptor<'gc>>) {
         let flags = generic.flags();
         if flags.simple() && !flags.has_eql() && !flags.resolved_keys() {
@@ -1050,6 +1126,14 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         };
         if !self.depend_on_generic(generic, epoch) {
             return Ok(None);
+        }
+        // The target's hops fold through its cursor, so its generic is watched too.
+        if let Some(cursor) = target.lead.try_as::<NextMethodDescriptor>() {
+            let chain = cursor.generic();
+            let chain_epoch = chain.epoch();
+            if chain_epoch & 1 == 0 {
+                self.depend_on_generic(chain, chain_epoch);
+            }
         }
         self.func.class_deps.push(ClassDep {
             class: class.into(),

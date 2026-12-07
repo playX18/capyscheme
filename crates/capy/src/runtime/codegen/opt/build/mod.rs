@@ -559,6 +559,8 @@ struct Builder<'s, 'gc> {
     generic_site: Option<generics::GenericSite>,
     /// The method body `try_inline` splices in place of the profiled callee, and its arguments.
     inline_body: Option<(SchemeValue<'gc>, Vec<Value>)>,
+    /// The cursor an inlined body is entered with, and the dependency that keeps it current.
+    known_lead: Option<(SchemeValue<'gc>, crate::runtime::codegen::opt::ir::func::GenericDep<'gc>)>,
     /// The values an inlined body returned to a site that takes values.
     inlined_parts: Vec<Value>,
     /// Frame to deopt with in place of a branch or `eq?` that may belong to an
@@ -901,6 +903,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             known_free: Vec::new(),
             generic_site: None,
             inline_body: None,
+            known_lead: None,
             inlined_parts: Vec::new(),
             cond_frames: HashMap::default(),
             cold_blocks: HashSet::default(),
@@ -1172,6 +1175,14 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         if entry_like {
             // Only a `load.free` through this value can fold a global.
             self.entry_closure = self.state.get(1).copied().flatten();
+        }
+        if block == 0
+            && let Some((lead, _)) = self.known_lead
+        {
+            let lead = self.value_const(lead);
+            if let Some(slot) = self.state.get_mut(2) {
+                *slot = Some(lead);
+            }
         }
 
         let (start, end) = (
