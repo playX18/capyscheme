@@ -2786,11 +2786,17 @@
 (define-generic slot-unbound)
 (define-generic slot-missing)
 
+(define %indirect-slot (list 'indirect-slot))
+
 (define-method (slot-ref-using-class (class <class>) obj slot . fallback)
-  (apply %slot-ref-using-class class obj slot fallback))
+  (let ([value (%direct-slot-ref class obj slot %indirect-slot)])
+    (if (eq? value %indirect-slot)
+      (apply %slot-ref-using-class class obj slot fallback)
+      value)))
 
 (define-method (slot-set-using-class! (class <class>) obj slot value)
-  (%slot-set-using-class! class obj slot value))
+  (unless (%direct-slot-set! class obj slot value)
+    (%slot-set-using-class! class obj slot value)))
 
 (define-method (slot-bound-using-class? (class <class>) obj slot)
   (%slot-bound-using-class? class obj slot))

@@ -65,6 +65,22 @@ pub fn slot_lookup<'gc>(
     if !meta.is_a(class_id) {
         return None;
     }
+    let index = plain_slot_index(class, instance, name, for_write)?;
+    Some(SlotHit {
+        class_id: class.id().bits(),
+        wp,
+        stamp: class.layout_stamp(),
+        index: index as u32,
+    })
+}
+
+/// The storage index of `name` when an access needs no accessor or class hook.
+pub(crate) fn plain_slot_index<'gc>(
+    class: Gc<'gc, ClassDescriptor<'gc>>,
+    instance: Gc<'gc, SchemeInstance<'gc>>,
+    name: Gc<'gc, Symbol<'gc>>,
+    for_write: bool,
+) -> Option<usize> {
     let accessor = class.accessor_named(&name.as_str())?;
     if !accessor.scheme_slot_ref().is_empty()
         || !accessor.scheme_slot_set().is_empty()
@@ -102,15 +118,7 @@ pub fn slot_lookup<'gc>(
         return None;
     }
     let index = accessor.slot_index();
-    if index >= instance.slot_count() {
-        return None;
-    }
-    Some(SlotHit {
-        class_id: class.id().bits(),
-        wp,
-        stamp: class.layout_stamp(),
-        index: index as u32,
-    })
+    (index < instance.slot_count()).then_some(index)
 }
 
 /// Whether the stock method alone answers protocol operation `op` for

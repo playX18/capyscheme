@@ -1,11 +1,12 @@
 use super::generic::SLOT_PROTOCOL_GENERICS;
-use super::ic::{protocol_is_plain, protocol_target};
+use super::ic::{plain_slot_index, protocol_is_plain, protocol_target};
 use crate::heap::Gc;
 use crate::runtime::MutationContext;
 use crate::runtime::objectmodel::Value;
 use crate::runtime::objectmodel::class::flags::LayoutFamily;
 use crate::runtime::objectmodel::class::{
-    ClassDescriptor, SlotAccessError, SlotAccessorDescriptor,
+    ClassDescriptor, SchemeInstance, SlotAccessError, SlotAccessorDescriptor,
+    SlotDefinitionDescriptor, try_scheme_instance,
 };
 use crate::runtime::objectmodel::class::{
     GenericDescriptor, OP_BOUND, OP_REF, OP_SET, OP_UNBIND,
@@ -36,6 +37,33 @@ fn call_protocol<'gc>(
         return result;
     }
     call.tail(binding, args)
+}
+
+/// The instance and index the stock protocol method reaches directly. `slot` is a name or
+/// the definition `class` hands to the protocol.
+fn direct_slot<'gc>(
+    ctx: MutationContext<'gc>,
+    class: Value<'gc>,
+    obj: Value<'gc>,
+    slot: Value<'gc>,
+    for_write: bool,
+) -> Option<(Gc<'gc, SchemeInstance<'gc>>, usize)> {
+    let instance = try_scheme_instance(ctx, obj)?;
+    SchemeInstance::touch(ctx, instance);
+    let own = instance.class();
+    if Value::from(own).bits() != class.bits() {
+        return None;
+    }
+    let name = match slot.try_as::<SlotDefinitionDescriptor>() {
+        Some(definition) => {
+            let name = definition.symbol().try_as::<Symbol>()?;
+            let current = ClassDescriptor::slot_definition_for(ctx, own, name)?;
+            (current.bits() == slot.bits()).then_some(name)?
+        }
+        None => slot.try_as::<Symbol>()?,
+    };
+    let index = plain_slot_index(own, instance, name, for_write)?;
+    Some((instance, index))
 }
 
 /// `call_protocol` for a slot operation, entering the memoized target when there is one.
@@ -2885,6 +2913,32 @@ pub mod class_ops {
             SchemeInstance::set_slot(ctx, instance, accessor.slot_index(), value);
         }
         Value::undefined()
+    }
+
+    /// The slot's value, or `indirect` when the stock method has to take the long path.
+    #[scheme(name = "%direct-slot-ref")]
+    pub fn direct_slot_ref(
+        class: Value<'gc>,
+        obj: Value<'gc>,
+        slot: Value<'gc>,
+        indirect: Value<'gc>,
+    ) -> Value<'gc> {
+        direct_slot(ctx, class, obj, slot, false)
+            .and_then(|(instance, index)| instance.slot_checked(index))
+            .filter(|value| !value.is_empty())
+            .unwrap_or(indirect)
+    }
+
+    #[scheme(name = "%direct-slot-set!")]
+    pub fn direct_slot_set(
+        class: Value<'gc>,
+        obj: Value<'gc>,
+        slot: Value<'gc>,
+        value: Value<'gc>,
+    ) -> bool {
+        direct_slot(ctx, class, obj, slot, true).is_some_and(|(instance, index)| {
+            SchemeInstance::set_slot_checked(ctx, instance, index, value)
+        })
     }
 
     #[scheme(name = "slot-ref-using-accessor")]
