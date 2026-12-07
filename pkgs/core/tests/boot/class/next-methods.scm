@@ -72,4 +72,42 @@
     (apply-methods describe (list colored-method point-method) (list cp))
     '(colored blue (point 7))))
 
+(define-class <nm-base> () ())
+(define-class <nm-sub> (<nm-base>) ())
+
+(define-generic nm-set)
+(define-method (nm-set (o <nm-base>) x) x)
+(define-method (nm-set (o <nm-sub>) x)
+  (set! x 100)
+  (list (next-method) (next-method o x)))
+
+(define-generic nm-rest)
+(define-method (nm-rest (o <nm-base>) . more) more)
+(define-method (nm-rest (o <nm-sub>) . more)
+  (list (next-method) (apply next-method o (reverse more)) (next-method o 'z)))
+
+(define-generic nm-key)
+(define-method (nm-key (o <nm-base>) #:scale [scale 1]) (* 10 scale))
+(define-method (nm-key (o <nm-sub>) #:scale [scale 1])
+  (list scale (next-method) (next-method o #:scale 5)))
+
+(define-generic nm-value)
+(define-method (nm-value (o <nm-base>) x) (* 2 x))
+(define-method (nm-value (o <nm-sub>) x)
+  (define call next-method)
+  (list (call) (call o 7) (map (lambda (y) (next-method o y)) '(1 2))))
+
+(define-generic nm-quoted)
+(define-method (nm-quoted (o <nm-base>)) 'base)
+(define-method (nm-quoted (o <nm-sub>))
+  (list 'next-method (next-method)))
+
+(test-group "next-method forms"
+  (define o (make <nm-sub>))
+  (test-equal "no-argument call passes the original arguments after set!" '(1 100) (nm-set o 1))
+  (test-equal "rest arguments" '((a b) (b a) (z)) (nm-rest o 'a 'b))
+  (test-equal "keyword arguments" '(3 30 50) (nm-key o #:scale 3))
+  (test-equal "next-method as a value" '(6 14 (2 4)) (nm-value o 3))
+  (test-equal "a quoted name stays a symbol" '(next-method base) (nm-quoted o)))
+
 (test-end "boot class next methods")

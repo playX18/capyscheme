@@ -2115,7 +2115,7 @@
           [_ (values #f #f)])))
         ;; `tail` holds Racket-style keyword formals (`#:key id`, `#:key [id init]`, optionally a
         ;; rest id), parsed from the trailing `kw value ...` arguments generics pass through.
-    (define (method-lambda form leading tail body)
+    (define (method-lambda form leading tail tail-id body)
       (define (parse-tail xs specs)
         (syntax-case xs ()
           [() (values (reverse specs) #f)]
@@ -2133,10 +2133,9 @@
       (if (null? (syntax->datum tail))
         #`(lambda (#,@leading) #,@body)
         (let-values ([(specs rst) (parse-tail tail '())])
-          (with-syntax ([(g) (generate-temporaries '(kws))])
-            #`(lambda (#,@leading . g)
-                (let-keywords* g #,(if rst (append specs rst) specs)
-                  #,@body))))))
+          #`(lambda (#,@leading . #,tail-id)
+              (let-keywords* #,tail-id #,(if rst (append specs rst) specs)
+                #,@body)))))
     (define (mentions-lead? datum)
       (cond
         [(symbol? datum)
@@ -2148,22 +2147,32 @@
             (and (< i (vector-length datum))
               (or (mentions-lead? (vector-ref datum i)) (loop (+ i 1)))))]
         [else #f]))
-    (define (method-body-forms next-id next-method-id body mentions? cursor? vars)
+    (define (method-body-forms next-id next-method-id body mentions? cursor? vars rest)
       (cond
         [cursor?
-          (with-syntax ([next-id next-id]
-                        [next-method-id next-method-id]
-                        [(body ...) body]
-                        [(var ...) vars]
-                        [(entry ...) (generate-temporaries vars)])
-            #'((let ([entry var] ...)
-                 (let ([next-method-id
-                        (lambda new-args
-                          (if (null? new-args)
-                            (next-method-invoke-with next-id entry ...)
-                            (apply next-method-invoke-with next-id new-args)))])
-                   body
-                   ...))))]
+          (let ([own-args (if rest (append vars (list rest)) vars)])
+            (with-syntax ([next-id next-id]
+                          [next-method-id next-method-id]
+                          [(body ...) body]
+                          [(var ...) own-args]
+                          [(entry ...) (generate-temporaries own-args)]
+                          [(own ...)
+                            (if rest #'(apply next-method-invoke-with) #'(next-method-invoke-with))])
+              ;; A syntax binding, so a direct call makes no closure or argument list.
+              #'((let ([entry var] ...)
+                   (let ([value
+                          (lambda new-args
+                            (if (null? new-args)
+                              (own ... next-id entry ...)
+                              (apply next-method-invoke-with next-id new-args)))])
+                     (let-syntax ([next-method-id
+                                    (lambda (use)
+                                      (syntax-case use ()
+                                        [(_) #'(own ... next-id entry ...)]
+                                        [(_ arg (... ...))
+                                          #'(next-method-invoke-with next-id arg (... ...))]
+                                        [_ #'value]))])
+                       (let () body ...)))))))]
         [mentions?
           (with-syntax ([next-id next-id]
                         [next-method-id next-method-id]
@@ -2241,11 +2250,11 @@
                                ;; The generic's context, so a body in a macro wrapping define-method sees it.
                [next-method-id (datum->syntax (if (identifier? generic) generic x) 'next-method)]
                [mentions? (mentions-next? (syntax->datum body))]
-               [cursor? (and mentions?
-                          (not rest-var)
-                          (null? (syntax->datum tail-formals))
-                          (not (mentions-lead? (syntax->datum body))))]
-               [forms (method-body-forms next-id next-method-id body mentions? cursor? vars)])
+               [cursor? (and mentions? (not (mentions-lead? (syntax->datum body))))]
+               [tail-id (and (not (null? (syntax->datum tail-formals)))
+                          (car (generate-temporaries '(kws))))]
+               [forms (method-body-forms next-id next-method-id body mentions? cursor? vars
+                        (or rest-var tail-id))])
         (with-syntax ([(check ...) checks]
                       [generic-id (generic-expression form generic)]
                       [slot-kind-value (datum->syntax x slot-kind)]
@@ -2265,7 +2274,7 @@
                       [next-id next-id]
                       [(form-body ...) forms])
          (with-syntax ([method-proc
-                         (method-lambda form #'(next-id var ...) tail-formals
+                         (method-lambda form #'(next-id var ...) tail-formals tail-id
                            #'(form-body ...))])
           (if rest-var
             (with-syntax ([rest-id rest-var])
