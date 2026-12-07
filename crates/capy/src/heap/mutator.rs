@@ -41,6 +41,8 @@ use std::{
     },
 };
 
+pub(crate) static ALLOCATED_BYTES: AtomicUsize = AtomicUsize::new(0);
+
 pub static GLOBAL_SIDE_METADATA_BASE_ADDRESS: AtomicUsize = AtomicUsize::new(0);
 
 pub trait Rootable<'a> {
@@ -677,6 +679,14 @@ impl<'gc> Mutation<'gc> {
         }
     }
 
+    pub(crate) fn allocated_bytes(&self) -> usize {
+        let unused = unsafe {
+            let t = &*self.virtual_thread_ptr();
+            if t.eap.is_zero() { 0 } else { t.eap - t.ap }
+        };
+        ALLOCATED_BYTES.load(Ordering::Relaxed).saturating_sub(unused)
+    }
+
     #[inline(never)]
     unsafe fn pace_allocation(&self, size: usize, semantics: AllocationSemantics) {
         use super::heuristics::pacer::PACER;
@@ -729,6 +739,7 @@ impl<'gc> Mutation<'gc> {
             // SAFETY: a worker runs one thread at a time, so this mutator borrow is exclusive.
             let mutator = self.nd().mutator_unchecked();
             let bytes = size + size_of::<HeapObjectHeader>();
+            ALLOCATED_BYTES.fetch_add(bytes, Ordering::Relaxed);
             let offset = OBJECT_REF_OFFSET as usize;
             let object_start = if semantics == AllocationSemantics::Los {
                 mmtk::memory_manager::alloc_slow_with_options(
@@ -808,6 +819,7 @@ impl<'gc> Mutation<'gc> {
             debug_assert!(limit.is_zero());
             return;
         }
+        ALLOCATED_BYTES.fetch_sub(limit - cursor, Ordering::Relaxed);
 
         let selector = mmtk::memory_manager::get_allocator_mapping(
             &super::GarbageCollector::get().mmtk,
@@ -872,6 +884,7 @@ impl<'gc> Mutation<'gc> {
 
         let (cursor, limit) = (window.cursor, window.limit);
         window.reset(Address::ZERO, Address::ZERO);
+        ALLOCATED_BYTES.fetch_add(limit - cursor, Ordering::Relaxed);
         // Remembered so the pacer can charge the window once it is used up.
         self.nd().lab_window.set(limit - cursor);
         unsafe { (*self.virtual_thread_ptr()).lab_rebind(cursor, limit) };

@@ -206,7 +206,8 @@ pub mod gc {
             bytes as u64,
             reclaimed as u64,
             gc_cpu_ms,
-            gc_real_ms
+            gc_real_ms,
+            ctx.allocated_bytes() as u64
         );
         Value::from(vector)
     }

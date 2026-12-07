@@ -1,7 +1,6 @@
 ;; Runtime introspection: GC, timing and runtime statistics.
 (library (capy runtime)
   (export
-    ;; `gc-statistics` returns #(collections bytes reclaimed gc-cpu-ms gc-real-ms).
     collect-garbage
     gc-statistics
     gc-logging-enable!
