@@ -71,6 +71,19 @@ pub fn op_variable_set<C: TemplateContext>(masm: &mut Masm, context: &mut C) {
         loadq {tmp::T0}, {watch};
         btqnz {tmp::T0}, {watched};
     );
+    // Tier 2 folds a global by its write count, so unwatched writes count too, up to the hot mark.
+    let writes = masm
+        .assembler()
+        .mem(tmp::T1, crate::runtime::variable::WRITES_OFFSET);
+    let hot = masm.label();
+    let hot_writes = crate::runtime::variable::HOT_WRITE_THRESHOLD as i64;
+    onlineasm!(*masm.assembler();
+        loadi {tmp::T0}, {writes};
+        bqgteq {tmp::T0}, {hot_writes}, {hot};
+        addq {tmp::T0}, {tmp::T0}, 1;
+        storei {writes}, {tmp::T0};
+    );
+    masm.bind(hot);
     let barrier = gc.emit_store_barrier(masm, tmp::T1, tmp::T0, tmp::T3, &[tmp::T2]);
     let slot = masm.assembler().mem(tmp::T1, 0);
     onlineasm!(*masm.assembler();

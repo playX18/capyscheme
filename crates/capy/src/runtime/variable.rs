@@ -32,6 +32,7 @@ pub struct Variable<'gc> {
 }
 
 pub const WATCH_OFFSET: i32 = 8;
+pub const WRITES_OFFSET: i32 = std::mem::offset_of!(Variable<'static>, writes) as i32;
 
 impl<'gc> Variable<'gc> {
     pub fn new(ctx: MutationContext<'gc>, value: Value<'gc>) -> Gc<'gc, Self> {
