@@ -320,6 +320,19 @@ impl WeakProcessingState {
         worker: &mut GCWorker<MemoryManager>,
         tracer_context: &mut impl ObjectTracerContext<MemoryManager>,
     ) -> bool {
+        {
+            let mut holders = self.objects_with_weak_refs.lock();
+            if holders.is_empty() {
+                if holders.capacity() > 1024 {
+                    *holders = HashSet::new();
+                }
+                if self.roots_with_weak_refs.lock().is_empty()
+                    && self.weak_callbacks.lock().is_empty()
+                {
+                    return false;
+                }
+            }
+        }
         tracer_context.with_tracer(worker, |tracer| {
             let mut weak_processor = WeakProcessor {
                 tracer,
@@ -327,6 +340,8 @@ impl WeakProcessingState {
             };
 
             let mut objects_with_weak_refs = self.objects_with_weak_refs.lock();
+            super::gcprof::note_weak_holders(objects_with_weak_refs.iter().map(|o| GcObject::from(*o)));
+            let objects_timer = super::gcprof::time(super::gcprof::Phase::WeakObjects);
 
             if crate::heap::mutator::regional_plan() {
                 // The set may hold objects registered in earlier pauses of a global mark.
@@ -348,6 +363,12 @@ impl WeakProcessingState {
                 }
             }
 
+            drop(objects_timer);
+            // Do not carry the capacity of a large cycle into the next ones.
+            if objects_with_weak_refs.capacity() > 1 << 14 {
+                *objects_with_weak_refs = HashSet::new();
+            }
+            let _roots_timer = super::gcprof::time(super::gcprof::Phase::WeakRoots);
             let mut roots = self.roots_with_weak_refs.lock();
 
             for root in roots.drain(..) {

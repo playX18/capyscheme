@@ -21,9 +21,11 @@ pub enum Phase {
     Finalizers,
     Constraints,
     Resume,
+    WeakObjects,
+    WeakRoots,
 }
 
-const NAMES: [&str; 13] = [
+const NAMES: [&str; 15] = [
     "block_mutators",
     "flush_tlabs",
     "roots_mutator(cpu)",
@@ -37,6 +39,8 @@ const NAMES: [&str; 13] = [
     "finalizers",
     "constraints",
     "resume",
+    "weak_objects_ms",
+    "weak_roots_ms",
 ];
 
 static NANOS: [AtomicU64; NAMES.len()] = [const { AtomicU64::new(0) }; NAMES.len()];
@@ -63,6 +67,7 @@ pub struct PauseRecord {
     pub used_after: usize,
     pub phases: Vec<(String, f64)>,
     pub detail: Vec<(&'static str, f64)>,
+    pub note: String,
 }
 
 const HISTORY_CAP: usize = 200_000;
@@ -84,14 +89,48 @@ pub fn history_snapshot(reset: bool) -> Vec<PauseRecord> {
     if reset { std::mem::take(&mut *h) } else { h.clone() }
 }
 
+static WEAK_COUNT: AtomicU64 = AtomicU64::new(0);
+
+static WEAK_NOTE: Mutex<String> = Mutex::new(String::new());
+
+pub fn note_weak_holders(holders: impl Iterator<Item = crate::heap::object::GcObject>) {
+    let mut counts: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
+    let mut total = 0u64;
+    for obj in holders {
+        *counts.entry(obj.class_id().bits()).or_default() += 1;
+        total += 1;
+    }
+    WEAK_COUNT.store(total, Relaxed);
+    let mut v: Vec<_> = counts.into_iter().collect();
+    v.sort_by_key(|e| std::cmp::Reverse(e.1));
+    let note = v
+        .iter()
+        .take(3)
+        .map(|(c, n)| {
+            let name = crate::heap::object::ClassId::new(*c)
+                .and_then(crate::runtime::objectmodel::class::primitive_layout_hooks_for_class_id)
+                .map_or_else(|| format!("class{c}"), |h| h.type_name().to_string());
+            format!("{name}x{n}")
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    *WEAK_NOTE.lock().unwrap() = note;
+}
+
+pub fn take_weak_note() -> String {
+    std::mem::take(&mut *WEAK_NOTE.lock().unwrap())
+}
+
 pub fn take_detail() -> Vec<(&'static str, f64)> {
-    NAMES
+    let weak = WEAK_COUNT.swap(0, Relaxed);
+    let head = (weak != 0).then_some(("weak_objects", weak as f64));
+    head.into_iter().chain(NAMES
         .iter()
         .enumerate()
         .filter_map(|(i, name)| {
             let ns = NANOS[i].swap(0, Relaxed);
             (ns != 0).then_some((*name, ns as f64 / 1e6))
-        })
+        }))
         .collect()
 }
 
@@ -118,6 +157,9 @@ impl PauseRecord {
             let _ = write!(s, "{}{}={:.2}", if i > 0 { " " } else { "" }, n, ms);
         }
         s.push(']');
+        if !self.note.is_empty() {
+            let _ = write!(s, " weak_holders[{}]", self.note);
+        }
         s
     }
 }
