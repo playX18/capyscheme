@@ -2157,7 +2157,22 @@
                           [(var ...) own-args]
                           [(entry ...) (generate-temporaries own-args)]
                           [(own ...)
-                            (if rest #'(apply next-method-invoke-with) #'(next-method-invoke-with))])
+                            (if rest #'(next-method-invoke-apply) #'(next-method-invoke-with))]
+                          [apply-id (datum->syntax next-method-id 'apply)])
+              (with-syntax ([inner
+                              (if (free-identifier=? #'apply-id #'apply)
+                                ;; Its own binding scope, so a shadowed next-method is told apart.
+                                #'(let-syntax ([apply-id
+                                                 (lambda (use)
+                                                   (syntax-case use ()
+                                                     [(_ nm arg (... ...) lst)
+                                                       (and (identifier? #'nm)
+                                                            (free-identifier=? #'nm #'next-method-id))
+                                                       #'(next-method-invoke-apply next-id arg (... ...) lst)]
+                                                     [(_ . args) #'(apply . args)]
+                                                     [_ #'apply]))])
+                                    (let () body ...))
+                                #'(let () body ...))])
               ;; A syntax binding, so a direct call makes no closure or argument list.
               #'((let ([entry var] ...)
                    (let ([value
@@ -2172,7 +2187,7 @@
                                         [(_ arg (... ...))
                                           #'(next-method-invoke-with next-id arg (... ...))]
                                         [_ #'value]))])
-                       (let () body ...)))))))]
+                       inner)))))))]
         [mentions?
           (with-syntax ([next-id next-id]
                         [next-method-id next-method-id]

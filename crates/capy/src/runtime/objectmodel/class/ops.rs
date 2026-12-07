@@ -2378,6 +2378,34 @@ pub mod class_ops {
         next_method_call(ctx, call, next, Some(args))
     }
 
+    /// `(apply next-method-invoke-with next arg ... list)` without the generic `apply`.
+    #[scheme(name = "next-method-invoke-apply")]
+    pub fn next_method_invoke_apply(next: Value<'gc>, rands: &'gc [Value<'gc>]) -> Value<'gc> {
+        use crate::runtime::builtins::eval::{LAST_CIRCULAR, LAST_NOT_LIST, ListShape, list_shape};
+        let Some((&list, fixed)) = rands.split_last() else {
+            return call.raise_assertion_violation(
+                ctx.intern("next-method-invoke-apply"),
+                ctx.str("expected an argument list"),
+                next,
+            );
+        };
+        let message = match list_shape(list) {
+            ListShape::Proper(_) => None,
+            ListShape::Improper => Some(LAST_NOT_LIST),
+            ListShape::Circular => Some(LAST_CIRCULAR),
+        };
+        if let Some(message) = message {
+            return call.raise_assertion_violation(ctx.intern("apply"), ctx.str(message), list);
+        }
+        let mut args: smallvec::SmallVec<[Value<'gc>; 8]> = smallvec::SmallVec::from_slice(fixed);
+        let mut items = list;
+        while !items.is_null() {
+            args.push(items.car());
+            items = items.cdr();
+        }
+        next_method_call(ctx, call, next, Some(&args))
+    }
+
     #[scheme(name = "next-method-next")]
     pub fn next_method_next(next_method: Gc<'gc, NextMethodDescriptor<'gc>>) -> Value<'gc> {
         match next_method.next(ctx) {
