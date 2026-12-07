@@ -1532,16 +1532,16 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
 
         let mut arms = Vec::new();
-        if argc == 1 {
+        {
             let epoch = generic.epoch();
             if epoch & 1 != 0 {
                 return Ok(None);
             }
-            let Some(readers) = generic.slot_reader_entries(epoch) else {
+            let Some(accessors) = generic.slot_access_entries(epoch, argc == 2) else {
                 return Ok(None);
             };
-            if readers.len() <= MAX_SLOT_TESTS {
-                for (class_id, stamp, index) in readers {
+            if accessors.len() <= MAX_SLOT_TESTS {
+                for (class_id, stamp, index) in accessors {
                     let Some(id) = crate::heap::object::ClassId::new(class_id) else {
                         return Ok(None);
                     };
@@ -1600,7 +1600,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let result = if arms.is_empty() {
             helper(self, &args[..])
         } else {
-            self.slot_read_chain(args[0], &arms, |this| helper(this, &args[..]))
+            self.slot_access_chain(&args, &arms, |this| helper(this, &args[..]))
         };
         self.finish_taken_value(site, next, result, None)?;
         Ok(Some(Flow::Next))
@@ -1770,12 +1770,14 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
-    fn slot_read_chain(
+    /// The arms of a slot accessor call: a reader of `args[0]`, or a writer storing `args[1]`.
+    fn slot_access_chain(
         &mut self,
-        obj: IrValue,
+        args: &[IrValue],
         arms: &[SlotArm<'gc>],
         fallback: impl FnOnce(&mut Self) -> IrValue,
     ) -> IrValue {
+        let obj = args[0];
         let join = self.func.new_block();
         let joined = self.func.append_param(join, Type::Any);
         let mut test = self.cur;
@@ -1822,6 +1824,21 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             self.branch_to(same_layout, read, miss);
 
             self.cur = read;
+            if let &[_, value] = args {
+                self.write_barrier(storage, value);
+                self.effect_op(
+                    Op::Store {
+                        field: 1 + index,
+                        region: MemoryRegion::Heap,
+                    },
+                    &[storage, value],
+                    None,
+                );
+                let edge = self.func.edge(join, &[value]);
+                self.terminate(Terminator::Jump(edge));
+                test = miss;
+                continue;
+            }
             let slot = self.value_op(
                 Op::Load {
                     field: 1 + index,

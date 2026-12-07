@@ -2806,12 +2806,16 @@ impl<'gc> GenericDescriptor<'gc> {
         slot_cache_shape(&self.slot_cache.get())
     }
 
-    /// The slot cache's reader entries as `(class_id, stamp, index)`; `None` if `epoch` is stale.
-    pub(crate) fn slot_reader_entries(&self, epoch: u32) -> Option<Vec<(u32, u32, u32)>> {
+    /// The reader (or writer) entries as `(class_id, stamp, index)`; `None` if `epoch` is stale.
+    pub(crate) fn slot_access_entries(
+        &self,
+        epoch: u32,
+        writer: bool,
+    ) -> Option<Vec<(u32, u32, u32)>> {
         let cache = self.slot_cache.get();
         let entries: Vec<(u32, u32, u32)> = cache
             .iter()
-            .filter(|entry| entry.class_id != 0 && !entry.writer)
+            .filter(|entry| entry.class_id != 0 && entry.writer == writer)
             .map(|entry| (entry.class_id, entry.stamp, entry.index))
             .collect();
         (self.epoch() == epoch && epoch & 1 == 0).then_some(entries)
