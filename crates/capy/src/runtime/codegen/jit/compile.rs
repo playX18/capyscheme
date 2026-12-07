@@ -448,6 +448,7 @@ fn install_optimized<'gc>(
             |class: &crate::runtime::objectmodel::class::ClassDescriptor| match dependency.kind {
                 ClassDepKind::Subtree => class.subclass_stamp(),
                 ClassDepKind::Layout | ClassDepKind::Protocol(_) => class.layout_stamp(),
+                ClassDepKind::Target => class.protocol_generation(),
                 ClassDepKind::Record => unreachable!("handled above"),
             };
         // A protocol assumption has no stamp, so decide it again under the
@@ -456,7 +457,7 @@ fn install_optimized<'gc>(
             ClassDepKind::Protocol(op) => {
                 crate::runtime::objectmodel::class::ic::protocol_is_plain(mutator, class, op)
             }
-            ClassDepKind::Layout | ClassDepKind::Subtree => true,
+            ClassDepKind::Layout | ClassDepKind::Subtree | ClassDepKind::Target => true,
             ClassDepKind::Record => unreachable!("handled above"),
         };
         if current.map(|current| current.as_ptr()) != Some(class.as_ptr())
@@ -470,7 +471,7 @@ fn install_optimized<'gc>(
         let set = match dependency.kind {
             ClassDepKind::Subtree => class.subclass_wp(),
             ClassDepKind::Layout => class.redefinition_wp(),
-            ClassDepKind::Protocol(_) => class.slot_protocol_wp(),
+            ClassDepKind::Protocol(_) | ClassDepKind::Target => class.slot_protocol_wp(),
             ClassDepKind::Record => unreachable!("handled above"),
         };
 

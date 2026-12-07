@@ -14,7 +14,7 @@ use crate::runtime::codegen::opt::ir::types::{ClassRef, CodeRef, Type};
 use crate::runtime::hooks::Hook;
 use crate::runtime::objectmodel::class::generic::MethodRole;
 use crate::runtime::objectmodel::class::{
-    ClassCategory, ClassDescriptor, GenericDescriptor, class_table,
+    ClassCategory, ClassDescriptor, GenericDescriptor, OP_REF, class_table, ic,
 };
 use crate::runtime::objectmodel::proc::Closure;
 use crate::runtime::objectmodel::{CodeBlock, CodeBlockKind, Symbol, Value as SchemeValue};
@@ -148,6 +148,14 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             self.note_cold_generic(generic);
             return Ok(None);
         };
+        if argc == 1
+            && let &[(class_id, _, body)] = entries.as_slice()
+            && let Some(flow) = self.protocol_reader_call(
+                pc, next, callee, block, generic, first_arg, epoch, class_id, body, values, site,
+            )?
+        {
+            return Ok(Some(flow));
+        }
         // Chains serve only sites that take one value.
         let rest_list = matches!(
             site,
@@ -766,6 +774,91 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             epoch,
         });
         true
+    }
+
+    /// An accessor of a class with a custom slot protocol: call the protocol method, which
+    /// the inliner can then see, instead of the accessor's `slot-ref`.
+    #[allow(clippy::too_many_arguments)]
+    fn protocol_reader_call(
+        &mut self,
+        pc: usize,
+        next: usize,
+        callee: IrValue,
+        block: Gc<'gc, CodeBlock<'gc>>,
+        generic: Gc<'gc, GenericDescriptor<'gc>>,
+        first_arg: u32,
+        epoch: u32,
+        class_id: u32,
+        body: SchemeValue<'gc>,
+        values: ReturnValues,
+        site: super::ResultSite,
+    ) -> Result<Option<Flow>, String> {
+        let Some(name) = generic
+            .methods()
+            .iter()
+            .find(|method| method.body().bits() == body.bits() && method.flags().slot_reader())
+            .and_then(|method| method.slot_name().try_as::<Symbol>())
+        else {
+            return Ok(None);
+        };
+        let Some(class) = ClassId::new(class_id).and_then(|id| class_table(self.ctx).lookup(id))
+        else {
+            return Ok(None);
+        };
+        // Read before the target, so a later change fails the install.
+        let generation = class.protocol_generation();
+        if class.category() != ClassCategory::Scheme
+            || ic::protocol_is_plain(self.ctx, class, OP_REF)
+        {
+            return Ok(None);
+        }
+        let wp = class.slot_protocol_wp();
+        let Some(target) = class
+            .protocol_target_memo(OP_REF)
+            .filter(|target| Gc::ptr_eq(target.wp, wp) && target.body.is::<Closure>())
+        else {
+            return Ok(None);
+        };
+        let Some(definition) = ClassDescriptor::slot_definition_for(self.ctx, class, name) else {
+            return Ok(None);
+        };
+        if !self.depend_on_generic(generic, epoch) {
+            return Ok(None);
+        }
+        self.func.class_deps.push(ClassDep {
+            class: class.into(),
+            id: class_id,
+            stamp: generation,
+            kind: ClassDepKind::Target,
+        });
+        let frame = self.frame(pc, pc)?;
+        let code: CodeRef = self.code_ref_value(SchemeValue::from(block));
+        self.value_op(
+            Op::CheckCode(code),
+            &[callee],
+            Type::Closure(Some(code)),
+            Some(frame),
+        );
+        let obj = self.reg(first_arg)?;
+        let Some(obj) = self.check_current_instance(obj, class, frame) else {
+            return Err("a slot protocol class has too many slots".into());
+        };
+        let class_value = self.value_const(class.into());
+        let definition = self.value_const(definition);
+        let target_block = closure_block(target.body);
+        let target_body = self.value_const(target.body);
+        let frame = self.site_call_frame(site, next)?;
+        let result = self.call_body_led(
+            target_body,
+            target_block,
+            &[class_value, obj, definition],
+            3,
+            values,
+            frame,
+            Some(target.lead),
+        )?;
+        self.finish_result(site, next, result)?;
+        Ok(Some(Flow::Next))
     }
 
     fn call_body(

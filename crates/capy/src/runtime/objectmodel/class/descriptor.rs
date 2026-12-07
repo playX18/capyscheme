@@ -59,6 +59,8 @@ pub struct ClassDescriptor<'gc> {
     protocol_state: [std::sync::atomic::AtomicU8; 5],
     /// The method each slot protocol operation enters directly, see [`ProtocolTarget`].
     protocol_targets: [Lock<Option<Gc<'gc, ProtocolTarget<'gc>>>>; 4],
+    /// Counts replacements of `slot_protocol_wp`, for units to recheck at install.
+    protocol_generation: std::sync::atomic::AtomicU32,
     /// Slot name to definition alist handed to the slot protocol generics. Never stale (slots are
     /// fixed per descriptor); a racing writer may drop an entry, which is only recomputed.
     slot_definitions: Lock<Value<'gc>>,
@@ -431,6 +433,7 @@ impl<'gc> ClassDescriptor<'gc> {
             slot_protocol_wp: Lock::new(WatchpointSet::new(ctx)),
             protocol_state: Default::default(),
             protocol_targets: std::array::from_fn(|_| Lock::new(None)),
+            protocol_generation: std::sync::atomic::AtomicU32::new(0),
             slot_definitions: Lock::new(Value::null()),
             layout_stamp: if init.category == ClassCategory::Scheme {
                 next_layout_stamp()
@@ -522,12 +525,20 @@ impl<'gc> ClassDescriptor<'gc> {
         barrier::field!(Gc::write(ctx, class), ClassDescriptor, slot_protocol_wp)
             .unlock()
             .set(fresh);
+        class
+            .protocol_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
         let cleared = WatchpointSet::fire(old, ctx);
         // Reset after the fire: a late stale computation rechecks its invalid set and resets itself.
         for state in &class.protocol_state {
             state.store(PROTOCOL_UNKNOWN, std::sync::atomic::Ordering::Release);
         }
         cleared
+    }
+
+    pub(crate) fn protocol_generation(&self) -> u32 {
+        self.protocol_generation
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub(crate) fn protocol_target_memo(&self, op: usize) -> Option<Gc<'gc, ProtocolTarget<'gc>>> {

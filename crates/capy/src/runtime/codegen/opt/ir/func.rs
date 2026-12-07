@@ -209,6 +209,9 @@ pub enum ClassDepKind {
     /// The stock method alone answers slot operation `op` (`OP_REF`/`OP_SET`) for
     /// instances. No stamp, so the installer re-decides under the current set.
     Protocol(usize),
+    /// The class's custom protocol methods stay as they are. `stamp` is its protocol
+    /// generation, and the unit registers with the slot protocol set.
+    Target,
     /// A record type whose records keep their layout; a migration fires its
     /// watchpoint set. `id` and `stamp` are unused.
     Record,

@@ -112,4 +112,30 @@
     (reverse sp-log))
   (test-equal "the chained write stored" 6 (sp-writes-v o)))
 
+(define-class sp-live () ((a #:init-value 1 #:accessor sp-live-a)))
+(define-method (slot-ref-using-class (class <class>) (o sp-live) slot . fallback)
+  (list 'one (next-method)))
+
+(define (sp-live-loop o)
+  (let loop ([i 0] [last #f])
+    (if (= i 200000)
+        last
+        (loop (+ i 1) (sp-live-a o)))))
+
+(define sp-old (make sp-live))
+
+(test-equal "hot override" '(one 1) (sp-live-loop sp-old))
+
+(define-method (slot-ref-using-class (class <class>) (o sp-live) slot . fallback)
+  (list 'two (next-method)))
+
+(test-equal "a replaced method reaches compiled code" '(two 1) (sp-live-loop sp-old))
+
+(define-class sp-live () ((b #:init-value 9) (a #:init-value 2 #:accessor sp-live-a)))
+
+(define (sp-unwrap v) (if (pair? v) (cadr v) v))
+
+(test-equal "an obsolete instance is migrated" 1 (sp-unwrap (sp-live-loop sp-old)))
+(test-equal "a new instance reads its own slot" 2 (sp-unwrap (sp-live-loop (make sp-live))))
+
 (test-end "mop feature slot protocol")

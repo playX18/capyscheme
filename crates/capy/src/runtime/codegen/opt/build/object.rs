@@ -1,6 +1,7 @@
 //! Instance slots (`get_slot`/`put_slot`) in the builder.
 
 use crate::bytecode::def::{OpGetSlot, OpGetSlotMetadata, OpPutSlot, OpPutSlotMetadata};
+use crate::heap::Gc;
 use crate::heap::object::ClassId;
 use crate::runtime::codegen::opt::ir::frame_state::FrameState;
 use crate::runtime::codegen::opt::ir::func::{ClassDep, ClassDepKind, Value as IrValue};
@@ -8,7 +9,9 @@ use crate::runtime::codegen::opt::ir::inst::{Constant, MemoryRegion, Op, Termina
 use crate::runtime::codegen::opt::ir::types::{ClassRef, Type};
 use crate::runtime::interp::profile::SlotSite;
 use crate::runtime::objectmodel::Value as SchemeValue;
-use crate::runtime::objectmodel::class::{ClassCategory, OP_REF, OP_SET, class_table, ic};
+use crate::runtime::objectmodel::class::{
+    ClassCategory, ClassDescriptor, OP_REF, OP_SET, class_table, ic,
+};
 
 use super::{Builder, Flow};
 
@@ -29,6 +32,24 @@ fn warm(cache: &SlotSite) -> bool {
 }
 
 impl<'s, 'gc> Builder<'s, 'gc> {
+    /// Deopts unless `obj` is a migrated instance of the current `class`.
+    pub(super) fn check_current_instance(
+        &mut self,
+        obj: IrValue,
+        class: Gc<'gc, ClassDescriptor<'gc>>,
+        frame: FrameState,
+    ) -> Option<IrValue> {
+        let len = u32::try_from(class.slot_count()).ok()?;
+        let baked = BakedSlot {
+            class_id: class.id().bits(),
+            layout: (u64::from(len) << 32) | u64::from(class.layout_stamp()),
+            index: 0,
+        };
+        let checked = self.check_class(obj, ClassRef::from_class_id(baked.class_id), frame);
+        self.baked_storage(checked, baked, frame);
+        Some(checked)
+    }
+
     /// A warm site's inline entry as constants, with dependencies on the class
     /// descriptor and its stock slot protocol, so code checks only class and layout
     /// word (plain IR for GVN/LICM). `None` if the entry no longer matches.
