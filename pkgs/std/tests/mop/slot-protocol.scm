@@ -234,4 +234,58 @@
 (test-equal "the values of a hot override chain" '(49999 (set #f) 100000)
   (sp-ret-loop (make sp-ret) 50000))
 
+(define-class sp-ref () ((n #:init-value 1) (m #:init-value 2)))
+(define-class sp-ref-sub (sp-ref) ())
+
+(define-method (slot-ref-using-class (class <class>) (o sp-ref) slot . fallback)
+  (list 'first (next-method)))
+
+(define-syntax define-ref-loop
+  (syntax-rules ()
+    [(_ name)
+     (define (name o)
+       (let loop ([i 0] [last #f])
+         (if (= i 100000)
+             last
+             (loop (+ i 1) (slot-ref o 'n)))))]))
+
+(define-ref-loop sp-ref-hot)
+(define-ref-loop sp-ref-hot-sub)
+(define-ref-loop sp-ref-hot-2)
+
+(define (sp-ref-hot-m o)
+  (let loop ([i 0] [last #f])
+    (if (= i 100000)
+        last
+        (loop (+ i 1) (slot-ref o 'm)))))
+
+(define sp-ref-object (make sp-ref))
+
+(test-group "slot-ref on a class with an override"
+  (test-equal "a hot slot-ref enters the override" '(first 1) (sp-ref-hot sp-ref-object))
+  (test-equal "another slot of the same class" '(first 2) (sp-ref-hot-m sp-ref-object))
+  (define-method (slot-ref-using-class (class <class>) (o sp-ref) slot . fallback)
+    (list 'second (slot-definition-name slot) (standard-instance-access o 0)))
+  (test-equal "a replaced override is seen" '(second n 1) (sp-ref-hot sp-ref-object))
+  (define-method (slot-ref-using-class (class <class>) (o sp-ref-sub) slot . fallback)
+    (list 'sub (next-method)))
+  (test-equal "an override for a subclass" '(sub (second n 1)) (sp-ref-hot-sub (make sp-ref-sub)))
+  (test-equal "the superclass keeps its override" '(second n 1) (sp-ref-hot sp-ref-object)))
+
+(define-class sp-ref () ((m #:init-value 20) (n #:init-value 10)))
+
+(test-group "slot-ref after the class is redefined"
+  (test-equal "a new instance" '(second n 20) (sp-ref-hot (make sp-ref)))
+  (test-equal "an obsolete instance is migrated" '(second n 2) (sp-ref-hot sp-ref-object)))
+
+(define-class sp-ref2 () ((n #:init-value 4)))
+(define-method (slot-ref-using-class (class <class>) (o sp-ref2) slot . fallback)
+  (apply next-method class o slot fallback))
+
+(test-group "slot-ref through an apply hop"
+  (test-equal "hot" 4 (sp-ref-hot-2 (make sp-ref2)))
+  (define-method (slot-ref-using-class (class <class>) (o sp-ref2) slot . fallback)
+    'gone)
+  (test-equal "an override that no longer hops" 'gone (sp-ref-hot-2 (make sp-ref2))))
+
 (test-end "mop feature slot protocol")

@@ -564,6 +564,8 @@ struct Builder<'s, 'gc> {
     known_free: Vec<SchemeValue<'gc>>,
     /// The call site of the generic being lowered, where its method bodies may inline.
     generic_site: Option<generics::GenericSite>,
+    /// Stubs of `get_slot` sites with a custom slot protocol, with the class id each saw.
+    protocol_stubs: Vec<(usize, u32)>,
     /// The method body `try_inline` splices in place of the profiled callee, and its arguments.
     inline_body: Option<(SchemeValue<'gc>, Vec<Value>)>,
     /// The cursor an inlined body is entered with, and the dependency that keeps it current.
@@ -929,6 +931,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             preds,
             known_free: Vec::new(),
             generic_site: None,
+            protocol_stubs: Vec::new(),
             inline_body: None,
             known_lead: None,
             known_args: Vec::new(),
@@ -2053,6 +2056,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
 
             Instruction::OpGetSlot(op) if self.get_slot_warm(op) => self.lower_get_slot(pc, op),
+            Instruction::OpGetSlot(op) if self.get_slot_protocol_class(op).is_some() => {
+                self.lower_get_slot_protocol(pc, op)
+            }
             Instruction::OpPutSlot(op) if self.put_slot_warm(op) => self.lower_put_slot(pc, op),
             Instruction::OpGetSlot(op) => {
                 let frame = self.frame(pc, pc)?;
@@ -2488,6 +2494,20 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 self.set(dst, result)?;
                 self.pending_return = Some(next);
                 return Ok(Flow::Next);
+            }
+            if let Some(flow) = self.protocol_slot_call(
+                pc,
+                next,
+                callee_reg,
+                first_arg,
+                argc,
+                values,
+                ResultSite::Normal {
+                    dst,
+                    base: point_base,
+                },
+            )? {
+                return Ok(flow);
             }
             if let Some(flow) = self.try_generic_call(
                 pc,

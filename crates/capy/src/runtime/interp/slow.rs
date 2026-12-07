@@ -10,7 +10,8 @@ use super::frame::CallFrame;
 use super::markers;
 use super::profile::{
     ARRAY_FAST, ARRAY_FIXNUM_INDEX, ARRAY_NON_FIXNUM_INDEX, ARRAY_NON_VECTOR, ARRAY_OUT_OF_BOUNDS,
-    ARRAY_VECTOR, CallLinkInfo, LINK_POLY, SLOT_KIND_ACCESS, SlotIcEntry, SlotSite,
+    ARRAY_VECTOR, CallLinkInfo, LINK_POLY, SLOT_KIND_ACCESS, SLOT_KIND_PROTOCOL, SlotIcEntry,
+    SlotSite,
 };
 use crate::bytecode::def::{self, *};
 use crate::heap::Gc;
@@ -24,7 +25,8 @@ use crate::runtime::codegen::jit::{
 use crate::runtime::interp::stack::{self, Ip, Slot};
 use crate::runtime::objectmodel::class::ic;
 use crate::runtime::objectmodel::class::{
-    GenericDescriptor, GenericDispatchError, MethodDescriptor, NextMethodDescriptor, SchemeInstance,
+    ClassCategory, GenericDescriptor, GenericDispatchError, MethodDescriptor, NextMethodDescriptor,
+    OP_REF, SchemeInstance, try_scheme_instance,
 };
 use crate::runtime::objectmodel::{
     Closure, CodeBlock, CodeBuffer, EnvRecord, NativeFn, NativeProc, ReturnCode, Str, Symbol, Value,
@@ -1187,6 +1189,43 @@ fn fill_slot_site<'gc>(
     stored
 }
 
+/// Records the class of `obj` in an empty site whose reads enter a custom protocol method.
+fn note_protocol_class<'gc>(
+    ctx: MutationContext<'gc>,
+    buffer: Gc<'gc, CodeBuffer<'gc>>,
+    metadata_id: def::MetadataId,
+    site: &SlotSite,
+    obj: Value<'gc>,
+) {
+    let Some(instance) = try_scheme_instance(ctx, obj) else {
+        return;
+    };
+    let class = instance.class();
+    let wp = class.slot_protocol_wp();
+    if wp.is_invalid()
+        || class.category() != ClassCategory::Scheme
+        || ic::protocol_is_plain(ctx, class, OP_REF)
+        || !WatchpointSet::add(
+            wp,
+            ctx,
+            Dependent::site(buffer, metadata_id.0, SiteOp::GetSlot),
+        )
+    {
+        return;
+    }
+    let entry = ctx.allocate(SlotIcEntry {
+        class_id: 0,
+        stamp: class.layout_stamp(),
+        index: class.id().bits(),
+        kind: SLOT_KIND_PROTOCOL,
+        effective: Value::empty(),
+    });
+    site.fill(ctx, Gc::write(ctx, buffer), entry);
+    if wp.is_invalid() {
+        site.clear();
+    }
+}
+
 /// Looks up and caches the access; `None` means run the out-of-line `slot-ref`.
 pub(crate) unsafe fn get_slot_miss_body<'gc>(
     ctx: MutationContext<'gc>,
@@ -1205,7 +1244,12 @@ pub(crate) unsafe fn get_slot_miss_body<'gc>(
             return Some(value);
         }
         let name = buffer.constant(op.name.0 as usize);
-        let hit = ic::slot_lookup(ctx, obj, name, false)?;
+        let Some(hit) = ic::slot_lookup(ctx, obj, name, false) else {
+            if meta.cache.mono().is_none() {
+                note_protocol_class(ctx, buffer, op.metadata_id, &meta.cache, obj);
+            }
+            return None;
+        };
         // SAFETY: the lookup touched a live instance of the cached class.
         let instance: Gc<SchemeInstance> = Gc::from_gc_object(obj.as_cell_raw());
         let value = instance.slot_checked(hit.index as usize)?;

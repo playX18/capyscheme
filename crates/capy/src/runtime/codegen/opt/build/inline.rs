@@ -35,7 +35,7 @@ pub(super) const MIN_SITE_HITS: u32 = 8;
 /// also needs [`MIN_SITE_HITS`] in total.
 pub(super) const MIN_TARGET_HITS: u32 = 4;
 /// Hits at which a site earns the whole hit credit.
-const FULL_HIT_CREDIT: u32 = 4096;
+pub(super) const FULL_HIT_CREDIT: u32 = 4096;
 
 /// Score of a site with the minimum hits and a tiny callee in a small caller.
 const BASE_SCORE: i64 = 10;

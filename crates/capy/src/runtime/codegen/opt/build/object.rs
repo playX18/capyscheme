@@ -7,7 +7,7 @@ use crate::runtime::codegen::opt::ir::frame_state::FrameState;
 use crate::runtime::codegen::opt::ir::func::{ClassDep, ClassDepKind, Value as IrValue};
 use crate::runtime::codegen::opt::ir::inst::{Constant, MemoryRegion, Op, Terminator};
 use crate::runtime::codegen::opt::ir::types::{ClassRef, Type};
-use crate::runtime::interp::profile::SlotSite;
+use crate::runtime::interp::profile::{SLOT_KIND_ACCESS, SLOT_KIND_PROTOCOL, SlotSite};
 use crate::runtime::objectmodel::Value as SchemeValue;
 use crate::runtime::objectmodel::class::{
     ClassCategory, ClassDescriptor, OP_REF, OP_SET, class_table, ic,
@@ -28,7 +28,10 @@ struct BakedSlot {
 /// Whether a site speculates on its inline entry: filled, one class only. A
 /// polymorphic site keeps the helper, which searches the extra entries.
 fn warm(cache: &SlotSite) -> bool {
-    cache.mono().is_some() && cache.poly().is_none()
+    cache
+        .mono()
+        .is_some_and(|entry| entry.kind == SLOT_KIND_ACCESS)
+        && cache.poly().is_none()
 }
 
 impl<'s, 'gc> Builder<'s, 'gc> {
@@ -184,6 +187,20 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
     }
 
+    /// The class a `get_slot` site saw enter a custom slot protocol, if only that.
+    pub(super) fn get_slot_protocol_class(&self, op: &OpGetSlot) -> Option<u32> {
+        // SAFETY: as in `get_slot_warm`.
+        let cache = unsafe {
+            let meta: *const OpGetSlotMetadata =
+                OpGetSlot::metadata_ptr(self.buffer.metadata(), op.metadata_id);
+            &(*meta).cache
+        };
+        let entry = cache
+            .mono()
+            .filter(|entry| entry.kind == SLOT_KIND_PROTOCOL)?;
+        cache.poly().is_none().then_some(entry.index)
+    }
+
     pub(super) fn put_slot_warm(&self, op: &OpPutSlot) -> bool {
         // SAFETY: as in `get_slot_warm`.
         unsafe {
@@ -228,6 +245,24 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let value = self.value_op(Op::SlotGet { meta }, &[obj], Type::Any, Some(frame));
         self.set(op.dst.0, value)?;
         Ok(Flow::Next)
+    }
+
+    /// A site whose class has a custom protocol takes its slow path, sent to the protocol method.
+    pub(super) fn lower_get_slot_protocol(
+        &mut self,
+        pc: usize,
+        op: &OpGetSlot,
+    ) -> Result<Flow, String> {
+        let class = self
+            .get_slot_protocol_class(op)
+            .ok_or("the site has no protocol class")?;
+        let stub = pc
+            .checked_add_signed(op.slow as isize)
+            .ok_or("a slow path before the code")?;
+        self.protocol_stubs.push((stub, class));
+        let edge = self.edge_to(stub)?;
+        self.terminate(Terminator::Jump(edge));
+        Ok(Flow::Terminated)
     }
 
     pub(super) fn lower_put_slot(&mut self, pc: usize, op: &OpPutSlot) -> Result<Flow, String> {

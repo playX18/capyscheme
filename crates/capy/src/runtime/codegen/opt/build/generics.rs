@@ -1341,6 +1341,106 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(Some(Flow::Next))
     }
 
+    /// The `slot-ref` in a custom-protocol `get_slot` stub, sent to the protocol method.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn protocol_slot_call(
+        &mut self,
+        pc: usize,
+        next: usize,
+        callee_reg: u32,
+        first_arg: u32,
+        argc: u32,
+        values: ReturnValues,
+        site: super::ResultSite,
+    ) -> Result<Option<Flow>, String> {
+        if !flags::opt_generics() || argc != 2 || (self.blocked)(pc) {
+            return Ok(None);
+        }
+        let Some(start) = self
+            .live
+            .block_at(pc)
+            .map(|block| self.live.blocks()[block].start)
+        else {
+            return Ok(None);
+        };
+        let Some(&(_, class_id)) = self.protocol_stubs.iter().find(|(stub, _)| *stub == start)
+        else {
+            return Ok(None);
+        };
+        let args = self.regs(first_arg..first_arg + 2)?;
+        let Some(name) = self
+            .constant_value(args[1])
+            .and_then(|name| name.try_as::<Symbol>())
+        else {
+            return Ok(None);
+        };
+        let Some(class) = ClassId::new(class_id).and_then(|id| class_table(self.ctx).lookup(id))
+        else {
+            return Ok(None);
+        };
+        // Read before the target, so a later change fails the install.
+        let generation = class.protocol_generation();
+        if class.category() != ClassCategory::Scheme
+            || ic::protocol_is_plain(self.ctx, class, OP_REF)
+        {
+            return Ok(None);
+        }
+        let wp = class.slot_protocol_wp();
+        let Some(target) = class
+            .protocol_target_memo(OP_REF)
+            .filter(|target| Gc::ptr_eq(target.wp, wp) && target.body.is::<Closure>())
+        else {
+            return Ok(None);
+        };
+        let Some(definition) = ClassDescriptor::slot_definition_for(self.ctx, class, name) else {
+            return Ok(None);
+        };
+        if let Some(cursor) = target.lead.try_as::<NextMethodDescriptor>() {
+            let chain = cursor.generic();
+            let chain_epoch = chain.epoch();
+            if chain_epoch & 1 == 0 {
+                self.depend_on_generic(chain, chain_epoch);
+            }
+        }
+        self.func.class_deps.push(ClassDep {
+            class: class.into(),
+            id: class_id,
+            stamp: generation,
+            kind: ClassDepKind::Target,
+        });
+        let frame = self.frame(pc, pc)?;
+        let Some(obj) = self.check_current_instance(args[0], class, frame) else {
+            return Err("a slot protocol class has too many slots".into());
+        };
+        let call_args = [
+            self.value_const(class.into()),
+            obj,
+            self.value_const(definition),
+        ];
+        let target_block = closure_block(target.body);
+        let target_body = self.value_const(target.body);
+        self.generic_site = Some(GenericSite {
+            pc,
+            next,
+            callee_reg,
+            hits: super::inline::FULL_HIT_CREDIT,
+            rest_list: false,
+        });
+        let call_frame = self.site_call_frame(site, next)?;
+        let result = self.call_body_led(
+            target_body,
+            target_block,
+            &call_args,
+            3,
+            values,
+            call_frame,
+            Some(target.lead),
+        );
+        self.generic_site = None;
+        self.finish_result(site, next, result?)?;
+        Ok(Some(Flow::Next))
+    }
+
     fn call_body(
         &mut self,
         body: IrValue,

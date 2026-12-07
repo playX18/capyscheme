@@ -546,6 +546,8 @@ impl CacheVersion {
 
 /// What a slot IC entry does on a hit.
 pub const SLOT_KIND_ACCESS: u32 = 0;
+/// Marks a class with a custom slot protocol; class id 0 never matches a probe.
+pub const SLOT_KIND_PROTOCOL: u32 = 1;
 
 #[derive(Trace)]
 #[collect(no_drop)]
@@ -618,7 +620,7 @@ impl SlotSite {
     ) -> bool {
         for _ in 0..2 {
             let mono = self.mono();
-            if mono.is_none_or(|m| m.class_id == entry.class_id) {
+            if mono.is_none_or(|m| m.kind != SLOT_KIND_ACCESS || m.class_id == entry.class_id) {
                 if self.mono.compare_exchange(barrier, mono, Some(entry)) {
                     return true;
                 }
