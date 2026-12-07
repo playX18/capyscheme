@@ -57,6 +57,8 @@ pub struct ClassDescriptor<'gc> {
     /// `PROTOCOL_*` per operation: whether the stock method alone answers it. Computed on the
     /// first IC miss and reset when the watchpoint fires.
     protocol_state: [std::sync::atomic::AtomicU8; 5],
+    /// The method each slot protocol operation enters directly, see [`ProtocolTarget`].
+    protocol_targets: [Lock<Option<Gc<'gc, ProtocolTarget<'gc>>>>; 4],
     /// Slot name to definition alist handed to the slot protocol generics. Never stale (slots are
     /// fixed per descriptor); a racing writer may drop an entry, which is only recomputed.
     slot_definitions: Lock<Value<'gc>>,
@@ -81,6 +83,16 @@ pub struct ClassDescriptor<'gc> {
     /// The AMOP dependents, held strongly, deduplicated by `eq?`. Notified by redefinition, see
     /// `pkgs/core/src/boot/base.scm`.
     dependents: Lock<Value<'gc>>,
+}
+
+/// What a custom slot protocol operation on a class runs, valid while `wp` is the class's
+/// slot-protocol set. A `#f` body means there is no direct target.
+#[derive(Trace)]
+#[collect(no_drop)]
+pub struct ProtocolTarget<'gc> {
+    pub wp: Gc<'gc, WatchpointSet<'gc>>,
+    pub body: Value<'gc>,
+    pub lead: Value<'gc>,
 }
 
 pub(crate) const PROTOCOL_UNKNOWN: u8 = 0;
@@ -162,6 +174,9 @@ unsafe impl Trace for ClassDescriptor<'_> {
             self.redefinition_wp.trace(visitor);
             self.subclass_wp.trace(visitor);
             self.slot_definitions.trace(visitor);
+            for target in &mut self.protocol_targets {
+                target.trace(visitor);
+            }
             self.ext.trace(visitor);
             self.ext_layout.trace(visitor);
             self.direct_default_initargs.trace(visitor);
@@ -188,6 +203,9 @@ unsafe impl Trace for ClassDescriptor<'_> {
             self.redefinition_wp.process_weak_refs(weak_processor);
             self.subclass_wp.process_weak_refs(weak_processor);
             self.slot_definitions.process_weak_refs(weak_processor);
+            for target in &mut self.protocol_targets {
+                target.process_weak_refs(weak_processor);
+            }
             self.ext.process_weak_refs(weak_processor);
             self.ext_layout.process_weak_refs(weak_processor);
             self.direct_default_initargs
@@ -412,6 +430,7 @@ impl<'gc> ClassDescriptor<'gc> {
             initargs,
             slot_protocol_wp: Lock::new(WatchpointSet::new(ctx)),
             protocol_state: Default::default(),
+            protocol_targets: std::array::from_fn(|_| Lock::new(None)),
             slot_definitions: Lock::new(Value::null()),
             layout_stamp: if init.category == ClassCategory::Scheme {
                 next_layout_stamp()
@@ -511,13 +530,28 @@ impl<'gc> ClassDescriptor<'gc> {
         cleared
     }
 
+    pub(crate) fn protocol_target_memo(&self, op: usize) -> Option<Gc<'gc, ProtocolTarget<'gc>>> {
+        self.protocol_targets[op].get()
+    }
+
+    pub(crate) fn set_protocol_target_memo(
+        ctx: MutationContext<'gc>,
+        class: Gc<'gc, Self>,
+        op: usize,
+        target: Gc<'gc, ProtocolTarget<'gc>>,
+    ) {
+        barrier::field!(Gc::write(ctx, class), ClassDescriptor, protocol_targets[op])
+            .unlock()
+            .set(Some(target));
+    }
+
     /// The slot definition object for slot `name`, made once per descriptor.
     pub(crate) fn slot_definition_for(
         ctx: MutationContext<'gc>,
         class: Gc<'gc, Self>,
-        name: &str,
-        key: Value<'gc>,
+        name: Gc<'gc, Symbol<'gc>>,
     ) -> Option<Value<'gc>> {
+        let key = Value::from(name);
         let mut entries = class.slot_definitions.get();
         while entries.is_pair() {
             let entry = entries.car();
@@ -526,7 +560,7 @@ impl<'gc> ClassDescriptor<'gc> {
             }
             entries = entries.cdr();
         }
-        let accessor = class.accessor_named(name)?;
+        let accessor = class.accessor_named(&name.as_str())?;
         let slot = *class.slots().get(accessor.slot_index())?;
         let definition: Value<'gc> =
             super::slot::SlotDefinitionDescriptor::from_slot(ctx, slot).into();

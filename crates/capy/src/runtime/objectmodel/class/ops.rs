@@ -1,4 +1,5 @@
-use super::ic::protocol_is_plain;
+use super::generic::SLOT_PROTOCOL_GENERICS;
+use super::ic::{protocol_is_plain, protocol_target};
 use crate::heap::Gc;
 use crate::runtime::MutationContext;
 use crate::runtime::objectmodel::Value;
@@ -18,10 +19,9 @@ use smallvec::SmallVec;
 fn class_slot_argument<'gc>(
     ctx: MutationContext<'gc>,
     class: Gc<'gc, ClassDescriptor<'gc>>,
-    name: &str,
-    fallback: Value<'gc>,
+    name: Gc<'gc, Symbol<'gc>>,
 ) -> Value<'gc> {
-    ClassDescriptor::slot_definition_for(ctx, class, name, fallback).unwrap_or(fallback)
+    ClassDescriptor::slot_definition_for(ctx, class, name).unwrap_or_else(|| name.into())
 }
 
 fn call_protocol<'gc>(
@@ -36,6 +36,23 @@ fn call_protocol<'gc>(
         return result;
     }
     call.tail(binding, args)
+}
+
+/// `call_protocol` for a slot operation, entering the memoized target when there is one.
+fn enter_protocol<'gc>(
+    ctx: MutationContext<'gc>,
+    call: &crate::runtime::vm::NativeCall<'_, 'gc>,
+    class: Gc<'gc, ClassDescriptor<'gc>>,
+    op: usize,
+    binding: Value<'gc>,
+    args: &[Value<'gc>],
+) -> Value<'gc> {
+    if args.len() == SLOT_PROTOCOL_GENERICS[op].1
+        && let Some(target) = protocol_target(ctx, class, op, args[1], args[2])
+    {
+        return call.enter_with(target.body, target.lead, args);
+    }
+    call_protocol(ctx, call, binding, args)
 }
 
 fn not_a_generic<'gc>(
@@ -1132,7 +1149,7 @@ pub mod class_ops {
 
     #[scheme(name = "slot-definition-name")]
     pub fn slot_definition_name(slot: Gc<'gc, SlotDefinitionDescriptor<'gc>>) -> Value<'gc> {
-        Symbol::from_str(ctx, slot.name()).into()
+        slot.symbol()
     }
 
     #[scheme(name = "slot-definition-owner")]
@@ -2334,7 +2351,6 @@ pub mod class_ops {
             return call.raise_assertion_violation(who, message, instance);
         };
         SchemeInstance::touch(ctx, instance);
-        let slot_name = name.to_string();
         let class = instance.class();
         let receiver = Value::from(instance);
 
@@ -2342,23 +2358,29 @@ pub mod class_ops {
             && let Some(slot_ref_using_class) =
                 ctx.try_hook(crate::runtime::hooks::Hook::SlotRefUsingClass)
         {
-            let slot = class_slot_argument(ctx, class, &slot_name, name.into());
+            let slot = class_slot_argument(ctx, class, name);
             return if let Some(fallback) = fallback {
-                call_protocol(
+                enter_protocol(
                     ctx,
                     call,
+                    class,
+                    OP_REF,
                     slot_ref_using_class,
                     &[class.into(), receiver, slot, fallback],
                 )
             } else {
-                call_protocol(
+                enter_protocol(
                     ctx,
                     call,
+                    class,
+                    OP_REF,
                     slot_ref_using_class,
                     &[class.into(), receiver, slot],
                 )
             };
         }
+
+        let slot_name = name.to_string();
 
         // A Scheme hook may run a collection, so the values used below are
         // rooted across the call and reloaded.
@@ -2521,7 +2543,6 @@ pub mod class_ops {
             return call.raise_assertion_violation(who, message, instance);
         };
         SchemeInstance::touch(ctx, instance_obj);
-        let slot_name = name.to_string();
         let class = instance_obj.class();
         let receiver = Value::from(instance_obj);
 
@@ -2529,14 +2550,18 @@ pub mod class_ops {
             && let Some(slot_set_using_class) =
                 ctx.try_hook(crate::runtime::hooks::Hook::SlotSetUsingClass)
         {
-            let slot = class_slot_argument(ctx, class, &slot_name, name.into());
-            return call_protocol(
+            let slot = class_slot_argument(ctx, class, name);
+            return enter_protocol(
                 ctx,
                 call,
+                class,
+                OP_SET,
                 slot_set_using_class,
                 &[class.into(), receiver, slot, value],
             );
         }
+
+        let slot_name = name.to_string();
 
         // A Scheme hook may run a collection, so `name` is rooted across the
         // call and reloaded.
@@ -2594,7 +2619,6 @@ pub mod class_ops {
             return call.raise_assertion_violation(who, message, instance);
         };
         SchemeInstance::touch(ctx, instance_obj);
-        let slot_name = name.to_string();
         let class = instance_obj.class();
         let receiver = Value::from(instance_obj);
 
@@ -2602,14 +2626,18 @@ pub mod class_ops {
             && let Some(slot_unbind_using_class) =
                 ctx.try_hook(crate::runtime::hooks::Hook::SlotUnbindUsingClass)
         {
-            let slot = class_slot_argument(ctx, class, &slot_name, name.into());
-            return call_protocol(
+            let slot = class_slot_argument(ctx, class, name);
+            return enter_protocol(
                 ctx,
                 call,
+                class,
+                OP_UNBIND,
                 slot_unbind_using_class,
                 &[class.into(), receiver, slot],
             );
         }
+
+        let slot_name = name.to_string();
 
         let Some(accessor) = class.accessor_named(&slot_name) else {
             let who = ctx.intern("slot-unbind!");
@@ -3025,7 +3053,6 @@ pub mod class_ops {
             return call.raise_assertion_violation(who, message, instance);
         };
         SchemeInstance::touch(ctx, instance);
-        let slot_name = name.to_string();
         let class = instance.class();
         let receiver = Value::from(instance);
 
@@ -3033,14 +3060,18 @@ pub mod class_ops {
             && let Some(slot_bound_using_class) =
                 ctx.try_hook(crate::runtime::hooks::Hook::SlotBoundUsingClass)
         {
-            let slot = class_slot_argument(ctx, class, &slot_name, name.into());
-            return call_protocol(
+            let slot = class_slot_argument(ctx, class, name);
+            return enter_protocol(
                 ctx,
                 call,
+                class,
+                OP_BOUND,
                 slot_bound_using_class,
                 &[class.into(), receiver, slot],
             );
         }
+
+        let slot_name = name.to_string();
 
         // A Scheme hook may run a collection, so `name` is rooted across the
         // call and reloaded.

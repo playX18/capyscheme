@@ -42,6 +42,7 @@
     method-generic-function
     method-function
     slot-definition-name
+    slot-definition-location
     slot-definition-allocation
     slot-definition-getter
     slot-definition-setter
@@ -94,6 +95,7 @@
   (define generic-function-methods generic-methods)
   (define method-generic-function method-generic)
   (define method-function method-body)
+  (define slot-definition-location slot-definition-index)
 
   (define (capy-mop-features)
     '(mop/library mop/combination mop/long-combination-subset mop/invocation

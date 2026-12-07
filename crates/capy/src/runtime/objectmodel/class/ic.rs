@@ -9,10 +9,12 @@ use crate::runtime::objectmodel::class::hooks::{
 use crate::runtime::objectmodel::class::instance::{
     scheme_instance_slot_bound_hook, scheme_instance_slot_ref_hook, scheme_instance_slot_set_hook,
 };
+use crate::runtime::objectmodel::class::descriptor::ProtocolTarget;
 use crate::runtime::objectmodel::class::{
-    ClassCategory, SLOT_PROTOCOL_GENERICS, SchemeInstance, class_table,
-    generic_descriptor_from_value, try_scheme_instance,
+    ClassCategory, ClassDescriptor, GenericDescriptor, SLOT_PROTOCOL_GENERICS, SchemeInstance,
+    SlotDefinitionDescriptor, class_table, generic_descriptor_from_value, try_scheme_instance,
 };
+use crate::runtime::objectmodel::proc::Closure;
 use crate::runtime::objectmodel::class::{OP_REF, OP_SET, PROTOCOL_CUSTOM, PROTOCOL_PLAIN};
 use crate::runtime::watchpoint::WatchpointSet;
 use crate::runtime::{MutationContext, objectmodel::Value};
@@ -183,4 +185,58 @@ fn compute_plain<'gc>(
         (Some(method), None) => method.flags().boot_slot_protocol(),
         _ => false,
     }
+}
+
+/// The method a custom operation `op` on `receiver` enters directly, or `None` for the generic
+/// dispatch. `slot` is the slot definition the method receives.
+pub(crate) fn protocol_target<'gc>(
+    ctx: MutationContext<'gc>,
+    class: Gc<'gc, ClassDescriptor<'gc>>,
+    op: usize,
+    receiver: Value<'gc>,
+    slot: Value<'gc>,
+) -> Option<Gc<'gc, ProtocolTarget<'gc>>> {
+    if !slot.is::<SlotDefinitionDescriptor>() {
+        return None;
+    }
+    // Read before computing, as in `slot_lookup`. A memo made under a fired set never
+    // matches the current one again.
+    let wp = class.slot_protocol_wp();
+    if wp.is_invalid() {
+        return None;
+    }
+    let target = match class.protocol_target_memo(op) {
+        Some(memo) if Gc::ptr_eq(memo.wp, wp) => memo,
+        _ => {
+            let (body, lead) = compute_target(ctx, class, op, receiver, slot)
+                .unwrap_or((Value::new(false), Value::new(false)));
+            let target = ctx.allocate(ProtocolTarget { wp, body, lead });
+            ClassDescriptor::set_protocol_target_memo(ctx, class, op, target);
+            target
+        }
+    };
+    target.body.is::<Closure>().then_some(target)
+}
+
+fn compute_target<'gc>(
+    ctx: MutationContext<'gc>,
+    class: Gc<'gc, ClassDescriptor<'gc>>,
+    op: usize,
+    receiver: Value<'gc>,
+    slot: Value<'gc>,
+) -> Option<(Value<'gc>, Value<'gc>)> {
+    let (hook, argc) = SLOT_PROTOCOL_GENERICS[op];
+    let generic = generic_descriptor_from_value(ctx, ctx.try_hook(hook)?)?;
+    if !generic.flags().simple()
+        || !generic.fallback().is_empty()
+        || generic.max_required_dispatch_args() != argc
+    {
+        return None;
+    }
+    let args = [class.into(), receiver, slot, Value::new(false)];
+    let method = GenericDescriptor::applicable_methods(ctx, generic, &args[..argc]).ok()?[0];
+    method
+        .flags()
+        .no_next()
+        .then(|| (method.body(), Value::new(false)))
 }

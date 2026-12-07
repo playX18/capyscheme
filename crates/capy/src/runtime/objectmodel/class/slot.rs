@@ -5,7 +5,10 @@ use crate::heap::alloc::{Array, ArrayRef};
 use crate::heap::object::{ClassId, builtin_class_ids, class_header_word};
 use crate::heap::{Gc, Trace, Visitor, WeakProcessor};
 use crate::runtime::objectmodel::conversions::ClassTagged;
-use crate::runtime::{MutationContext, objectmodel::Value};
+use crate::runtime::{
+    MutationContext,
+    objectmodel::{Symbol, Value},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Trace)]
 pub struct SlotFlags(u8);
@@ -726,6 +729,7 @@ pub struct SlotDefinitionDescriptor<'gc> {
     setter: Value<'gc>,
     accessor: Value<'gc>,
     flags: SlotFlags,
+    symbol: Value<'gc>,
 }
 
 impl<'gc> SlotDefinitionDescriptor<'gc> {
@@ -740,6 +744,7 @@ impl<'gc> SlotDefinitionDescriptor<'gc> {
         ctx.allocate_with(
             Self {
                 name: Array::from_slice(ctx, slot.name.as_slice()),
+                symbol: Symbol::from_str(ctx, slot.name()).into(),
                 owner: slot.owner,
                 index: slot.index,
                 init_value: slot.init_value,
@@ -755,6 +760,10 @@ impl<'gc> SlotDefinitionDescriptor<'gc> {
             },
             class_header_word(builtin_id(class_id)),
         )
+    }
+
+    pub fn symbol(&self) -> Value<'gc> {
+        self.symbol
     }
 
     pub fn name(&self) -> &str {

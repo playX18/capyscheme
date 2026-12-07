@@ -65,4 +65,51 @@
                        (make sp-c5) (make sp-c6) (make sp-c7) (make sp-c8)
                        (make sp-c9)))))
 
+(define-class sp-over () ((v #:init-value 1 #:accessor sp-over-v)))
+(define sp-log '())
+(define (sp-note! x) (set! sp-log (cons x sp-log)))
+
+(define (sp-read-hot o)
+  (let loop ([i 0] [last #f])
+    (if (= i 20000)
+        last
+        (loop (+ i 1) (sp-over-v o)))))
+
+(define sp-object (make sp-over))
+
+(test-group "overrides after caching"
+  (test-equal "plain read" 1 (sp-read-hot sp-object))
+  (define-method (slot-ref-using-class (class <class>) (o sp-over) slot . fallback)
+    (list 'first (standard-instance-access o 0)))
+  (test-equal "an added override is seen" '(first 1) (sp-read-hot sp-object))
+  (define-method (slot-ref-using-class (class <class>) (o sp-over) slot . fallback)
+    (list 'second (slot-definition-name slot) (slot-definition-location slot)))
+  (test-equal "a replaced override is seen" '(second v 0) (sp-read-hot sp-object))
+  (test-equal "slot-ref takes the override too" '(second v 0) (slot-ref sp-object 'v))
+  (define-method (slot-ref-using-class (class <class>) (o sp-over) slot . fallback)
+    (list 'chained (next-method)))
+  (test-equal "an override calling next-method" '(chained 1) (sp-read-hot sp-object)))
+
+(define-class sp-writes () ((v #:init-value 1 #:accessor sp-writes-v)))
+
+(test-group "write, bound and unbind overrides"
+  (define o (make sp-writes))
+  (define-method (slot-set-using-class! (class <class>) (obj sp-writes) slot value)
+    (sp-note! (list 'set value))
+    (next-method))
+  (define-method (slot-bound-using-class? (class <class>) (obj sp-writes) slot)
+    (sp-note! 'bound?)
+    #t)
+  (define-method (slot-unbind-using-class! (class <class>) (obj sp-writes) slot)
+    (sp-note! 'unbind))
+  (set! sp-log '())
+  (set! (sp-writes-v o) 5)
+  (slot-set! o 'v 6)
+  (slot-bound? o 'v)
+  (slot-unbind! o 'v)
+  (test-equal "each operation ran its override"
+    '((set 5) (set 6) bound? unbind)
+    (reverse sp-log))
+  (test-equal "the chained write stored" 6 (sp-writes-v o)))
+
 (test-end "mop feature slot protocol")
