@@ -753,30 +753,37 @@ impl<'gc, R: io::Read> Reader<'gc, R> {
         }
     }
 
-    /// Checks the sections after the directory against the digest without decoding them, so
-    /// that a damaged file is no more trusted for its directory than for its code.
+    /// Checks that the sections add up to the file size; the digest is left to [`Reader::read`].
     fn verify_rest(&mut self) -> io::Result<()> {
-        let count = self.read32()?;
-        for _ in 0..count {
-            self.read32()?;
-            match self.read8()? {
+        fn word(reader: &mut impl Read) -> io::Result<u32> {
+            let mut buf = [0u8; 4];
+            reader.read_exact(&mut buf)?;
+            Ok(u32::from_le_bytes(buf))
+        }
+        fn skip(reader: &mut impl Read, len: u64) -> io::Result<()> {
+            if io::copy(&mut reader.take(len), &mut io::sink())? != len {
+                return Err(invalid("FASL length exceeds the remaining input"));
+            }
+            Ok(())
+        }
+        let reader = &mut self.reader;
+        for _ in 0..word(reader)? {
+            word(reader)?;
+            let mut tag = [0u8; 1];
+            reader.read_exact(&mut tag)?;
+            match tag[0] {
                 FASL_TAG_SYMBOL | FASL_TAG_UNINTERNED_SYMBOL | FASL_TAG_STR => {
-                    let len = self.read32()? as usize;
-                    self.read_bytes(len)?;
+                    let len = word(reader)?;
+                    skip(reader, len as u64)?;
                 }
                 _ => return Err(invalid("Invalid tag for lites")),
             }
         }
-        self.read32()?;
-        let stored_size = self.read32()? as usize;
-        self.read_bytes(stored_size)?;
-        let mut stored_digest = [0u8; FASL_DIGEST_LEN];
-        self.reader.read_exact(&mut stored_digest)?;
-        if self.hasher.clone().finalize().as_slice() != stored_digest {
-            return Err(invalid("FASL checksum mismatch: the image is corrupt"));
-        }
+        word(reader)?;
+        let stored_size = word(reader)?;
+        skip(reader, stored_size as u64 + FASL_DIGEST_LEN as u64)?;
         let mut trailing = [0u8; 1];
-        if self.reader.read(&mut trailing)? != 0 {
+        if reader.read(&mut trailing)? != 0 {
             return Err(invalid("FASL image has trailing bytes"));
         }
         Ok(())
