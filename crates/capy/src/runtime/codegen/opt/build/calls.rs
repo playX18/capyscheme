@@ -267,6 +267,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 self.terminate(Terminator::Return(value));
                 return Ok(());
             }
+            if self.fold_next_method_tail(pc, argc)? {
+                return Ok(());
+            }
             tail(false);
             let Some(callee) = self.guard_callee(pc, None, callee)? else {
                 return Ok(());

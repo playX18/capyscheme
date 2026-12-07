@@ -1,5 +1,7 @@
 //! Generic-call devirtualization.
 
+use cranelift_entity::EntityList;
+
 use crate::heap::Gc;
 use crate::heap::object::{ClassId, builtin_class_ids};
 use crate::runtime::codegen::opt::ir::frame_state::FrameState;
@@ -882,13 +884,13 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             self.finish_taken_value(site, next, value, None)?;
             return Ok(Some(Flow::Next));
         }
+        if let Some(flow) = self.fold_next_method(
+            pc, next, callee, block, listed, first_arg, argc, values, site,
+        )? {
+            return Ok(Some(flow));
+        }
         if listed {
             return Ok(None);
-        }
-        if let Some(flow) =
-            self.fold_next_method(pc, next, callee, block, first_arg, argc, values, site)?
-        {
-            return Ok(Some(flow));
         }
         let frame = self.frame(pc, pc)?;
         let code: CodeRef = self.code_ref_value(SchemeValue::from(block));
@@ -1170,6 +1172,54 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         (cursor.generic().epoch() == dep.epoch).then_some((cursor, dep))
     }
 
+    /// The elements of a list built in this function from pairs and `()`.
+    fn static_list(&self, list: IrValue) -> Option<Vec<IrValue>> {
+        let mut items = Vec::new();
+        let mut current = list;
+        loop {
+            let ValueDef::Inst(inst) = self.func.value_def(self.resolved(current)) else {
+                return None;
+            };
+            match self.func.insts[inst].op {
+                Op::Const(Constant::Bits(bits)) if bits == SchemeValue::VALUE_NULL as u64 => {
+                    return Some(items);
+                }
+                Op::AllocPair => {
+                    let parts = self.func.args(inst);
+                    items.push(parts[0]);
+                    current = parts[1];
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// The arguments of a hop after its cursor; a `listed` hop's last one must be a static list.
+    fn hop_arguments(&self, mut args: Vec<IrValue>, listed: bool) -> Option<Vec<IrValue>> {
+        if listed {
+            let list = args.pop().filter(|_| !args.is_empty())?;
+            args.extend(self.static_list(list)?);
+        }
+        Some(args)
+    }
+
+    /// The method after a constant cursor, with its body's code and lead.
+    fn following_method(
+        &mut self,
+        cursor_arg: IrValue,
+    ) -> Option<(
+        Gc<'gc, MethodDescriptor<'gc>>,
+        Gc<'gc, CodeBlock<'gc>>,
+        SchemeValue<'gc>,
+    )> {
+        let (cursor, dep) = self.known_cursor(cursor_arg)?;
+        let method = cursor.methods().get(cursor.index() + 1).copied()?;
+        let body_block = closure_block(method.body())?;
+        let lead = NextMethodDescriptor::next_lead(self.ctx, cursor)?;
+        self.depend_on_generic(cursor.generic(), dep.epoch)
+            .then_some((method, body_block, lead))
+    }
+
     /// A hop on a constant cursor: a direct call of the following method's body.
     #[allow(clippy::too_many_arguments)]
     fn fold_next_method(
@@ -1178,27 +1228,18 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         next: usize,
         callee: IrValue,
         block: Gc<'gc, CodeBlock<'gc>>,
+        listed: bool,
         first_arg: u32,
         argc: u32,
         values: ReturnValues,
         site: super::ResultSite,
     ) -> Result<Option<Flow>, String> {
-        let args = self.regs(first_arg..first_arg + argc)?;
-        let Some((cursor, dep)) = self.known_cursor(args[0]) else {
+        let Some(args) = self.hop_arguments(self.regs(first_arg..first_arg + argc)?, listed) else {
             return Ok(None);
         };
-        let Some(method) = cursor.methods().get(cursor.index() + 1).copied() else {
+        let Some((method, body_block, lead)) = self.following_method(args[0]) else {
             return Ok(None);
         };
-        let Some(body_block) = closure_block(method.body()) else {
-            return Ok(None);
-        };
-        let Some(lead) = NextMethodDescriptor::next_lead(self.ctx, cursor) else {
-            return Ok(None);
-        };
-        if !self.depend_on_generic(cursor.generic(), dep.epoch) {
-            return Ok(None);
-        }
         let frame = self.frame(pc, pc)?;
         let code: CodeRef = self.code_ref_value(SchemeValue::from(block));
         self.value_op(
@@ -1213,7 +1254,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             body,
             Some(body_block),
             &args[1..],
-            argc - 1,
+            args.len() as u32 - 1,
             values,
             call_frame,
             Some(lead),
@@ -1221,6 +1262,70 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let parts = self.call_parts(result, values)?;
         self.finish_parts(site, next, &parts)?;
         Ok(Some(Flow::Next))
+    }
+
+    /// A tail hop on a constant cursor: a tail call of the following method's body.
+    pub(super) fn fold_next_method_tail(&mut self, pc: usize, argc: u32) -> Result<bool, String> {
+        if !flags::opt_generics() || (self.blocked)(pc) {
+            return Ok(false);
+        }
+        let callee = self.reg(1)?;
+        let Some((block, listed)) = self.next_method_native(callee, pc) else {
+            return Ok(false);
+        };
+        let Some(args) = self.hop_arguments(self.regs(2..2 + argc)?, listed) else {
+            return Ok(false);
+        };
+        let Some((method, body_block, lead)) = self.following_method(args[0]) else {
+            return Ok(false);
+        };
+        let frame = self.frame(pc, pc)?;
+        let code: CodeRef = self.code_ref_value(SchemeValue::from(block));
+        self.value_op(
+            Op::CheckCode(code),
+            &[callee],
+            Type::Closure(Some(code)),
+            Some(frame),
+        );
+        let body = self.value_const(method.body());
+        let lead = self.value_const(lead);
+        let mut operands = vec![lead];
+        operands.extend_from_slice(&args[1..]);
+        let argc = args.len() as u32;
+        if self.inline.depth > 0 && super::direct_arity_matches(&body_block, argc) {
+            self.generic_site = Some(GenericSite {
+                pc,
+                next: pc,
+                callee_reg: 1,
+                hits: super::inline::FULL_HIT_CREDIT,
+                rest_list: false,
+            });
+            self.inline_body = Some((method.body(), operands.clone()));
+            let inlined = self.try_inline(
+                pc,
+                pc,
+                1,
+                0,
+                argc,
+                (ReturnValues::Ignore, frame),
+                false,
+                true,
+            );
+            self.inline_body = None;
+            self.generic_site = None;
+            if let Some(result) = inlined? {
+                self.terminate(Terminator::Return(result[0]));
+                return Ok(true);
+            }
+        }
+        let args = EntityList::from_slice(&operands, &mut self.func.pool);
+        self.terminate(Terminator::TailCall {
+            callee: body,
+            args,
+            frame,
+            check: None,
+        });
+        Ok(true)
     }
 
     fn note_cold_generic(&mut self, generic: Gc<'gc, GenericDescriptor<'gc>>) {
