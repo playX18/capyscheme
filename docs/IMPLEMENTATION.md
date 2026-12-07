@@ -44,7 +44,7 @@ layout version), the SHA-256 trailer, and `bytecode::def::format_hash()`. The lo
 code block (`bytecode/verify.rs`) and rejects a version mismatch, a hash mismatch, or a failed
 verification.
 
-Without an output path the result goes to `$XDG_CACHE_HOME/capy/cache/<version>/`. 
+Without an output path the result goes to `$XDG_CACHE_HOME/capy/cache/<version>-<build id>/`. 
 
 # Build system
 

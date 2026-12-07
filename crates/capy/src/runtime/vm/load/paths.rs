@@ -88,7 +88,11 @@ fn prepend_segments<'gc>(ctx: MutationContext<'gc>, raw: &str, tail: Value<'gc>)
 }
 
 pub fn init_load_path<'gc>(ctx: MutationContext<'gc>) {
-    let fallback_dir = format!("capy/cache/{}", env!("CARGO_PKG_VERSION"));
+    let fallback_dir = format!(
+        "capy/cache/{}-{}",
+        env!("CARGO_PKG_VERSION"),
+        env!("CAPY_BUILD_ID")
+    );
 
     let cache_dir = if let Some(env) = crate::utils::flags::xdg_cache_home() {
         format!("{env}/{fallback_dir}")
