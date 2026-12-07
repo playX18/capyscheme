@@ -745,10 +745,41 @@ impl<'gc, R: io::Read> Reader<'gc, R> {
         self.read_header()?;
         self.read8()?;
         self.read8()?;
-        match self.read_directory_section()? {
+        let directory = self.read_directory_section()?;
+        self.verify_rest()?;
+        match directory {
             Some(bytes) => Reader::new(self.ctx, Cursor::new(bytes)).read().map(Some),
             None => Ok(None),
         }
+    }
+
+    /// Checks the sections after the directory against the digest without decoding them, so
+    /// that a damaged file is no more trusted for its directory than for its code.
+    fn verify_rest(&mut self) -> io::Result<()> {
+        let count = self.read32()?;
+        for _ in 0..count {
+            self.read32()?;
+            match self.read8()? {
+                FASL_TAG_SYMBOL | FASL_TAG_UNINTERNED_SYMBOL | FASL_TAG_STR => {
+                    let len = self.read32()? as usize;
+                    self.read_bytes(len)?;
+                }
+                _ => return Err(invalid("Invalid tag for lites")),
+            }
+        }
+        self.read32()?;
+        let stored_size = self.read32()? as usize;
+        self.read_bytes(stored_size)?;
+        let mut stored_digest = [0u8; FASL_DIGEST_LEN];
+        self.reader.read_exact(&mut stored_digest)?;
+        if self.hasher.clone().finalize().as_slice() != stored_digest {
+            return Err(invalid("FASL checksum mismatch: the image is corrupt"));
+        }
+        let mut trailing = [0u8; 1];
+        if self.reader.read(&mut trailing)? != 0 {
+            return Err(invalid("FASL image has trailing bytes"));
+        }
+        Ok(())
     }
 
     pub fn read(mut self) -> io::Result<Value<'gc>> {

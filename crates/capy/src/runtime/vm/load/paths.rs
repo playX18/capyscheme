@@ -450,8 +450,10 @@ pub fn compiled_matches_source<'gc>(
     let Ok(file) = std::fs::File::open(compiled) else {
         return true;
     };
-    let Ok(Some(mut entries)) = Reader::new(ctx, file).read_directory() else {
-        return true;
+    let mut entries = match Reader::new(ctx, file).read_directory() {
+        Ok(Some(entries)) => entries,
+        Ok(None) => return true,
+        Err(_) => return false,
     };
     let mut recorded = None;
     while entries.is_pair() {
