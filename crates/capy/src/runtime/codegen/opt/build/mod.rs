@@ -555,6 +555,12 @@ struct Builder<'s, 'gc> {
     /// Free variables of a callee build's one known closure, so `free-ref` through
     /// the entry closure is a constant. See [`Self::known_free_ref`].
     known_free: Vec<SchemeValue<'gc>>,
+    /// The call site of the generic being lowered, where its method bodies may inline.
+    generic_site: Option<generics::GenericSite>,
+    /// The method body `try_inline` splices in place of the profiled callee, and its arguments.
+    inline_body: Option<(SchemeValue<'gc>, Vec<Value>)>,
+    /// The values an inlined body returned to a site that takes values.
+    inlined_parts: Vec<Value>,
     /// Frame to deopt with in place of a branch or `eq?` that may belong to an
     /// inline record test (see `scheme_records.rs`).
     cond_frames: HashMap<Value, FrameState>,
@@ -893,6 +899,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             folded_from: HashMap::default(),
             preds,
             known_free: Vec::new(),
+            generic_site: None,
+            inline_body: None,
+            inlined_parts: Vec::new(),
             cond_frames: HashMap::default(),
             cold_blocks: HashSet::default(),
             cold_edges: HashSet::default(),
@@ -2184,6 +2193,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 values,
                 wants_list,
             } => {
+                if self.inlined_parts.first() == Some(&value) {
+                    let parts = std::mem::take(&mut self.inlined_parts);
+                    return self.finish_taken_value(site, next, parts[0], parts.get(1).copied());
+                }
                 let (count, rest) = match values {
                     ReturnValues::Take(count) => (count, false),
                     ReturnValues::TakeRest(count) => (count, true),

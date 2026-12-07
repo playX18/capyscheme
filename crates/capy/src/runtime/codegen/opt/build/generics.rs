@@ -64,6 +64,17 @@ fn generic_of_block<'gc>(
         .then(|| value.downcast::<GenericDescriptor>())
 }
 
+/// The call site of a generic being lowered: where its method bodies inline.
+#[derive(Clone, Copy)]
+pub(super) struct GenericSite {
+    pub pc: usize,
+    pub next: usize,
+    pub callee_reg: u32,
+    pub hits: u32,
+    /// The site wants the extra values as a list.
+    pub rest_list: bool,
+}
+
 impl<'s, 'gc> Builder<'s, 'gc> {
     fn generic_callee(
         &self,
@@ -103,6 +114,26 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         if (self.blocked)(pc) {
             return Ok(None);
         }
+        let hits = match profile::call_shape(self.buffer, pc) {
+            Some(CallShape::Mono(Some(target))) => target.hits,
+            Some(CallShape::Poly(targets)) => targets
+                .iter()
+                .fold(0u32, |sum, target| sum.saturating_add(target.hits)),
+            _ => 0,
+        };
+        self.generic_site = Some(GenericSite {
+            pc,
+            next,
+            callee_reg,
+            hits,
+            rest_list: matches!(
+                site,
+                super::ResultSite::Taken {
+                    wants_list: true,
+                    ..
+                }
+            ),
+        });
         let callee = self.reg(callee_reg)?;
         if let Some(block) = self.next_method_native(callee, pc) {
             return self.next_method_call(
@@ -134,6 +165,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
         // Only simple generics have method caches.
         if !generic.flags().simple() {
+            self.generic_site = None;
             return self.combined_call(
                 pc, next, callee, block, generic, first_arg, argc, values, site,
             );
@@ -1093,6 +1125,36 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         let known = block.filter(|block| {
             block.kind == CodeBlockKind::Bytecode && super::direct_arity_matches(block, argc + 1)
         });
+        let taking = matches!(values, ReturnValues::Take(1) | ReturnValues::TakeRest(1));
+        if known.is_some()
+            && let Some(site) = self.generic_site
+            && (taking && !site.rest_list
+                || matches!(
+                    values,
+                    ReturnValues::Forward | ReturnValues::Ignore | ReturnValues::Error
+                ))
+            && let Some(closure) = self.constant_closure(body)
+        {
+            self.inline_body = Some((closure, operands[1..].to_vec()));
+            let inlined = self.try_inline(
+                site.pc,
+                site.next,
+                site.callee_reg,
+                0,
+                argc + 1,
+                (values, frame),
+                false,
+                false,
+            );
+            self.inline_body = None;
+            if let Some(result) = inlined? {
+                let first = result[0];
+                if taking {
+                    self.inlined_parts = result;
+                }
+                return Ok(first);
+            }
+        }
         let op = match known {
             Some(block) => Op::CallKnown(self.code_ref_value(SchemeValue::from(block)), values),
             None => Op::CallGeneric(values),
@@ -1115,6 +1177,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             params.push(self.func.append_param(join, Type::Int32));
         }
         let mut test = self.cur;
+        let site_hits = self.generic_site.map(|site| site.hits);
+        if let Some(site) = self.generic_site.as_mut() {
+            site.hits /= entries.len().max(1) as u32;
+        }
         for &(class0, class1, body, lead) in entries {
             let body_block = self.func.new_block();
             let miss = self.func.new_block();
@@ -1148,6 +1214,9 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             self.terminate(Terminator::Jump(edge));
             test = miss;
         }
+        if let Some(site) = self.generic_site.as_mut() {
+            site.hits = site_hits.unwrap_or(0);
+        }
         self.cur = test;
         let mut operands = vec![callee];
         operands.extend_from_slice(args);
@@ -1160,6 +1229,11 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     }
 
     fn call_parts(&mut self, call: IrValue, values: ReturnValues) -> Result<Vec<IrValue>, String> {
+        if self.inlined_parts.first() == Some(&call) {
+            let mut parts = std::mem::take(&mut self.inlined_parts);
+            parts.truncate(if values == ReturnValues::Take(1) { 1 } else { 2 });
+            return Ok(parts);
+        }
         match values {
             ReturnValues::Take(1) => Ok(vec![self.value_op(
                 Op::ReturnedValue(0),

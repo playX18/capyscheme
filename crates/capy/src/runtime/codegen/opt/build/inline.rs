@@ -469,6 +469,13 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Some(format!("global {}", self.variable_label(variable)))
     }
 
+    fn inline_arg(&self, first_arg: u32, index: u32) -> Result<Value, String> {
+        match &self.inline_body {
+            Some((_, args)) => Ok(args[index as usize]),
+            None => self.reg(first_arg + index),
+        }
+    }
+
     /// Inlines the call at `pc` according to its profile and the cost model.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn try_inline(
@@ -493,12 +500,18 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
             return Ok(None);
         }
-        let hinted = if self.inline.hints.is_empty() {
+        let hinted = if self.inline.hints.is_empty() || self.inline_body.is_some() {
             None
         } else {
             self.inline.hints.get(&self.inline.site_path(next)).copied()
         };
-        let shape = profile::call_shape(self.buffer, pc);
+        let shape = match &self.inline_body {
+            Some((body, _)) => Some(CallShape::Mono(Some(profile::CallTarget {
+                callee: Closure::code_block(body.downcast::<Closure>()),
+                hits: self.generic_site.map_or(0, |site| site.hits),
+            }))),
+            None => profile::call_shape(self.buffer, pc),
+        };
         // The optimized earlier build proved what the site calls here,
         // whatever else it called elsewhere. The site keeps its own heat, so
         // a cold site stays cold.
@@ -711,9 +724,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             let callee_label = crate::runtime::objectmodel::proc::procedure_label(target.callee);
             // The callee is the one constant closure the site calls: its free
             // variables are constants in the body.
-            let known_free: Vec<SchemeValue<'gc>> = match self
-                .constant_closure(self.reg(callee_reg)?)
-            {
+            let known_free: Vec<SchemeValue<'gc>> = match match &self.inline_body {
+                Some((body, _)) => Some(*body),
+                None => self.constant_closure(self.reg(callee_reg)?),
+            } {
                 Some(closure)
                     if SchemeValue::from(Closure::code_block(closure.downcast::<Closure>()))
                         == callee_value =>
@@ -832,7 +846,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                     } else if reg < rest.reg + rest.scalars.unwrap_or(0) {
                         let i = reg - rest.reg;
                         if i < extras {
-                            self.reg(first_arg + rest.required + i)?
+                            self.inline_arg(first_arg, rest.required + i)?
                         } else {
                             self.undef()
                         }
@@ -841,8 +855,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                         if extras <= skip {
                             self.bits(SchemeValue::null().bits())
                         } else {
-                            let elements =
-                                self.regs(first_arg + rest.required + skip..first_arg + argc)?;
+                            let mut elements = Vec::new();
+                            for index in rest.required + skip..argc {
+                                elements.push(self.inline_arg(first_arg, index)?);
+                            }
                             self.value_op(Op::AllocVector, &elements, Type::Vector, None)
                         }
                     };
@@ -850,7 +866,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 } else if reg == 1 {
                     entry.push(None);
                 } else if reg >= 2 && reg < 2 + argc.min(rest.map_or(argc, |rest| rest.required)) {
-                    entry.push(Some(self.reg(first_arg + reg - 2)?));
+                    entry.push(Some(self.inline_arg(first_arg, reg - 2)?));
                 } else {
                     unreadable = Some(format!("the callee reads r{reg} on entry"));
                     break;
@@ -901,7 +917,13 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             .remaining
             .set(self.inline.remaining.get().saturating_sub(total as u32));
 
-        let raw_callee = self.reg(callee_reg)?;
+        let raw_callee = match &self.inline_body {
+            Some((body, _)) => {
+                let body = *body;
+                self.value_const(body)
+            }
+            None => self.reg(callee_reg)?,
+        };
         let fallback_args = if poly {
             Some(self.regs(first_arg..first_arg + argc)?)
         } else {
