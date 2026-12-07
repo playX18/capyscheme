@@ -234,6 +234,18 @@ pub(crate) fn compiler_for(tier: Tier) -> Option<Box<dyn TierCompiler>> {
     }
 }
 
+/// Lost the race with a write to a folded global; not a compiler failure.
+#[derive(Debug)]
+struct FoldedGlobalChanged;
+
+impl std::fmt::Display for FoldedGlobalChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a global that the unit folded changed during the compile")
+    }
+}
+
+impl std::error::Error for FoldedGlobalChanged {}
+
 /// Record the outcome of a Tier 2 build for `code_block`. A finished unit is
 /// installed as the block's optimized code. Any other outcome leaves the
 /// block on baseline code, and `Failed` is terminal.
@@ -248,8 +260,12 @@ pub(crate) fn finish_optimized<'gc>(
         let _ = code_block.abort_opt(generation);
         return;
     }
+    let mut raced = false;
     let installed = match result {
         Ok(built) => install_optimized(mutator, code_block, built, id, generation).map_err(|err| {
+            raced = err
+                .get_ref()
+                .is_some_and(|inner| inner.is::<FoldedGlobalChanged>());
             log::warn!(
                 target: crate::heap::logging::JIT_LOG_TARGET,
                 "job #{id} cannot install optimized code: {err}"
@@ -268,7 +284,7 @@ pub(crate) fn finish_optimized<'gc>(
     if installed.is_err() {
         // A failed build may be transient (install race, worker panic or eviction), so
         // retry up to `MAX_RECOMPILES` times before leaving the procedure on baseline.
-        if flags::jit_stats() {
+        if flags::jit_stats() && !raced {
             OPT_BUILD_FAILURES.fetch_add(1, Relaxed);
         }
         let next = code_block.fail_opt(generation);
@@ -362,9 +378,7 @@ fn install_optimized<'gc>(
             .downcast::<crate::runtime::variable::Variable>();
         if variable.get() != dependency.value {
             variable.mark_hot();
-            return Err(io::Error::other(
-                "a global that the unit folded changed during the compile",
-            ));
+            return Err(io::Error::other(FoldedGlobalChanged));
         }
     }
     // The baseline image is read now, from the block that keeps it alive.
@@ -392,9 +406,7 @@ fn install_optimized<'gc>(
 
         if variable.get() != folded {
             variable.mark_hot();
-            return Err(io::Error::other(
-                "a global that the unit folded changed during the compile",
-            ));
+            return Err(io::Error::other(FoldedGlobalChanged));
         }
         let set = variable.watch_set(mutator);
         let registered = crate::runtime::watchpoint::WatchpointSet::add(
@@ -405,9 +417,7 @@ fn install_optimized<'gc>(
         std::sync::atomic::fence(AcqRel);
         if !registered || variable.get() != folded {
             variable.mark_hot();
-            return Err(io::Error::other(
-                "a global that the unit folded changed during the compile",
-            ));
+            return Err(io::Error::other(FoldedGlobalChanged));
         }
     }
 
