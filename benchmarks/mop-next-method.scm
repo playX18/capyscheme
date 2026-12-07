@@ -27,39 +27,40 @@
 
 (define calls 3000000)
 
-(define (report label jiffies)
-  (let ([ns (/ (* 1e9 jiffies) (jiffies-per-second) calls)])
-    (display (list label 'ns (/ (round (* 10 ns)) 10)))
-    (newline)))
-
-(define-syntax timed
+(define-syntax define-case
   (syntax-rules ()
-    [(_ label f object expected)
-     (let ([o object])
-       (define (run)
-         (let loop ([i 0] [sum 0])
-           (if (= i calls)
-               sum
-               (loop (+ i 1) (+ sum (f o))))))
-       (run)
-       (let repeat ([r 0] [best 1e18])
-         (if (< r 5)
-             (let* ([start (current-jiffy)]
-                    [result (run)]
-                    [elapsed (- (current-jiffy) start)])
-               (unless (= result (* expected calls))
-                 (error 'mop-next-method "wrong result" label result))
-               (repeat (+ r 1) (min best elapsed)))
-             (report label best))))]))
+    [(_ name f)
+     (define (name o)
+       (let loop ([i 0] [sum 0])
+         (if (= i calls)
+             sum
+             (loop (+ i 1) (+ sum (f o))))))]))
 
-(define a (make <nm-a>))
-(define b (make <nm-b>))
-(define c (make <nm-c>))
+(define-case run-no-next g-plain)
+(define-case run-next-depth-2 g-zero)
+(define-case run-next-depth-3 g-zero)
+(define-case run-next-args-depth-2 g-args)
+(define-case run-next-args-depth-3 g-args)
+(define-case run-around g-around)
+(define-case run-rest-apply-next g-rest)
 
-(timed 'no-next g-plain c 1)
-(timed 'next-depth-2 g-zero b 2)
-(timed 'next-depth-3 g-zero c 3)
-(timed 'next-args-depth-2 g-args b 2)
-(timed 'next-args-depth-3 g-args c 3)
-(timed 'around g-around b 2)
-(timed 'rest-apply-next g-rest b 2)
+(define (timed label run object expected)
+  (let repeat ([r 0] [best 1e18])
+    (if (< r 6)
+        (let* ([start (current-jiffy)]
+               [result (run object)]
+               [elapsed (- (current-jiffy) start)])
+          (unless (= result (* expected calls))
+            (error 'mop-next-method "wrong result" label result))
+          (repeat (+ r 1) (min best elapsed)))
+        (begin
+          (display (list label 'ns (/ (round (/ (* 1e10 best) (jiffies-per-second) calls)) 10.)))
+          (newline)))))
+
+(timed 'no-next run-no-next (make <nm-c>) 1)
+(timed 'next-depth-2 run-next-depth-2 (make <nm-b>) 2)
+(timed 'next-depth-3 run-next-depth-3 (make <nm-c>) 3)
+(timed 'next-args-depth-2 run-next-args-depth-2 (make <nm-b>) 2)
+(timed 'next-args-depth-3 run-next-args-depth-3 (make <nm-c>) 3)
+(timed 'around run-around (make <nm-b>) 2)
+(timed 'rest-apply-next run-rest-apply-next (make <nm-b>) 2)

@@ -29,57 +29,56 @@
 
 (define calls 1000000)
 
-(define (report label jiffies)
-  (let ([ns (/ (* 1e9 jiffies) (jiffies-per-second) calls)])
-    (display (list label 'ns (/ (round (* 10 ns)) 10)))
-    (newline)))
+(define (sp-slot-ref-n o) (slot-ref o 'n))
 
-(define-syntax timed-read
+(define-syntax define-read-case
   (syntax-rules ()
-    [(_ label read object)
-     (let ([o object])
-       (define (run)
-         (let loop ([i 0] [sum 0])
-           (if (= i calls)
-               sum
-               (loop (+ i 1) (+ sum (read o))))))
-       (run)
-       (let repeat ([r 0] [best 1e18])
-         (if (< r 5)
-             (begin
-               (set! reads 0)
-               (let* ([start (current-jiffy)]
-                      [result (run)]
-                      [elapsed (- (current-jiffy) start)])
-                 (unless (and (= result calls) (or (is-a? o <sp-plain>) (= reads calls)))
-                   (error 'mop-slot-protocol "wrong result" label result reads))
-                 (repeat (+ r 1) (min best elapsed))))
-             (report label best))))]))
+    [(_ name read)
+     (define (name o)
+       (let loop ([i 0] [sum 0])
+         (if (= i calls)
+             sum
+             (loop (+ i 1) (+ sum (read o))))))]))
 
-(define-syntax timed-write
+(define-syntax define-write-case
   (syntax-rules ()
-    [(_ label write! read object)
-     (let ([o object])
-       (define (run)
-         (do ([i 0 (+ i 1)]) ((= i calls))
-           (write! o i)))
-       (run)
-       (let repeat ([r 0] [best 1e18])
-         (if (< r 5)
-             (begin
-               (set! writes 0)
-               (let ([start (current-jiffy)])
-                 (run)
-                 (let ([elapsed (- (current-jiffy) start)])
-                   (unless (and (= (read o) (- calls 1)) (or (is-a? o <sp-plain>) (= writes calls)))
-                     (error 'mop-slot-protocol "wrong result" label (read o) writes))
-                   (repeat (+ r 1) (min best elapsed)))))
-             (report label best))))]))
+    [(_ name accessor)
+     (define (name o)
+       (do ([i 0 (+ i 1)]) ((= i calls))
+         (set! (accessor o) i))
+       (accessor o))]))
 
-(timed-read 'plain-read sp-plain-n (make <sp-plain>))
-(timed-read 'override-direct sp-direct-n (make <sp-direct>))
-(timed-read 'override-next sp-next-n (make <sp-next>))
-(timed-read 'override-apply-next sp-apply-n (make <sp-apply>))
-(timed-read 'override-slot-ref (lambda (o) (slot-ref o 'n)) (make <sp-next>))
-(timed-write 'plain-write (lambda (o v) (set! (sp-plain-n o) v)) sp-plain-n (make <sp-plain>))
-(timed-write 'override-write-next (lambda (o v) (set! (sp-set-n o) v)) sp-set-n (make <sp-set>))
+(define-read-case run-plain-read sp-plain-n)
+(define-read-case run-override-direct sp-direct-n)
+(define-read-case run-override-next sp-next-n)
+(define-read-case run-override-apply-next sp-apply-n)
+(define-read-case run-override-slot-ref sp-slot-ref-n)
+(define-write-case run-plain-write sp-plain-n)
+(define-write-case run-override-write-next sp-set-n)
+
+(define (timed label run object expected counter)
+  (let repeat ([r 0] [best 1e18])
+    (if (< r 6)
+        (begin
+          (set! reads 0)
+          (set! writes 0)
+          (let* ([start (current-jiffy)]
+                 [result (run object)]
+                 [elapsed (- (current-jiffy) start)])
+            (unless (and (= result expected) (or (not counter) (>= (counter) calls)))
+              (error 'mop-slot-protocol "wrong result" label result reads writes))
+            (repeat (+ r 1) (min best elapsed))))
+        (begin
+          (display (list label 'ns (/ (round (/ (* 1e10 best) (jiffies-per-second) calls)) 10.)))
+          (newline)))))
+
+(define (read-count) reads)
+(define (write-count) writes)
+
+(timed 'plain-read run-plain-read (make <sp-plain>) calls #f)
+(timed 'override-direct run-override-direct (make <sp-direct>) calls read-count)
+(timed 'override-next run-override-next (make <sp-next>) calls read-count)
+(timed 'override-apply-next run-override-apply-next (make <sp-apply>) calls read-count)
+(timed 'override-slot-ref run-override-slot-ref (make <sp-next>) calls read-count)
+(timed 'plain-write run-plain-write (make <sp-plain>) (- calls 1) #f)
+(timed 'override-write-next run-override-write-next (make <sp-set>) (- calls 1) write-count)

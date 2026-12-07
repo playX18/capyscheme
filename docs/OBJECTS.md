@@ -113,8 +113,24 @@ CAS. The poly array is replaced copy-on-write. A hit loads the pointer and
 trusts the entry.
 
 A site on a class with a custom slot protocol does not cache. It takes the
-out-of-line `slot-ref` call, which dispatches through the table of the
-generic.
+out-of-line `slot-ref` call.
+
+### Custom slot protocols
+
+For each operation, a class memoizes its protocol target: the body of the
+method the generic would run and the next-method argument to enter it with.
+The memo records the slot-protocol set it was computed under, so it stops
+matching as soon as that set is fired. `slot-ref`, `slot-set!`, `slot-bound?`
+and `slot-unbind!` enter the target directly.
+
+Optimized code goes further at accessor calls. After a class and layout check
+it calls the target of `slot-ref-using-class` or `slot-set-using-class!`, which
+can then be inlined. Such a unit depends on the accessor generic and on the
+class's slot protocol.
+
+A target exists only for a standard generic whose first applicable method
+either ignores `next-method` or only calls it with `define-method` syntax.
+Anything else takes the full generic dispatch.
 
 ### Invalidation
 
