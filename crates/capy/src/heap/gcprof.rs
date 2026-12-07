@@ -94,27 +94,7 @@ static WEAK_COUNT: AtomicU64 = AtomicU64::new(0);
 static WEAK_NOTE: Mutex<String> = Mutex::new(String::new());
 
 pub fn note_weak_holders(holders: impl Iterator<Item = crate::heap::object::GcObject>) {
-    let mut counts: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
-    let mut total = 0u64;
-    for obj in holders {
-        *counts.entry(obj.class_id().bits()).or_default() += 1;
-        total += 1;
-    }
-    WEAK_COUNT.store(total, Relaxed);
-    let mut v: Vec<_> = counts.into_iter().collect();
-    v.sort_by_key(|e| std::cmp::Reverse(e.1));
-    let note = v
-        .iter()
-        .take(3)
-        .map(|(c, n)| {
-            let name = crate::heap::object::ClassId::new(*c)
-                .and_then(crate::runtime::objectmodel::class::primitive_layout_hooks_for_class_id)
-                .map_or_else(|| format!("class{c}"), |h| h.type_name().to_string());
-            format!("{name}x{n}")
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    *WEAK_NOTE.lock().unwrap() = note;
+    WEAK_COUNT.store(holders.count() as u64, Relaxed);
 }
 
 pub fn take_weak_note() -> String {

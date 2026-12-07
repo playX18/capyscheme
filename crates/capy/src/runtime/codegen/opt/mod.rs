@@ -139,10 +139,7 @@ impl OptimizingCompiler {
         let (regs, scratch) = emit::register_file();
 
         let alloc_started = std::time::Instant::now();
-        let mut alloc = req
-            .mutation
-            .call_in_native(|| regalloc::allocate(&mut lir, &regs, scratch))
-            .map_err(io::Error::other)?;
+        let mut alloc = regalloc::allocate(&mut lir, &regs, scratch).map_err(io::Error::other)?;
         if flags::jit_stats() {
             let micros = u64::try_from(alloc_started.elapsed().as_micros()).unwrap_or(u64::MAX);
             super::jit::config::OPT_REGALLOC_MICROS
@@ -203,9 +200,7 @@ impl OptimizingCompiler {
             return_sites,
             positions,
             ..
-        } = req
-            .mutation
-            .call_in_native(|| emit::emit(
+        } = emit::emit(
             masm,
             emit::Input {
                 func: &lir,
@@ -228,7 +223,7 @@ impl OptimizingCompiler {
                 has_selector: func.entry_selector.is_some(),
                 annotate: super::jit::config::opt().annotate,
             },
-        ))
+        )
         .map_err(io::Error::other)?;
 
         let deopt: Vec<DeoptPoint> = alloc
