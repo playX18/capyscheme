@@ -56,6 +56,13 @@
 (define-write-case run-plain-write sp-plain-n)
 (define-write-case run-override-write-next sp-set-n)
 
+(define (warm-up run object)
+  (let ([deadline (+ (current-jiffy) (jiffies-per-second))])
+    (let loop ()
+      (when (< (current-jiffy) deadline)
+        (run object)
+        (loop)))))
+
 (define (timed label run object expected counter)
   (let repeat ([r 0] [best 1e18])
     (if (< r 6)
@@ -72,13 +79,20 @@
           (display (list label 'ns (/ (round (/ (* 1e10 best) (jiffies-per-second) calls)) 10.)))
           (newline)))))
 
+(define-syntax measure
+  (syntax-rules ()
+    [(_ label run object expected counter)
+     (let ([o object])
+       (warm-up run o)
+       (timed label run o expected counter))]))
+
 (define (read-count) reads)
 (define (write-count) writes)
 
-(timed 'plain-read run-plain-read (make <sp-plain>) calls #f)
-(timed 'override-direct run-override-direct (make <sp-direct>) calls read-count)
-(timed 'override-next run-override-next (make <sp-next>) calls read-count)
-(timed 'override-apply-next run-override-apply-next (make <sp-apply>) calls read-count)
-(timed 'override-slot-ref run-override-slot-ref (make <sp-next>) calls read-count)
-(timed 'plain-write run-plain-write (make <sp-plain>) (- calls 1) #f)
-(timed 'override-write-next run-override-write-next (make <sp-set>) (- calls 1) write-count)
+(measure 'plain-read run-plain-read (make <sp-plain>) calls #f)
+(measure 'override-direct run-override-direct (make <sp-direct>) calls read-count)
+(measure 'override-next run-override-next (make <sp-next>) calls read-count)
+(measure 'override-apply-next run-override-apply-next (make <sp-apply>) calls read-count)
+(measure 'override-slot-ref run-override-slot-ref (make <sp-next>) calls read-count)
+(measure 'plain-write run-plain-write (make <sp-plain>) (- calls 1) #f)
+(measure 'override-write-next run-override-write-next (make <sp-set>) (- calls 1) write-count)
