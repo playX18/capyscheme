@@ -819,6 +819,13 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         for index in 0..argc {
             args.push(self.reg(first_arg + index)?);
         }
+        if name == "procedure-property"
+            && let &[proc, key] = args.as_slice()
+            && self.constant_closure(callee).is_some()
+            && let Some(value) = self.fold_setter_property(proc, key)
+        {
+            return Ok(Some(value));
+        }
         let Some(shape) = self.native_shape(&name, &args) else {
             return Ok(None);
         };
@@ -834,6 +841,37 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             );
         }
         Ok(Some(self.native_lower(shape, &args, frame)?))
+    }
+
+    /// Folds the `setter` property of a constant procedure, guarded by the setter epoch.
+    fn fold_setter_property(&mut self, proc: Value, key: Value) -> Option<Value> {
+        use crate::runtime::codegen::opt::ir::func::GlobalDep;
+        if !self.fold {
+            return None;
+        }
+        let proc = self.constant_closure(proc)?;
+        let key = self.constant_value(key)?;
+        if key.bits() != self.ctx.intern("setter").bits() {
+            return None;
+        }
+        // The epoch is read before the property, so a change in between fails the install.
+        let cell = self.ctx.globals().setter_epoch.get();
+        let epoch = cell.downcast::<crate::runtime::variable::Variable>().get();
+        let value =
+            crate::runtime::vm::base::property_of(proc.downcast::<Closure>().meta.get(), key);
+        // A missing setter keeps the call, which raises at run time.
+        if !value.is::<Closure>() {
+            return None;
+        }
+        match self.func.deps.iter().find(|d| d.variable == cell) {
+            Some(old) if old.value != epoch => return None,
+            Some(_) => {}
+            None => self.func.deps.push(GlobalDep {
+                variable: cell,
+                value: epoch,
+            }),
+        }
+        Some(self.value_const(value))
     }
 
     /// The inline shape of a polymorphic arm: the native behind `block`

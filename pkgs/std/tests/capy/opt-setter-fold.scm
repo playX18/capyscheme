@@ -1,0 +1,45 @@
+(import (srfi 64)
+        (rnrs exceptions)
+        (scheme time)
+        (capy))
+(test-begin "opt folds the setter of a constant procedure")
+
+(define-class <box> () ((n #:init-value 0 #:accessor box-n)))
+
+(define (fill! o count)
+  (do ([i 0 (+ i 1)]) ((= i count))
+    (set! (box-n o) i))
+  (box-n o))
+
+(define (warm run)
+  (let ([deadline (+ (current-jiffy) (quotient (jiffies-per-second) 5))])
+    (let loop ()
+      (when (< (current-jiffy) deadline)
+        (run)
+        (loop)))))
+
+(define o (make <box>))
+(warm (lambda () (fill! o 1000)))
+(test-equal "hot set! through an accessor" 999 (fill! o 1000))
+
+(define log '())
+(set-setter! box-n (lambda (obj v) (set! log (cons v log))))
+(test-equal "a changed setter takes effect in compiled code" 999 (begin (fill! o 3) 999))
+(test-equal "the new setter ran" '(2 1 0) log)
+
+(define (plain a) a)
+(define (set-plain! a v) (set! log (cons (list 'plain v) log)))
+(define (use-plain) (set! (plain 'x) 5))
+(test-assert "no setter raises"
+  (guard (e [#t #t]) (use-plain) #f))
+(set-setter! plain set-plain!)
+(set! log '())
+(use-plain)
+(test-equal "a setter attached later is found" '((plain 5)) log)
+(warm (lambda () (use-plain)))
+(set-procedure-property! plain 'setter (lambda (a v) (set! log (cons 'again log))))
+(set! log '())
+(use-plain)
+(test-equal "a setter replaced in place is found" '(again) log)
+
+(test-end)

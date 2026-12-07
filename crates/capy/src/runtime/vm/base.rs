@@ -52,6 +52,23 @@ fn uname_field(field: impl Fn(&libc::utsname) -> &[libc::c_char]) -> Option<Stri
     Some(s.to_string_lossy().into_owned())
 }
 
+/// The value of `key` in a procedure property list, `#f` when absent.
+pub(crate) fn property_of<'gc>(mut list: Value<'gc>, key: Value<'gc>) -> Value<'gc> {
+    while list.is_pair() {
+        let entry = list.car();
+        if entry.is_pair() && entry.car().bits() == key.bits() {
+            return entry.cdr();
+        }
+        list = list.cdr();
+    }
+    Value::new(false)
+}
+
+fn bump_setter_epoch<'gc>(ctx: MutationContext<'gc>) {
+    let epoch = ctx.globals().setter_epoch();
+    epoch.set(ctx, Value::new(epoch.get().as_int32().wrapping_add(1)));
+}
+
 #[scheme(path=capy)]
 pub mod base_ops {
     #[scheme(name = "implementation-version")]
@@ -329,15 +346,7 @@ pub mod base_ops {
     /// property list, `#f` when absent.
     #[scheme(name = "procedure-property")]
     pub fn procedure_property(proc: Gc<'gc, Closure<'gc>>, key: Value<'gc>) -> Value<'gc> {
-        let mut list = proc.meta.get();
-        while list.is_pair() {
-            let entry = list.car();
-            if entry.is_pair() && entry.car().bits() == key.bits() {
-                return entry.cdr();
-            }
-            list = list.cdr();
-        }
-        Value::new(false)
+        super::property_of(proc.meta.get(), key)
     }
 
     /// `(procedure-arity-mask proc)`: bit `n` set for `n` arguments (negative: `k` or more).
@@ -351,16 +360,7 @@ pub mod base_ops {
         let code_block = closure.code_block;
         if code_block.is_native() {
             // the closure of a native takes any number of arguments, its arity is in its properties
-            let key = ctx.intern("arity-mask");
-            let mut list = closure.meta.get();
-            while list.is_pair() {
-                let entry = list.car();
-                if entry.is_pair() && entry.car().bits() == key.bits() {
-                    return entry.cdr();
-                }
-                list = list.cdr();
-            }
-            return Value::new(false);
+            return super::property_of(closure.meta.get(), ctx.intern("arity-mask"));
         }
         let arity = code_block.arity;
         if arity.is_multi() {
@@ -380,9 +380,21 @@ pub mod base_ops {
 
     #[scheme(name = "set-procedure-properties!")]
     pub fn set_procedure_metadata(proc: Gc<'gc, Closure<'gc>>, meta: Value<'gc>) -> Value<'gc> {
+        let key = ctx.intern("setter");
+        let before = super::property_of(proc.meta.get(), key);
         let wproc = Gc::write(ctx, proc);
         barrier::field!(wproc, Closure, meta).unlock().set(meta);
-        meta
+        if super::property_of(meta, key) != before {
+            super::bump_setter_epoch(ctx);
+        }
+        crate::runtime::watchpoint::grace(ctx, meta)
+    }
+
+    /// Called after a `setter` property was changed in place: code that folded one is stale.
+    #[scheme(name = "%setter-changed!")]
+    pub fn setter_changed() -> Value<'gc> {
+        super::bump_setter_epoch(ctx);
+        crate::runtime::watchpoint::grace(ctx, Value::void())
     }
 
     #[scheme(name = "make-uuid")]

@@ -415,7 +415,9 @@
     (if props
       (let ([p (assq key props)])
         (if p
-          (set-cdr! p value)
+          (begin
+            (set-cdr! p value)
+            (when (eq? key 'setter) (%setter-changed!)))
           (set-procedure-properties! proc (cons (cons key value) props))))
       (set-procedure-properties! proc (list (cons key value))))))
 

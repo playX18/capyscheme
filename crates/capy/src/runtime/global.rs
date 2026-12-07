@@ -211,6 +211,8 @@ pub struct VmState<'gc> {
     pub loc_libmap_path: Cell<Value<'gc>>,
     /// `%libmap-explicit?`: whether the library map was asked for with `--libmap`.
     pub loc_libmap_explicit: Cell<Value<'gc>>,
+    /// Bumped by every change to a `setter` property; Tier 2 setter folds watch it.
+    pub setter_epoch: Cell<Value<'gc>>,
 
     /// Tier-up jobs waiting for a JIT worker.
     pub jit_jobs: crate::runtime::codegen::jit::JobQueue<'gc>,
@@ -259,6 +261,10 @@ impl<'gc> VmState<'gc> {
         self.loc_libmap_explicit.get().downcast()
     }
 
+    pub fn setter_epoch(&self) -> VariableRef<'gc> {
+        self.setter_epoch.get().downcast()
+    }
+
     pub fn capy_instance(&self) -> Gc<'gc, LibraryInstance<'gc>> {
         self.capy_instance.get().downcast()
     }
@@ -303,6 +309,7 @@ impl<'gc> VmState<'gc> {
             loc_fresh_auto_compile,
             loc_libmap_path,
             loc_libmap_explicit,
+            setter_epoch,
             jit_jobs: _,
             #[cfg(feature = "bootstrap")]
                 compile_jobs: _,
@@ -327,6 +334,7 @@ impl<'gc> VmState<'gc> {
         f(loc_fresh_auto_compile);
         f(loc_libmap_path);
         f(loc_libmap_explicit);
+        f(setter_epoch);
     }
 }
 
@@ -404,6 +412,9 @@ impl<'gc> VmState<'gc> {
             loc_fresh_auto_compile: Cell::new(loc_fresh_auto_compile.into()),
             loc_libmap_path: Cell::new(loc_libmap_path.into()),
             loc_libmap_explicit: Cell::new(loc_libmap_explicit.into()),
+            setter_epoch: Cell::new(
+                crate::runtime::variable::Variable::new(ctx, Value::new(0)).into(),
+            ),
             jit_jobs: Default::default(),
             #[cfg(feature = "bootstrap")]
             compile_jobs: Default::default(),
@@ -432,6 +443,7 @@ impl<'gc> VmState<'gc> {
             loc_fresh_auto_compile: Cell::new(Value::undefined()),
             loc_libmap_path: Cell::new(Value::undefined()),
             loc_libmap_explicit: Cell::new(Value::undefined()),
+            setter_epoch: Cell::new(Value::undefined()),
             jit_jobs: Default::default(),
             #[cfg(feature = "bootstrap")]
             compile_jobs: Default::default(),
