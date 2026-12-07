@@ -581,7 +581,13 @@ mod tests {
             inline_site: None,
             virtuals,
         });
-        func.set_terminator(entry, Terminator::Deopt { frame: fs });
+        func.set_terminator(
+            entry,
+            Terminator::Deopt {
+                frame: fs,
+                unreached: false,
+            },
+        );
         func
     }
 
@@ -643,7 +649,7 @@ mod tests {
             .unwrap();
         func.set_terminator(side, Terminator::Unreachable);
         let entry = func.entry;
-        let Some(Terminator::Deopt { frame }) = func.blocks[entry].term else {
+        let Some(Terminator::Deopt { frame, .. }) = func.blocks[entry].term else {
             unreachable!()
         };
         func.frames[frame].virtuals[0].fields[1] = stray;

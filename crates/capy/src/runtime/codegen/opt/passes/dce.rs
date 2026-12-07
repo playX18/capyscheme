@@ -208,7 +208,13 @@ mod tests {
             inline_site: None,
             virtuals: vec![pair(p, [field_a, x]), pair(q, [field_b, x])],
         });
-        func.set_terminator(entry, Terminator::Deopt { frame });
+        func.set_terminator(
+            entry,
+            Terminator::Deopt {
+                frame,
+                unreached: false,
+            },
+        );
         Fixture {
             func,
             field_a,
@@ -305,7 +311,13 @@ mod tests {
             inline_site: None,
             virtuals: Vec::new(),
         });
-        func.set_terminator(entry, Terminator::Deopt { frame });
+        func.set_terminator(
+            entry,
+            Terminator::Deopt {
+                frame,
+                unreached: false,
+            },
+        );
         let unused = defining_inst(&func, unused);
         assert!(super::run(&mut func).changed);
         assert!(!placed(&func, unused));

@@ -163,7 +163,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             let (cont, fail) = (self.func.new_block(), self.func.new_block());
             self.branch_to(unbound, fail, cont);
             self.cur = fail;
-            self.terminate(Terminator::Deopt { frame });
+            self.terminate(Terminator::Deopt {
+                frame,
+                unreached: false,
+            });
             self.cur = cont;
             self.set(op.dst.0, value)?;
             return Ok(Flow::Next);

@@ -1211,6 +1211,8 @@ pub enum Terminator {
     /// Leaves compiled code, rebuilding the frames in `frame`.
     Deopt {
         frame: FrameState,
+        /// The block is code the profile never saw run, so an exit here says the profile is stale.
+        unreached: bool,
     },
     Unreachable,
 }
@@ -1219,7 +1221,7 @@ impl Terminator {
     /// The frame state of a terminator that leaves through one.
     pub fn frame(&self) -> Option<FrameState> {
         match self {
-            Terminator::TailCall { frame, .. } | Terminator::Deopt { frame } => Some(*frame),
+            Terminator::TailCall { frame, .. } | Terminator::Deopt { frame, .. } => Some(*frame),
             _ => None,
         }
     }

@@ -2157,7 +2157,7 @@ impl<'a, 'gc> Analysis<'a, 'gc> {
                 self.new_term.insert(b, TermRewrite::TailCall(callee, out));
                 self.describe(st, *frame, FrameKey::Term(b))?;
             }
-            Terminator::Deopt { frame } => {
+            Terminator::Deopt { frame, .. } => {
                 self.describe(st, *frame, FrameKey::Term(b))?;
             }
             Terminator::Jump(_) | Terminator::Unreachable => {}
@@ -2532,7 +2532,7 @@ fn apply(func: &mut Func, fx: Effects, objs: &[Obj], rpo: &[Block]) -> Res<()> {
         if let Some(desc) = fx.frame_desc.get(&FrameKey::Term(b)) {
             let frame = frames.frame_for(func, desc);
             match &mut term {
-                Terminator::TailCall { frame: f, .. } | Terminator::Deopt { frame: f } => {
+                Terminator::TailCall { frame: f, .. } | Terminator::Deopt { frame: f, .. } => {
                     *f = frame
                 }
                 _ => {}

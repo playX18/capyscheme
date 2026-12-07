@@ -1956,10 +1956,17 @@ impl<'a> Lowerer<'a> {
                 }
                 LirTerm::ReturnMany { values: lowered }
             }
-            Terminator::Deopt { frame } => {
+            Terminator::Deopt { frame, unreached } => {
                 self.ensure_frame(*frame)?;
                 LirTerm::Deopt {
-                    exit: self.exit(Some(*frame), GuardKind::Explicit)?,
+                    exit: self.exit(
+                        Some(*frame),
+                        if *unreached {
+                            GuardKind::Unreached
+                        } else {
+                            GuardKind::Explicit
+                        },
+                    )?,
                 }
             }
             Terminator::Unreachable => LirTerm::Unreachable,

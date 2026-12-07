@@ -268,7 +268,13 @@ fn predicate_loop(func: &mut Func, lp: &super::loops::Loop) -> bool {
 
     // pre: test1, test2, ... run in order, then the header; any failure deopts at entry.
     let deopt = func.new_block();
-    func.set_terminator(deopt, Terminator::Deopt { frame });
+    func.set_terminator(
+        deopt,
+        Terminator::Deopt {
+            frame,
+            unreached: false,
+        },
+    );
     let mut current: Block = pre;
     let last = tests.len() - 1;
     for (index, &test) in tests.iter().enumerate() {

@@ -154,7 +154,7 @@ pub enum CallShape<'gc> {
     Mega,
 }
 
-pub fn call_shape<'gc>(buffer: &CodeBuffer<'gc>, pc: usize) -> Option<CallShape<'gc>> {
+fn call_link<'a>(buffer: &CodeBuffer<'_>, pc: usize) -> Option<&'a CallLinkInfo> {
     if buffer.metadata().is_null() {
         return None;
     }
@@ -173,7 +173,11 @@ pub fn call_shape<'gc>(buffer: &CodeBuffer<'gc>, pc: usize) -> Option<CallShape<
     let addr = insn.metadata_addr(metadata_kind(insn.op), 0);
     // SAFETY: `addr` is this site's `CallLinkInfo` in the live metadata area,
     // which never moves.
-    let link = unsafe { &*(addr as *const CallLinkInfo) };
+    Some(unsafe { &*(addr as *const CallLinkInfo) })
+}
+
+pub fn call_shape<'gc>(buffer: &CodeBuffer<'gc>, pc: usize) -> Option<CallShape<'gc>> {
+    let link = call_link(buffer, pc)?;
     let site_hits = link.hits.load(Relaxed);
     Some(match link.polymorphic.load(Relaxed) {
         LINK_MEGA => CallShape::Mega,
@@ -188,28 +192,18 @@ pub fn call_shape<'gc>(buffer: &CodeBuffer<'gc>, pc: usize) -> Option<CallShape<
     })
 }
 
+/// Whether the call at `pc` has a profile and it never ran.
+pub fn call_never_ran(buffer: &CodeBuffer<'_>, pc: usize) -> bool {
+    call_link(buffer, pc).is_some_and(|link| {
+        link.hits.load(Relaxed) == 0 && link.polymorphic.load(Relaxed) != LINK_MEGA
+    })
+}
+
 /// The cached effective method function of the site at `pc`.
 pub fn generic_emf_at<'gc>(buffer: &CodeBuffer<'gc>, pc: usize) -> Option<GenericCacheEntry<'gc>> {
-    if buffer.metadata().is_null() {
-        return None;
-    }
-    let insn = decode(buffer, pc);
-    if !matches!(
-        insn.op,
-        OpcodeId::OpCall
-            | OpcodeId::OpTailCall
-            | OpcodeId::OpCallSelf
-            | OpcodeId::OpTailCallSelf
-            | OpcodeId::OpApply
-            | OpcodeId::OpTailApply
-    ) {
-        return None;
-    }
-    let addr = insn.metadata_addr(metadata_kind(insn.op), 0);
-    // SAFETY: as in `call_shape`, this site's link lives in the metadata
-    // area, which never moves.
-    let link = unsafe { &*(addr as *const CallLinkInfo) };
-    link.read_generic().filter(|entry| entry.emf.is_some())
+    call_link(buffer, pc)?
+        .read_generic()
+        .filter(|entry| entry.emf.is_some())
 }
 
 fn observed_targets<'gc>(link: &CallLinkInfo, site_hits: u32) -> Vec<CallTarget<'gc>> {

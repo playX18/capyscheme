@@ -118,7 +118,7 @@ impl FrameCloner {
                 *args = EntityList::from_slice(&mapped, &mut func.pool);
                 *frame = self.clone_frame(func, value, *frame);
             }
-            Terminator::Deopt { frame } => *frame = self.clone_frame(func, value, *frame),
+            Terminator::Deopt { frame, .. } => *frame = self.clone_frame(func, value, *frame),
             Terminator::Unreachable => {}
         }
     }

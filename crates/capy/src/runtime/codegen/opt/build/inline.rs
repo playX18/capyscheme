@@ -1769,8 +1769,9 @@ impl<'a, 'gc> Splice<'a, 'gc> {
                 return Err("a return reached the generic terminator copy".to_string());
             }
             Terminator::TailCall { .. } => return Err("a callee tail calls".to_string()),
-            Terminator::Deopt { frame } => Terminator::Deopt {
+            Terminator::Deopt { frame, unreached } => Terminator::Deopt {
                 frame: self.frame(*frame)?,
+                unreached: *unreached,
             },
             Terminator::Unreachable => Terminator::Unreachable,
         })

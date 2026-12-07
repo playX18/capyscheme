@@ -454,7 +454,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             otherwise,
         });
         self.cur = fail;
-        self.terminate(Terminator::Deopt { frame });
+        self.terminate(Terminator::Deopt {
+            frame,
+            unreached: false,
+        });
         self.cur = cont;
     }
 }

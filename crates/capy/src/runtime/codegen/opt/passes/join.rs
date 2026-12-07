@@ -120,7 +120,7 @@ fn escaping(func: &Func, dom: &DomTree, joins: &[Block]) -> Vec<Block> {
             for value in func.terminator_uses(term) {
                 note(block, value);
             }
-            if let Terminator::TailCall { frame, .. } | Terminator::Deopt { frame } = term {
+            if let Terminator::TailCall { frame, .. } | Terminator::Deopt { frame, .. } = term {
                 for value in func.frame_values(*frame) {
                     note(block, value);
                 }

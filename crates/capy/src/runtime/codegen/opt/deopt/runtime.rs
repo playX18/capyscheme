@@ -459,7 +459,7 @@ unsafe fn deoptimize<'gc>(
         if spent && !already_invalid {
             profile.reset_unit();
         }
-        spent
+        spent || point.guard == GuardKind::Unreached
     };
     if spent && !already_invalid {
         // Only the block's current unit charges the recompile budget; a superseded one

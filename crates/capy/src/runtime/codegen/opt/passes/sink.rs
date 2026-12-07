@@ -261,9 +261,9 @@ fn apply(func: &mut Func, lp: &Loop, plan: &Plan) {
             }
         }
         func.blocks[block].insts.retain(|inst| !dead.contains(inst));
-        if let Some(Terminator::Deopt { frame }) = func.blocks[block].term.clone() {
+        if let Some(Terminator::Deopt { frame, unreached }) = func.blocks[block].term.clone() {
             let frame = with_store(func, frame, cur);
-            func.set_terminator(block, Terminator::Deopt { frame });
+            func.set_terminator(block, Terminator::Deopt { frame, unreached });
         }
         out[block] = Some(cur);
     }

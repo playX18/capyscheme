@@ -377,7 +377,7 @@ fn deopt_branch(func: &Func, lp: &Loop, block: Block) -> Option<DeoptBranch> {
             return None;
         }
         match target.term {
-            Some(Terminator::Deopt { frame }) => Some(frame),
+            Some(Terminator::Deopt { frame, .. }) => Some(frame),
             _ => None,
         }
     };
@@ -476,7 +476,13 @@ fn split_on_guard(func: &mut Func, hoist: &mut Hoist, guard: DeoptBranch) -> Blo
     let cond = hoist.value(func, guard.cond);
     let frame = hoist.frame(func, guard.frame);
     let deopt = func.new_block();
-    func.set_terminator(deopt, Terminator::Deopt { frame });
+    func.set_terminator(
+        deopt,
+        Terminator::Deopt {
+            frame,
+            unreached: false,
+        },
+    );
     let next = func.new_block();
     let old = func.blocks[cur]
         .term

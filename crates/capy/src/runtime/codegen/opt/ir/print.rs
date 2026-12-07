@@ -494,7 +494,7 @@ fn write_terminator(func: &Func<'_>, f: &mut Formatter<'_>, term: &Terminator) -
                 None => Ok(()),
             }
         }
-        Terminator::Deopt { frame } => write!(f, "deopt [{frame}]"),
+        Terminator::Deopt { frame, .. } => write!(f, "deopt [{frame}]"),
         Terminator::Unreachable => f.write_str("unreachable"),
     }
 }

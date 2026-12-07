@@ -35,6 +35,8 @@ pub enum GuardKind {
     Return,
     /// An explicit `Terminator::Deopt` in the IR.
     Explicit,
+    /// Code the profile never saw run: the unit is stale and is recompiled at once.
+    Unreached,
     /// A lazy deopt: a return into, or a helper return in, a unit whose
     /// assumptions broke while the frame was live. Not a speculation failure,
     /// so it is not counted in the exit profile.
@@ -61,6 +63,7 @@ impl GuardKind {
             GuardKind::Call => "call",
             GuardKind::Return => "return",
             GuardKind::Explicit => "explicit",
+            GuardKind::Unreached => "unreached",
             GuardKind::Lazy => "lazy",
         }
     }

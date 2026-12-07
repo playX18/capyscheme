@@ -578,7 +578,13 @@ impl Rewrite<'_, '_, '_> {
         self.func.blocks[below].insts = rest;
         self.func.blocks[below].term = self.func.blocks[block].term.take();
         let fail = self.func.new_block();
-        self.func.set_terminator(fail, Terminator::Deopt { frame });
+        self.func.set_terminator(
+            fail,
+            Terminator::Deopt {
+                frame,
+                unreached: false,
+            },
+        );
         let then = self.func.edge(below, &[]);
         let otherwise = self.func.edge(fail, &[]);
         self.func.set_terminator(
@@ -643,7 +649,13 @@ impl Rewrite<'_, '_, '_> {
             return;
         };
         let fail = self.func.new_block();
-        self.func.set_terminator(fail, Terminator::Deopt { frame });
+        self.func.set_terminator(
+            fail,
+            Terminator::Deopt {
+                frame,
+                unreached: false,
+            },
+        );
         let otherwise = self.func.edge(fail, &[]);
         self.func.set_terminator(
             block,

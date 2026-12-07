@@ -168,7 +168,7 @@ impl Scheduler<'_> {
         for value in self.func.terminator_uses(term) {
             self.uses[value].push(block);
         }
-        if let Terminator::Deopt { frame } = term {
+        if let Terminator::Deopt { frame, .. } = term {
             for value in self.func.frame_values(*frame) {
                 self.uses[value].push(block);
             }

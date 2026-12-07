@@ -1211,7 +1211,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             self.noreturn_at = None;
             // The callee should never return; if it does, deopt to baseline.
             let frame = self.frame(pc + len, pc + len)?;
-            self.terminate(Terminator::Deopt { frame });
+            self.terminate(Terminator::Deopt {
+                frame,
+                unreached: false,
+            });
             self.cur = self.func.new_block();
             self.func.set_terminator(self.cur, Terminator::Unreachable);
         }
@@ -1562,6 +1565,19 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 self.safepoint(pc)?;
                 Ok(Flow::Next)
             }
+            Instruction::OpCall(_)
+                if self.unreached_call(pc)
+                    && matches!(
+                        Instruction::decode_slice(self.code, pc + len),
+                        Some((Instruction::OpReturnPoint(_), _, _))
+                    ) =>
+            {
+                self.unreached(pc, pc + len)
+            }
+            Instruction::OpTailCall(_) if self.unreached_call(pc) => {
+                self.unreached(pc, pc)?;
+                Ok(Flow::Terminated)
+            }
             Instruction::OpCall(op) => {
                 self.lower_call(ins, pc, len, op.base.0 + 1, op.base.0 + 2, op.argc.0, false)
             }
@@ -1602,7 +1618,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             }
             Instruction::OpRaise(_) => {
                 let frame = self.frame(pc, pc)?;
-                self.terminate(Terminator::Deopt { frame });
+                self.terminate(Terminator::Deopt {
+                    frame,
+                    unreached: false,
+                });
                 Ok(Flow::Terminated)
             }
 
@@ -2551,7 +2570,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         // A blocked entry leaves the call on baseline; code after the deopt is dead.
         if (self.blocked)(mv_pc) {
             let frame = self.frame(pc, pc)?;
-            self.terminate(Terminator::Deopt { frame });
+            self.terminate(Terminator::Deopt {
+                frame,
+                unreached: false,
+            });
             return Ok(Flow::Terminated);
         }
         let shape = forward_entry(self.code, mv_pc).ok_or_else(|| {
@@ -2841,7 +2863,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             Ok(index) => data.registers[index].1 = pending.result,
             Err(index) => data.registers.insert(index, (slot, pending.result)),
         }
-        self.terminate(Terminator::Deopt { frame });
+        self.terminate(Terminator::Deopt {
+            frame,
+            unreached: false,
+        });
         Ok(Flow::Terminated)
     }
 
@@ -3985,6 +4010,27 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 self.cold_blocks.insert(edge.block);
             }
         }
+    }
+
+    /// Whether the call at `pc` never ran though its function is hot.
+    fn unreached_call(&self, pc: usize) -> bool {
+        self.inline.depth == 0 && !(self.blocked)(pc) && profile::call_never_ran(self.buffer, pc)
+    }
+
+    /// Leaves for baseline, which profiles the path; the exit recompiles the unit.
+    fn unreached(&mut self, pc: usize, next: usize) -> Result<Flow, String> {
+        let frame = self.frame(pc, pc)?;
+        self.terminate(Terminator::Deopt {
+            frame,
+            unreached: true,
+        });
+        if next == pc {
+            return Ok(Flow::Terminated);
+        }
+        self.cur = self.func.new_block();
+        self.func.set_terminator(self.cur, Terminator::Unreachable);
+        self.pending_return = Some(next);
+        Ok(Flow::Next)
     }
 
     fn safepoint(&mut self, pc: usize) -> Result<(), String> {

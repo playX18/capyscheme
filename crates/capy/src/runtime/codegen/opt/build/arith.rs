@@ -1152,7 +1152,10 @@ impl Builder<'_, '_> {
         let block = self.func.new_block();
         let saved = self.cur;
         self.cur = block;
-        self.terminate(Terminator::Deopt { frame });
+        self.terminate(Terminator::Deopt {
+            frame,
+            unreached: false,
+        });
         self.cur = saved;
         block
     }
