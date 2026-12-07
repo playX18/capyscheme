@@ -33,6 +33,13 @@ use super::{Builder, Flow};
 const MAX_CLASS_TESTS: usize = 4;
 /// Maximum number of method-cache shapes lowered as a class-test chain.
 const MAX_CHAIN_TESTS: usize = 8;
+
+/// Whether Tier 2 can guard a cache entry's class: unspecialized (0), fixnum, or a heap class.
+fn guardable_class(class: u32) -> bool {
+    class == 0
+        || class == builtin_class_ids::FIXNUM
+        || !(builtin_class_ids::BOOL..=builtin_class_ids::FLONUM).contains(&class)
+}
 const MAX_SLOT_TESTS: usize = 8;
 
 /// One inlined slot reader: class, class id, layout stamp/len, slot index.
@@ -209,14 +216,19 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             self.note_cold_generic(generic);
             return Ok(None);
         };
+        if !entries
+            .iter()
+            .all(|&(c0, c1, _)| guardable_class(c0) && guardable_class(c1))
+        {
+            return Ok(None);
+        }
         if argc == 1
             && let &[(class_id, _, body)] = entries.as_slice()
             && let Some(class_id) = ClassId::new(class_id)
-            && let Some(method) = generic
-                .methods()
-                .iter()
-                .copied()
-                .find(|method| method.body().bits() == body.bits() && method.flags().slot_reader())
+            && let Some(method) =
+                generic.methods().iter().copied().find(|method| {
+                    method.body().bits() == body.bits() && method.flags().slot_reader()
+                })
             && let Some(flow) = self.protocol_accessor_call(
                 pc, next, callee, block, generic, first_arg, epoch, class_id, method, OP_REF,
                 values, site,
@@ -288,10 +300,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             self.call_body(body, None, &args, argc, values, frame)?
         } else if shapes == 1 {
             let (class0, class1, body) = entries[0];
-            let checked0 = self.check_class(args[0], ClassRef::from_class_id(class0), frame);
+            let checked0 = self.check_entry_class(args[0], class0, frame);
             let mut checked = vec![checked0];
             if argc_usize == 2 {
-                checked.push(self.check_class(args[1], ClassRef::from_class_id(class1), frame));
+                checked.push(self.check_entry_class(args[1], class1, frame));
             }
             let body_block = closure_block(body);
             let body = self.value_const(body);
@@ -779,6 +791,12 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         if shapes > MAX_CHAIN_TESTS || (shapes >= 2 && taking && !chain_takes) {
             return Ok(None);
         }
+        if !entries
+            .iter()
+            .all(|&(c0, c1, ..)| guardable_class(c0) && guardable_class(c1))
+        {
+            return Ok(None);
+        }
         if !self.depend_on_generic(generic, epoch) {
             return Ok(None);
         }
@@ -805,10 +823,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         }
         let argc_usize = argc as usize;
         let (class0, class1, body, lead) = entries[0];
-        let checked0 = self.check_class(args[0], ClassRef::from_class_id(class0), frame);
+        let checked0 = self.check_entry_class(args[0], class0, frame);
         let mut checked = vec![checked0];
         if argc_usize == 2 {
-            checked.push(self.check_class(args[1], ClassRef::from_class_id(class1), frame));
+            checked.push(self.check_entry_class(args[1], class1, frame));
         }
         let body_block = closure_block(body);
         let body = self.value_const(body);
@@ -1615,6 +1633,26 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         Ok(self.value_op(op, &operands, Type::Any, Some(frame)))
     }
 
+    /// Guard `value` as an entry's class; class 0 marks an unspecialized position.
+    fn check_entry_class(&mut self, value: IrValue, class: u32, frame: FrameState) -> IrValue {
+        match class {
+            0 => value,
+            builtin_class_ids::FIXNUM => {
+                self.value_op(Op::CheckInt32, &[value], Type::Int32, Some(frame));
+                value
+            }
+            _ => self.check_class(value, ClassRef::from_class_id(class), frame),
+        }
+    }
+
+    fn test_entry_class(&mut self, value: IrValue, class: u32) -> IrValue {
+        let op = match class {
+            builtin_class_ids::FIXNUM => Op::TestInt32,
+            _ => Op::TestClass(ClassRef::from_class_id(class)),
+        };
+        self.value_op(op, &[value], Type::Bool, None)
+    }
+
     fn poly_call(
         &mut self,
         callee: IrValue,
@@ -1638,22 +1676,12 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             let body_block = self.func.new_block();
             let miss = self.func.new_block();
             self.cur = test;
-            let ok0 = self.value_op(
-                Op::TestClass(ClassRef::from_class_id(class0)),
-                &[args[0]],
-                Type::Bool,
-                None,
-            );
-            if argc == 2 {
+            let ok0 = self.test_entry_class(args[0], class0);
+            if argc == 2 && class1 != 0 {
                 let second = self.func.new_block();
                 self.branch_to(ok0, second, miss);
                 self.cur = second;
-                let ok1 = self.value_op(
-                    Op::TestClass(ClassRef::from_class_id(class1)),
-                    &[args[1]],
-                    Type::Bool,
-                    None,
-                );
+                let ok1 = self.test_entry_class(args[1], class1);
                 self.branch_to(ok1, body_block, miss);
             } else {
                 self.branch_to(ok0, body_block, miss);

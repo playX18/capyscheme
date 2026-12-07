@@ -2148,7 +2148,20 @@ impl<'gc> GenericDescriptor<'gc> {
         }
     }
 
-    /// The cached `NO_NEXT` method body for one or two heap-cell arguments.
+    /// The class ids a cache entry keys on; the second is 0 unless a method specializes it.
+    fn cache_classes(
+        generic: &Gc<'gc, GenericDescriptor<'gc>>,
+        args: &[Value<'gc>],
+    ) -> Option<(u32, u32)> {
+        let class0 = args.first()?.class_id()?.bits();
+        let class1 = match args.get(1) {
+            Some(value) if generic.dispatch_width_value() > 1 => value.class_id()?.bits(),
+            _ => 0,
+        };
+        Some((class0, class1))
+    }
+
+    /// The cached `NO_NEXT` method body for one or two arguments.
     pub(crate) fn cached_method_body(
         generic: Gc<'gc, GenericDescriptor<'gc>>,
         args: &[Value<'gc>],
@@ -2160,16 +2173,7 @@ impl<'gc> GenericDescriptor<'gc> {
         if cache.is_empty() {
             return None;
         }
-        let class_of = |value: Value<'gc>| -> Option<u32> {
-            value
-                .is_cell()
-                .then(|| value.as_cell_raw().class_id().bits())
-        };
-        let class0 = class_of(args[0])?;
-        let class1 = match args.get(1) {
-            Some(value) => class_of(*value)?,
-            None => 0,
-        };
+        let (class0, class1) = Self::cache_classes(&generic, args)?;
         let argc = args.len() as u32;
         cache
             .iter()
@@ -2189,16 +2193,7 @@ impl<'gc> GenericDescriptor<'gc> {
         if cache.is_empty() {
             return None;
         }
-        let class_of = |value: Value<'gc>| -> Option<u32> {
-            value
-                .is_cell()
-                .then(|| value.as_cell_raw().class_id().bits())
-        };
-        let class0 = class_of(args[0])?;
-        let class1 = match args.get(1) {
-            Some(value) => class_of(*value)?,
-            None => 0,
-        };
+        let (class0, class1) = Self::cache_classes(&generic, args)?;
         let argc = args.len() as u32;
         cache
             .iter()
@@ -2900,11 +2895,12 @@ impl<'gc> GenericDescriptor<'gc> {
             return;
         }
         let body = first.body();
-        if !body.is::<Closure>() || !args.iter().all(|a| a.is_cell()) {
+        if !body.is::<Closure>() {
             return;
         }
-        let class_of = |v: Value<'gc>| v.as_cell_raw().class_id().bits();
-        let (class0, class1) = (class_of(args[0]), args.get(1).map_or(0, |a| class_of(*a)));
+        let Some((class0, class1)) = Self::cache_classes(&generic, args) else {
+            return;
+        };
         for _ in 0..=FILL_RETRIES {
             let current = generic.cursor_cache.load(Ordering::Acquire);
             if !generic.epoch_is_current(epoch) {
@@ -2961,11 +2957,12 @@ impl<'gc> GenericDescriptor<'gc> {
             return;
         }
         let body = method.body();
-        if !body.is::<Closure>() || !args.iter().all(|a| a.is_cell()) {
+        if !body.is::<Closure>() {
             return;
         }
-        let class_of = |v: Value<'gc>| v.as_cell_raw().class_id().bits();
-        let (class0, class1) = (class_of(args[0]), args.get(1).map_or(0, |a| class_of(*a)));
+        let Some((class0, class1)) = Self::cache_classes(&generic, args) else {
+            return;
+        };
         for _ in 0..=FILL_RETRIES {
             let current = generic.method_cache.load(Ordering::Acquire);
             if !generic.epoch_is_current(epoch) {
