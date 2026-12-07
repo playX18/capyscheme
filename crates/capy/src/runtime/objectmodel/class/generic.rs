@@ -1255,6 +1255,8 @@ pub struct NextMethodDescriptor<'gc> {
     tail: Value<'gc>,
     /// Set for a cursor. Then `args` is empty and only the chain position is meaningful.
     cursor: bool,
+    /// The cursor of the following method, empty until first needed.
+    next: Lock<Value<'gc>>,
 }
 
 impl<'gc> GenericDescriptor<'gc> {
@@ -3384,6 +3386,7 @@ impl<'gc> NextMethodDescriptor<'gc> {
                 index,
                 tail,
                 cursor: false,
+                next: Lock::new(Value::empty()),
             },
             class_header_word(super::builtin::builtin_id(builtin_class_ids::NEXT_METHOD)),
         )
@@ -3405,9 +3408,34 @@ impl<'gc> NextMethodDescriptor<'gc> {
                 index,
                 tail,
                 cursor: true,
+                next: Lock::new(Value::empty()),
             },
             class_header_word(super::builtin::builtin_id(builtin_class_ids::NEXT_METHOD)),
         )
+    }
+
+    /// The lead of the method after this one when it does not depend on the call's arguments;
+    /// `None` when there is no such method or it takes a full chain.
+    pub(crate) fn next_lead(ctx: MutationContext<'gc>, this: Gc<'gc, Self>) -> Option<Value<'gc>> {
+        let index = this.index + 1;
+        // The flags are read every time: replacing a method changes them in place.
+        let flags = this.methods.get(index)?.flags();
+        if flags.no_next() {
+            return Some(Value::new(false));
+        }
+        if !flags.next_cursor() {
+            return None;
+        }
+        let memo = this.next.get();
+        if !memo.is_empty() {
+            return Some(memo);
+        }
+        let cursor: Value<'gc> =
+            Self::cursor(ctx, this.generic, this.methods, index, this.tail).into();
+        barrier::field!(Gc::write(ctx, this), NextMethodDescriptor, next)
+            .unlock()
+            .set(cursor);
+        Some(cursor)
     }
 
     /// Whether this is a cursor (see [`Self::cursor`]).

@@ -3234,15 +3234,16 @@ fn next_method_call<'gc>(
     let index = next_method.index() + 1;
     if index < methods.len() {
         let body = methods[index].body();
-        // `#f` or a cursor allocates no argument array, and `#f` nothing at all.
-        let lead = NextMethodDescriptor::lead(
-            ctx,
-            next_method.generic(),
-            methods,
-            index,
-            next_method.tail().unwrap_or(Value::empty()),
-            args,
-        );
+        let lead = NextMethodDescriptor::next_lead(ctx, next_method).unwrap_or_else(|| {
+            NextMethodDescriptor::lead(
+                ctx,
+                next_method.generic(),
+                methods,
+                index,
+                next_method.tail().unwrap_or(Value::empty()),
+                args,
+            )
+        });
         if body.is::<Closure>() {
             return call.enter_with(body, lead, args);
         }

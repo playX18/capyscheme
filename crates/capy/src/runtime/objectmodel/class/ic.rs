@@ -11,8 +11,9 @@ use crate::runtime::objectmodel::class::instance::{
 };
 use crate::runtime::objectmodel::class::descriptor::ProtocolTarget;
 use crate::runtime::objectmodel::class::{
-    ClassCategory, ClassDescriptor, GenericDescriptor, SLOT_PROTOCOL_GENERICS, SchemeInstance,
-    SlotDefinitionDescriptor, class_table, generic_descriptor_from_value, try_scheme_instance,
+    ClassCategory, ClassDescriptor, GenericDescriptor, NextMethodDescriptor,
+    SLOT_PROTOCOL_GENERICS, SchemeInstance, SlotDefinitionDescriptor, class_table,
+    generic_descriptor_from_value, try_scheme_instance,
 };
 use crate::runtime::objectmodel::proc::Closure;
 use crate::runtime::objectmodel::class::{OP_REF, OP_SET, PROTOCOL_CUSTOM, PROTOCOL_PLAIN};
@@ -234,9 +235,11 @@ fn compute_target<'gc>(
         return None;
     }
     let args = [class.into(), receiver, slot, Value::new(false)];
-    let method = GenericDescriptor::applicable_methods(ctx, generic, &args[..argc]).ok()?[0];
-    method
-        .flags()
-        .no_next()
-        .then(|| (method.body(), Value::new(false)))
+    let methods = GenericDescriptor::applicable_methods(ctx, generic, &args[..argc]).ok()?;
+    let flags = methods[0].flags();
+    (flags.no_next() || flags.next_cursor()).then(|| {
+        let lead =
+            NextMethodDescriptor::lead(ctx, generic, methods, 0, Value::empty(), &args[..argc]);
+        (methods[0].body(), lead)
+    })
 }
