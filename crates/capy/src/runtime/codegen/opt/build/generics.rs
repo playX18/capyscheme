@@ -8,11 +8,11 @@ use crate::runtime::codegen::opt::ir::func::Value as IrValue;
 use crate::runtime::codegen::opt::ir::func::ValueDef;
 use crate::runtime::codegen::opt::ir::func::{ClassDep, ClassDepKind};
 use crate::runtime::codegen::opt::ir::inst::{
-    Cmp, Constant, Helper, MemoryRegion, Op, ReturnValues, Terminator,
+    BitOp, Cmp, Constant, Helper, MemoryRegion, Op, ReturnValues, Terminator,
 };
 use crate::runtime::codegen::opt::ir::types::{ClassRef, CodeRef, Type};
 use crate::runtime::hooks::Hook;
-use crate::runtime::objectmodel::class::generic::MethodRole;
+use crate::runtime::objectmodel::class::generic::{MethodRole, method_layout, next_method_layout};
 use crate::runtime::objectmodel::class::{
     ClassCategory, ClassDescriptor, GenericDescriptor, MethodDescriptor, OP_REF, OP_SET,
     class_table, ic,
@@ -96,7 +96,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         values: ReturnValues,
         site: super::ResultSite,
     ) -> Result<Option<Flow>, String> {
-        if !flags::opt_generics() || !(1..=2).contains(&argc) {
+        if !flags::opt_generics() {
             return Ok(None);
         }
         // A site that deopted past its budget stays generic.
@@ -104,6 +104,14 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             return Ok(None);
         }
         let callee = self.reg(callee_reg)?;
+        if let Some(block) = self.next_method_native(callee, pc) {
+            return self.next_method_call(
+                pc, next, callee, block, first_arg, argc, values, site,
+            );
+        }
+        if !(1..=2).contains(&argc) {
+            return Ok(None);
+        }
         let Some((block, generic)) = self.generic_callee(callee, pc) else {
             return Ok(None);
         };
@@ -774,6 +782,172 @@ impl<'s, 'gc> Builder<'s, 'gc> {
             self.call_body_led(body, body_block, &checked, argc, values, frame, Some(lead))?
         };
         self.finish_result(site, next, result)?;
+        Ok(Some(Flow::Next))
+    }
+
+    fn next_method_native(
+        &self,
+        callee: IrValue,
+        pc: usize,
+    ) -> Option<Gc<'gc, CodeBlock<'gc>>> {
+        let block = if let Some(closure) = self.constant_closure(callee) {
+            Closure::code_block(closure.downcast::<Closure>())
+        } else if let Some(CallShape::Mono(Some(target))) = profile::call_shape(self.buffer, pc) {
+            target.callee
+        } else {
+            return None;
+        };
+        (block.is_native()
+            && crate::runtime::objectmodel::proc::procedure_name(block).as_deref()
+                == Some("next-method-invoke-with"))
+        .then_some(block)
+    }
+
+    /// Enters the following method; its body and flags are reread, as redefinition changes them.
+    #[allow(clippy::too_many_arguments)]
+    fn next_method_call(
+        &mut self,
+        pc: usize,
+        next: usize,
+        callee: IrValue,
+        block: Gc<'gc, CodeBlock<'gc>>,
+        first_arg: u32,
+        argc: u32,
+        values: ReturnValues,
+        site: super::ResultSite,
+    ) -> Result<Option<Flow>, String> {
+        const WORD: usize = 8;
+        const {
+            assert!(next_method_layout::NEXT % WORD == 0);
+            assert!(next_method_layout::FOLLOWING % WORD == 0);
+            assert!(method_layout::BODY % WORD == 0);
+            assert!(method_layout::FLAGS % WORD == 0);
+        }
+        let taking = !matches!(
+            values,
+            ReturnValues::Forward | ReturnValues::Ignore | ReturnValues::Error
+        );
+        let rest_list = matches!(
+            site,
+            super::ResultSite::Taken {
+                wants_list: true,
+                ..
+            }
+        );
+        let chain_takes =
+            !rest_list && matches!(values, ReturnValues::Take(1) | ReturnValues::TakeRest(1));
+        if argc == 0 || (taking && !chain_takes) {
+            return Ok(None);
+        }
+        let frame = self.frame(pc, pc)?;
+        let code: CodeRef = self.code_ref_value(SchemeValue::from(block));
+        self.value_op(
+            Op::CheckCode(code),
+            &[callee],
+            Type::Closure(Some(code)),
+            Some(frame),
+        );
+        let args = self.regs(first_arg..first_arg + argc)?;
+        let call_frame = self.site_call_frame(site, next)?;
+
+        let join = self.func.new_block();
+        let mut params = vec![self.func.append_param(join, Type::Any)];
+        if matches!(values, ReturnValues::TakeRest(1)) {
+            params.push(self.func.append_param(join, Type::Int32));
+        }
+        let slow = self.func.new_block();
+        let has_following = self.func.new_block();
+        let has_flags = self.func.new_block();
+        let cursor_lead = self.func.new_block();
+        let enter = self.func.new_block();
+        let lead = self.func.append_param(enter, Type::Any);
+        let call = self.func.new_block();
+
+        let load = |this: &mut Self, obj: IrValue, offset: usize, ty: Type| {
+            this.value_op(
+                Op::Load {
+                    field: (offset / WORD) as u32,
+                    region: MemoryRegion::Heap,
+                },
+                &[obj],
+                ty,
+                None,
+            )
+        };
+        let is_next = self.value_op(
+            Op::TestClass(ClassRef::from_class_id(builtin_class_ids::NEXT_METHOD)),
+            &[args[0]],
+            Type::Bool,
+            None,
+        );
+        self.branch_to(is_next, has_following, slow);
+
+        self.cur = has_following;
+        let following = load(self, args[0], next_method_layout::FOLLOWING, Type::Any);
+        let empty = self.bits(SchemeValue::empty().bits());
+        let last = self.value_op(Op::EqBits, &[following, empty], Type::Bool, None);
+        self.branch_to(last, slow, has_flags);
+
+        self.cur = has_flags;
+        let flags = load(self, following, method_layout::FLAGS, Type::Int64);
+        let zero = self.value_op(Op::Const(Constant::Int64(0)), &[], Type::Int64, None);
+        let mut flag_set = |this: &mut Self, bit: i64| {
+            let bit = this.value_op(Op::Const(Constant::Int64(bit)), &[], Type::Int64, None);
+            let masked = this.value_op(Op::BitI64(BitOp::And), &[flags, bit], Type::Int64, None);
+            this.value_op(Op::CmpI64(Cmp::Ne), &[masked, zero], Type::Bool, None)
+        };
+        let no_next = flag_set(self, method_layout::NO_NEXT);
+        let cursor = flag_set(self, method_layout::NEXT_CURSOR);
+        let no_lead = self.func.new_block();
+        let check_cursor = self.func.new_block();
+        self.branch_to(no_next, no_lead, check_cursor);
+
+        self.cur = no_lead;
+        let false_value = self.bits(SchemeValue::VALUE_FALSE as u64);
+        self.jump_with(enter, &[false_value]);
+
+        self.cur = check_cursor;
+        self.branch_to(cursor, cursor_lead, slow);
+
+        self.cur = cursor_lead;
+        let memo = load(self, args[0], next_method_layout::NEXT, Type::Any);
+        let unset = self.value_op(Op::EqBits, &[memo, empty], Type::Bool, None);
+        let memoized = self.func.new_block();
+        self.branch_to(unset, slow, memoized);
+        self.cur = memoized;
+        self.jump_with(enter, &[memo]);
+
+        self.cur = enter;
+        let body = load(self, following, method_layout::BODY, Type::Any);
+        let is_closure = self.value_op(Op::TestClass(ClassRef::CLOSURE), &[body], Type::Bool, None);
+        self.branch_to(is_closure, call, slow);
+
+        self.cur = call;
+        let mut operands = vec![body, lead];
+        operands.extend_from_slice(&args[1..]);
+        let result = self.value_op(
+            Op::CallGeneric(values),
+            &operands,
+            Type::Any,
+            Some(call_frame),
+        );
+        let parts = self.call_parts(result, values)?;
+        self.jump_with(join, &parts);
+
+        self.cur = slow;
+        let mut operands = vec![callee];
+        operands.extend_from_slice(&args);
+        let result = self.value_op(
+            Op::CallGeneric(values),
+            &operands,
+            Type::Any,
+            Some(call_frame),
+        );
+        let parts = self.call_parts(result, values)?;
+        self.jump_with(join, &parts);
+
+        self.cur = join;
+        self.finish_parts(site, next, &params)?;
         Ok(Some(Flow::Next))
     }
 

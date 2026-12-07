@@ -348,6 +348,15 @@ pub(crate) mod cache_layout {
     pub const METHOD_CACHE: usize = offset_of!(GenericDescriptor<'static>, method_cache);
 }
 
+/// Layout of the next-method fields Tier 2 reads to call the following method directly.
+pub(crate) mod next_method_layout {
+    use super::NextMethodDescriptor;
+    use core::mem::offset_of;
+
+    pub const NEXT: usize = offset_of!(NextMethodDescriptor<'static>, next);
+    pub const FOLLOWING: usize = offset_of!(NextMethodDescriptor<'static>, following);
+}
+
 /// A [`CursorEntry`] copied out for the compiler, as `(class0, class1, body, cursor)`.
 pub(crate) type CursorSnapshot<'gc> = (u32, u32, Value<'gc>, Value<'gc>);
 
@@ -364,6 +373,7 @@ pub(crate) mod method_layout {
     pub const FLAGS: usize = offset_of!(MethodDescriptor<'static>, flags);
     /// The `NO_NEXT` flag bit in the byte at [`FLAGS`] (see `MethodFlags`).
     pub const NO_NEXT: i64 = 1 << 1;
+    pub const NEXT_CURSOR: i64 = 1 << 5;
 }
 
 /// Most distinct argument-class keys a generic's dispatch table holds.
@@ -1257,6 +1267,8 @@ pub struct NextMethodDescriptor<'gc> {
     cursor: bool,
     /// The cursor of the following method, empty until first needed.
     next: Lock<Value<'gc>>,
+    /// The method after this one, empty for the last; compiled code enters it directly.
+    following: Value<'gc>,
 }
 
 impl<'gc> GenericDescriptor<'gc> {
@@ -3387,6 +3399,7 @@ impl<'gc> NextMethodDescriptor<'gc> {
                 tail,
                 cursor: false,
                 next: Lock::new(Value::empty()),
+                following: Self::following_method(methods, index),
             },
             class_header_word(super::builtin::builtin_id(builtin_class_ids::NEXT_METHOD)),
         )
@@ -3409,9 +3422,19 @@ impl<'gc> NextMethodDescriptor<'gc> {
                 tail,
                 cursor: true,
                 next: Lock::new(Value::empty()),
+                following: Self::following_method(methods, index),
             },
             class_header_word(super::builtin::builtin_id(builtin_class_ids::NEXT_METHOD)),
         )
+    }
+
+    fn following_method(
+        methods: ArrayRef<'gc, Gc<'gc, MethodDescriptor<'gc>>>,
+        index: usize,
+    ) -> Value<'gc> {
+        methods
+            .get(index + 1)
+            .map_or(Value::empty(), |method| (*method).into())
     }
 
     /// The lead of the method after this one when it does not depend on the call's arguments;
