@@ -197,7 +197,6 @@ fn load_precompiled_thunk<'gc>(
                 source_time,
                 compiled_time,
             )
-            && super::paths::compiled_after_runtime(compiled_time)
             && super::paths::compiled_matches_source(ctx, full_source_path, &build_destination.path)
         {
             Some(build_destination.clone())

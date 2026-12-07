@@ -87,13 +87,50 @@ fn prepend_segments<'gc>(ctx: MutationContext<'gc>, raw: &str, tail: Value<'gc>)
         .fold(tail, |list, entry| Value::cons(ctx, entry, list))
 }
 
-pub fn init_load_path<'gc>(ctx: MutationContext<'gc>) {
+/// Names the toolchain's core package files, so a changed expander or compiler starts a new cache.
+fn compiler_identity(toolchain: Option<&Path>) -> String {
+    use std::hash::Hasher;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut files = Vec::new();
+    if let Some(core) = toolchain.map(|dir| dir.join("core")) {
+        collect_sources(&core.join("src"), &mut files);
+        collect_sources(&core.join("fasl"), &mut files);
+    }
+    files.sort();
+    for file in files {
+        let metadata = file.metadata().ok();
+        let modified = metadata
+            .as_ref()
+            .and_then(|metadata| metadata.modified().ok())
+            .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok());
+        hasher.write(file.as_os_str().as_encoded_bytes());
+        hasher.write_u128(modified.map_or(0, |time| time.as_nanos()));
+        hasher.write_u64(metadata.map_or(0, |metadata| metadata.len()));
+    }
+    format!("{:016x}", hasher.finish())
+}
+
+fn collect_sources(dir: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_sources(&path, files);
+        } else {
+            files.push(path);
+        }
+    }
+}
+
+/// Private to the runtime build and its compiler; bytecode is the same under every GC plan.
+fn set_cache_dir<'gc>(ctx: MutationContext<'gc>, compiler: &str) {
     let fallback_dir = format!(
-        "capy/cache/{}-{}",
+        "capy/cache/{}-{}-{compiler}",
         env!("CARGO_PKG_VERSION"),
         env!("CAPY_BUILD_ID")
     );
-
     let cache_dir = if let Some(env) = crate::utils::flags::xdg_cache_home() {
         format!("{env}/{fallback_dir}")
     } else if let Some(home) = crate::utils::flags::home_dir() {
@@ -103,20 +140,18 @@ pub fn init_load_path<'gc>(ctx: MutationContext<'gc>) {
     } else if let Some(appdata) = crate::utils::flags::app_data() {
         format!("{appdata}/.cache/{fallback_dir}")
     } else {
-        fallback_dir.clone()
+        fallback_dir
     };
+    ctx.globals()
+        .loc_compile_fallback_path()
+        .set(ctx, Str::new(ctx, cache_dir, true).into());
+}
 
-    // Bytecode does not depend on the GC plan or its barrier, so one cache
-    // and one set of installed artifacts serve every plan.
-    let compile_fallback_path = Path::new(&cache_dir);
-    ctx.globals().loc_compile_fallback_path().set(
-        ctx,
-        Str::new(ctx, compile_fallback_path.to_string_lossy(), true).into(),
-    );
-
+pub fn init_load_path<'gc>(ctx: MutationContext<'gc>) {
     let mut path = Value::null();
     let mut compiled_path = Value::null();
     let mut default_libmap: Option<PathBuf> = None;
+    let mut toolchain: Option<PathBuf> = None;
     let mut sources = Vec::new();
 
     // The toolchain directory holds `<package>/{src,fasl}` and `capy.libmap`: next to a
@@ -154,6 +189,7 @@ pub fn init_load_path<'gc>(ctx: MutationContext<'gc>) {
                 .join(env!("CARGO_PKG_VERSION"))
         };
         default_libmap = Some(toolchain_dir.join(LIBMAP_FILE_NAME));
+        toolchain = Some(toolchain_dir.clone());
         let mut compiled = Vec::new();
         for package in toolchain_packages(&toolchain_dir) {
             let src = toolchain_dir.join(&package).join("src");
@@ -206,6 +242,8 @@ pub fn init_load_path<'gc>(ctx: MutationContext<'gc>) {
     ctx.globals()
         .loc_load_compiled_path()
         .set(ctx, compiled_path);
+
+    set_cache_dir(ctx, &compiler_identity(toolchain.as_deref()));
 
     let fallback_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     let root = sysroot_dir.as_deref().unwrap_or(&fallback_root);
@@ -454,22 +492,6 @@ pub fn compiled_matches_source<'gc>(
     match std::fs::read(source) {
         Ok(bytes) => super::hash::hash_bytes(&bytes) == recorded,
         Err(_) => true,
-    }
-}
-
-/// Whether a cache file is at least as new as the runtime executable; an older one came
-/// from an earlier compiler and is recompiled.
-pub fn compiled_after_runtime(compiled_time: SystemTime) -> bool {
-    static RUNTIME_TIME: std::sync::OnceLock<Option<SystemTime>> = std::sync::OnceLock::new();
-    let runtime_time = RUNTIME_TIME.get_or_init(|| {
-        std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.metadata().ok())
-            .and_then(|metadata| metadata.modified().ok())
-    });
-    match runtime_time {
-        Some(runtime_time) => compiled_time >= *runtime_time,
-        None => true,
     }
 }
 
