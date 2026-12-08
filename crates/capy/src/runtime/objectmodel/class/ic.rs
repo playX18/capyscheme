@@ -3,20 +3,20 @@
 use crate::heap::Gc;
 use crate::heap::object::{ClassId, builtin_class_ids};
 use crate::runtime::objectmodel::Symbol;
+use crate::runtime::objectmodel::class::descriptor::ProtocolTarget;
 use crate::runtime::objectmodel::class::hooks::{
     PrimitiveSlotBoundHook, PrimitiveSlotRefHook, PrimitiveSlotSetHook,
 };
 use crate::runtime::objectmodel::class::instance::{
     scheme_instance_slot_bound_hook, scheme_instance_slot_ref_hook, scheme_instance_slot_set_hook,
 };
-use crate::runtime::objectmodel::class::descriptor::ProtocolTarget;
 use crate::runtime::objectmodel::class::{
     ClassCategory, ClassDescriptor, GenericDescriptor, NextMethodDescriptor,
     SLOT_PROTOCOL_GENERICS, SchemeInstance, SlotDefinitionDescriptor, class_table,
     generic_descriptor_from_value, try_scheme_instance,
 };
-use crate::runtime::objectmodel::proc::Closure;
 use crate::runtime::objectmodel::class::{OP_REF, OP_SET, PROTOCOL_CUSTOM, PROTOCOL_PLAIN};
+use crate::runtime::objectmodel::proc::Closure;
 use crate::runtime::watchpoint::WatchpointSet;
 use crate::runtime::{MutationContext, objectmodel::Value};
 

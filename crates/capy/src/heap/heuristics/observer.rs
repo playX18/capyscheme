@@ -1,4 +1,3 @@
-
 use std::time::Instant;
 
 use mmtk::{
@@ -25,12 +24,16 @@ impl GCTriggerPolicy<MemoryManager> for ObservedTrigger {
     }
 
     fn on_gc_start(&self, mmtk: &'static MMTK<MemoryManager>) {
-        crate::runtime::GLOBAL_STATS.lock().start_gc_at(Instant::now());
+        crate::runtime::GLOBAL_STATS
+            .lock()
+            .start_gc_at(Instant::now());
         self.inner.on_gc_start(mmtk);
     }
 
     fn on_gc_end(&self, mmtk: &'static MMTK<MemoryManager>) {
-        crate::runtime::GLOBAL_STATS.lock().end_gc_at(Instant::now());
+        crate::runtime::GLOBAL_STATS
+            .lock()
+            .end_gc_at(Instant::now());
         let used_bytes = mmtk::util::conversions::pages_to_bytes(mmtk.get_plan().get_used_pages());
         crate::runtime::gc_stats::mark_gc_end(used_bytes);
         self.inner.on_gc_end(mmtk);

@@ -23,8 +23,8 @@ pub mod cell;
 pub(crate) mod collection;
 pub mod constraints;
 pub(crate) mod finalizer;
-pub mod global;
 pub(crate) mod gcprof;
+pub mod global;
 pub(crate) mod heuristics;
 pub(crate) mod lab;
 pub(crate) mod logging;
@@ -37,10 +37,10 @@ pub mod pin;
 pub mod plans;
 pub mod ptr;
 pub(crate) mod scanning;
-pub(crate) mod tuning;
 pub mod space;
 pub(crate) mod sync;
 pub mod traits;
+pub(crate) mod tuning;
 pub mod weak;
 
 pub struct GarbageCollector {

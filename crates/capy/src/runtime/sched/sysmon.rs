@@ -30,7 +30,11 @@ fn sysmon_main(shared: Arc<Shared>) {
     let mut ticks = 0u64;
     let mut quiet = 0u64;
     loop {
-        std::thread::sleep(if quiet >= IDLE_TICKS { IDLE_PERIOD } else { TICK });
+        std::thread::sleep(if quiet >= IDLE_TICKS {
+            IDLE_PERIOD
+        } else {
+            TICK
+        });
         quiet = if shared.queued() == 0 { quiet + 1 } else { 0 };
         if shared.stop.load(Ordering::Relaxed) {
             return;

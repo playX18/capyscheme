@@ -1,4 +1,3 @@
-
 use std::sync::{
     Mutex, OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
@@ -86,7 +85,11 @@ pub fn push_record(record: PauseRecord) {
 
 pub fn history_snapshot(reset: bool) -> Vec<PauseRecord> {
     let mut h = history().lock().unwrap();
-    if reset { std::mem::take(&mut *h) } else { h.clone() }
+    if reset {
+        std::mem::take(&mut *h)
+    } else {
+        h.clone()
+    }
 }
 
 static WEAK_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -104,10 +107,8 @@ pub fn take_weak_note() -> String {
 pub fn take_detail() -> Vec<(&'static str, f64)> {
     let weak = WEAK_COUNT.swap(0, Relaxed);
     let head = (weak != 0).then_some(("weak_objects", weak as f64));
-    head.into_iter().chain(NAMES
-        .iter()
-        .enumerate()
-        .filter_map(|(i, name)| {
+    head.into_iter()
+        .chain(NAMES.iter().enumerate().filter_map(|(i, name)| {
             let ns = NANOS[i].swap(0, Relaxed);
             (ns != 0).then_some((*name, ns as f64 / 1e6))
         }))
@@ -143,7 +144,6 @@ impl PauseRecord {
         s
     }
 }
-
 
 const CENSUS_CLASSES: usize = 1 << 16;
 static CENSUS_ON: AtomicBool = AtomicBool::new(false);

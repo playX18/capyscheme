@@ -335,11 +335,9 @@ fn number_pure(func: &Func, subst: &mut Subst, dead: &mut HashSet<Inst>) -> usiz
                                 let v = subst.resolve(v);
                                 match func.value_def(v) {
                                     ValueDef::Inst(def) => match func.insts[def].op {
-                                        Op::Const(constant) => {
-                                            *constants
-                                                .entry((constant, func.value_type(v)))
-                                                .or_insert(v)
-                                        }
+                                        Op::Const(constant) => *constants
+                                            .entry((constant, func.value_type(v)))
+                                            .or_insert(v),
                                         _ => v,
                                     },
                                     ValueDef::Param { .. } => v,

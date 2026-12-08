@@ -876,10 +876,10 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     ) -> Result<Option<Flow>, String> {
         const WORD: usize = 8;
         const {
-            assert!(next_method_layout::NEXT % WORD == 0);
-            assert!(next_method_layout::FOLLOWING % WORD == 0);
-            assert!(method_layout::BODY % WORD == 0);
-            assert!(method_layout::FLAGS % WORD == 0);
+            assert!(next_method_layout::NEXT.is_multiple_of(WORD));
+            assert!(next_method_layout::FOLLOWING.is_multiple_of(WORD));
+            assert!(method_layout::BODY.is_multiple_of(WORD));
+            assert!(method_layout::FLAGS.is_multiple_of(WORD));
         }
         let taking = !matches!(
             values,
@@ -1395,9 +1395,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
         };
         // Read before the target, so a later change fails the install.
         let generation = class.protocol_generation();
-        if class.category() != ClassCategory::Scheme
-            || ic::protocol_is_plain(self.ctx, class, op)
-        {
+        if class.category() != ClassCategory::Scheme || ic::protocol_is_plain(self.ctx, class, op) {
             return Ok(None);
         }
         let wp = class.slot_protocol_wp();
@@ -1711,7 +1709,11 @@ impl<'s, 'gc> Builder<'s, 'gc> {
     fn call_parts(&mut self, call: IrValue, values: ReturnValues) -> Result<Vec<IrValue>, String> {
         if self.inlined_parts.first() == Some(&call) {
             let mut parts = std::mem::take(&mut self.inlined_parts);
-            parts.truncate(if values == ReturnValues::Take(1) { 1 } else { 2 });
+            parts.truncate(if values == ReturnValues::Take(1) {
+                1
+            } else {
+                2
+            });
             return Ok(parts);
         }
         match values {

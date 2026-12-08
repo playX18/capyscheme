@@ -11,12 +11,7 @@ use mmtk::{
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::{
-    collections::HashMap,
-    fmt,
-    marker::PhantomData,
-    ptr::NonNull,
-};
+use std::{collections::HashMap, fmt, marker::PhantomData, ptr::NonNull};
 
 pub struct Ephemeron<'gc, K, V: Trace> {
     key: Weak<'gc, K>,
@@ -311,7 +306,11 @@ struct WeakHolderChunk<C: ObjectTracerContext<MemoryManager>> {
 }
 
 impl<C: ObjectTracerContext<MemoryManager>> GCWork<MemoryManager> for WeakHolderChunk<C> {
-    fn do_work(&mut self, worker: &mut GCWorker<MemoryManager>, _mmtk: &'static MMTK<MemoryManager>) {
+    fn do_work(
+        &mut self,
+        worker: &mut GCWorker<MemoryManager>,
+        _mmtk: &'static MMTK<MemoryManager>,
+    ) {
         let round = &self.round;
         let objects = &self.objects;
         let mut retained = Vec::new();
@@ -436,7 +435,9 @@ impl WeakProcessingState {
             && self.roots_with_weak_refs.lock().is_empty()
             && self.weak_callbacks.lock().is_empty()
         {
-            return WeakRun::Done { dirty: packets_dirty };
+            return WeakRun::Done {
+                dirty: packets_dirty,
+            };
         }
 
         let regional = crate::heap::mutator::regional_plan();

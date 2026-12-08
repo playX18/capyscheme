@@ -141,7 +141,14 @@ pub mod gc {
         use crate::heap::gcprof;
         let n = n.unwrap_or(30);
         // A concurrent plan may spend the first request finishing a cycle in progress.
-        let rounds = if crate::heap::GC.get().is_some_and(|gc| gc.mmtk.get_plan().concurrent().is_some()) { 2 } else { 1 };
+        let rounds = if crate::heap::GC
+            .get()
+            .is_some_and(|gc| gc.mmtk.get_plan().concurrent().is_some())
+        {
+            2
+        } else {
+            1
+        };
         for _ in 0..rounds {
             gcprof::census_begin();
             ctx.call_in_native(|| {
@@ -176,7 +183,7 @@ pub mod gc {
         let mut out = Value::null();
         for r in records.iter().rev() {
             let kind: Value<'gc> = Str::new(ctx, &r.kind, true).into();
-            let line: Value<'gc> = Str::new(ctx, &r.format(), true).into();
+            let line: Value<'gc> = Str::new(ctx, r.format(), true).into();
             let row = crate::vector!(
                 ctx,
                 r.number,

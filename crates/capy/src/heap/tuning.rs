@@ -1,4 +1,3 @@
-
 use std::fmt::Write as _;
 use std::str::FromStr;
 use std::sync::OnceLock;
@@ -122,18 +121,65 @@ pub(crate) struct PlanProfile {
 pub(crate) fn plan_profile(plan: PlanSelector) -> PlanProfile {
     use PlanSelector::*;
     let (init_floor, growth, low_core, trigger, self_paced, cap_threads) = match plan {
-        ConcurrentImmix => (64 * MIB, 75, Some(80), Some(TriggerPolicy::Predictive), false, true),
+        ConcurrentImmix => (
+            64 * MIB,
+            75,
+            Some(80),
+            Some(TriggerPolicy::Predictive),
+            false,
+            true,
+        ),
         ConcurrentGenImmix => (128 * MIB, 75, None, None, true, true),
         IncrementalMarkSweep => (64 * MIB, 75, None, None, true, false),
         Regional => (64 * MIB, 75, None, None, true, true),
-        Immix => (32 * MIB, 75, None, Some(TriggerPolicy::Predictive), false, false),
-        GenImmix => (64 * MIB, 75, None, Some(TriggerPolicy::Generational), false, false),
-        StickyImmix | GenCopy => {
-            (64 * MIB, 75, None, Some(TriggerPolicy::Predictive), false, false)
-        }
-        SemiSpace => (64 * MIB, 75, None, Some(TriggerPolicy::Predictive), false, false),
-        MarkSweep => (32 * MIB, 75, None, Some(TriggerPolicy::Predictive), false, false),
-        _ => (32 * MIB, 75, None, Some(TriggerPolicy::Predictive), false, false),
+        Immix => (
+            32 * MIB,
+            75,
+            None,
+            Some(TriggerPolicy::Predictive),
+            false,
+            false,
+        ),
+        GenImmix => (
+            64 * MIB,
+            75,
+            None,
+            Some(TriggerPolicy::Generational),
+            false,
+            false,
+        ),
+        StickyImmix | GenCopy => (
+            64 * MIB,
+            75,
+            None,
+            Some(TriggerPolicy::Predictive),
+            false,
+            false,
+        ),
+        SemiSpace => (
+            64 * MIB,
+            75,
+            None,
+            Some(TriggerPolicy::Predictive),
+            false,
+            false,
+        ),
+        MarkSweep => (
+            32 * MIB,
+            75,
+            None,
+            Some(TriggerPolicy::Predictive),
+            false,
+            false,
+        ),
+        _ => (
+            32 * MIB,
+            75,
+            None,
+            Some(TriggerPolicy::Predictive),
+            false,
+            false,
+        ),
     };
     PlanProfile {
         max_ram_divisor: MAX_HEAP_RAM_DIVISOR,
@@ -247,10 +293,7 @@ pub(crate) fn resolve(env: &dyn EnvSource, resources: &Resources) -> GcTuning {
             }
             if scratch.options.set_from_string(&name, &raw) {
                 mmtk_explicit.push((name, raw));
-            } else if matches!(
-                name.as_str(),
-                "nursery" | "threads" | "concurrent_threads"
-            ) {
+            } else if matches!(name.as_str(), "nursery" | "threads" | "concurrent_threads") {
                 warnings.push(format!("{key}={raw} ignored: not a valid value"));
             }
         }
@@ -326,28 +369,29 @@ pub(crate) fn resolve(env: &dyn EnvSource, resources: &Resources) -> GcTuning {
         }
     }
 
-    let delegated = if matches!(trigger.value, GCTriggerSelector::Delegated) {
-        Some(resolve_delegated(
-            &flags,
-            env,
-            plan_value,
-            &profile,
-            resources,
-            &mut warnings,
-        ))
-    } else {
-        for id in capy_gc_flags {
-            if flags.explicit(id) {
-                warnings.push(format!(
+    let delegated =
+        if matches!(trigger.value, GCTriggerSelector::Delegated) {
+            Some(resolve_delegated(
+                &flags,
+                env,
+                plan_value,
+                &profile,
+                resources,
+                &mut warnings,
+            ))
+        } else {
+            for id in capy_gc_flags {
+                if flags.explicit(id) {
+                    warnings.push(format!(
                     "{}={} ignored: MMTK_GC_TRIGGER={} decides when to collect and the heap size",
                     env_name(id),
                     env.var(env_name(id)).unwrap_or_default(),
                     trigger.from.describe().trim_start_matches("MMTK_GC_TRIGGER="),
                 ));
+                }
             }
-        }
-        None
-    };
+            None
+        };
 
     let mut mmtk_auto = Vec::new();
     if profile.cap_concurrent_threads && !mmtk_set("concurrent_threads") {
@@ -475,7 +519,10 @@ fn resolve_delegated(
 
     let ram = resources.effective_ram();
     let max_heap = if flags.explicit(FlagId::gc_max_heap) {
-        Tuned::new(flag_usize(flags, FlagId::gc_max_heap), capy(FlagId::gc_max_heap))
+        Tuned::new(
+            flag_usize(flags, FlagId::gc_max_heap),
+            capy(FlagId::gc_max_heap),
+        )
     } else if let Some(ram) = ram {
         let ceiling = ram / 2;
         let floor = MAX_HEAP_FLOOR_BYTES.min(ceiling);

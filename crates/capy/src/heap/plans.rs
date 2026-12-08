@@ -33,7 +33,9 @@ pub fn is_allowed_plan(plan: PlanSelector) -> bool {
 
 pub fn parse_plan(name: &str) -> Option<PlanSelector> {
     use std::str::FromStr;
-    PlanSelector::from_str(name).ok().filter(|plan| is_allowed_plan(*plan))
+    PlanSelector::from_str(name)
+        .ok()
+        .filter(|plan| is_allowed_plan(*plan))
 }
 
 pub const FALLBACK_PLAN: PlanSelector = PlanSelector::ConcurrentImmix;

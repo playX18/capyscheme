@@ -684,7 +684,9 @@ impl<'gc> Mutation<'gc> {
             let t = &*self.virtual_thread_ptr();
             if t.eap.is_zero() { 0 } else { t.eap - t.ap }
         };
-        ALLOCATED_BYTES.load(Ordering::Relaxed).saturating_sub(unused)
+        ALLOCATED_BYTES
+            .load(Ordering::Relaxed)
+            .saturating_sub(unused)
     }
 
     #[inline(never)]

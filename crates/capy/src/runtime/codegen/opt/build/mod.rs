@@ -727,7 +727,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                         last
                     });
                 // A blocked entry's call deopts first, so neither forward nor entry is reached.
-                if (blocked(entry) || call.is_some_and(&blocked))
+                if (blocked(entry) || call.is_some_and(blocked))
                     && let Some(index) = live.block_at(block.start)
                 {
                     mv_only.insert(index);
@@ -2196,7 +2196,7 @@ impl<'s, 'gc> Builder<'s, 'gc> {
                 let vector = self.reg(rest.reg)?;
                 // An inlined body's extras are the site's arguments, a known chain of pairs.
                 if let Some(argc) = self.known_argc {
-                    let (extras, skip) = (argc - rest.required, op.skip.0 as u32);
+                    let (extras, skip) = (argc - rest.required, op.skip.0);
                     let mut list = self.bits(SchemeValue::VALUE_NULL as u64);
                     if skip < extras {
                         let vector = self.check_class(vector, ClassRef::VECTOR, frame);

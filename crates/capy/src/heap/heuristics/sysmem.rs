@@ -12,9 +12,12 @@ pub(crate) fn system_memory() -> Option<SystemMemory> {
 pub(crate) fn cgroup_memory_limit() -> Option<usize> {
     #[cfg(target_os = "linux")]
     {
-        ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"]
-            .iter()
-            .find_map(|path| parse_cgroup_limit(&std::fs::read_to_string(path).ok()?))
+        [
+            "/sys/fs/cgroup/memory.max",
+            "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+        ]
+        .iter()
+        .find_map(|path| parse_cgroup_limit(&std::fs::read_to_string(path).ok()?))
     }
     #[cfg(not(target_os = "linux"))]
     {

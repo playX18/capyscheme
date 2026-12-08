@@ -264,7 +264,12 @@ pub(crate) fn log_gc_completed(mmtk: &MMTK<MemoryManager>) {
             .take()
             .map(|started_at| started_at.elapsed())
             .unwrap_or_default();
-        (state.collection, pause, state.used_before, state.kind.clone())
+        (
+            state.collection,
+            pause,
+            state.used_before,
+            state.kind.clone(),
+        )
     };
 
     let used_after = mmtk::memory_manager::used_bytes(mmtk);

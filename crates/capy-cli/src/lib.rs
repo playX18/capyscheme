@@ -173,6 +173,8 @@ fn exec_runtime_for_script(args: &[OsString]) {
     if current.file_name() != Some(OsStr::new("capy")) {
         return;
     }
+
+    #[allow(clippy::disallowed_methods)]
     let runtime = match std::env::var_os("CAPY_RT").filter(|rt| !rt.is_empty()) {
         Some(runtime) => Path::new(&runtime).to_path_buf(),
         None => current.with_file_name("capy-rt"),
