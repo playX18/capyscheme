@@ -8,7 +8,7 @@ R6RS/R7RS compiler and runtime written in Rust.
 - Package manager and build system provided via `capy-pkg`, no need to write annoying makefiles or build scripts.
 - Static compilation: Capy can statically link your project either to a FASL file you can redistribute with runtime, or to a single *binary* for target which contains everything needed to run program. Just run `capy dist --format portable|rpm|deb --static-native`, or `capy install`.
 - Complex compiler pipeline for Scheme: Scheme -> TreeIL -> Graph CPS -> CFG -> Bytecode.
-  Graph CPS is implemented based on [Shrinking Lambda Expressions in Linear Time](https://dl.acm.org/doi/10.1017/S0956796897002839) and [Compiling with Continuations, Continue](https://www.microsoft.com/en-us/research/wp-content/uploads/2007/10/compilingwithcontinuationscontinued.pdf), which 
+  Graph CPS is implemented based on [Shrinking Lambda Expressions in Linear Time](https://dl.acm.org/doi/10.1017/S0956796897002839) and [Compiling with Continuations, Continued](https://www.microsoft.com/en-us/research/wp-content/uploads/2007/10/compilingwithcontinuationscontinued.pdf), which 
   shrinks down most of CPS opts to O(N) aka linear time, and allows us compiling incredibly huge files in mere seconds, instead of minutes, and we apply complicated inlining optimizations, are able to turn recursive functions into tail-recursive functions, infer switches from `(if ... (if ...))` blocks, and so much more.
   Bytecode lowering is also using linear-scan register allocation which allows us to speed up interpreter by emitting more efficient code.
 - Adaptive Just-In-Time compilation pipeline:
